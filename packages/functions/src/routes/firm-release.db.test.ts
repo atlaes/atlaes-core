@@ -662,19 +662,23 @@ describe('release to the law firm (task 51)', () => {
     expect((await row(id)).lawFirmReleasedAt).toBeNull();
   });
 
-  it('a person ends the stop; the first release stays', async () => {
+  it('does not end a stop: only "Resume submission" does', async () => {
     const releasedAt = at('2026-12-01');
+    const stoppedAt = at('2026-12-03');
     const id = await ready({
       lawFirmReleasedAt: releasedAt,
       lawFirmDownloadedAt: at('2026-12-02'),
-      lawFirmStoppedAt: at('2026-12-03'),
+      lawFirmStoppedAt: stoppedAt,
     });
-    expect((await release(id)).body.released).toBe(true);
+    expect((await release(id)).body).toMatchObject({
+      released: false,
+      block: 'correction_hold',
+    });
     expect(await row(id)).toMatchObject({
-      lawFirmStoppedAt: null,
+      lawFirmStoppedAt: stoppedAt,
       lawFirmReleasedAt: releasedAt,
     });
-    expect(await audits(id, 'law_firm_case_resumed')).toHaveLength(1);
+    expect(await audits(id, 'law_firm_case_resumed')).toEqual([]);
     expect(await audits(id, 'law_firm_case_released')).toEqual([]);
   });
 

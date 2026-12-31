@@ -6,7 +6,6 @@ import {
   checksOpen,
   releaseButton,
   releaseResultText,
-  stoppedText,
 } from '../../../../apps/admin/lib/review-check-rules';
 
 const day = (iso: string | null) => `[${iso}]`;
@@ -60,8 +59,8 @@ describe('release button', () => {
       releaseButton({
         ...state,
         release: { ...release, released: true, stoppedAt: '2026-12-01' },
-      })?.label
-    ).toMatch(/again/);
+      })
+    ).toBeNull();
   });
 
   it('is off with the reason, and asks for a new form when it is too old', () => {
@@ -85,11 +84,6 @@ describe('release button', () => {
       stop: null,
       askClient: true,
     });
-  });
-
-  it('names the step that ends the stop', () => {
-    expect(stoppedText(true)).toMatch(/^Release it again only when/);
-    expect(stoppedText(false)).toMatch(/^Approve only when/);
   });
 
   it('says what happened', () => {

@@ -8,7 +8,8 @@
  * ATLAES check, open corrections, papers, filing date, withdrawal), that no
  * file changed since the approval, the pension office and its address, the
  * data of the pack, and the age of the certified A1002. A case the firm has
- * is not handed over a second time.
+ * is not handed over a second time; one it was stopped with goes back with
+ * "Resume submission" (correction-holds.ts), through the same gate.
  *
  * Other services keep LawFirmService.releaseToFirm / releaseIfReady.
  */
@@ -27,6 +28,7 @@ import type { A1002Age } from './claim-check-rules';
 import { checksOf, filesChanged, type ClaimChecks } from './claim-checks';
 import { releaseBlockMessage, type ReleaseBlock } from './claim-review-rules';
 import { endStop, isStopped } from './firm-stop';
+import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, officeOf, releaseBlockOf } from './law-firm';
 import { drvPackClientFromClaim } from './law-firm-pack';
 import { closeReleaseTask } from './staff-tasks/release-ready';
@@ -253,6 +255,7 @@ export async function releaseByPerson(
         actorId: staffId,
         reason: 'Released to the law firm',
       });
+      await syncSignatureTask(tx, claimId, staffId);
       return {
         ...none,
         released: true,

@@ -46,6 +46,8 @@ import * as directPack from '../services/drv-pack/direct-pack';
 import * as drvPack from '../services/drv-pack/pack';
 import { signaturesMissing } from '../services/identity-correction-state';
 import { LawFirmService } from '../services/law-firm';
+import { releaseByPerson } from '../services/firm-release';
+import { passChecks } from '../test/review-checks';
 import files from './files';
 import lawFirm from './law-firm';
 import correctionHolds from './correction-holds-admin';
@@ -73,6 +75,11 @@ let pdf: Buffer;
 let stored: Set<string>;
 /** The passport on file, by claim. */
 const evidence = new Map<string, string>();
+
+const approve = async (id: string) => {
+  await passChecks(id, managerId);
+  return ClaimReviewService.approve(id, managerId);
+};
 
 async function makeUser(name: string, role: string) {
   const [u] = await db
@@ -215,7 +222,7 @@ afterEach(() => vi.restoreAllMocks());
 
 afterAll(async () => {
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
-  await db.delete(documents).where(inArray(documents.id, docIds));
+  await db.delete(documents).where(inArray(documents.userId, userIds));
   await db.delete(signatures).where(inArray(signatures.userId, userIds));
   await db.delete(auditLogs).where(inArray(auditLogs.resourceId, claimIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
@@ -475,9 +482,7 @@ describe('new signatures', () => {
     expect(await openTasks(id)).toContain(
       'Get new signatures after the correction'
     );
-    const approved = await ClaimReviewService.approve(id, managerId, {
-      checklist: {},
-    });
+    const approved = await approve(id);
     expect(approved).toEqual({ released: false, block: 'signatures_missing' });
 
     const paper = (key: string, evidenceDocumentId?: string) =>
@@ -494,8 +499,15 @@ describe('new signatures', () => {
     expect(await openTasks(id)).not.toContain(
       'Get new signatures after the correction'
     );
-    await ClaimReviewService.runDaily();
-    expect((await claimOf(id)).lawFirmReleasedAt).not.toBeNull();
+    // The new files are not in the approval yet; then a person releases it.
+    expect(await releaseByPerson(id, managerId)).toMatchObject({
+      released: false,
+      block: 'files_changed',
+    });
+    await approve(id);
+    expect(await releaseByPerson(id, managerId)).toMatchObject({
+      released: true,
+    });
   });
 
   it('block the direct route too', async () => {
@@ -543,7 +555,7 @@ describe('with the law firm', () => {
       copiesSetAside: true,
       note: 'By phone',
     });
-    await ClaimReviewService.approve(id, managerId, { checklist: {} });
+    await approve(id);
     const resumed = await holds('resume', { holdId: row.holdId });
     expect(resumed.status, JSON.stringify(resumed.body)).toBe(200);
     expect((await firm(id)).body.claim.dataCorrected).toBe(true);
@@ -643,7 +655,10 @@ const newName = {
 const confirm = async (id: string, correctionId: string, key: string) =>
   admin(id, `/${correctionId}/papers`, {
     key,
-    evidenceDocumentId: await addFile(id, 'other'),
+    evidenceDocumentId: await addFile(
+      id,
+      key === 'a1002' ? 'certified_id_form' : 'other'
+    ),
   });
 const route = (id: string, handlingRoute: 'direct' | 'law_firm') =>
   ClaimsApplicationService.setHandlingRoute(id, managerId, {
@@ -731,9 +746,10 @@ describe('an old signature on another route or paper', () => {
       return build.mock.lastCall![0];
     };
     expect((await pack()).renewed).toEqual({ reply: null });
-    expect(
-      await ClaimReviewService.approve(id, managerId, { checklist: {} })
-    ).toEqual({ released: false, block: 'signatures_missing' });
+    expect(await approve(id)).toEqual({
+      released: false,
+      block: 'signatures_missing',
+    });
     expect((await confirm(id, history[0].id, 'reply')).status).toBe(200);
     expect((await pack()).renewed?.reply).toBeInstanceOf(Uint8Array);
     expect(await signaturesMissing(id)).toBe(false);
@@ -797,7 +813,7 @@ describe('posted, and the date is still missing', () => {
       );
     const opened = await hold('open', { reason: 'x' });
     const holdId = opened.body.correctionHold.open.id;
-    await ClaimReviewService.approve(id, managerId, { checklist: {} });
+    await approve(id);
     await answer(id, holdId, { answer: 'posted' });
     const { history } = await saved(id, newName);
     expect((await claimOf(id)).reviewStatus).toBe('approved');
@@ -815,7 +831,7 @@ describe('posted, and the date is still missing', () => {
     const early = await hold('resume', { holdId });
     expect(early.status).toBe(409);
     expect(early.body.error).toMatch(/ATLAES check/);
-    await ClaimReviewService.approve(id, managerId, { checklist: {} });
+    await approve(id);
     // The same answer again does not start another check.
     await answer(id, holdId, no);
     expect((await hold('resume', { holdId })).status).toBe(200);

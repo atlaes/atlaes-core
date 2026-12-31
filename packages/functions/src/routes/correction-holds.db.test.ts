@@ -39,11 +39,13 @@ import { payoutReleases } from '../drizzle/schema/payout';
 import { submissionPackVersions } from '../drizzle/schema/submission-packs';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { identityWindows } from '../drizzle/schema/identity-windows';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ClientUpdatesService } from '../services/client-updates';
 import { ClaimReviewService } from '../services/claim-review';
 import { EligibilityDecisionsService } from '../services/eligibility-decisions';
 import { LawFirmService } from '../services/law-firm';
+import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
 import files from './files';
 import lawFirm from './law-firm';
 import correctionHolds from './correction-holds-admin';
@@ -56,7 +58,6 @@ app.route('/api/files', files);
 
 const userIds: string[] = [];
 const claimIds: string[] = [];
-const docIds: string[] = [];
 let firmId = '';
 let clientId = '';
 let token = '';
@@ -139,7 +140,6 @@ async function makeClaim(
       documentType: 'passport',
     })
     .returning();
-  docIds.push(d.id);
   await db
     .insert(claimDocuments)
     .values({ claimId: claim.id, documentId: d.id, documentRole: 'passport' });
@@ -241,7 +241,7 @@ afterEach(() => vi.restoreAllMocks());
 
 afterAll(async () => {
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
-  await db.delete(documents).where(inArray(documents.id, docIds));
+  await db.delete(documents).where(inArray(documents.userId, userIds));
   await db.delete(auditLogs).where(inArray(auditLogs.resourceId, claimIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
   await db.delete(lawFirmMembers).where(eq(lawFirmMembers.lawFirmId, firmId));
@@ -270,8 +270,10 @@ const notPosted = {
   copiesSetAside: true,
   note: 'Phoned the office, copies destroyed',
 };
-const approve = (id: string) =>
-  ClaimReviewService.approve(id, managerId, { checklist: {} });
+const approve = async (id: string) => {
+  await passChecks(id, managerId);
+  return ClaimReviewService.approve(id, managerId);
+};
 const openTasks = async (id: string) =>
   (await db.select().from(staffTasks).where(eq(staffTasks.claimId, id)))
     .filter((t) => t.status === 'open')
@@ -496,6 +498,107 @@ describe('resume', () => {
       dataCorrected: false,
       download: { allowed: true },
     });
+  });
+});
+
+describe('resume goes through the release checks', () => {
+  const ready = async () => {
+    const id = await makeClaim();
+    await download(id);
+    const holdId = await hold(id);
+    await admin(id, '/answer', { holdId, ...notPosted });
+    await approve(id);
+    return { id, resume: () => admin(id, '/resume', { holdId }) };
+  };
+  const refused = async (id: string, r: { status: number; body: any }) => {
+    expect(r.status).toBe(409);
+    expect((await claimOf(id)).lawFirmStoppedAt).not.toBeNull();
+    expect((await admin(id)).body.correctionHold.open).not.toBeNull();
+    expect((await firm(id, '/package')).status).toBe(400);
+  };
+
+  it('waits until staff checked a change the client reported', async () => {
+    const { id, resume } = await ready();
+    await db.insert(identityWindows).values({
+      claimId: id,
+      waited: true,
+      answeredAt: new Date(),
+      changes: { residence: true, citizenship: false, work: false, note: null },
+    });
+    const r = await resume();
+    await refused(id, r);
+    expect(r.body.error).toBe(
+      'The client reported a change. Check it before the case goes on.'
+    );
+    expect((await admin(id)).body.correctionHold).toMatchObject({
+      resumeBlock: r.body.error,
+      allowed: { resume: false },
+    });
+    await db
+      .update(identityWindows)
+      .set({ checkedAt: new Date() })
+      .where(eq(identityWindows.claimId, id));
+    expect((await resume()).status).toBe(200);
+  });
+
+  it('not with a certified form that is too old by now', async () => {
+    const { id, resume } = await ready();
+    const { lawFirmReleasedAt, lawFirmReleasedBy } = await claimOf(id);
+    await dateA1002(id, new Date('2020-01-01T12:00:00Z'));
+    const r = await resume();
+    await refused(id, r);
+    expect(r.body.error).toMatch(/^The certified A1002 is older than/);
+
+    await dateA1002(id, new Date());
+    expect((await resume()).status).toBe(200);
+    // The first release stays; there is no second one.
+    expect(await claimOf(id)).toMatchObject({
+      lawFirmStoppedAt: null,
+      lawFirmReleasedAt,
+      lawFirmReleasedBy,
+    });
+    const log = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, id));
+    const count = (action: string) =>
+      log.filter((a) => a.action === action).length;
+    expect(count('law_firm_case_released')).toBe(0);
+    expect(count('law_firm_case_resumed')).toBe(1);
+    const steps = await db
+      .select()
+      .from(claimWorkflowStates)
+      .where(eq(claimWorkflowStates.claimId, id));
+    expect(
+      steps.filter((s) => (s.metadata as any)?.action === 'released_to_firm')
+    ).toEqual([]);
+  });
+
+  it('a file changed after the approval: back to the check', async () => {
+    const { id, resume } = await ready();
+    await addClaimFile(id, 'passport');
+    // Offered, so that staff are not stuck with an approved case.
+    expect((await admin(id)).body.correctionHold.allowed.resume).toBe(true);
+    const r = await resume();
+    await refused(id, r);
+    expect(r.body.error).toMatch(/^A file changed after the approval/);
+    expect((await claimOf(id)).reviewStatus).toBe('pending');
+    await approve(id);
+    expect((await resume()).status).toBe(200);
+  });
+
+  it('closes the reminder to release it', async () => {
+    const { id, resume } = await ready();
+    await ClaimReviewService.runDaily();
+    const reminder = async () =>
+      (
+        await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+      ).filter((t) => t.type === 'firm_release');
+    expect(await reminder()).toMatchObject([
+      { status: 'open', detail: expect.stringMatching(/Resume submission/) },
+    ]);
+    expect((await resume()).status).toBe(200);
+    expect(await reminder()).toMatchObject([{ status: 'done' }]);
   });
 });
 

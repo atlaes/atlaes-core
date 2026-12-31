@@ -31,7 +31,6 @@ import {
   checksOpen,
   releaseButton,
   releaseResultText,
-  stoppedText,
 } from '@/lib/review-check-rules';
 import { ReviewChecks } from '@/components/ReviewChecks';
 import type { ViewerDoc } from '@/components/DocumentViewer';
@@ -58,7 +57,7 @@ const BLOCK_HINT: Record<string, string> = {
   unchecked_upload:
     'An upload needs a look first: see “Order and uploads” on this page.',
   identity_change_unchecked:
-    'The client reported a change to their name or passport. Check it before the case goes on.',
+    'The client reported a change. Check it before the case goes on.',
   file_from: 'Checked. It goes to the firm on its earliest filing date.',
 };
 /** A GPR case is released by a person. */

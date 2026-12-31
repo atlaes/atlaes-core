@@ -165,7 +165,13 @@ async function settle(
       tx,
       claim.id,
       now,
-      finding && `${finding.title}. ${finding.detail}`
+      [
+        claim.lawFirmStoppedAt &&
+          'The case is stopped at the firm: it goes back with “Resume submission” under “Hold for a correction”.',
+        finding && `${finding.title}. ${finding.detail}`,
+      ]
+        .filter(Boolean)
+        .join(' ') || null
     );
   const own = ready ? null : finding;
   const old: { key: string | null }[] = await tx

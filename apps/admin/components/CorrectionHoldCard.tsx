@@ -53,6 +53,11 @@ export function CorrectionHoldCard({
       query.refetch();
       onChanged();
     },
+    // A refused resume can have sent the case back to the check.
+    onError: () => {
+      query.refetch();
+      onChanged();
+    },
   });
   if (query.isLoading) return wrap(<Spinner />);
   const state = query.data;

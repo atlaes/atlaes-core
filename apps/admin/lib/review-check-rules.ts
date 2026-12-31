@@ -78,7 +78,10 @@ export interface ReleaseButton {
 const plain = (message: string | null) =>
   (message ?? 'Not possible now').replace(/^Invalid (release|request): /, '');
 
-/** The release of an approved GPR claim; null = no button. */
+/**
+ * The first release of an approved GPR claim; null = no button. A stopped or
+ * held case goes back with “Resume submission” (CorrectionHoldCard) only.
+ */
 export function releaseButton(
   s: Pick<ReviewState, 'releasedByPerson' | 'status' | 'packByHand' | 'release'>
 ): ReleaseButton | null {
@@ -88,7 +91,8 @@ export function releaseButton(
     s.packByHand ||
     s.status !== 'approved' ||
     release.firmSubmittedAt ||
-    (release.released && !release.stoppedAt)
+    release.released ||
+    release.stoppedAt
   )
     return null;
   if (release.block === 'a1002_too_old')
@@ -107,18 +111,12 @@ export function releaseButton(
       askClient: false,
     };
   return {
-    label: release.stoppedAt
-      ? 'Release to the law firm again'
-      : 'Release to the law firm',
+    label: 'Release to the law firm',
     stop: release.block ? plain(release.blockMessage) : null,
     warning: null,
     askClient: false,
   };
 }
-
-/** Said while the firm shows “Versand gesperrt”. */
-export const stoppedText = (releasedByPerson: boolean): string =>
-  `${releasedByPerson ? 'Release it again' : 'Approve'} only when the firm has confirmed that it did not post the pack.`;
 
 /** After pressing it. */
 export function releaseResultText(

@@ -39,7 +39,8 @@ import { identityCorrections } from '../drizzle/schema/identity-corrections';
 import { auditLogs } from '../drizzle/schema/shared';
 import { can, forbiddenMessage, type Capability } from '../utils/staff-roles';
 import type { TaskViewer } from '../utils/staff-tasks';
-import { releaseBlockMessage } from './claim-review-rules';
+import { filesChanged } from './claim-checks';
+import type { ReleaseBlock } from './claim-review-rules';
 import { firmHasCopies, openCorrectionHold } from './correction-hold-state';
 import {
   addPostedTask,
@@ -50,10 +51,12 @@ import {
   postedKeys,
 } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
-import { gateInputOf, LawFirmService, releaseBlockOf } from './law-firm';
+import { gprGateOf } from './firm-release';
+import { LawFirmService } from './law-firm';
 import { PackVersionsService } from './pack-versions';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
 import { StaffTaskSources } from './staff-tasks/sources';
+import { closeReleaseTask } from './staff-tasks/release-ready';
 import { closeForSource } from './staff-tasks/store';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -196,18 +199,23 @@ function answerBlock(hold: CorrectionHoldRow): string | null {
     : 'The law firm has to set its copies of the old pack aside first.';
 }
 
-/** The same checks as before the first release. */
-async function gateBlock(claim: ClaimRow, tx?: any): Promise<string | null> {
-  // MERGE: call gprGateOf here
-  const block = await releaseBlockOf(claim, new Date(), {
+/** The same checks as before the first release (firm-release.ts). */
+async function gateBlock(
+  claim: ClaimRow,
+  tx?: any
+): Promise<{ block: ReleaseBlock; message: string } | null> {
+  const { block, message } = await gprGateOf(claim, new Date(), {
     tx,
     duringCorrection: true,
   });
   return block
-    ? releaseBlockMessage(block, gateInputOf(claim)).replace(
-        /^Invalid release: (.)/,
-        (_, c: string) => c.toUpperCase()
-      )
+    ? {
+        block,
+        message: (message ?? 'The case is not ready').replace(
+          /^Invalid release: (.)/,
+          (_, c: string) => c.toUpperCase()
+        ),
+      }
     : null;
 }
 
@@ -305,10 +313,9 @@ export class CorrectionHoldsService {
     const posted = !!claim.lawFirmSubmittedAt;
     const manage = can(viewer.role, 'correction_holds.manage');
     const settle = can(viewer.role, 'correction_holds.settle');
-    const resumeBlock =
-      current && !posted
-        ? (answerBlock(current) ?? (await gateBlock(claim)))
-        : null;
+    const waits = current && !posted ? answerBlock(current) : null;
+    const gate = current && !posted && !waits ? await gateBlock(claim) : null;
+    const resumeBlock = waits ?? gate?.message ?? null;
     return {
       claimId,
       open: views.find((v) => !v.endedAt) ?? null,
@@ -325,7 +332,12 @@ export class CorrectionHoldsService {
           current.firmAnswer !== 'posted',
         changeAnswer:
           !!current && settle && !posted && current.firmAnswer === 'posted',
-        resume: !!current && manage && !posted && !resumeBlock,
+        // After a changed file it sends the case back to the check.
+        resume:
+          !!current &&
+          manage &&
+          !posted &&
+          (!resumeBlock || gate?.block === 'files_changed'),
         settle: !!current && settle && posted,
       },
     };
@@ -580,15 +592,25 @@ export class CorrectionHoldsService {
     actor: TaskViewer
   ): Promise<CorrectionHoldState> {
     mustBeAble(actor, 'correction_holds.manage');
-    await db.transaction(async (tx: any) => {
+    const refused = await db.transaction(async (tx: any) => {
       const { claim, hold } = await lockHold(tx, claimId, input.holdId);
       if (claim.lawFirmSubmittedAt)
         throw conflict(
           'The application was posted, so there is nothing to resume.',
           'filing_state_changed'
         );
-      const block = answerBlock(hold) ?? (await gateBlock(claim, tx));
-      if (block) throw conflict(block, 'not_ready');
+      const waits = answerBlock(hold);
+      if (waits) throw conflict(waits, 'not_ready');
+      const gate = await gateBlock(claim, tx);
+      if (gate) {
+        // As at the first release: kept, so it is not thrown in here.
+        if (gate.block === 'files_changed')
+          await filesChanged(tx, claimId, {
+            actorId: actor.id,
+            reason: 'A file changed after the approval',
+          });
+        return gate.message;
+      }
       await this.end(tx, hold, 'resumed', null, actor.id);
       // As after a pack that was replaced: the firm starts with a new
       // download. The release date and the Aktenzeichen stay.
@@ -608,7 +630,13 @@ export class CorrectionHoldsService {
       await record(tx, claim, actor.id, 'correction_hold_resumed', {
         holdId: hold.id,
       });
+      await closeReleaseTask(tx, claimId, {
+        actorId: actor.id,
+        reason: 'Back with the law firm',
+      });
+      return null;
     });
+    if (refused) throw conflict(refused, 'not_ready');
     return this.state(claimId, actor);
   }
 

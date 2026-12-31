@@ -57,7 +57,7 @@ export interface ReleaseGateInput {
 
 /** Staff read this at the approval, the release and the direct dispatch. */
 export const IDENTITY_CHANGE_UNCHECKED =
-  'The client reported a change to their name or passport. Check it before the case goes on.';
+  'The client reported a change. Check it before the case goes on.';
 
 /** Why the claim cannot go to the firm now, or null when it can. */
 export function releaseBlock(input: ReleaseGateInput): OrdinaryBlock | null {
