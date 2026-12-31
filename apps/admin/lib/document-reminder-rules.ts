@@ -46,9 +46,34 @@ export interface RemindersView {
 
 type FormatDate = (iso: string) => string;
 
+/** Requests with a date are shown with the request itself. */
+const OFFICE_REQUEST = 'office_request';
+
+/** What the card "Document reminders" lists. */
+export const documentSequences = (v: RemindersView) =>
+  v.sequences.filter(
+    (s) => s.kind !== OFFICE_REQUEST && (s.items.length || s.messages.length)
+  );
+
 /** Nothing owed and nothing sent: no card. */
 export const showReminders = (v: RemindersView) =>
-  v.sequences.some((s) => s.items.length > 0 || s.messages.length > 0);
+  documentSequences(v).length > 0;
+
+/** The reminders of one request; null: none planned for it. */
+export function requestReminder(
+  v: RemindersView | undefined,
+  requestId: string
+): { item: ReminderItem; startsOn: string } | null {
+  const s = v?.sequences.find((x) => x.kind === OFFICE_REQUEST);
+  const item = s?.items.find((i) =>
+    i.subjectKey.startsWith(`request:${requestId}:`)
+  );
+  return s?.startsOn && item ? { item, startsOn: s.startsOn } : null;
+}
+
+/** E-mails about requests with a date, for the whole claim. */
+export const requestMessages = (v: RemindersView | undefined) =>
+  v?.sequences.find((x) => x.kind === OFFICE_REQUEST)?.messages ?? [];
 
 const STEP_NAME: Record<string, string> = {
   r1: 'First',
@@ -136,4 +161,42 @@ export function sequenceBody(form: SequenceForm): {
     followUpDay: n[3],
     startsOn: form.startsOn || null,
   };
+}
+
+/** Settings of the requests with a date, as typed. */
+export interface DueDateForm {
+  windowDays: string;
+  officeWorkingDays: string;
+  firstAfterDays: string;
+  lastBeforeDays: string;
+  minSpacingDays: string;
+  shortWindowDays: string;
+  followUpAfterDays: string;
+  startsOn: string;
+}
+export type DueDateNumber = Exclude<keyof DueDateForm, 'startsOn'>;
+
+const DUE_DATE_MAX: Record<DueDateNumber, number> = {
+  windowDays: 90,
+  officeWorkingDays: 30,
+  firstAfterDays: 90,
+  lastBeforeDays: 30,
+  minSpacingDays: 30,
+  shortWindowDays: 30,
+  followUpAfterDays: 30,
+};
+
+/** Null while it cannot be saved; the same limits as the server. */
+export function dueDateBody(
+  form: DueDateForm
+): (Record<DueDateNumber, number> & { startsOn: string | null }) | null {
+  const n = {} as Record<DueDateNumber, number>;
+  for (const key of Object.keys(DUE_DATE_MAX) as DueDateNumber[]) {
+    n[key] = Number(form[key]);
+    if (!Number.isInteger(n[key]) || n[key] < 1 || n[key] > DUE_DATE_MAX[key])
+      return null;
+  }
+  if (n.lastBeforeDays >= n.shortWindowDays) return null;
+  if (n.shortWindowDays > n.windowDays) return null;
+  return { ...n, startsOn: form.startsOn || null };
 }

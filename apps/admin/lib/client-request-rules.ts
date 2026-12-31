@@ -225,7 +225,14 @@ export function mailStart(
 export type RowForm =
   | { kind: 'accept'; text: string; makeCurrent: boolean }
   | { kind: 'close'; text: string }
-  | { kind: 'reopen'; text: string; part: string; dueDate: string }
+  | {
+      kind: 'reopen';
+      text: string;
+      part: string;
+      dueDate: string;
+      /** Not for corrections: they have none. */
+      officeDeadline?: string;
+    }
   | { kind: 'dates'; text: string; dueDate: string; officeDeadline: string }
   | { kind: 'remove'; text: string; documentId: string; fileName: string }
   | { kind: 'help' | 'more_time'; text: string };
@@ -249,6 +256,9 @@ export function changeOf(f: RowForm): RequestChange | null {
           reason: text,
           part: f.part.trim() || null,
           dueDate: f.dueDate || null,
+          ...(f.officeDeadline !== undefined && {
+            officeDeadline: f.officeDeadline || null,
+          }),
         },
       };
     case 'dates':

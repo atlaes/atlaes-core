@@ -36,6 +36,7 @@ import {
   reopenRequest,
   type NewRequest,
 } from '../client-requests/store';
+import { ClientUpdatesService } from '../client-updates';
 import * as mail from '../email';
 import {
   documentRemindersSettingSchema,
@@ -551,7 +552,8 @@ it('help: the person who helps has the only task', async () => {
   today('2027-01-15');
   await askForHelp(c.user.id, id, 'Which payslip?');
   expect(await openTasks(c)).toEqual(['client_help']);
-  await play(c, '2027-01-19', 2);
+  // Nor a reminder while they wait for us.
+  expect(await play(c, '2027-01-15', 6)).toEqual([]);
   expect(await openTasks(c)).toEqual(['client_help']);
   await StaffRequests.settle(id, { what: 'help', note: 'Explained' }, by);
   expect(await openTasks(c)).toEqual(['client_due_date']);
@@ -685,6 +687,20 @@ it('the client never reads a date after the office deadline', async () => {
     await expect(
       StaffRequests.setDates(id, { ...dates, reason: 'x' }, by)
     ).rejects.toMatchObject({ status: 400 });
+  await expect(
+    ClientUpdatesService.logContact(
+      c.claimId,
+      {
+        contactDate: '2027-01-04',
+        channel: 'written',
+        type: 'info_request',
+        customerAction: 'Payslip',
+        customerActionDue: '2027-02-16',
+        details: { officeDeadline: '2027-02-15' },
+      } as never,
+      by
+    )
+  ).rejects.toThrow('Invalid date');
   // Stored that way by another path: still told the earlier one.
   await db
     .update(clientRequests)

@@ -95,10 +95,24 @@ export interface DocumentReminderSequence {
   startsOn: string | null;
 }
 
+/** Requests with a date: two e-mails, then a staff task. */
+export interface DueDateRemindersSetting {
+  windowDays: number;
+  officeWorkingDays: number;
+  firstAfterDays: number;
+  lastBeforeDays: number;
+  minSpacingDays: number;
+  shortWindowDays: number;
+  followUpAfterDays: number;
+  /** Null: off. */
+  startsOn: string | null;
+}
+
 /** GPR: reminders for documents the client still owes. */
 export interface DocumentRemindersSetting {
   a1002: DocumentReminderSequence;
   evidence: DocumentReminderSequence;
+  officeRequests: DueDateRemindersSetting;
 }
 
 /** GPR: the one review invitation per claim. */

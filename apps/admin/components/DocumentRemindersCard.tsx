@@ -9,6 +9,7 @@ import {
 } from '@/lib/document-reminders-api';
 import {
   DOWNLOAD_TEXT,
+  documentSequences,
   followedUpBody,
   nextText,
   sentText,
@@ -69,32 +70,31 @@ export function DocumentRemindersCard({
           : ''}
       </p>
       {view.formDownload && <p>{DOWNLOAD_TEXT[view.formDownload]}</p>}
-      {view.sequences
-        .filter((s) => s.items.length || s.messages.length)
-        .map((s) => (
-          <div key={s.kind} className="space-y-2">
-            <p className="font-medium text-gray-900">{s.label}</p>
-            <p>{sentText(s.messages, day)}</p>
-            {s.items.map((item) => (
-              <Item
-                key={item.subjectKey}
-                claimId={claimId}
-                item={item}
-                view={view}
-                startsOn={s.startsOn}
-                onSaved={(next) => {
-                  queryClient.setQueryData(key, next);
-                  onChanged();
-                }}
-              />
-            ))}
-          </div>
-        ))}
+      {documentSequences(view).map((s) => (
+        <div key={s.kind} className="space-y-2">
+          <p className="font-medium text-gray-900">{s.label}</p>
+          <p>{sentText(s.messages, day)}</p>
+          {s.items.map((item) => (
+            <ReminderPanel
+              key={item.subjectKey}
+              claimId={claimId}
+              item={item}
+              view={view}
+              startsOn={s.startsOn}
+              onSaved={(next) => {
+                queryClient.setQueryData(key, next);
+                onChanged();
+              }}
+            />
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
 
-function Item({
+/** One thing owed: what comes next, pause, help given, followed up. */
+export function ReminderPanel({
   claimId,
   item,
   view,

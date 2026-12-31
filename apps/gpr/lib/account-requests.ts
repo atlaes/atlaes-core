@@ -44,3 +44,16 @@ export const owedTasks = (
   tasks
     .filter((t) => !t.receivedAt)
     .sort((a, b) => (a.dueDate ?? '9').localeCompare(b.dueDate ?? '9'));
+
+/**
+ * The date in plain words. `dueDate` never is later than the pension
+ * office's own deadline (server). Ours, to be confirmed.
+ */
+export const dueSentence = (
+  dueDate: string,
+  today: string,
+  formatDate: (iso: string) => string
+): string =>
+  dueDate < today
+    ? `We asked for this by ${formatDate(dueDate)}. You can still send it now.`
+    : `Please send this by ${formatDate(dueDate)}.`;

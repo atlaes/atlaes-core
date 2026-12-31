@@ -1,14 +1,18 @@
 /** Admin app: lib/document-reminder-rules.ts and the task's link. */
 import { describe, expect, it } from 'vitest';
 import {
+  dueDateBody,
   followedUpBody,
   nextText,
+  requestMessages,
+  requestReminder,
   sentText,
   sequenceBody,
   showReminders,
   type ReminderItem,
   type RemindersView,
 } from '../../../../apps/admin/lib/document-reminder-rules';
+import { documentRemindersSettingSchema } from '../services/ops-settings';
 import { taskTarget } from '../../../../apps/admin/lib/staff-home-rules';
 
 const date = (iso: string) => iso;
@@ -125,5 +129,76 @@ describe('reminders on the claim page', () => {
       hash: 'document-reminders',
       label: 'Open reminders',
     });
+  });
+});
+
+describe('requests with a date', () => {
+  const mine = {
+    ...item,
+    kind: 'office_request',
+    subjectKey: 'request:abc:2',
+  };
+  const view = (startsOn: string | null): RemindersView => ({
+    status: [],
+    sequences: [
+      {
+        kind: 'office_request',
+        label: 'Requests with a date',
+        startsOn,
+        items: [mine],
+        messages: [{ sentOn: '2027-01-11', variant: 'r1', confirmed: true }],
+      },
+    ],
+    onHold: false,
+    noEmail: false,
+    orderedAt: null,
+    lastActivityAt: null,
+    formDownload: null,
+  });
+
+  it('are shown with their request, not with the documents', () => {
+    expect(showReminders(view('2027-01-01'))).toBe(false);
+    expect(requestReminder(view('2027-01-01'), 'abc')).toEqual({
+      item: mine,
+      startsOn: '2027-01-01',
+    });
+    expect(requestReminder(view('2027-01-01'), 'ab')).toBeNull();
+    expect(requestReminder(view(null), 'abc')).toBeNull();
+    expect(requestReminder(undefined, 'abc')).toBeNull();
+    expect(requestMessages(view(null))).toHaveLength(1);
+  });
+
+  it('settings: the same limits as the server', () => {
+    const form = {
+      windowDays: '14',
+      officeWorkingDays: '5',
+      firstAfterDays: '7',
+      lastBeforeDays: '2',
+      minSpacingDays: '3',
+      shortWindowDays: '5',
+      followUpAfterDays: '1',
+      startsOn: '',
+    };
+    const accepts = (over: Partial<typeof form>) => {
+      const body = dueDateBody({ ...form, ...over });
+      if (body)
+        expect(
+          documentRemindersSettingSchema.parse({ officeRequests: body })
+            .officeRequests
+        ).toEqual(body);
+      return !!body;
+    };
+    expect(accepts({})).toBe(true);
+    expect(accepts({ startsOn: '2027-01-15' })).toBe(true);
+    expect(accepts({ windowDays: '90', officeWorkingDays: '30' })).toBe(true);
+    for (const bad of [
+      { windowDays: '' },
+      { windowDays: '91' },
+      { followUpAfterDays: '0' },
+      { firstAfterDays: '1.5' },
+      { lastBeforeDays: '5' },
+      { shortWindowDays: '15' },
+    ])
+      expect(accepts(bad)).toBe(false);
   });
 });

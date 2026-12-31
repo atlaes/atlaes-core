@@ -1,7 +1,7 @@
 'use client';
 
 import { AccountStateView } from '@/components/account/AccountStates';
-import { formatLongDate } from '@/components/account/format';
+import { formatLongDate, todayIso } from '@/components/account/format';
 import { taskButton } from '@/components/account/HomePanel';
 import {
   BackLink,
@@ -11,7 +11,7 @@ import {
   PageTitle,
 } from '@/components/account/primitives';
 import { useAccountView } from '@/components/account/useAccountView';
-import { owedTasks } from '@/lib/account-requests';
+import { dueSentence, owedTasks } from '@/lib/account-requests';
 
 /** Ours, to be confirmed. */
 const COPY = {
@@ -47,7 +47,7 @@ export default function OpenItemsPage() {
             <p>{task.reopenReason ?? task.text}</p>
             {task.dueDate ? (
               <p className="acc-card-muted">
-                Due by {formatLongDate(task.dueDate)}
+                {dueSentence(task.dueDate, todayIso(), formatLongDate)}
               </p>
             ) : null}
             {task.expectedDate ? (

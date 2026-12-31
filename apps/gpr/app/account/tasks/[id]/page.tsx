@@ -5,10 +5,10 @@ import { useParams } from 'next/navigation';
 import { CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 import { apiErrorMessage } from '@/lib/account-api';
-import { answerProblem } from '@/lib/account-requests';
+import { answerProblem, dueSentence } from '@/lib/account-requests';
 import { AccountStateView } from '@/components/account/AccountStates';
 import { Dropzone } from '@/components/account/Dropzone';
-import { formatLongDate } from '@/components/account/format';
+import { formatLongDate, todayIso } from '@/components/account/format';
 import { RequestQuestions } from '@/components/account/RequestQuestions';
 import {
   BackLink,
@@ -127,7 +127,7 @@ export default function TaskUploadPage() {
         <div className="acc-task-box">
           {task.dueDate ? (
             <p className="acc-banner-title">
-              Due by {formatLongDate(task.dueDate)}
+              {dueSentence(task.dueDate, todayIso(), formatLongDate)}
             </p>
           ) : null}
           {task.title ? <p className="acc-banner-title">{task.title}</p> : null}

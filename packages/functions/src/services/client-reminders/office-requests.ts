@@ -226,8 +226,10 @@ export async function officeItems(
       dayZero,
       label: labelOf(r),
       guidance: r.reopenReason,
-      // Nor in an e-mail about another request once staff have it.
+      // Nor in an e-mail about another request once staff have it, or while
+      // the client waits for our help.
       mailable:
+        !r.helpAskedAt &&
         reached.has(r.id) &&
         !before.has(subjectOf(r)) &&
         !stops.has(r.userId ?? '') &&

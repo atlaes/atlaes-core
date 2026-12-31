@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountOpenTask } from './account-api';
-import { answerProblem, moreTimeRange, owedTasks } from './account-requests';
+import {
+  answerProblem,
+  dueSentence,
+  moreTimeRange,
+  owedTasks,
+} from './account-requests';
 
 describe('answering a request', () => {
   it('needs what was asked for', () => {
@@ -36,4 +41,10 @@ it('open items: only what is still owed, the earliest first', () => {
   ];
   expect(owedTasks(tasks).map((t) => t.id)).toEqual(['due', 'open']);
   expect(owedTasks([tasks[1]])).toEqual([]);
+});
+
+it('says until when, and after that day that it is not too late', () => {
+  const say = (today: string) => dueSentence('2027-01-18', today, (d) => d);
+  expect(say('2027-01-18')).toBe('Please send this by 2027-01-18.');
+  expect(say('2027-01-19')).toContain('You can still send it now');
 });

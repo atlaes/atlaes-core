@@ -211,3 +211,19 @@ describe('a request', () => {
     ).toContain('until 2027-01-20');
   });
 });
+
+it('asking again: the office deadline only when the form has it', () => {
+  const form = {
+    kind: 'reopen',
+    text: 'Page 2',
+    part: '',
+    dueDate: '',
+  } as const;
+  const body = (over: object) => changeOf({ ...form, ...over })!.body;
+  expect(body({})).not.toHaveProperty('officeDeadline');
+  expect(body({ officeDeadline: '' })).toHaveProperty('officeDeadline', null);
+  expect(body({ officeDeadline: '2027-02-01' })).toHaveProperty(
+    'officeDeadline',
+    '2027-02-01'
+  );
+});

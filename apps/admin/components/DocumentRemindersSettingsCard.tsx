@@ -63,7 +63,8 @@ function SettingsForm({ setting }: { setting: OpsSetting }) {
   const [evidence, setEvidence] = useState(formOf(current.evidence));
   const first = sequenceBody(a1002);
   const second = sequenceBody(evidence);
-  const body = first && second ? { a1002: first, evidence: second } : null;
+  const body =
+    first && second ? { ...current, a1002: first, evidence: second } : null;
   const save = useMutation({
     mutationFn: (value: DocumentRemindersSetting) =>
       saveOpsSetting('document_reminders', value),
