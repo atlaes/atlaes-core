@@ -12,7 +12,7 @@
  * Off until a manager sets a start date per sequence; what fell due before
  * that day is never sent.
  */
-import { and, eq, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import {
@@ -33,6 +33,7 @@ import { sendGprMail } from '../client-mails/gpr-mail';
 import { onHold } from '../identity-window';
 import { invitationAddress } from '../identity-window/state';
 import type { IsoDate } from '../payout-flow/deadlines';
+import type { Executor } from '../staff-tasks/store';
 import { syncReminderTasks } from './follow-up';
 import { refreshItems, stateOf } from './items';
 import { REMINDER_KINDS } from './kinds';
@@ -70,7 +71,8 @@ async function followUp(
     (i) =>
       i.row.followUpDoneAt &&
       i.row.followUpAgainOn &&
-      i.row.followUpAgainOn <= today &&
+      (i.owed.pauseEnds?.(i.row.followUpAgainOn) ?? i.row.followUpAgainOn) <=
+        today &&
       !isQuiet(stateOf(i), today)
   );
   if (!due.length && !again.length) return 0;
@@ -102,7 +104,7 @@ async function followUp(
         .where(
           and(
             eq(clientReminderItems.id, item.row.id),
-            lte(clientReminderItems.followUpAgainOn, today)
+            eq(clientReminderItems.followUpAgainOn, item.row.followUpAgainOn!)
           )
         )
         .returning({ id: clientReminderItems.id });
@@ -116,6 +118,40 @@ async function followUp(
       });
     return opened ? 1 : 0;
   });
+}
+
+/**
+ * The client, on any claim, has a reminder today that must stay the only one,
+ * or this one would have to be. It is then tried again tomorrow.
+ */
+async function otherMailToday(
+  tx: Executor,
+  kind: ReminderKind,
+  claim: ClaimRow,
+  today: IsoDate
+): Promise<boolean> {
+  const alone = REMINDER_KINDS.filter((k) => k.onlyMailOfDay).map((k) => k.key);
+  // Two runs at once wait for each other here.
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`reminders:${claim.userId ?? claim.id}`}))`
+  );
+  const [other] = await tx
+    .select({ id: clientReminderMessages.id })
+    .from(clientReminderMessages)
+    .innerJoin(claimsTable, eq(claimsTable.id, clientReminderMessages.claimId))
+    .where(
+      and(
+        claim.userId
+          ? eq(claimsTable.userId, claim.userId)
+          : eq(claimsTable.id, claim.id),
+        eq(clientReminderMessages.sentOn, today),
+        kind.onlyMailOfDay
+          ? undefined
+          : inArray(clientReminderMessages.kind, alone)
+      )
+    )
+    .limit(1);
+  return !!other;
 }
 
 /**
@@ -156,7 +192,23 @@ async function remind(
           kind.coversDays
         ),
       };
-    });
+    })
+    // Not in the e-mail of another when its own reminders need the places.
+    .filter(
+      (i) =>
+        i.owed.maxMessages === undefined ||
+        i.step ||
+        i.covered.length > 0 ||
+        (i.messages ?? 0) +
+          coveredSteps(
+            config.plan(i.owed),
+            stateOf(i),
+            config.startsOn,
+            today,
+            365
+          ).length <
+          i.owed.maxMessages
+    );
   // One text per day: that of the item furthest along; a plan without its
   // first step still counts by the step's key.
   const lead = listed
@@ -174,6 +226,7 @@ async function remind(
   });
 
   const messageId: string | null = await db.transaction(async (tx: any) => {
+    if (await otherMailToday(tx, kind, claim, today)) return null;
     const [message] = await tx
       .insert(clientReminderMessages)
       .values({
@@ -301,7 +354,11 @@ export async function runDocumentReminders(
     );
     if (!known) result.problems.push({ kind, ...(claimId && { claimId }) });
   };
-  for (const kind of REMINDER_KINDS)
+  // First those whose e-mail must be the only one of the day.
+  const kinds = [...REMINDER_KINDS].sort(
+    (a, b) => Number(!!b.onlyMailOfDay) - Number(!!a.onlyMailOfDay)
+  );
+  for (const kind of kinds)
     try {
       const config = await kind.config();
       if (!config.startsOn) continue;

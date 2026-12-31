@@ -141,7 +141,7 @@ function SettingsForm({ setting }: { setting: OpsSetting }) {
       <Field
         label="Start with what falls due from"
         htmlFor="due-date-start"
-        hint="Nothing is sent and no task is opened for days before this one. Empty = off."
+        hint="Today or later. Nothing is sent and no task is opened for days before this one. Empty = off: no new e-mails and no new tasks. A follow-up task that is open already stays until the request is answered or closed; one that is paused comes back only when this is on again."
       >
         <input
           id="due-date-start"

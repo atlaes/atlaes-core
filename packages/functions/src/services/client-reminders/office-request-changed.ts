@@ -4,7 +4,7 @@
  * the follow-up opens at once when the client has too few days, and closes
  * at once when it is not needed. E-mails are left to the daily job.
  */
-import { and, desc, eq, gte } from 'drizzle-orm';
+import { and, desc, eq, gt } from 'drizzle-orm';
 import { followUpDue } from '../../utils/client-reminder-rules';
 import { OFFICE_REQUEST_KIND } from '../../utils/client-due-date-rules';
 import { berlinDay } from '../../utils/identity-window-rules';
@@ -41,7 +41,7 @@ async function movedSince(
       and(
         eq(clientRequestEvents.requestId, requestId),
         eq(clientRequestEvents.action, 'dates_changed'),
-        gte(clientRequestEvents.createdAt, since)
+        gt(clientRequestEvents.createdAt, since)
       )
     )
     .orderBy(desc(clientRequestEvents.createdAt))
@@ -69,10 +69,11 @@ async function refresh(
   const pausedUntil = of(evidenceKind.key)?.pausedUntil;
   if (!before && pausedUntil && pausedUntil > today)
     patch.pausedUntil = pausedUntil;
-  // A later date: the reminders not sent yet follow, and the task after it.
+  // Another date: the reminder for it follows, and the task after it, which
+  // is today when it is too near.
   if (
     row.followUpAt &&
-    owed.plan.followUpOn! > today &&
+    owed.plan.followUpOn! >= today &&
     (await movedSince(tx, owed.requestId, row.followUpAt))
   )
     Object.assign(patch, {

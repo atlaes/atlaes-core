@@ -7,6 +7,7 @@
  *   r1              day 7; left out when r2 comes first or less than three
  *                   days later
  *   r2              two days before the client's date
+ *   moved date      one reminder more, two days before the new date
  *   staff           the day after the client's date; at once when the client
  *                   has fewer than five days, or fewer than five working
  *                   days are left until the office's deadline
@@ -36,7 +37,14 @@ export interface RequestDates {
   /** Set by staff; null: none was given. */
   dueDate: IsoDate | null;
   officeDeadline: IsoDate | null;
+  /** The day staff last moved the client's date after the client had one. */
+  movedOn?: IsoDate | null;
+  /** An e-mail named an earlier date: only one reminder for the new one. */
+  remindedBeforeMove?: boolean;
 }
+
+/** A request is named in at most this many e-mails per date of the client. */
+export const MAX_PER_DATE = 2;
 
 const daysBetween = (from: IsoDate, to: IsoDate) =>
   Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -55,13 +63,34 @@ export function workingDaysBefore(day: IsoDate, n: number): IsoDate {
 }
 
 /**
- * The date the client is told, and counted with: never after the office's
- * own deadline.
+ * The date the client was told. It never changes by itself: when the
+ * office's deadline moves before it, staff set a new one.
  */
 export const clientDateOf = (
-  r: Pick<RequestDates, 'dueDate' | 'officeDeadline'>
-): IsoDate | null =>
-  r.dueDate ? earliest([r.dueDate, r.officeDeadline]) : null;
+  r: Pick<RequestDates, 'dueDate'>
+): IsoDate | null => r.dueDate;
+
+/** From this day fewer working days are left than staff need. */
+export const officeCheckOn = (
+  officeDeadline: IsoDate,
+  rules: DueDateRules
+): IsoDate =>
+  addDaysIso(workingDaysBefore(officeDeadline, rules.officeWorkingDays), 1);
+
+/**
+ * How long a pause up to `day` really lasts: one that would run past the
+ * office's deadline ends when staff have to look at that deadline.
+ */
+export function pauseUntil(
+  day: IsoDate,
+  officeDeadline: IsoDate | null,
+  rules: DueDateRules,
+  today: IsoDate
+): IsoDate {
+  if (!officeDeadline || officeDeadline < today || day < officeDeadline)
+    return day;
+  return officeCheckOn(officeDeadline, rules);
+}
 
 /** The date for a request made on this day. May lie in the past. */
 export const defaultClientDate = (
@@ -79,6 +108,10 @@ export const defaultClientDate = (
 export const needsStaffFirst = (date: IsoDate, today: IsoDate): boolean =>
   date <= today;
 
+/** Since when the client has had this date. */
+const dateSince = (r: RequestDates): IsoDate =>
+  r.movedOn && r.movedOn > r.dayZero ? r.movedOn : r.dayZero;
+
 export function dueDatePlan(
   r: RequestDates,
   rules: DueDateRules,
@@ -86,16 +119,12 @@ export function dueDatePlan(
   startsOn: IsoDate | null
 ): ReminderPlan {
   const given = clientDateOf(r);
+  const from = dateSince(r);
   const date = given ?? defaultClientDate(r.dayZero, r.officeDeadline, rules);
-  const short = daysBetween(r.dayZero, date) < rules.shortWindowDays;
+  const short = daysBetween(from, date) < rules.shortWindowDays;
   const reasons = [
-    short ? r.dayZero : null,
-    // From here on fewer working days are left than staff need.
-    r.officeDeadline &&
-      addDaysIso(
-        workingDaysBefore(r.officeDeadline, rules.officeWorkingDays),
-        1
-      ),
+    short ? from : null,
+    r.officeDeadline && officeCheckOn(r.officeDeadline, rules),
     addDaysIso(date, rules.followUpAfterDays),
   ]
     .filter((d): d is IsoDate => !!d)
@@ -109,8 +138,13 @@ export function dueDatePlan(
   const first = addDaysIso(r.dayZero, rules.firstAfterDays);
   const last = addDaysIso(date, -rules.lastBeforeDays);
   const steps: ReminderStep[] = [];
-  if (daysBetween(first, last) >= rules.minSpacingDays)
+  if (
+    daysBetween(first, last) >= rules.minSpacingDays &&
+    !(r.movedOn && r.remindedBeforeMove)
+  )
     steps.push({ key: 'r1', on: first });
-  if (last > r.dayZero) steps.push({ key: 'r2', on: last });
+  // A step of its own per date, so a moved date is reminded of once more.
+  if (last > from)
+    steps.push({ key: r.movedOn ? `r2:${date}` : 'r2', on: last });
   return { steps, followUpOn };
 }

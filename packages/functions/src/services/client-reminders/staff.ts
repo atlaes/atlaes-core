@@ -195,18 +195,29 @@ function futureDay(day: IsoDate, today: IsoDate): void {
     );
 }
 
+/** A pause never runs past the office's deadline. */
+function beforeDeadline(day: IsoDate, deadline: IsoDate | null) {
+  if (deadline && day >= deadline)
+    throw new ClientReminderError(
+      `This is not before the office deadline (${deadline}). Choose an earlier day.`,
+      400
+    );
+}
+
 function patchFor(
   change: StaffChange,
   row: ReminderItemRow,
   staffId: string,
   now: Date,
-  today: IsoDate
+  today: IsoDate,
+  hardDeadline: IsoDate | null
 ): Partial<ReminderItemRow> {
   switch (change.action) {
     case 'pause':
       if (!change.until)
         return { pausedUntil: null, resumedOn: today, changedBy: staffId };
       futureDay(change.until, today);
+      beforeDeadline(change.until, hardDeadline);
       return {
         pausedUntil: change.until,
         resumedOn: null,
@@ -222,6 +233,7 @@ function patchFor(
       if (!row.followUpAt || row.followUpDoneAt)
         throw new ClientReminderError('There is no open follow-up');
       futureDay(change.againOn, today);
+      beforeDeadline(change.againOn, hardDeadline);
       return {
         followUpDoneAt: now,
         followUpDoneBy: staffId,
@@ -259,7 +271,17 @@ export async function changeReminder(
       .for('update');
     await tx
       .update(clientReminderItems)
-      .set({ ...patchFor(change, row, staffId, now, today), updatedAt: now })
+      .set({
+        ...patchFor(
+          change,
+          row,
+          staffId,
+          now,
+          today,
+          item.owed.hardDeadline ?? null
+        ),
+        updatedAt: now,
+      })
       .where(eq(clientReminderItems.id, id));
     await tx.insert(auditLogs).values({
       userId: staffId,

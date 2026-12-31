@@ -69,6 +69,7 @@ import {
   type OfficeActionType,
   type ClientUpdateTaskKind,
 } from '../../drizzle/schema/client-updates';
+import { clientRequests } from '../../drizzle/schema/client-requests';
 import {
   claimCase,
   CLIENT_SUBMISSION_MARK,
@@ -153,6 +154,7 @@ import {
   type TemplateFacts,
 } from './applicable-templates';
 import { promisedDates, promiseOfText, promiseVariable } from './promise';
+import { clientDateProblem } from '../client-requests/office-date';
 import { shownBeforeRule } from './shown-dates';
 import { personalSigner, takeoverProblem } from './takeover';
 import {
@@ -191,6 +193,7 @@ import {
   activeRequests,
   activeRequestsOf,
   clientHasSomethingToDo,
+  ClientRequestError,
   closeRequest,
   openRequest,
 } from '../client-requests/store';
@@ -1742,15 +1745,14 @@ export class ClientUpdatesService {
       throw new Error('A transfer needs the new office');
     }
     const office = input.details?.officeDeadline;
-    if (
-      input.customerActionDue &&
-      office &&
-      isIsoDate(office) &&
-      input.customerActionDue > office
-    )
-      throw new Error(
-        'Invalid date: the client’s date is after the office deadline'
+    const dateProblem =
+      input.customerAction?.trim() &&
+      clientDateProblem(
+        input.customerActionDue ?? null,
+        office && isIsoDate(office) ? office : null,
+        todayBerlin()
       );
+    if (dateProblem) throw new Error(`Invalid date: ${dateProblem.message}`);
 
     // A letter filed late never replaces the office of a newer transfer.
     const outdated =
@@ -2540,6 +2542,8 @@ export class ClientUpdatesService {
           !!patch.replaceEdits
         )
       : null;
+    const asked = await this.requestOfDraft(task);
+    const clientDate = patch.customerActionDue ?? asked?.dueDate;
     const unchecked = !switching && deadlineUnchecked(task);
     const bodyEdited =
       patch.draftBody !== undefined && patch.draftBody !== task.draftBody;
@@ -2560,8 +2564,9 @@ export class ClientUpdatesService {
         ...(await this.baseVariables(row)),
         ...(switched?.variables ?? task.variables ?? {}),
         ...clientVariables(patch.variables),
-        ...(patch.customerActionDue
-          ? { customerActionDate: formatLongDate(patch.customerActionDue) }
+        // The request keeps the date; the contact only had the first one.
+        ...(clientDate
+          ? { customerActionDate: formatLongDate(clientDate) }
           : {}),
       };
       const rendered = renderTemplate({
@@ -2649,14 +2654,27 @@ export class ClientUpdatesService {
       ].map((m) => m[1]);
     }
     // Not over a draft that is being sent or was flagged in the meantime.
-    const [updated] = await db
-      .update(clientUpdateTasks)
-      .set(set)
-      .where(and(eq(clientUpdateTasks.id, taskId), this.stillOpen(task)))
-      .returning();
-    if (!updated) {
-      throw new Error('Task is not open any more or was changed; reload it');
-    }
+    const updated = await db.transaction(async (tx: any) => {
+      if (
+        asked &&
+        patch.customerActionDue &&
+        asked.dueDate !== patch.customerActionDue
+      )
+        await this.moveRequestDate(
+          tx,
+          asked.id,
+          patch.customerActionDue,
+          actor
+        );
+      const [saved] = await tx
+        .update(clientUpdateTasks)
+        .set(set)
+        .where(and(eq(clientUpdateTasks.id, taskId), this.stillOpen(task)))
+        .returning();
+      if (!saved)
+        throw new Error('Task is not open any more or was changed; reload it');
+      return saved as DraftRow;
+    });
     await this.audit(actor, 'client_updates_draft_edited', task.claimId, {
       taskId,
       ...(switching
@@ -2670,6 +2688,73 @@ export class ClientUpdatesService {
       ...(patch.evidenceChecked ? { evidenceChecked: true } : {}),
     });
     return updated;
+  }
+
+  /** The open request this draft tells the client about for the first time. */
+  private static async requestOfDraft(
+    task: Pick<DraftRow, 'contactLogId'>
+  ): Promise<{ id: string; dueDate: IsoDate | null } | null> {
+    if (!task.contactLogId) return null;
+    const [r] = await db
+      .select({ id: clientRequests.id, dueDate: clientRequests.dueDate })
+      .from(clientRequests)
+      .where(
+        and(
+          eq(clientRequests.contactLogId, task.contactLogId),
+          eq(clientRequests.kind, 'drv_request'),
+          eq(clientRequests.state, 'open'),
+          eq(clientRequests.round, 1)
+        )
+      )
+      .limit(1);
+    return r ?? null;
+  }
+
+  /** The date in the draft and the date of the request are the same one. */
+  private static async moveRequestDate(
+    tx: any,
+    requestId: string,
+    dueDate: IsoDate,
+    actor: Actor
+  ): Promise<void> {
+    // Loaded on use: that file imports this one.
+    const { changeDates } = await import('../client-requests/staff');
+    try {
+      await changeDates(
+        tx,
+        requestId,
+        { dueDate },
+        'Date changed in the draft of the e-mail',
+        actor
+      );
+    } catch (error) {
+      if (error instanceof ClientRequestError)
+        throw new Error(`Invalid date: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** The e-mail must name the date the reminders will name. */
+  private static async clientDateProblems(task: DraftRow): Promise<string[]> {
+    if (!DEADLINE_TEMPLATES.includes(task.templateKey as ClientUpdateTemplate))
+      return [];
+    const asked = await this.requestOfDraft(task);
+    if (!asked) return [];
+    if (!asked.dueDate)
+      return task.variables?.customerActionDate
+        ? [
+            'This draft names a date, but the request to the client has none. Put the date in the draft again below.',
+          ]
+        : [];
+    if (asked.dueDate < todayBerlin())
+      return [
+        `The client’s date (${formatLongDate(asked.dueDate)}) has passed. Put a later date in the draft below.`,
+      ];
+    return mentionsDate(task.draftBody ?? '', asked.dueDate)
+      ? []
+      : [
+          `This draft does not name the date of the request (${formatLongDate(asked.dueDate)}), which the reminders will name. Change the date below, not in the text.`,
+        ];
   }
 
   /**
@@ -2991,6 +3076,14 @@ export class ClientUpdatesService {
         problems: [
           'This draft may show the date of the letter instead of the client’s deadline. Check the deadline and save the draft again before sending.',
         ],
+        nextClientUpdateDue: row.nextClientUpdateDue,
+      };
+
+    const dateProblems = await this.clientDateProblems(task);
+    if (dateProblems.length)
+      return {
+        sent: false,
+        problems: dateProblems,
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
 

@@ -69,11 +69,14 @@ export const stateOf = ({ owed, row, sent, messages }: Item): ItemState => {
   return {
     sent,
     messages,
+    maxMessages: owed.maxMessages,
     expectedDate:
       owed.expectedDate !== undefined
         ? owed.expectedDate
         : (kept?.expectedDate ?? null),
-    pausedUntil: kept?.pausedUntil ?? null,
+    pausedUntil: kept?.pausedUntil
+      ? (owed.pauseEnds?.(kept.pausedUntil) ?? kept.pausedUntil)
+      : null,
     resumedOn: kept?.resumedOn ?? null,
     followedUp: !!kept?.followUpAt,
   };

@@ -52,12 +52,16 @@ export interface ItemState {
   followedUp: boolean;
   /** E-mails that named it so far, its own and those of other items. */
   messages?: number;
+  /** A lower limit of its sequence; else MAX_MESSAGES. */
+  maxMessages?: number;
 }
 
 /** No thing the client owes is named in more e-mails than this. */
 export const MAX_MESSAGES = 3;
-export const isUsedUp = (s: Pick<ItemState, 'messages'>): boolean =>
-  (s.messages ?? 0) >= MAX_MESSAGES;
+export const isUsedUp = (
+  s: Pick<ItemState, 'messages' | 'maxMessages'>
+): boolean =>
+  (s.messages ?? 0) >= Math.min(s.maxMessages ?? MAX_MESSAGES, MAX_MESSAGES);
 
 /**
  * A step missed on its day (the e-mail failed, the job did not run) is made

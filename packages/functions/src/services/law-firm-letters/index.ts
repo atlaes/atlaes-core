@@ -953,6 +953,11 @@ export class LawFirmLettersService {
           infoRequestSource: input.infoRequestSource,
           customerAction: input.customerAction,
           customerActionDue: input.customerActionDue ?? null,
+          // The date to answer by, as confirmed by staff, else as read.
+          details: {
+            officeDeadline:
+              (await letterBadges([letter])).get(letter.id)?.deadline ?? null,
+          },
         },
         actor
       );

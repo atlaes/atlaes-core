@@ -16,6 +16,7 @@ import {
   clientReminderItems,
   clientReminderMessages,
 } from '../../drizzle/schema/document-reminders';
+import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
 import { users } from '../../drizzle/schema/shared';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
@@ -469,7 +470,7 @@ it('a later date with an open task: closed, then the rest follows', async () => 
   // The same task again, not a second one.
   expect(await followUps(c)).toHaveLength(1);
 
-  // Both sent already: the new date brings the task only.
+  // Both sent already: one more for the new date, then the task.
   today('2027-01-28');
   await StaffRequests.setDates(
     id,
@@ -477,7 +478,10 @@ it('a later date with an open task: closed, then the rest follows', async () => 
     by
   );
   expect(await openFollowUps(c)).toEqual([]);
-  expect(await play(c, '2027-01-28', 20)).toEqual(['2027-02-11 task']);
+  expect(await play(c, '2027-01-28', 20)).toEqual([
+    `2027-02-08 ${r2('10 February 2027')}`,
+    '2027-02-11 task',
+  ]);
 });
 
 it('an earlier date: the next step moves, or staff have it at once', async () => {
@@ -495,7 +499,7 @@ it('an earlier date: the next step moves, or staff have it at once', async () =>
   ]);
   await StaffRequests.setDates(
     id,
-    { dueDate: '2027-01-17', reason: 'Even earlier' },
+    { dueDate: '2027-01-19', reason: 'Even earlier' },
     by
   );
   expect(await openFollowUps(c)).toHaveLength(1);
@@ -666,7 +670,7 @@ it('a request of the office counts from the day its e-mail went out', async () =
 
 // -------------------------------------------------------- dates and rights
 
-it('the client never reads a date after the office deadline', async () => {
+it('the client is never given a date after the office deadline', async () => {
   const by = await g.newUser('admin');
   const c = await filed();
   await expect(
@@ -686,7 +690,7 @@ it('the client never reads a date after the office deadline', async () => {
   });
   for (const dates of [
     { dueDate: '2027-02-16' },
-    { officeDeadline: '2027-01-28' },
+    { dueDate: '2027-01-30', officeDeadline: '2027-01-28' },
   ])
     await expect(
       StaffRequests.setDates(id, { ...dates, reason: 'x' }, by)
@@ -705,13 +709,14 @@ it('the client never reads a date after the office deadline', async () => {
       by
     )
   ).rejects.toThrow('Invalid date');
-  // Stored that way by another path: still told the earlier one.
-  await db
-    .update(clientRequests)
-    .set({ dueDate: '2027-03-01' })
-    .where(eq(clientRequests.id, id));
+  // The office's date alone can always be put right; the client's stays.
+  await StaffRequests.setDates(
+    id,
+    { officeDeadline: '2027-01-28', reason: 'Misread' },
+    by
+  );
   const [mine] = await accountRequests({ id: c.claimId, status: 'processing' });
-  expect(mine.dueDate).toBe('2027-02-15');
+  expect(mine.dueDate).toBe('2027-01-29');
   expect(Object.keys(mine)).not.toContain('officeDeadline');
 });
 
@@ -821,7 +826,7 @@ it('withdrawn or account deleted: no e-mail, the task closes', async () => {
   }
 });
 
-it('named in three e-mails at most, also in those of others', async () => {
+it('named in two e-mails at most: its own go before those of others', async () => {
   const c = await filed();
   today('2027-01-04');
   await ask(c, { title: 'The first', dueDate: '2027-03-10' });
@@ -833,7 +838,8 @@ it('named in three e-mails at most, also in those of others', async () => {
     log.push(...(await play(c, day, i < 2 ? 7 : 45)));
   }
   expect(log.filter((x) => x.endsWith(R1))).toHaveLength(4);
-  expect(sent.filter((m) => m.text.includes('The first'))).toHaveLength(3);
+  const naming = sent.filter((m) => m.text.includes('The first'));
+  expect(naming.map((m) => m.subject)).toEqual([R1, r2('10 March 2027')]);
   // Staff follow up on it all the same.
   expect(log).toContain('2027-03-11 task');
 });
@@ -868,4 +874,319 @@ it('a pending objection: no e-mail and no new task', async () => {
   expect(await play(c, '2027-01-05', 15)).toEqual([]);
   pending.mockResolvedValue(false);
   expect(await play(c, '2027-01-20', 1)).toEqual(['2027-01-20 task']);
+});
+
+// ---------------------------------- the cases of the review (W8-X17-review)
+
+it('no reminder names a date that has passed', async () => {
+  await switchOn(null);
+  const c = await filed();
+  await ask(c, {
+    title: 'The old one',
+    dueDate: '2027-01-18',
+    officeDeadline: '2027-02-26',
+  });
+  today('2027-01-25');
+  await ask(c, { title: 'The new one', dueDate: '2027-02-12' });
+  await switchOn('2027-01-30');
+  expect(await play(c, '2027-01-30', 23)).toEqual([
+    `2027-02-01 ${R1}`,
+    `2027-02-10 ${r2('12 February 2027')}`,
+    '2027-02-13 task',
+    // Five working days before the office's deadline.
+    '2027-02-20 task',
+  ]);
+  expect(JSON.stringify(sent)).not.toContain('The old one');
+  expect(JSON.stringify(sent)).not.toContain('18 January');
+});
+
+it('nor while the staff task waits a few days more', async () => {
+  await switchOn('2027-01-01', null, { followUpAfterDays: 5 });
+  const c = await filed();
+  await ask(c, { title: 'The old one' });
+  today('2027-01-14');
+  await ask(c, { title: 'The new one', dueDate: '2027-02-12' });
+  expect(await play(c, '2027-01-19', 5)).toEqual([
+    `2027-01-21 ${R1}`,
+    '2027-01-23 task',
+  ]);
+  expect(sent[0].text).not.toContain('The old one');
+});
+
+it('a date put in the draft is the date of the request', async () => {
+  const by = await g.newUser('admin');
+  const c = await filed();
+  const { taskId } = await ClientUpdatesService.logContact(
+    c.claimId,
+    {
+      contactDate: '2027-01-04',
+      channel: 'written',
+      type: 'info_request',
+      outcome: 'Letter',
+      infoRequestSource: 'customer',
+      updateWarranted: true,
+      customerAction: 'Payslip',
+      customerActionDue: '2027-01-18',
+      details: { officeDeadline: '2027-02-15' },
+    } as never,
+    by
+  );
+  const dates = async () => {
+    const [r] = await db
+      .select()
+      .from(clientRequests)
+      .where(eq(clientRequests.claimId, c.claimId));
+    return [r.dueDate, r.officeDeadline];
+  };
+  const put = (customerActionDue: string) =>
+    ClientUpdatesService.updateTaskDraft(taskId!, { customerActionDue }, by);
+  await expect(put('2027-02-20')).rejects.toThrow('after the office deadline');
+  await expect(put('2027-01-02')).rejects.toThrow('in the past');
+  expect(await dates()).toEqual(['2027-01-18', '2027-02-15']);
+  expect((await put('2027-02-05')).draftBody).toContain('5 February 2027');
+  expect(await dates()).toEqual(['2027-02-05', '2027-02-15']);
+
+  // Another date in the text, or a request moved since: not sent.
+  const draftBody = 'Dear client, please answer by 9 February 2027.';
+  await ClientUpdatesService.updateTaskDraft(taskId!, { draftBody }, by);
+  const refused = await ClientUpdatesService.sendTask(taskId!, by);
+  expect(refused.sent).toBe(false);
+  expect(refused.problems.join()).toContain('5 February 2027');
+  expect(await dates()).toEqual(['2027-02-05', '2027-02-15']);
+});
+
+it('two e-mails name one request, one more only for a moved date', async () => {
+  const by = await g.newUser('admin');
+  const c = await filed();
+  const id = await ask(c, { title: 'The first', dueDate: '2027-01-25' });
+  await play(c, '2027-01-04', 20);
+  expect(sent).toHaveLength(2);
+  today('2027-01-24');
+  for (const dueDate of ['2027-02-10', '2027-03-10']) {
+    await StaffRequests.setDates(id, { dueDate, reason: 'Moved' }, by);
+    await play(c, dueDate === '2027-02-10' ? '2027-01-24' : '2027-02-09', 16);
+    today('2027-02-09');
+  }
+  await play(c, '2027-02-25', 16);
+  expect(sent.map((m) => m.subject)).toEqual([
+    R1,
+    r2('25 January 2027'),
+    r2('10 February 2027'),
+  ]);
+  // The date after that is staff's.
+  expect(await openFollowUps(c)).toHaveLength(1);
+});
+
+it('one e-mail a day to one client, over all sequences and claims', async () => {
+  await switchOn('2027-01-01', '2027-01-01');
+  const c = await ordered();
+  await ask(c, { text: 'Before filing' });
+  await ask(c, {
+    text: 'For the office',
+    title: 'For the office',
+    dueDate: '2027-01-13',
+    officeDeadline: '2027-02-26',
+  });
+  const log = await play(c, '2027-01-04', 25);
+  const days = log
+    .filter((x) => !x.endsWith('task'))
+    .map((x) => x.slice(0, 10));
+  expect(new Set(days).size).toBe(days.length);
+  expect(log).toContain(`2027-01-11 ${r2('13 January 2027')}`);
+  // The other sequence is not lost, only a day later at most.
+  expect(sent.some((m) => !m.text.includes('For the office'))).toBe(true);
+  const kinds = await db
+    .select({ kind: clientReminderMessages.kind })
+    .from(clientReminderMessages)
+    .where(eq(clientReminderMessages.claimId, c.claimId));
+  expect(new Set(kinds.map((k: any) => k.kind)).size).toBe(2);
+});
+
+it('a pause never hides the office deadline', async () => {
+  const boss = await g.newUser('admin');
+  vi.spyOn(StaffRolesService, 'roleOf').mockResolvedValue('manager' as never);
+  const c = await filed();
+  const id = await ask(c, {
+    dueDate: '2027-01-20',
+    officeDeadline: '2027-02-26',
+  });
+  await play(c, '2027-01-04', 1);
+  const [{ subjectKey }] = await items(c);
+  // Signed in anew each time: a month passes.
+  const pause = (until: string) =>
+    requestsAs(
+      '/r',
+      remindersAdmin,
+      boss,
+      'admin'
+    )(`/claims/${c.claimId}`, {
+      kind: 'office_request',
+      subjectKey,
+      action: 'pause',
+      until,
+    });
+  expect((await pause('2027-02-26')).status).toBe(400);
+  expect((await pause('2027-02-25')).status).toBe(200);
+  // The deadline comes forward after that: 1 February, five days before it.
+  await StaffRequests.setDates(
+    id,
+    { officeDeadline: '2027-02-01', reason: 'New letter' },
+    boss
+  );
+  expect(await play(c, '2027-01-05', 30)).toEqual(['2027-01-26 task']);
+  expect(await openFollowUps(c)).toHaveLength(1);
+  // Set once the deadline has passed, a pause counts as it is.
+  expect((await pause('2027-02-20')).status).toBe(200);
+  expect(await openFollowUps(c)).toEqual([]);
+});
+
+it('a client date in the past is refused wherever it is set', async () => {
+  const by = await g.newUser('admin');
+  const c = await filed();
+  const past = { status: 400, code: 'past_date' };
+  await expect(
+    StaffRequests.ask(
+      c.claimId,
+      { items: [{ text: 'x', accepts: 'files' }], dueDate: '2026-12-20' },
+      by
+    )
+  ).rejects.toMatchObject(past);
+  const id = await ask(c);
+  await expect(
+    StaffRequests.setDates(id, { dueDate: '2027-01-03', reason: 'x' }, by)
+  ).rejects.toMatchObject(past);
+  await expect(
+    ClientUpdatesService.logContact(
+      c.claimId,
+      {
+        contactDate: '2027-01-04',
+        channel: 'written',
+        type: 'info_request',
+        customerAction: 'Payslip',
+        customerActionDue: '2027-01-03',
+      } as never,
+      by
+    )
+  ).rejects.toThrow('Invalid date');
+  // One that has passed since stays: the office's date can be corrected.
+  today('2027-01-25');
+  await StaffRequests.setDates(
+    id,
+    { dueDate: '2027-01-18', officeDeadline: '2027-03-01', reason: 'x' },
+    by
+  );
+  await db.transaction((tx: any) =>
+    tx
+      .update(clientRequests)
+      .set({ state: 'received' })
+      .where(eq(clientRequests.id, id))
+  );
+  await expect(
+    StaffRequests.reopen(id, { reason: 'Page 2', dueDate: '2027-01-24' }, by)
+  ).rejects.toMatchObject(past);
+});
+
+it('moved to within five days: no e-mail, the task at once', async () => {
+  const by = await g.newUser('admin');
+  const c = await filed();
+  const id = await ask(c, { dueDate: '2027-01-30' });
+  await play(c, '2027-01-04', 11);
+  expect(sent).toHaveLength(1);
+  await StaffRequests.setDates(
+    id,
+    { dueDate: '2027-01-17', reason: 'The office called' },
+    by
+  );
+  expect(await openFollowUps(c)).toHaveLength(1);
+  expect(await play(c, '2027-01-14', 10)).toEqual([]);
+  expect(sent).toHaveLength(1);
+});
+
+it('never sent: staff are told that, not that the client is silent', async () => {
+  const c = await filed();
+  const id = await ask(c, { dueDate: '2027-01-08' }, false);
+  const [task] = await openFollowUps(c);
+  expect(task.title).toBe('The e-mail to the client has not been sent');
+  await claimEmail([id]);
+  await play(c, '2027-01-05', 1);
+  const [now] = await openFollowUps(c);
+  expect(now.id).toBe(task.id);
+  expect(now.title).toBe('Follow up: the client has not answered a request');
+});
+
+it('switched off again: nothing new, an open task stays', async () => {
+  const c = await filed();
+  const id = await ask(c, { dueDate: '2027-01-08' });
+  await ask(c, { text: 'And this' });
+  await switchOn(null);
+  expect(await play(c, '2027-01-05', 20)).toEqual([]);
+  expect(await openFollowUps(c)).toHaveLength(1);
+  await ask(c, { text: 'Third', dueDate: '2027-01-26' });
+  expect(await openFollowUps(c)).toHaveLength(1);
+  await db.transaction((tx: any) =>
+    closeRequest(tx, id, { actorId: null }, 'Not needed any more')
+  );
+  expect(await openFollowUps(c)).toEqual([]);
+});
+
+it('a deleted account: no task at the event either', async () => {
+  const c = await filed();
+  await db
+    .update(users)
+    .set({ deletedAt: at('2027-01-03') })
+    .where(eq(users.id, c.user.id));
+  await ask(c, { dueDate: '2027-01-08' });
+  await ask(c, { text: 'And this' });
+  expect(await followUps(c)).toEqual([]);
+});
+
+it('the office deadline moves before the date the client was told', async () => {
+  const by = await g.newUser('admin');
+  const c = await filed();
+  const id = await ask(c, {
+    dueDate: '2027-02-10',
+    officeDeadline: '2027-02-26',
+  });
+  expect(await play(c, '2027-01-04', 9)).toEqual([`2027-01-11 ${R1}`]);
+  await StaffRequests.setDates(
+    id,
+    { officeDeadline: '2027-02-05', reason: 'New letter' },
+    by
+  );
+  const told = async () =>
+    (await accountRequests({ id: c.claimId, status: 'processing' }))[0].dueDate;
+  // Nothing is sent because of it, and the client still reads their date.
+  expect(sent).toHaveLength(1);
+  expect(await told()).toBe('2027-02-10');
+  await play(c, '2027-01-13', 8);
+  expect(sent).toHaveLength(1);
+  expect(JSON.stringify(sent)).not.toContain('5 February');
+  // Staff set the new date: the client reads it, and one reminder names it.
+  await StaffRequests.setDates(
+    id,
+    { dueDate: '2027-01-29', reason: 'Told by phone' },
+    by
+  );
+  expect(await told()).toBe('2027-01-29');
+  expect(await play(c, '2027-01-20', 12)).toEqual([
+    `2027-01-27 ${r2('29 January 2027')}`,
+    '2027-01-30 task',
+  ]);
+});
+
+// MERGE WITH LANE X7: switch on (it.skip → it) together with the test "an
+// objection filed with the pension office" in client-reminders.db.test.ts,
+// once objectionPending in ./stops.ts calls hasPendingObjection. Without it
+// clients are chased during an objection.
+it.skip('an objection filed with the office stops requests with a date', async () => {
+  const c = await filed();
+  await db.insert(drvRejections).values({
+    claimId: c.claimId,
+    state: 'recorded',
+    disposition: 'objection_submitted',
+  });
+  await ask(c, { dueDate: '2027-01-08' });
+  await ask(c, { text: 'And this' });
+  expect(await openFollowUps(c)).toEqual([]);
+  expect(await play(c, '2027-01-05', 20)).toEqual([]);
 });

@@ -27,6 +27,12 @@ export interface OwedItem {
   helpTaskOpen?: boolean;
   /** Dates of this item, for plans that count back from them. */
   dueDate?: IsoDate | null;
+  /** Fewer e-mails than MAX_MESSAGES may name it; its own steps go first. */
+  maxMessages?: number;
+  /** A pause or "again on" up to this day may end earlier than asked for. */
+  pauseEnds?: (day: IsoDate) => IsoDate;
+  /** Staff cannot pause up to this day or later. */
+  hardDeadline?: IsoDate | null;
 }
 
 export interface MailContext {
@@ -54,6 +60,8 @@ export interface ReminderKind {
   copyVersion: string;
   /** An e-mail also uses up steps of the items it names this many days ahead. */
   coversDays: number;
+  /** The client gets no other reminder on the day of one of these. */
+  onlyMailOfDay?: boolean;
   config: () => Promise<ReminderConfig>;
   /**
    * What is owed now: of one claim, or of all. With `skip` a claim that

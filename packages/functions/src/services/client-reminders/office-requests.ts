@@ -9,11 +9,17 @@
  */
 import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { isQuiet, type ReminderPlan } from '../../utils/client-reminder-rules';
+import {
+  isQuiet,
+  MAX_MESSAGES,
+  type ReminderPlan,
+} from '../../utils/client-reminder-rules';
 import {
   clientDateOf,
   dueDatePlan,
+  MAX_PER_DATE,
   OFFICE_REQUEST_KIND,
+  pauseUntil,
   type DueDateRules,
 } from '../../utils/client-due-date-rules';
 import { berlinDay } from '../../utils/identity-window-rules';
@@ -33,6 +39,10 @@ import {
   type ReminderItemRow,
 } from '../../drizzle/schema/document-reminders';
 import { endedState } from '../claim-ended';
+import {
+  clientDateTooLate,
+  latestClientDates,
+} from '../client-requests/office-date';
 import { pageUrl } from '../client-mails/gpr-mail';
 import { formatLongDate } from '../client-updates/schedule';
 import { OpsSettingsService } from '../ops-settings';
@@ -113,6 +123,10 @@ export async function officeRequests(
   const before = new Set(
     (await evidenceRequests(exec, claimId)).map((r) => r.id)
   );
+  const deadlines = await latestClientDates(
+    exec,
+    rows.map((r) => r.request)
+  );
   const mine: Row[] = [];
   for (const { request, userId } of rows) {
     if (before.has(request.id)) continue;
@@ -122,7 +136,11 @@ export async function officeRequests(
         (await certificateMissing(exec, request.claimId))
       )
         continue;
-      mine.push({ ...request, userId });
+      mine.push({
+        ...request,
+        officeDeadline: deadlines.get(request.id) ?? null,
+        userId,
+      });
     } catch (error) {
       if (!skip) throw error;
       skip(request.claimId, error);
@@ -131,18 +149,72 @@ export async function officeRequests(
   return mine;
 }
 
+interface Asked {
+  /** When this round was asked. */
+  at: (r: Row) => Date;
+  /** When staff last moved the client's date after `since`, in this round. */
+  movedAfter: (r: Row, since: Date) => Date | null;
+}
+
+async function askedOf(exec: Executor, rows: Row[]): Promise<Asked> {
+  const events: {
+    requestId: string;
+    round: number;
+    action: string;
+    details: Record<string, unknown> | null;
+    at: Date;
+  }[] = await exec
+    .select({
+      requestId: clientRequestEvents.requestId,
+      round: clientRequestEvents.round,
+      action: clientRequestEvents.action,
+      details: clientRequestEvents.details,
+      at: clientRequestEvents.createdAt,
+    })
+    .from(clientRequestEvents)
+    .where(
+      and(
+        inArray(
+          clientRequestEvents.requestId,
+          rows.map((r) => r.id)
+        ),
+        inArray(clientRequestEvents.action, [
+          'opened',
+          'reopened',
+          'dates_changed',
+        ])
+      )
+    )
+    .orderBy(asc(clientRequestEvents.createdAt));
+  const of = (r: Row) =>
+    events.filter((e) => e.requestId === r.id && e.round === r.round);
+  return {
+    at: (r) =>
+      of(r).find((e) => e.action !== 'dates_changed')?.at ?? r.createdAt,
+    movedAfter: (r, since) =>
+      of(r)
+        .filter(
+          (e) =>
+            e.action === 'dates_changed' &&
+            e.details?.dueDate !== undefined &&
+            e.at >= since
+        )
+        .at(-1)?.at ?? null,
+  };
+}
+
 /**
- * The day each request reached the client; missing: nobody wrote to them
+ * When each request reached the client; missing: nobody wrote to them
  * about this round, so no reminder either, only the staff task.
  */
-async function reachedOn(
+async function reachedAt(
   exec: Executor,
   rows: Row[],
-  askedOn: (r: Row) => IsoDate
-): Promise<Map<string, IsoDate>> {
-  const out = new Map<string, IsoDate>();
+  asked: Asked
+): Promise<Map<string, Date>> {
+  const out = new Map<string, Date>();
   for (const r of rows)
-    if (r.emailedRound >= r.round) out.set(r.id, askedOn(r));
+    if (r.emailedRound >= r.round) out.set(r.id, asked.at(r));
   // The first e-mail about a contact with the office is a draft staff send.
   const drafts = rows.filter(
     (r) => !out.has(r.id) && r.round === 1 && r.contactLogId
@@ -167,7 +239,7 @@ async function reachedOn(
     .orderBy(asc(clientUpdateTasks.sentAt));
   for (const r of drafts) {
     const send = sends.find((s) => s.contactLogId === r.contactLogId);
-    if (send) out.set(r.id, berlinDay(send.sentAt));
+    if (send) out.set(r.id, send.sentAt);
   }
   return out;
 }
@@ -196,6 +268,40 @@ async function remindedBefore(
   return new Set(found.map((r) => r.key));
 }
 
+/** Per request: the days of the e-mails of this sequence that named it. */
+async function mailDays(
+  exec: Executor,
+  rows: Row[]
+): Promise<Map<string, IsoDate[]>> {
+  const found: { key: string; id: string; on: IsoDate }[] = await exec
+    .selectDistinct({
+      key: clientReminderItems.subjectKey,
+      id: clientReminderMessages.id,
+      on: clientReminderMessages.sentOn,
+    })
+    .from(clientReminderItems)
+    .innerJoin(
+      clientReminderMessageItems,
+      eq(clientReminderMessageItems.itemId, clientReminderItems.id)
+    )
+    .innerJoin(
+      clientReminderMessages,
+      eq(clientReminderMessages.id, clientReminderMessageItems.messageId)
+    )
+    .where(
+      and(
+        eq(clientReminderItems.kind, OFFICE_REQUEST_KIND),
+        inArray(
+          clientReminderItems.requestId,
+          rows.map((r) => r.id)
+        )
+      )
+    );
+  const out = new Map<string, IsoDate[]>();
+  for (const f of found) out.set(f.key, [...(out.get(f.key) ?? []), f.on]);
+  return out;
+}
+
 /** Clients who used the stop link of our reminders. */
 async function stopped(exec: Executor, rows: Row[]): Promise<Set<string>> {
   const ids = [...new Set(rows.flatMap((r) => (r.userId ? [r.userId] : [])))];
@@ -221,35 +327,30 @@ export async function officeItems(
 ): Promise<OfficeItem[]> {
   const rows = await officeRequests(exec, claimId, skip);
   if (!rows.length) return [];
-  const asked: { requestId: string; round: number; at: Date }[] = await exec
-    .select({
-      requestId: clientRequestEvents.requestId,
-      round: clientRequestEvents.round,
-      at: clientRequestEvents.createdAt,
-    })
-    .from(clientRequestEvents)
-    .where(
-      and(
-        inArray(
-          clientRequestEvents.requestId,
-          rows.map((r) => r.id)
-        ),
-        inArray(clientRequestEvents.action, ['opened', 'reopened'])
-      )
-    );
-  const askedOn = (r: Row) =>
-    berlinDay(
-      asked.find((e) => e.requestId === r.id && e.round === r.round)?.at ??
-        r.createdAt
-    );
-  const reached = await reachedOn(exec, rows, askedOn);
+  const asked = await askedOf(exec, rows);
+  const reached = await reachedAt(exec, rows, asked);
+  const mails = await mailDays(exec, rows);
   const before = await remindedBefore(exec, rows);
   const stops = await stopped(exec, rows);
   const today = berlinDay(now);
   return rows.map((r) => {
-    const dayZero = reached.get(r.id) ?? askedOn(r);
+    const reachedTime = reached.get(r.id);
+    const dayZero = berlinDay(reachedTime ?? asked.at(r));
+    // Before the client had a date there was nothing to move.
+    const moved = reachedTime ? asked.movedAfter(r, reachedTime) : null;
+    const movedOn = moved && berlinDay(moved);
+    const mailsBefore = movedOn
+      ? (mails.get(subjectOf(r)) ?? []).filter((d) => d <= movedOn).length
+      : 0;
+    const dueDate = clientDateOf(r);
     const plan = dueDatePlan(
-      { dayZero, dueDate: r.dueDate, officeDeadline: r.officeDeadline },
+      {
+        dayZero,
+        dueDate,
+        officeDeadline: r.officeDeadline,
+        movedOn,
+        remindedBeforeMove: mailsBefore > 0,
+      },
       rules,
       rules.startsOn
     );
@@ -264,19 +365,36 @@ export async function officeItems(
       // the client waits for our help.
       mailable:
         !r.helpAskedAt &&
-        reached.has(r.id) &&
+        !!reachedTime &&
         !before.has(subjectOf(r)) &&
         !stops.has(r.userId ?? '') &&
         plan.steps.length > 0 &&
-        today < plan.followUpOn!,
+        today < plan.followUpOn! &&
+        // A date that has passed is never named, nor one that is too late
+        // for the office by now: staff set a new one first.
+        !!dueDate &&
+        today <= dueDate &&
+        !clientDateTooLate(r),
       expectedDate: r.expectedDate,
       // "I need more time" has a task of its own for that day.
       helpTaskOpen: !!r.helpAskedAt || !!r.expectedDate,
-      dueDate: clientDateOf(r),
+      dueDate,
+      // One more for a moved date, within the limit of the engine.
+      maxMessages: Math.min(
+        MAX_MESSAGES,
+        Math.max(MAX_PER_DATE, movedOn ? mailsBefore + 1 : 0)
+      ),
+      pauseEnds: (day: IsoDate) =>
+        pauseUntil(day, r.officeDeadline, rules, today),
+      hardDeadline:
+        r.officeDeadline && r.officeDeadline >= today ? r.officeDeadline : null,
       plan,
     };
   });
 }
+
+const TASK_TITLE = 'Follow up: the client has not answered a request';
+const NOT_SENT_TITLE = 'The e-mail to the client has not been sent';
 
 export const dueDateKey = (requestId: string) => `client_due_date:${requestId}`;
 
@@ -331,12 +449,25 @@ export async function syncOfficeTasks(
   if (!items.length) return;
   const stopped = await isStopped(tx, claimId);
   const requests = stopped ? [] : await officeRequests(tx, claimId);
+  const rules = await OpsSettingsService.dueDateReminders(tx);
+  const reached = requests.length
+    ? await reachedAt(tx, requests, await askedOf(tx, requests))
+    : new Map<string, Date>();
   const open = new Set<string>();
   for (const r of requests) {
     const item = items.find((i) => i.subjectKey === subjectOf(r));
     if (!item?.followUpAt || item.followUpDoneAt) continue;
-    if (isQuiet({ expectedDate: null, pausedUntil: item.pausedUntil }, today))
-      continue;
+    const pausedUntil =
+      item.pausedUntil &&
+      pauseUntil(item.pausedUntil, r.officeDeadline, rules, today);
+    if (isQuiet({ expectedDate: null, pausedUntil }, today)) continue;
+    // Overtaken by the office's deadline: over for good, or it would count
+    // again once that deadline has passed.
+    if (item.pausedUntil && item.pausedUntil > today)
+      await tx
+        .update(clientReminderItems)
+        .set({ pausedUntil: null, updatedAt: by.now ?? new Date() })
+        .where(eq(clientReminderItems.id, item.id));
     // "I need help" and "I need more time" have their own tasks.
     if (r.helpAskedAt || r.expectedDate) continue;
     open.add(r.id);
@@ -345,7 +476,8 @@ export async function syncOfficeTasks(
       dedupeKey: dueDateKey(r.id),
       source: { type: 'client_request', id: r.id },
       claimId,
-      title: 'Follow up: the client has not answered a request',
+      // Nobody can say the client did not answer what was never sent.
+      title: reached.has(r.id) ? TASK_TITLE : NOT_SENT_TITLE,
       detail: await detailOf(tx, r, item),
       hardDeadline: r.officeDeadline,
       notAfterDeadline: true,
@@ -369,7 +501,8 @@ export async function syncOfficeTasks(
 export const officeRequestKind: ReminderKind = {
   key: OFFICE_REQUEST_KIND,
   label: 'Requests with a date',
-  taskTitle: 'Follow up: the client has not answered a request',
+  taskTitle: TASK_TITLE,
+  onlyMailOfDay: true,
   copyVersion: OFFICE_REQUEST_COPY_VERSION,
   // Less than the three days between two e-mails about one request.
   coversDays: 2,

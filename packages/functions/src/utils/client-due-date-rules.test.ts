@@ -9,6 +9,7 @@ import {
   defaultClientDate,
   dueDatePlan,
   needsStaffFirst,
+  pauseUntil,
   workingDaysBefore,
   type RequestDates,
 } from './client-due-date-rules';
@@ -50,17 +51,19 @@ describe('the date for the client', () => {
     expect(needsStaffFirst('2027-01-05', '2027-01-04')).toBe(false);
   });
 
-  it('is never told later than the office’s own deadline', () => {
-    expect(
-      clientDateOf({ dueDate: '2027-02-10', officeDeadline: '2027-02-01' })
-    ).toBe('2027-02-01');
-    expect(
-      clientDateOf({ dueDate: '2027-01-10', officeDeadline: '2027-02-01' })
-    ).toBe('2027-01-10');
+  it('stays as told, whatever the office’s own deadline does', () => {
+    expect(clientDateOf({ dueDate: '2027-02-10' })).toBe('2027-02-10');
     // A deadline alone is for staff: no date is made up for the client.
-    expect(
-      clientDateOf({ dueDate: null, officeDeadline: '2027-02-01' })
-    ).toBeNull();
+    expect(clientDateOf({ dueDate: null })).toBeNull();
+  });
+
+  it('a pause past the office deadline ends in time', () => {
+    const until = (day: string, today = '2027-01-04') =>
+      pauseUntil(day, '2027-01-21', rules, today);
+    expect(until('2027-01-20')).toBe('2027-01-20');
+    expect(until('2027-01-21')).toBe('2027-01-15');
+    // The deadline has passed: staff decide.
+    expect(until('2027-02-10', '2027-01-22')).toBe('2027-02-10');
   });
 });
 
@@ -115,7 +118,18 @@ describe('the reminders', () => {
     ]);
   });
 
-  it('a moved date keeps the names of the steps', () => {
+  it('a moved date: one more, or a person at once when it is near', () => {
+    const moved = { movedOn: '2027-01-19', remindedBeforeMove: true };
+    expect(plan({ ...moved, dueDate: '2027-02-10' })).toEqual([
+      'r2:2027-02-10 2027-02-08',
+      'task 2027-02-11',
+    ]);
+    expect(plan({ ...moved, dueDate: '2027-01-23' })).toEqual([
+      'task 2027-01-19',
+    ]);
+  });
+
+  it('a later date from the start keeps the names of the steps', () => {
     expect(plan({ dueDate: '2027-01-25' })).toEqual([
       'r1 2027-01-11',
       'r2 2027-01-23',

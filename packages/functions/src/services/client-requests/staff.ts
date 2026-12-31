@@ -62,6 +62,7 @@ import {
   type RequestKind,
   type RequestState,
 } from './rules';
+import { checkClientDate, latestClientDates } from './office-date';
 import {
   ClientRequestError,
   acceptRequest,
@@ -185,16 +186,6 @@ const realDate = (value: string | null | undefined, what: string) => {
   return v;
 };
 
-/** The client is never given more time than the office gives. */
-function checkOfficeDate(dueDate: string | null, office: string | null) {
-  if (dueDate && office && dueDate > office)
-    throw new ClientRequestError(
-      `The client’s date is after the office deadline (${office}). Choose an earlier date, or correct the deadline.`,
-      400,
-      'after_office_deadline'
-    );
-}
-
 const audit = (
   tx: any,
   actor: StaffActor,
@@ -269,6 +260,59 @@ async function send(
   } finally {
     if (!sent) await forgetEmail(mine);
   }
+}
+
+/**
+ * The one way to change the dates of a request that was asked already: the
+ * request card and the date in the drafted e-mail both come here.
+ */
+export async function changeDates(
+  tx: any,
+  id: string,
+  dates: { dueDate?: string | null; officeDeadline?: string | null },
+  reason: string,
+  actor: StaffActor
+): Promise<void> {
+  const before = await lockRequest(tx, id);
+  if (!isActive(before.state))
+    throw new ClientRequestError(
+      'This request is settled already',
+      409,
+      'wrong_state'
+    );
+  // Only what is really different counts as moved.
+  const changed = Object.fromEntries(
+    Object.entries(dates).filter(
+      ([key, value]) => before[key as keyof typeof dates] !== value
+    )
+  ) as typeof dates;
+  // An earlier office deadline alone is always taken: the client keeps the
+  // date they were told until staff set another.
+  if (changed.dueDate !== undefined)
+    checkClientDate(
+      changed.dueDate,
+      dates.officeDeadline !== undefined
+        ? dates.officeDeadline
+        : ((await latestClientDates(tx, [before])).get(id) ?? null),
+      todayBerlin()
+    );
+  const r = await patchRequest(tx, id, dates);
+  await addEvent(
+    tx,
+    r,
+    'dates_changed',
+    { actorId: actor.id },
+    reason,
+    changed
+  );
+  await audit(tx, actor, 'client_request_dates_changed', r, dates);
+  await StaffTaskSources.requestsChanged(
+    tx,
+    r.claimId,
+    { actorId: actor.id, reason },
+    // The look at it is never due after the office's date.
+    r.officeDeadline !== before.officeDeadline ? { movedDate: r.id } : {}
+  );
 }
 
 export interface MailResult {
@@ -483,7 +527,7 @@ export class StaffRequests {
     const survivor = isSurvivorClaim(claim);
     const dueDate = realDate(input.dueDate, 'Date for the client');
     const officeDeadline = realDate(input.officeDeadline, 'Office deadline');
-    checkOfficeDate(dueDate, officeDeadline);
+    checkClientDate(dueDate, officeDeadline, todayBerlin());
     for (const i of input.items)
       if (i.documentRole && !isReplaceableRole(i.documentRole, survivor))
         throw new ClientRequestError('Unknown document type');
@@ -838,9 +882,12 @@ export class StaffRequests {
       input.officeDeadline === undefined
         ? undefined
         : realDate(input.officeDeadline, 'Office deadline');
-    checkOfficeDate(
+    checkClientDate(
       dueDate,
-      officeDeadline === undefined ? request.officeDeadline : officeDeadline
+      officeDeadline === undefined
+        ? ((await latestClientDates(db, [request])).get(id) ?? null)
+        : officeDeadline,
+      todayBerlin()
     );
     await checkDates(request.claimId, input.message);
     await db.transaction(async (tx: any) => {
@@ -902,34 +949,9 @@ export class StaffRequests {
           }
         : {}),
     };
-    await db.transaction(async (tx: any) => {
-      const before = await lockRequest(tx, id);
-      if (!isActive(before.state))
-        throw new ClientRequestError(
-          'This request is settled already',
-          409,
-          'wrong_state'
-        );
-      const after = { ...before, ...dates };
-      checkOfficeDate(after.dueDate, after.officeDeadline);
-      const r = await patchRequest(tx, id, dates);
-      await addEvent(
-        tx,
-        r,
-        'dates_changed',
-        { actorId: actor.id },
-        input.reason,
-        dates
-      );
-      await audit(tx, actor, 'client_request_dates_changed', r, dates);
-      await StaffTaskSources.requestsChanged(
-        tx,
-        r.claimId,
-        { actorId: actor.id, reason: input.reason },
-        // The look at it is never due after the office's date.
-        r.officeDeadline !== before.officeDeadline ? { movedDate: r.id } : {}
-      );
-    });
+    await db.transaction((tx: any) =>
+      changeDates(tx, id, dates, input.reason, actor)
+    );
   }
 
   /**
