@@ -3,6 +3,7 @@ import {
   SCHEMES,
   OUTCOMES,
   checkState,
+  clientWords,
   emptyFinding,
   findingMissing,
   historyLine,
@@ -59,6 +60,15 @@ describe('additional services in the admin', () => {
     const r = { approved: true, told: false, rejected: false };
     expect(refundNote(r)).toMatchObject({ warn: true });
     expect(refundNote({ ...r, told: true })).toMatchObject({ warn: false });
+  });
+
+  it('says when the client cannot see it yet', () => {
+    expect(clientWords(false).note).toMatch('cannot see this yet');
+    expect(clientWords(false).publish).not.toMatch('client');
+    expect(clientWords(true)).toMatchObject({
+      note: null,
+      findings: 'Shown to the client',
+    });
   });
 
   it('state, history and the newest entry of the client', () => {

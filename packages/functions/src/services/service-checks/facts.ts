@@ -1,10 +1,16 @@
-/** What the checks read from the refund claim and the employer directory. */
+/**
+ * What the checks read from the refund claim and the employer directory.
+ *
+ * Inside a transaction every read takes that transaction as `exec`. A read
+ * on the pool there waits for a second connection while others wait for the
+ * lock the first one holds: a few requests at once stop the whole server.
+ */
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { whenTableExists } from '../../utils/missing-table';
 import { employerSchemeEvidence } from '../../drizzle/schema/employer-evidence';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
+import { drvRejectionMessages } from '../../drizzle/schema/drv-rejections';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { employers } from '../../drizzle/schema/shared';
@@ -14,11 +20,10 @@ import { endedState, type EndedState } from '../claim-ended';
 import { claimCase } from '../client-updates/case-columns';
 import { newsTold } from '../client-updates/told';
 import { fold } from '../employer-directory';
-import { publishedRejections } from '../drv-rejections/published';
-import { laterFiling, sinceRecorded } from '../filings';
+import { answeredRejections, laterFiling, sinceRecorded } from '../filings';
 import { readinessGated } from '../payout-flow/readiness';
 
-type Exec = Pick<typeof db, 'select'>;
+export type Exec = Pick<typeof db, 'select'>;
 type ClaimRow = typeof claimsTable.$inferSelect;
 
 export async function claimOf(
@@ -42,11 +47,12 @@ export async function claimOf(
  */
 async function decisionTold(
   claim: ClaimRow,
-  decision: { id: string; reviewOutcome: string | null }
+  decision: { id: string; reviewOutcome: string | null },
+  exec: Exec
 ): Promise<boolean> {
   if (!readinessGated(claim) || decision.reviewOutcome) return true;
   const [[invited], [mailed]] = await Promise.all([
-    db
+    exec
       .select({ id: payoutReleases.id })
       .from(payoutReleases)
       .where(
@@ -60,20 +66,20 @@ async function decisionTold(
         )
       )
       .limit(1),
-    db
+    exec
       .select({ id: payoutEmailLog.id })
       .from(payoutEmailLog)
       .where(eq(payoutEmailLog.eventKey, `RI:${decision.id}`))
       .limit(1),
   ]);
   if (invited || mailed) return true;
-  const [row] = await db
+  const [row] = await exec
     .select()
     .from(claimCase)
     .where(eq(claimCase.id, claim.id))
     .limit(1);
-  const later = await laterFiling(claim.id);
-  const sent = await db
+  const later = await laterFiling(claim.id, exec);
+  const sent = await exec
     .select({
       createdAt: clientUpdateTasks.createdAt,
       templateKey: clientUpdateTasks.templateKey,
@@ -87,15 +93,17 @@ async function decisionTold(
         eq(clientUpdateTasks.status, 'sent')
       )
     );
-  return (await newsTold(row, sinceRecorded(sent, later), later)).includes(
-    'decision'
-  );
+  const told = await newsTold(row, sinceRecorded(sent, later), later, exec);
+  return told.includes('decision');
 }
 
-export async function refundFacts(claimId: string): Promise<RefundFacts> {
-  const found = await claimOf(claimId);
+export async function refundFacts(
+  claimId: string,
+  exec: Exec = db
+): Promise<RefundFacts> {
+  const found = await claimOf(claimId, exec);
   const [decision] = found
-    ? await db
+    ? await exec
         .select({
           id: payoutDecisions.id,
           reviewOutcome: payoutDecisions.reviewOutcome,
@@ -113,14 +121,26 @@ export async function refundFacts(claimId: string): Promise<RefundFacts> {
   if (found && decision)
     return {
       approved: true,
-      told: await decisionTold(found.claim, decision),
+      told: await decisionTold(found.claim, decision, exec),
       rejected: false,
     };
-  const [latest] = await publishedRejections(claimId);
+  // Published to the client, and not filed again after it.
+  const [latest] = await exec
+    .select({ id: drvRejectionMessages.rejectionId })
+    .from(drvRejectionMessages)
+    .where(
+      and(
+        eq(drvRejectionMessages.claimId, claimId),
+        eq(drvRejectionMessages.status, 'sent')
+      )
+    )
+    .orderBy(desc(drvRejectionMessages.sentAt))
+    .limit(1);
   return {
     approved: false,
     told: false,
-    rejected: !!latest && !latest.filedAgain,
+    rejected:
+      !!latest && !(await answeredRejections([claimId], exec)).has(latest.id),
   };
 }
 
@@ -129,7 +149,8 @@ export async function refundFacts(claimId: string): Promise<RefundFacts> {
  * when there is only one. A similar name is no evidence about an employer.
  */
 export async function employerFacts(
-  names: readonly string[]
+  names: readonly string[],
+  exec: Exec = db
 ): Promise<(EmployerFacts & { id: string | null })[]> {
   if (!names.length) return [];
   const all: {
@@ -137,7 +158,7 @@ export async function employerFacts(
     name: string;
     aliases: string[] | null;
     kind: string | null;
-  }[] = await db
+  }[] = await exec
     .select({
       id: employers.id,
       name: employers.name,
@@ -156,22 +177,18 @@ export async function employerFacts(
   });
   const ids = found.flatMap((f) => (f.entry ? [f.entry.id] : []));
   const evidence: { employerId: string; scheme: EmployerScheme }[] = ids.length
-    ? await whenTableExists(
-        () =>
-          db
-            .select({
-              employerId: employerSchemeEvidence.employerId,
-              scheme: employerSchemeEvidence.scheme,
-            })
-            .from(employerSchemeEvidence)
-            .where(
-              and(
-                inArray(employerSchemeEvidence.employerId, ids),
-                isNull(employerSchemeEvidence.withdrawnAt)
-              )
-            ),
-        []
-      )
+    ? await exec
+        .select({
+          employerId: employerSchemeEvidence.employerId,
+          scheme: employerSchemeEvidence.scheme,
+        })
+        .from(employerSchemeEvidence)
+        .where(
+          and(
+            inArray(employerSchemeEvidence.employerId, ids),
+            isNull(employerSchemeEvidence.withdrawnAt)
+          )
+        )
     : [];
   return found.map(({ name, entry }) => ({
     id: entry?.id ?? null,

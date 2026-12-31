@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   checkWork,
   chooseCard,
   clientStage,
   findingProblem,
+  CHECK_OUTCOMES,
+  CHECK_SCHEMES,
   type EmployerFacts,
   type FindingFacts,
   type RefundFacts,
@@ -13,6 +16,9 @@ import {
   employerEmail,
   findingDraft,
   CARD_COMMON,
+  CHECK_TEXT_VERSION,
+  EMPLOYER_EMAIL_SAMPLE,
+  EMPLOYER_EMAIL_VERSION,
 } from './service-check-texts';
 import { newsIn } from '../services/client-updates/told';
 
@@ -181,5 +187,34 @@ describe('a finding', () => {
     const mail = employerEmail({ name: null, employer: null });
     expect(mail.body).toContain('Name: ____');
     expect(mail.body).not.toContain('null');
+  });
+});
+
+describe('text versions', () => {
+  const hash = (v: unknown) =>
+    createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 12);
+
+  it('an approval counts for exactly the e-mail that was approved', () => {
+    expect(EMPLOYER_EMAIL_VERSION).toBe(
+      `employer-email-${hash([
+        EMPLOYER_EMAIL_SAMPLE,
+        employerEmail({ name: null, employer: null }),
+      ])}`
+    );
+  });
+
+  // A result text was changed? Raise CHECK_TEXT_VERSION and add a line; the
+  // lines that are here stay, findings on file name them.
+  it('a change of a result text needs a new version', () => {
+    const known: Record<string, string> = {
+      '2026-12-31-draft-1': '258918f242eb',
+    };
+    const drafts = CHECK_OUTCOMES.flatMap((o) =>
+      CHECK_SCHEMES.flatMap((s) => [
+        findingDraft(o, s, null),
+        findingDraft(o, s, 'Example GmbH'),
+      ])
+    );
+    expect(hash(drafts)).toBe(known[CHECK_TEXT_VERSION]);
   });
 });

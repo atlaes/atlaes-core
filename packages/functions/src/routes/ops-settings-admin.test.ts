@@ -13,6 +13,10 @@ import {
   refundConfirmationFrom,
 } from '../services/ops-settings';
 import { REFUND_CONFIRMATION_VERSION } from '../services/payout-flow/refund-confirmation-version';
+import {
+  EMPLOYER_EMAIL_VERSION,
+  employerEmail,
+} from '../utils/service-check-texts';
 
 // Admin-managed ops settings against a real database (migration 0035).
 //   pnpm vitest run src/routes/ops-settings-admin.test.ts
@@ -241,5 +245,15 @@ describe('admin ops settings', () => {
       stored
     );
     await put({ startsOn: null });
+  });
+
+  it('shows managers the German e-mail that an approval stands for', async () => {
+    const res = await call('GET', '/ops-settings', adminToken);
+    const { settings } = (await res.json()) as any;
+    const found = settings.find((s: any) => s.key === 'other_refunds');
+    expect(found.textVersion).toBe(EMPLOYER_EMAIL_VERSION);
+    expect(found.emailText).toEqual(
+      employerEmail({ name: '[Name]', employer: '[Arbeitgeber]' })
+    );
   });
 });

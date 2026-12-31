@@ -113,10 +113,12 @@ async function lockCheck(tx: Tx, id: string): Promise<ServiceCheckRow> {
   return row;
 }
 
+const closedError = () =>
+  new ServiceCheckError('This check is closed. Open a new one.', 409);
+
 async function lockOpen(tx: Tx, id: string): Promise<ServiceCheckRow> {
   const row = await lockCheck(tx, id);
-  if (row.closedAt)
-    throw new ServiceCheckError('This check is closed. Open a new one.', 409);
+  if (row.closedAt) throw closedError();
   return row;
 }
 
@@ -131,19 +133,23 @@ interface Opening {
   actorId: string | null;
 }
 
-async function insertCheck(tx: Tx, o: Opening): Promise<ServiceCheckRow> {
-  const [{ n }] = await tx
+async function assertRoom(exec: Tx, userId: string): Promise<void> {
+  const [{ n }] = await exec
     .select({ n: sql<number>`count(*)::int` })
     .from(serviceChecks)
     .where(
-      and(eq(serviceChecks.userId, o.userId), isNull(serviceChecks.closedAt))
+      and(eq(serviceChecks.userId, userId), isNull(serviceChecks.closedAt))
     );
   if (n >= MAX_OPEN_CHECKS)
     throw new ServiceCheckError(
       'There are already several open checks. Please add to one of them.',
       409
     );
-  const [entry] = o.employer ? await employerFacts([o.employer]) : [];
+}
+
+async function insertCheck(tx: Tx, o: Opening): Promise<ServiceCheckRow> {
+  await assertRoom(tx, o.userId);
+  const [entry] = o.employer ? await employerFacts([o.employer], tx) : [];
   const [row] = await tx
     .insert(serviceChecks)
     .values({
@@ -178,30 +184,27 @@ async function insertCheck(tx: Tx, o: Opening): Promise<ServiceCheckRow> {
   return row;
 }
 
-/** The client's open check for this employer, or a new one. */
-async function checkForClient(
-  tx: Tx,
-  o: Opening,
-  checkId: string | null
-): Promise<ServiceCheckRow> {
-  const open: ServiceCheckRow[] = await tx
+/** The client's open check: the one named, else the one of this employer. */
+async function openCheckOf(
+  exec: Tx,
+  userId: string,
+  ask: ClientAsk
+): Promise<ServiceCheckRow | null> {
+  const open: ServiceCheckRow[] = await exec
     .select()
     .from(serviceChecks)
     .where(
-      and(eq(serviceChecks.userId, o.userId), isNull(serviceChecks.closedAt))
+      and(eq(serviceChecks.userId, userId), isNull(serviceChecks.closedAt))
     )
     .orderBy(asc(serviceChecks.createdAt));
-  if (checkId) {
-    const found = open.find((c) => c.id === checkId);
+  if (ask.checkId) {
+    const found = open.find((c) => c.id === ask.checkId);
     if (!found) throw new ServiceCheckError('Check not found', 404);
     return found;
   }
-  const same = open.filter(
-    (c) => c.employerKey === fold(o.employer ?? '').slice(0, 255)
-  );
-  return (
-    same.find((c) => c.scheme === 'unknown') ?? same[0] ?? insertCheck(tx, o)
-  );
+  const key = fold(ask.employer ?? '').slice(0, 255);
+  const same = open.filter((c) => c.employerKey === key);
+  return same.find((c) => c.scheme === 'unknown') ?? same[0] ?? null;
 }
 
 // ------------------------------------------------------------------- files
@@ -302,7 +305,29 @@ async function shownClaim(userId: string, claimId: string) {
 }
 type Shown = Awaited<ReturnType<typeof shownClaim>>;
 
-/** May this client start a check from this claim? */
+const notAvailable = () =>
+  new ServiceCheckError('This is not available at the moment.', 409);
+
+/** Off until a manager turns it on: until then no client sees or does anything here. */
+export const clientSeesChecks = async (): Promise<boolean> =>
+  (await OpsSettingsService.otherRefunds()).showCard;
+
+/**
+ * Never beside a decision to review or a payout. Goes by the state the account shows: one that is still internal
+ * is not hinted at.
+ */
+async function quietStage(claim: Shown['claim']): Promise<boolean> {
+  const { ClientUpdatesService } = await import('../client-updates');
+  const status = (await ClientUpdatesService.accountStatuses([claim.id])).get(
+    claim.id
+  );
+  return (
+    claim.status === 'completed' ||
+    (!!status && status !== 'decision' && status !== 'payout')
+  );
+}
+
+/** May this client be invited, and start a check from this claim, now? */
 async function mayAsk({ claim, ended }: Shown): Promise<boolean> {
   if (
     resolveCaseType(claim) !== 'drv_refund' ||
@@ -314,7 +339,7 @@ async function mayAsk({ claim, ended }: Shown): Promise<boolean> {
     ended === 'rejected'
   )
     return false;
-  return (await OpsSettingsService.otherRefunds()).showCard;
+  return (await clientSeesChecks()) && quietStage(claim);
 }
 
 export interface ClientCheckView {
@@ -398,6 +423,7 @@ export async function otherRefundsFor(
   claimId: string
 ): Promise<OtherRefundsView | null> {
   const shown = await shownClaim(userId, claimId);
+  if (!(await clientSeesChecks())) return null;
   const { claim } = shown;
   const staffView = currentCustomerView();
   const [rows, canAsk] = await Promise.all([
@@ -424,7 +450,8 @@ export async function otherRefundsFor(
     .from(serviceCardChoices)
     .where(eq(serviceCardChoices.userId, userId))
     .limit(1);
-  if (card && !staffView)
+  // After "Maybe later" the home page shows one line and no card.
+  if (card && !choice && !staffView)
     await recordServiceEvent({
       event: 'service_offered',
       key: `other_refunds:${claim.id}`,
@@ -475,7 +502,7 @@ export async function maybeLater(
   userId: string,
   claimId: string
 ): Promise<void> {
-  await shownClaim(userId, claimId);
+  if (!(await mayAsk(await shownClaim(userId, claimId)))) throw notAvailable();
   await db
     .insert(serviceCardChoices)
     .values({ userId })
@@ -491,32 +518,43 @@ interface ClientAsk {
   checkId: string | null;
 }
 
+/**
+ * Refuses before anything is stored. Adding to an open check stays possible
+ * when nothing new is offered; with the setting off nothing is.
+ */
+async function permitted(
+  userId: string,
+  claimId: string,
+  ask: ClientAsk
+): Promise<Shown> {
+  const shown = await shownClaim(userId, claimId);
+  if (!(await clientSeesChecks())) throw notAvailable();
+  const open = await openCheckOf(db, userId, ask);
+  if (ask.checkId) return shown;
+  if (!(await mayAsk(shown))) throw notAvailable();
+  if (!open) await assertRoom(db, userId);
+  return shown;
+}
+
 /** Files or a question of the client: the same check while it is open. */
 async function fromClient(
   userId: string,
-  claimId: string,
+  { claim }: Shown,
   ask: ClientAsk,
   work: (tx: Tx, check: ServiceCheckRow) => Promise<boolean>
 ): Promise<{ checkId: string }> {
-  const shown = await shownClaim(userId, claimId);
-  const allowed = await mayAsk(shown);
   return db.transaction(async (tx: Tx) => {
     await lockPerson(tx, userId);
-    // Adding to a check stays possible when nothing new is offered.
-    if (!allowed && !ask.checkId)
-      throw new ServiceCheckError('This is not available at the moment.', 409);
-    const { id } = await checkForClient(
-      tx,
-      {
+    const { id } =
+      (await openCheckOf(tx, userId, ask)) ??
+      (await insertCheck(tx, {
         userId,
-        claimId: shown.claim.id,
+        claimId: claim.id,
         employer: ask.employer?.trim().slice(0, 255) || null,
         scheme: 'unknown',
         via: 'account',
         actorId: userId,
-      },
-      ask.checkId
-    );
+      }));
     const check = await lockOpen(tx, id);
     if (await work(tx, check)) {
       await patch(tx, id, { reviewSince: check.reviewSince ?? new Date() });
@@ -532,11 +570,11 @@ export async function addClientFiles(
   ask: ClientAsk,
   files: File[]
 ): Promise<{ checkId: string }> {
-  const { claim } = await shownClaim(userId, claimId);
-  const stored = await store(claim.id, files);
+  const shown = await permitted(userId, claimId, ask);
+  const stored = await store(shown.claim.id, files);
   let used: Stored[] = [];
   try {
-    return await fromClient(userId, claimId, ask, async (tx, check) => {
+    return await fromClient(userId, shown, ask, async (tx, check) => {
       const fresh = await attach(tx, check, stored, userId);
       if (fresh.length)
         await event(tx, check.id, 'files_added', {
@@ -555,36 +593,45 @@ export async function addClientFiles(
   }
 }
 
-export const askForHelp = (
+export const askForHelp = async (
   userId: string,
   claimId: string,
   ask: ClientAsk,
   message: string
 ) =>
-  fromClient(userId, claimId, ask, async (tx, check) => {
-    await event(tx, check.id, 'help_asked', {
-      client: true,
-      actorId: userId,
-      note: message,
-    });
-    return true;
-  });
+  fromClient(
+    userId,
+    await permitted(userId, claimId, ask),
+    ask,
+    async (tx, check) => {
+      await event(tx, check.id, 'help_asked', {
+        client: true,
+        actorId: userId,
+        note: message,
+      });
+      return true;
+    }
+  );
 
 /** The client wants to go on. Staff take it from here: no order. */
 export async function wantNextStep(
   userId: string,
   checkId: string
 ): Promise<void> {
+  const on = await clientSeesChecks();
   await db.transaction(async (tx: Tx) => {
-    const check = await lockOpen(tx, checkId);
+    const check = await lockCheck(tx, checkId);
     if (check.userId !== userId)
       throw new ServiceCheckError('Check not found', 404);
+    if (!on) throw notAvailable();
+    if (check.closedAt)
+      throw new ServiceCheckError('This check is closed.', 409);
     if (check.nextStepWantedAt) return;
     const finding = await latestFinding(checkId, tx);
     const stage = clientStage(
       { closed: false, reviewing: !!check.reviewSince },
       finding,
-      await factsFor(check, finding)
+      await factsFor(check, finding, tx)
     );
     if (stage !== 'available')
       throw new ServiceCheckError('The next step is not available yet.', 409);
@@ -716,6 +763,8 @@ export async function checksOfClaim(claimId: string) {
       await joined(eq(serviceChecks.userId, found.claim.userId))
     ),
     employers: employersOf(found.claim),
+    /** False: the invitation is off, so the client sees none of this. */
+    clientSees: await clientSeesChecks(),
   };
 }
 
@@ -810,7 +859,7 @@ export async function checkDetail(id: string) {
     })),
     /** For staff to copy; nothing sends it. */
     email: employerEmail({ name, employer: check.employer }),
-    textVersion: CHECK_TEXT_VERSION,
+    clientSees: await clientSeesChecks(),
   };
 }
 
@@ -876,6 +925,7 @@ export async function addStaffFiles(
     .where(eq(serviceChecks.id, id))
     .limit(1);
   if (!row) throw new ServiceCheckError('Check not found', 404);
+  if (row.closedAt) throw closedError();
   const stored = await store(row.claimId, files);
   let used: Stored[] = [];
   try {
@@ -913,7 +963,10 @@ export interface FindingInput {
   seenHistoryId: string | null;
 }
 
-/** The client sees it at once in the account. No e-mail goes out. */
+/**
+ * The client sees it in the account at once, or when a manager turns the
+ * setting on. No e-mail goes out.
+ */
 export async function publishFinding(
   id: string,
   input: FindingInput,
@@ -947,7 +1000,7 @@ export async function publishFinding(
         409
       );
     if (newsIn(`${input.heading}.\n${input.body}`).length) {
-      const refund = await refundFacts(check.claimId);
+      const refund = await refundFacts(check.claimId, tx);
       if (!refund.told)
         throw new ServiceCheckError(
           'This text says that the refund was approved or has arrived, but the client has not been told yet. Leave that out.',
@@ -1063,7 +1116,7 @@ export const recordStep = (
     )
       throw new ServiceCheckError('Enter a date from today on.');
     const finding = await latestFinding(id, tx);
-    const work = workOf(check, finding, await factsFor(check, finding));
+    const work = workOf(check, finding, await factsFor(check, finding, tx));
     return {
       set: {
         nextAction: input.nextAction,
@@ -1085,9 +1138,9 @@ export const linkClaim = (
   linkedClaimId: string | null,
   actorId: string
 ) =>
-  change(id, actorId, async (check) => {
+  change(id, actorId, async (check, tx) => {
     if (linkedClaimId) {
-      const found = await claimOf(linkedClaimId);
+      const found = await claimOf(linkedClaimId, tx);
       if (
         !found ||
         found.claim.userId !== check.userId ||
@@ -1142,7 +1195,8 @@ export async function checkContacts(claimIds: string[]): Promise<
           'files_added',
           'help_asked',
           'next_step_wanted',
-          'finding_published',
+          // Not told to the client while they cannot see it.
+          ...((await clientSeesChecks()) ? ['finding_published'] : []),
         ])
       )
     )

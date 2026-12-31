@@ -25,7 +25,7 @@ import {
   openForSource,
   type Executor,
 } from '../staff-tasks/store';
-import { refundFacts } from './facts';
+import { refundFacts, type Exec } from './facts';
 
 export const taskKey = (checkId: string) => `service_check:${checkId}`;
 
@@ -41,7 +41,7 @@ const NOT_TOLD =
 
 export const latestFinding = async (
   checkId: string,
-  exec: Pick<typeof db, 'select'> = db
+  exec: Exec = db
 ): Promise<ServiceCheckFindingRow | null> =>
   (
     await exec
@@ -57,10 +57,11 @@ const NO_FACTS: RefundFacts = { approved: false, told: false, rejected: false };
 /** The refund matters only to a finding that waits for it. */
 export const factsFor = (
   check: Pick<ServiceCheckRow, 'claimId'>,
-  finding: Pick<ServiceCheckFindingRow, 'needsDecision'> | null
+  finding: Pick<ServiceCheckFindingRow, 'needsDecision'> | null,
+  exec: Exec = db
 ): Promise<RefundFacts> =>
   finding?.needsDecision
-    ? refundFacts(check.claimId)
+    ? refundFacts(check.claimId, exec)
     : Promise.resolve(NO_FACTS);
 
 export const workOf = (
@@ -96,7 +97,7 @@ export async function syncCheckTask(
     .limit(1);
   const key = taskKey(checkId);
   const finding = check ? await latestFinding(checkId, tx) : null;
-  const facts = check ? await factsFor(check, finding) : NO_FACTS;
+  const facts = check ? await factsFor(check, finding, tx) : NO_FACTS;
   const work = check ? workOf(check, finding, facts) : null;
   if (!work) {
     await closeForSource(

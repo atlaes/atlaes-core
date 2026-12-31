@@ -14,15 +14,29 @@ vi.mock('../services/client-updates/emails/send', async (original) => ({
   sendTaskNoticeEmail: vi.fn(async () => true),
 }));
 
+const stored = vi.hoisted(() => vi.fn());
+vi.mock('../utils/s3', async (original) => {
+  const s3 = await original<typeof import('../utils/s3')>();
+  return {
+    ...s3,
+    uploadFile: (...args: Parameters<typeof s3.uploadFile>) => {
+      stored(args[0]);
+      return s3.uploadFile(...args);
+    },
+  };
+});
+
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import { withCustomerView } from '../utils/customer-view-context';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { employerSchemeEvidence } from '../drizzle/schema/employer-evidence';
 import { opsSettings } from '../drizzle/schema/ops-settings';
+import { claimCase } from '../services/client-updates/case-columns';
 import { payoutDecisions } from '../drizzle/schema/payout';
 import { payoutEmailLog } from '../drizzle/schema/payout-emails';
 import {
+  serviceCardChoices,
   serviceCheckDocuments,
   serviceChecks,
 } from '../drizzle/schema/service-checks';
@@ -37,7 +51,7 @@ import { PayoutFlowService } from '../services/payout-flow';
 import { otherRefundsFor } from '../services/service-checks';
 import { decisionForChecks, taskKey } from '../services/service-checks/tasks';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
-import { CHECK_TEXT_VERSION } from '../utils/service-check-texts';
+import { EMPLOYER_EMAIL_VERSION } from '../utils/service-check-texts';
 import { letterWorld } from '../test/letters';
 import { accountOtherRefunds, serviceChecksAdmin } from './service-checks';
 
@@ -468,13 +482,18 @@ it('goes on after the refund claim is closed', async () => {
   );
   expect((await classifyFile(doc.key)).open).toBe(false);
   expect((await task(id)).status).not.toBe('open');
-  // Checks stay visible with the card off; nothing new can be asked.
-  await setting(null);
-  expect(await view(c)).toMatchObject({
-    card: null,
-    canAsk: false,
-    checks: [{ stage: 'closed', canAdd: false }],
-  });
+  expect((await view(c)).checks).toMatchObject([
+    { stage: 'closed', canAdd: false },
+  ]);
+  // Another client's closed check is as unknown as an open one.
+  const other = await newCase();
+  const next = `/checks/${id}/next-step`;
+  expect((await client(other, 'POST', next)).status).toBe(404);
+  expect((await client(c, 'POST', next)).status).toBe(409);
+  // No file is stored for a closed check.
+  stored.mockClear();
+  expect((await staff('POST', `/${id}/files`)).status).toBe(409);
+  expect(stored).not.toHaveBeenCalled();
 });
 
 it('another client and the caller see nothing', async () => {
@@ -527,7 +546,7 @@ it('gives the German e-mail to clients only with a current approval', async () =
   expect((await view(c)).email).toBeNull();
   await setting(approval('older text'));
   expect((await view(c)).email).toBeNull();
-  await setting(approval(CHECK_TEXT_VERSION));
+  await setting(approval(EMPLOYER_EMAIL_VERSION));
   expect((await view(c)).email.subject).toContain('Altersversorgung');
   const id = await upload(c);
   expect((await detail(id)).email.body).toContain(EMPLOYER);
@@ -581,3 +600,164 @@ it('the migration can run twice and keeps the checks', async () => {
     await db.execute(sql.raw(part));
   expect((await detail(id)).files).toHaveLength(1);
 });
+
+/** What the account shows once the client may see the decision. */
+const toDecision = (c: Case) =>
+  db
+    .update(claimsTable)
+    .set({ handlingRoute: 'direct' })
+    .where(eq(claimsTable.id, c.id))
+    .then(() =>
+      db
+        .update(claimCase)
+        .set({ submissionDate: today, decisionReceivedAt: new Date() })
+        .where(eq(claimCase.id, c.id))
+    );
+const eventsOf = async (c: Case) =>
+  (
+    await db
+      .select({ event: serviceEvents.event })
+      .from(serviceEvents)
+      .where(eq(serviceEvents.originClaimId, c.id))
+  ).map((e: { event: string }) => e.event);
+
+it('while it is off, a client sees and does nothing, whatever staff did', async () => {
+  const c = await newCase();
+  await setting(null);
+  const made = await staff('POST', `/claims/${c.id}`, {
+    employer: EMPLOYER,
+    scheme: 'vbl',
+    note: 'Payslip came by post',
+  });
+  expect(made.status).toBe(200);
+  const id = made.body.checkId;
+  const vbl = {
+    scheme: 'vbl',
+    outcome: 'next_step',
+    needsDecision: false,
+    nextAction: 'x',
+    nextActionOn: today,
+  };
+  expect((await publish(id, vbl)).status).toBe(200);
+  expect(await view(c)).toBeNull();
+  stored.mockClear();
+  for (const [path, body] of [
+    [`/${c.id}/files`, files(['a'], { employer: EMPLOYER })],
+    [`/${c.id}/files`, files(['a'], { checkId: id })],
+    [`/${c.id}/help`, { message: 'x', checkId: id }],
+    [`/${c.id}/help`, { message: 'x' }],
+    [`/${c.id}/later`, undefined],
+    [`/checks/${id}/next-step`, undefined],
+  ] as const)
+    expect((await client(c, 'POST', path, body)).status).toBe(409);
+  // Refused before anything reached the file store.
+  expect(stored).not.toHaveBeenCalled();
+  expect(
+    await db
+      .select()
+      .from(serviceCardChoices)
+      .where(eq(serviceCardChoices.userId, c.userId))
+  ).toEqual([]);
+  // Staff are told, and the history does not say the client was.
+  const ofClaim = async () => (await staff('GET', `/claims/${c.id}`)).body;
+  const codes = async () =>
+    (await contactHistoryOf(c.userId))!.entries.map((e) => e.code);
+  expect((await detail(id)).clientSees).toBe(false);
+  expect((await ofClaim()).clientSees).toBe(false);
+  expect(await codes()).not.toContain('check_finding_published');
+
+  await setting({ showCard: true });
+  expect((await view(c)).checks).toMatchObject([{ id, stage: 'available' }]);
+  expect((await detail(id)).clientSees).toBe(true);
+  expect((await ofClaim()).clientSees).toBe(true);
+  expect(await codes()).toContain('check_finding_published');
+});
+
+it('no invitation and no offer on record beside a decision', async () => {
+  const c = await newCase();
+  await toDecision(c);
+  expect(await view(c)).toBeNull();
+  expect(await eventsOf(c)).toEqual([]);
+  stored.mockClear();
+  const fresh = files(['a'], { employer: EMPLOYER });
+  expect((await client(c, 'POST', `/${c.id}/files`, fresh)).status).toBe(409);
+  expect(stored).not.toHaveBeenCalled();
+
+  // A check asked for before goes on; only nothing new is offered.
+  const asked = await newCase();
+  const id = await upload(asked);
+  await toDecision(asked);
+  expect(await view(asked)).toMatchObject({
+    card: null,
+    canAsk: false,
+    checks: [{ id, canAdd: true }],
+  });
+  const more = files(['more'], { checkId: id });
+  expect((await client(asked, 'POST', `/${asked.id}/files`, more)).status).toBe(
+    200
+  );
+
+  // When the refund is finished the invitation is back.
+  await db
+    .update(claimsTable)
+    .set({ status: 'completed' })
+    .where(eq(claimsTable.id, c.id));
+  expect((await view(c)).card).toBeTruthy();
+  expect(await eventsOf(c)).toEqual(['service_offered']);
+});
+
+it('one line after "Maybe later" is no offer', async () => {
+  const c = await newCase();
+  await client(c, 'POST', `/${c.id}/later`);
+  expect(await view(c)).toMatchObject({ later: true });
+  expect(await eventsOf(c)).toEqual([]);
+});
+
+it('twelve requests at once are all answered', async () => {
+  /** More than the pool has connections. */
+  const together = async (run: (i: number) => Promise<{ status: number }>) => {
+    let timer: NodeJS.Timeout;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('No answer in 8 s')), 8000);
+    });
+    const all = Promise.all(Array.from({ length: 12 }, (_, i) => run(i)));
+    const statuses = (await Promise.race([all, late])).map((r) => r.status);
+    clearTimeout(timer!);
+    return [...new Set(statuses)].sort();
+  };
+  // A new check that names an employer.
+  const c = await newCase();
+  const help = (body: object) => () =>
+    client(c, 'POST', `/${c.id}/help`, { message: 'x', ...body });
+  expect(await together(help({ employer: EMPLOYER }))).toEqual([200]);
+  const [{ id }] = (await view(c)).checks;
+  // A check that waits for the refund, whose decision the client may not
+  // know yet: this reads the most.
+  await publish(id);
+  await decide(c);
+  expect(await together(help({ checkId: id }))).toEqual([200]);
+  await publish(id);
+  expect(
+    await together(() => client(c, 'POST', `/checks/${id}/next-step`))
+  ).toEqual([409]);
+  // Staff on the same check.
+  expect(
+    await together(() => staff('POST', `/${id}/steps`, { done: 'Called' }))
+  ).toEqual([200]);
+  expect(
+    await together(() => staff('POST', `/${id}/link`, { linkedClaimId: c.id }))
+  ).toEqual([400]);
+  expect(
+    await together(() => publish(id, { body: 'Your refund was approved.' }))
+  ).toEqual([409]);
+  expect(
+    await together((i) =>
+      staff('POST', `/claims/${c.id}`, {
+        employer: `${EMPLOYER} ${i % 2}`,
+        scheme: 'vbl',
+        note: 'x',
+      })
+    )
+  ).toEqual([200, 409]);
+  await db.execute(sql`select 1`);
+}, 60_000);

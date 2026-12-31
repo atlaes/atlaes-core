@@ -7,6 +7,7 @@
  * Results are drafts staff edit before they publish them. Nothing here is
  * sent by the platform: staff or the client copy the German e-mail.
  */
+import { createHash } from 'crypto';
 import type {
   CardChoice,
   CheckOutcome,
@@ -14,7 +15,10 @@ import type {
   ClientStage,
 } from './service-checks';
 
-/** Change it with any change of a result text or the German e-mail. */
+/**
+ * Kept with every published finding. Change it with any change of a result
+ * text (a test compares them). The German e-mail has its own version below.
+ */
 export const CHECK_TEXT_VERSION = '2026-12-31-draft-1';
 
 export const CARD_COMMON = {
@@ -186,3 +190,23 @@ export function employerEmail(p: {
     ].join('\n\n'),
   };
 }
+
+/** The German e-mail as a manager reads it before approving it. */
+export const EMPLOYER_EMAIL_SAMPLE = employerEmail({
+  name: '[Name]',
+  employer: '[Arbeitgeber]',
+});
+
+/**
+ * Made from the text itself: an approval counts for exactly the e-mail that
+ * was approved, and any change of it needs a new one.
+ */
+export const EMPLOYER_EMAIL_VERSION = `employer-email-${createHash('sha256')
+  .update(
+    JSON.stringify([
+      EMPLOYER_EMAIL_SAMPLE,
+      employerEmail({ name: null, employer: null }),
+    ])
+  )
+  .digest('hex')
+  .slice(0, 12)}`;
