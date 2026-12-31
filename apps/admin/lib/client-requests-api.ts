@@ -2,8 +2,16 @@ import apiClient from './api';
 import type { PromiseAnswer } from './client-emails-api';
 
 /** Requests to the client (backend routes/client-requests-admin.ts). */
-/** 'signature' only through the card “Sign again” (document-signing-api). */
-export type RequestAccepts = 'files' | 'text' | 'both' | 'signature';
+/**
+ * 'signature' only through the card “Sign again” (document-signing-api),
+ * 'children' only through “Raising children (V0800)” (child-raising-api).
+ */
+export type RequestAccepts =
+  | 'files'
+  | 'text'
+  | 'both'
+  | 'signature'
+  | 'children';
 export type RequestState = 'open' | 'received' | 'accepted' | 'closed';
 
 export interface RequestEvent {

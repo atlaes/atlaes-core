@@ -34,7 +34,9 @@ export const answersToForward = <
     const r = requests.get(a.requestId)!;
     if (r.accepts !== 'children') return true;
     // The German text of the last check.
-    const last = answers.findLast((x) => x.requestId === r.id && !x.byClient);
+    const last = answers
+      .filter((x) => x.requestId === r.id && !x.byClient)
+      .at(-1);
     return r.state === 'accepted' && a === last;
   });
 
@@ -46,7 +48,7 @@ export async function fileLabels(
   documentIds: string[]
 ): Promise<Map<string, string>> {
   if (!documentIds.length) return new Map();
-  const forms: { id: string; kind: FormKind }[] = await exec
+  const forms: { id: string | null; kind: FormKind }[] = await exec
     .select({ id: childRaisingForms.documentId, kind: childRaisingForms.kind })
     .from(childRaisingForms)
     .where(inArray(childRaisingForms.documentId, documentIds));
@@ -59,7 +61,7 @@ export async function fileLabels(
     .where(inArray(childRaisingEvidence.documentId, documentIds));
   const lower = (s: string) => s[0].toLowerCase() + s.slice(1);
   return new Map([
-    ...forms.map((f) => [f.id, FORM_LABELS[f.kind]] as const),
+    ...forms.map((f) => [f.id!, FORM_LABELS[f.kind]] as const),
     ...evidence.map((e) => [e.id, lower(EVIDENCE[e.kind])] as const),
   ]);
 }

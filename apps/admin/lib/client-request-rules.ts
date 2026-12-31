@@ -22,6 +22,7 @@ export const ACCEPTS_LABEL: Record<RequestAccepts, string> = {
   text: 'A written answer',
   both: 'Documents or a written answer',
   signature: 'A signature',
+  children: 'The questions about raising children',
 };
 
 /** What a request can be made with here; signatures have their own card. */

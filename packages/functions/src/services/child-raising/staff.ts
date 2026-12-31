@@ -429,7 +429,8 @@ export async function fileUrl(
       .where(eq(documents.id, form.documentId));
     key = d?.s3Key ?? key;
   }
-  if (!key) throw new ClientRequestError('File not found', 404);
+  const url = key ? await getPresignedUrl(key, 15 * 60) : null;
+  if (!url) throw new ClientRequestError('File not found', 404);
   await db.insert(auditLogs).values({
     userId: actor.id,
     action: 'child_raising_file_opened',
@@ -437,7 +438,7 @@ export async function fileUrl(
     resourceId: claimId,
     details: { id },
   });
-  return { url: await getPresignedUrl(key, 15 * 60) };
+  return { url };
 }
 
 // -------------------------------------------------------------------- view

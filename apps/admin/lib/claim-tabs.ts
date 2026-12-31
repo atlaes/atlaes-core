@@ -33,6 +33,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   forwarded: 'documents',
   'pack-versions': 'documents',
   'sign-again': 'documents',
+  'child-raising': 'documents',
   'correction-hold': 'documents',
   'bav-recipient-editor': 'documents',
   'claim-documents': 'documents',

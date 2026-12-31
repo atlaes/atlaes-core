@@ -427,7 +427,12 @@ function RequestRow({
         {!form && (
           <div className="flex flex-wrap gap-2">
             <ForwardLink request={r} />
-            {r.state === 'received' && (
+            {r.accepts === 'children' && (
+              <a href="#child-raising" className="text-xs underline">
+                Check the answers under “Raising children (V0800)”
+              </a>
+            )}
+            {r.state === 'received' && r.accepts !== 'children' && (
               <Button
                 size="sm"
                 variant="primary"
@@ -438,24 +443,25 @@ function RequestRow({
                 Accept
               </Button>
             )}
-            {r.state !== 'open' && r.accepts !== 'signature' && (
-              <Button
-                size="sm"
-                onClick={() =>
-                  open({
-                    kind: 'reopen',
-                    text: '',
-                    part: r.part ?? '',
-                    dueDate: '',
-                    ...(r.kind !== 'correction' && {
-                      officeDeadline: r.firstOfficeDeadline ?? '',
-                    }),
-                  })
-                }
-              >
-                Ask again
-              </Button>
-            )}
+            {r.state !== 'open' &&
+              !['signature', 'children'].includes(r.accepts) && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    open({
+                      kind: 'reopen',
+                      text: '',
+                      part: r.part ?? '',
+                      dueDate: '',
+                      ...(r.kind !== 'correction' && {
+                        officeDeadline: r.firstOfficeDeadline ?? '',
+                      }),
+                    })
+                  }
+                >
+                  Ask again
+                </Button>
+              )}
             {isActive(r) && r.helpAskedAt && (
               <Button
                 size="sm"
