@@ -80,7 +80,7 @@ function SettingsForm({ setting }: { setting: OpsSetting }) {
       <Sequence
         id="document-reminders-a1002"
         label="Identity certificate (A1002)"
-        hint="Counted from the order, or from the invitation when the order had to wait. Such an order gets no reminder unless its invitation e-mail is switched on too."
+        hint="Counted from the order, or from the invitation when the order had to wait. An order that was never invited gets no reminder, only the staff task, counted from the day its step opened."
         value={a1002}
         onChange={setA1002}
       />
@@ -153,7 +153,7 @@ function Sequence({
       <Field
         label="Start with what falls due from"
         htmlFor={`${id}-start`}
-        hint="Nothing is sent and no task is opened for days before this one. Empty = off."
+        hint="Today or later. Nothing is sent and no task is opened for days before this one. Empty = off."
       >
         <input
           id={`${id}-start`}

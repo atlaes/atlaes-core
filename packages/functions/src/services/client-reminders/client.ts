@@ -3,7 +3,7 @@
  * requests in the account have their own (services/client-requests/client).
  * Both work whether or not the reminders are switched on.
  */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { berlinDay } from '../../utils/identity-window-rules';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -13,6 +13,7 @@ import {
 } from '../../drizzle/schema/document-reminders';
 import { auditLogs } from '../../drizzle/schema/shared';
 import {
+  HELP_MESSAGES_MAX,
   LIMITS,
   moreTimeProblem,
   moreTimeUntil,
@@ -92,6 +93,29 @@ export const formQuestions = async (
   now = new Date()
 ): Promise<FormQuestions> => viewOf(await ownItem(claimId, userId, now), now);
 
+/** How often the client did this since then, from the log. */
+async function countSince(
+  tx: any,
+  claimId: string,
+  action: string,
+  since: Date
+): Promise<number> {
+  const [{ n }] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.resourceId, claimId),
+        eq(auditLogs.action, action),
+        gte(auditLogs.createdAt, since)
+      )
+    );
+  return n;
+}
+
+/** Later changes of the date are saved, but not logged one by one. */
+const DATES_LOGGED = 10;
+
 /** Saves the item, changes it under a lock and keeps the task in line. */
 async function change(
   claimId: string,
@@ -99,7 +123,11 @@ async function change(
   item: Item,
   now: Date,
   what: { action: string; reason: string },
-  patch: (row: ReminderItemRow) => Partial<ReminderItemRow> | null
+  patch: (
+    row: ReminderItemRow,
+    /** How often this is in the log since that moment. */
+    logged: (since: Date) => Promise<number>
+  ) => Promise<Partial<ReminderItemRow> | null>
 ): Promise<void> {
   await db.transaction(async (tx: any) => {
     const { id } = await saveItem(tx, a1002Kind, item);
@@ -108,7 +136,8 @@ async function change(
       .from(clientReminderItems)
       .where(eq(clientReminderItems.id, id))
       .for('update');
-    const set = patch(row);
+    const logged = (since: Date) => countSince(tx, claimId, what.action, since);
+    const set = await patch(row, logged);
     if (!set) return;
     await tx
       .update(clientReminderItems)
@@ -118,16 +147,18 @@ async function change(
       .update(claimsTable)
       .set({ lastCustomerActivityAt: now })
       .where(eq(claimsTable.id, claimId));
-    await tx.insert(auditLogs).values({
-      userId,
-      action: what.action,
-      resource: 'claim',
-      resourceId: claimId,
-      details: {
-        item: a1002Kind.key,
-        ...(set.expectedDate ? { expectedDate: set.expectedDate } : {}),
-      },
-    });
+    const roundBegan = new Date(`${row.dayZero}T00:00:00Z`);
+    if (!set.expectedDate || (await logged(roundBegan)) < DATES_LOGGED)
+      await tx.insert(auditLogs).values({
+        userId,
+        action: what.action,
+        resource: 'claim',
+        resourceId: claimId,
+        details: {
+          item: a1002Kind.key,
+          ...(set.expectedDate ? { expectedDate: set.expectedDate } : {}),
+        },
+      });
     await syncReminderTasks(tx, claimId, {
       actorId: null,
       reason: what.reason,
@@ -154,12 +185,15 @@ export async function askFormHelp(
       action: 'client_form_help_asked',
       reason: 'The client asked for help',
     },
-    (row) => {
+    async (row, logged) => {
       if (!row.helpAskedAt) return { helpAskedAt: now, helpMessage: text };
       const before = row.helpMessage;
-      if (!text || before?.split('\n\n').includes(text)) return null;
+      if (!text || `\n\n${before}\n\n`.includes(`\n\n${text}\n\n`)) return null;
       const all = before ? `${before}\n\n${text}` : text;
-      if (all.length > HELP_TEXT_MAX)
+      if (
+        all.length > HELP_TEXT_MAX ||
+        (await logged(row.helpAskedAt)) >= HELP_MESSAGES_MAX
+      )
         throw new ClientReminderError(
           'We have your messages and will get back to you.',
           409,
@@ -190,13 +224,14 @@ export async function askFormMoreTime(
       action: 'client_form_more_time',
       reason: 'The client gave a date',
     },
-    (row) => {
+    async (row) => {
       const problem = moreTimeProblem(
         expectedDate,
         today,
         moreTimeUntil(row.moreTimeFirstOn, today, maxDays)
       );
       if (problem) throw new ClientReminderError(problem, 400, 'date');
+      if (row.expectedDate === expectedDate) return null;
       return {
         expectedDate,
         moreTimeFirstOn: row.moreTimeFirstOn ?? today,

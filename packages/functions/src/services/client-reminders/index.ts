@@ -20,6 +20,7 @@ import {
   dueStep,
   followUpDue,
   isQuiet,
+  isUsedUp,
 } from '../../utils/client-reminder-rules';
 import { berlinDay } from '../../utils/identity-window-rules';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -35,6 +36,7 @@ import type { IsoDate } from '../payout-flow/deadlines';
 import { syncReminderTasks } from './follow-up';
 import { refreshItems, stateOf } from './items';
 import { REMINDER_KINDS } from './kinds';
+import { objectionPending } from './stops';
 import type { ClaimRow, ReminderConfig, ReminderKind } from './types';
 
 export interface ReminderRun {
@@ -131,6 +133,8 @@ async function remind(
 ): Promise<'none' | 'sent' | 'failed'> {
   const listed = items
     .filter((i) => i.owed.mailable && !stateOf(i).followedUp)
+    // Named often enough, also when it was in the e-mails of others.
+    .filter((i) => !isUsedUp(stateOf(i)))
     .filter((i) => !isQuiet(stateOf(i), today))
     // With staff since the task of today.
     .filter(
@@ -182,13 +186,18 @@ async function remind(
     await tx
       .insert(clientReminderMessageItems)
       .values(
-        listed.flatMap((i) =>
-          [...(i.step ? [i.step] : []), ...i.covered].map((s) => ({
+        listed.flatMap((i) => {
+          const steps = [...(i.step ? [i.step] : []), ...i.covered];
+          // In the list without a step of its own: counted all the same.
+          const keys = steps.length
+            ? steps.map((s) => s.key)
+            : [`named:${today}`];
+          return keys.map((stepKey) => ({
             messageId: message.id,
             itemId: i.row.id,
-            stepKey: s.key,
-          }))
-        )
+            stepKey,
+          }));
+        })
       )
       .onConflictDoNothing();
     return message.id;
@@ -217,23 +226,32 @@ async function runClaim(
 ): Promise<void> {
   const today = berlinDay(now);
   const items = await refreshItems(kind, claimId, now, today);
-  if (!items.length) return;
+  if (!items.length)
+    return syncReminderTasks(db, claimId, {
+      actorId: null,
+      reason: 'Not needed any more',
+      now,
+    });
   const [claim] = await db
     .select()
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId))
     .limit(1);
-  // Neither an e-mail nor a task while the case is held: a later run looks
-  // again.
-  if (!claim || (await onHold(claim, today))) return;
+  // Neither an e-mail nor a task while the case is held or an objection is
+  // pending: a later run looks again.
+  if (
+    !claim ||
+    (await onHold(claim, today)) ||
+    (await objectionPending(claimId))
+  )
+    return;
   result.followUps += await followUp(kind, config, claimId, items, now, today);
-  // A pause of an open task began or ended.
-  if (items.some((i) => i.row.followUpAt || i.row.helpAskedAt))
-    await syncReminderTasks(db, claimId, {
-      actorId: null,
-      reason: 'The client still owes this',
-      now,
-    });
+  // A pause of an open task began or ended, or a new round began.
+  await syncReminderTasks(db, claimId, {
+    actorId: null,
+    reason: 'The client still owes this',
+    now,
+  });
   const outcome = await remind(kind, config, claim, items, now, today);
   if (outcome === 'none') return;
   result.due++;

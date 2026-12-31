@@ -162,3 +162,20 @@ it('only a confirmed download of the current form counts', () => {
     )
   ).toBe('current');
 });
+
+it('the start date counts for tasks too, by the day they open', () => {
+  expect(followUpDay(plan, fresh, '2027-03-23')).toBeNull();
+  // The client's date is after the start: that is the day of the task.
+  const later = { ...fresh, expectedDate: '2027-04-10' };
+  expect(followUpDay(plan, later, '2027-03-23')).toBe('2027-04-10');
+  expect(followUpDay(plan, later, '2027-04-11')).toBeNull();
+});
+
+it('named in three e-mails: only the task is left', () => {
+  const s = { ...fresh, sent: ['r1'], messages: 3 };
+  expect(dueStep(plan, s, START, '2027-03-01')).toBeNull();
+  expect(nextUp(plan, s, START, '2027-03-01')).toEqual({
+    what: 'task',
+    on: '2027-03-22',
+  });
+});

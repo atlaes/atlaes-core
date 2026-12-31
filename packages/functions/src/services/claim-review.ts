@@ -1053,10 +1053,15 @@ export class ClaimReviewService {
         'review_file_from_set',
         { fileFrom, previous: row.fileFrom ?? null }
       );
-      await closeReleaseTaskUnlessReady(tx, claimId, {
+      const by = {
         actorId: adminUserId,
         reason: 'The filing date was changed',
-      });
+      };
+      await closeReleaseTaskUnlessReady(tx, claimId, by);
+      // The identity step waits again, or is open now.
+      const { syncReminderTasks } =
+        await import('./client-reminders/follow-up');
+      await syncReminderTasks(tx, claimId, by);
     });
     const { LawFirmService } = await import('./law-firm');
     return LawFirmService.releaseIfReady(claimId, adminUserId);

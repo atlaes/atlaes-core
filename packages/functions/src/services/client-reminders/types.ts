@@ -65,8 +65,9 @@ export interface ReminderKind {
   ) => Promise<OwedItem[]>;
   /**
    * Subject keys still owed, read through the caller's transaction, to close
-   * the staff task at once. May name more than `collect`, never less.
+   * the staff task at once. May name more than `collect`, never less. Not
+   * asked for claims that ended (./stops.ts).
    */
-  owed: (exec: Executor, claimId: string) => Promise<string[]>;
+  owed: (exec: Executor, claimId: string, now?: Date) => Promise<string[]>;
   mail: (ctx: MailContext) => Promise<{ variant: string; mail: GprMail }>;
 }

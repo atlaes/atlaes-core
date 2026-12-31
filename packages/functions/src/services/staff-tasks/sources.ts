@@ -421,7 +421,7 @@ export class StaffTaskSources {
    * After anything that can end the check or bring it back (approved,
    * status, route, withdrawal, a correction asked or settled): closes the
    * task, or opens it again, and brings the tasks of the claim's requests
-   * in line.
+   * and document reminders in line.
    */
   static reviewChanged(exec: Executor, claimId: string, by: By): Promise<void> {
     return guarded(exec, 'review changed', { claimId }, async (tx) => {
@@ -447,6 +447,10 @@ export class StaffTaskSources {
         await openPendingReview(tx, claimId, state.since, by);
       await syncRequestTasks(tx, claimId, by);
       await closeReleaseTaskUnlessReady(tx, claimId, by);
+      // Loaded on use: that folder imports this one.
+      const { syncReminderTasks } =
+        await import('../client-reminders/follow-up');
+      await syncReminderTasks(tx, claimId, by);
     });
   }
 

@@ -22,6 +22,7 @@ import {
   type Executor,
 } from '../staff-tasks/store';
 import { REMINDER_KINDS } from './kinds';
+import { isStopped } from './stops';
 import type { ReminderKind } from './types';
 
 export const taskKeyOf = (kind: string, claimId: string) =>
@@ -79,7 +80,7 @@ async function detailOf(
   return [
     items.some((i) => i.helpAskedAt) ? 'The client asked for help.' : null,
     `Still missing: ${items
-      .map((i) => `${i.label} (asked for on ${formatLongDate(i.dayZero)})`)
+      .map((i) => `${i.label} (since ${formatLongDate(i.dayZero)})`)
       .join(', ')}.`,
     claim?.placedAt ? `Ordered on ${day(claim.placedAt)}.` : null,
     claim?.lastActivityAt
@@ -112,11 +113,18 @@ async function syncKind(
         )
       )
   ).filter((r: ReminderItemRow) => !!r.helpAskedAt || followsUp(r, today));
-  const owed = rows.length ? await kind.owed(tx, claimId) : [];
+  const stopped = rows.length > 0 && (await isStopped(tx, claimId));
+  const owed =
+    rows.length && !stopped ? await kind.owed(tx, claimId, by.now) : [];
   const open = rows.filter((r) => owed.includes(r.subjectKey));
   const dedupeKey = taskKeyOf(kind.key, claimId);
   if (!open.length) {
-    await closeForSource(tx, { dedupeKeys: [dedupeKey] }, by);
+    await closeForSource(
+      tx,
+      { dedupeKeys: [dedupeKey] },
+      by,
+      stopped ? 'cancelled' : 'done'
+    );
     return;
   }
   const since = open
