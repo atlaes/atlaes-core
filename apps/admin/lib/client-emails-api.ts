@@ -13,6 +13,30 @@ export interface ClientMessageContext {
   fromName: string;
   /** Sign-off the compose box starts with. */
   signature: string;
+  /** The only person who may write now; null: anyone who may. */
+  personalContact?: { userId: string | null; name: string } | null;
+  /** The next update the client was promised; null: another service. */
+  nextUpdate?: { current: string | null; ended: boolean } | null;
+}
+
+/** What the sender says about the dates in an e-mail (lib/promise-rules). */
+export interface PromiseAnswer {
+  promisedUpdateDate?: string | null;
+  otherDates?: string[];
+}
+
+/** A senior person has the client contact themselves. */
+export interface Takeover {
+  active: {
+    userId: string | null;
+    name: string;
+    role: string;
+    hasPhoto: boolean;
+    since: string;
+    reason: string;
+  } | null;
+  /** What the signed-in person would sign with. */
+  you: { name: string | null; role: string };
 }
 
 export type SendOutcome =
@@ -59,6 +83,19 @@ export interface ClientUpdateTemplateInfo {
   variables: string[];
 }
 
+export interface LatestCall {
+  contactId: string;
+  date: string;
+  caller: string | null;
+  reached: boolean;
+  uncertain: boolean;
+  note: string;
+  sentence: string | null;
+  clientUpdate: 'now' | 'next' | 'none' | null;
+  told: boolean;
+  nextDue: string | null;
+}
+
 export interface ClientUpdateCase {
   case: {
     claimId: string;
@@ -88,11 +125,29 @@ export interface ClientUpdateCase {
   templates: ClientUpdateTemplateInfo[];
   /** Templates what is on file supports. */
   applicableTemplates: string[];
+  /** The last call to the office; its note is for the team only. */
+  latestCall?: LatestCall | null;
+  /** The date to propose when an update goes out today; null: no schedule. */
+  nextUpdate?: { suggested: string; latest: string; days: number } | null;
   /** Why some are not offered now; null: nothing is held back. */
   templatesHeldReason?: string | null;
 }
 
 const BASE = '/admin/client-updates';
+
+export async function getTakeover(claimId: string): Promise<Takeover> {
+  const { data } = await apiClient.get(`${BASE}/claims/${claimId}/takeover`);
+  return data;
+}
+
+/** The signed-in person takes over; nobody can be put in for another. */
+export async function takeOverContact(claimId: string, input: { role: string; reason: string }): Promise<void> {
+  await apiClient.post(`${BASE}/claims/${claimId}/takeover`, input);
+}
+
+export async function endTakeover(claimId: string, reason: string): Promise<void> {
+  await apiClient.post(`${BASE}/claims/${claimId}/takeover/end`, { reason });
+}
 
 /** 409 answers carry `problems`; return them instead of throwing. */
 async function withProblems(call: () => Promise<{ data: any }>): Promise<SendOutcome> {
@@ -115,7 +170,7 @@ export async function getMessageContext(claimId: string): Promise<ClientMessageC
 
 export function sendClientMessage(
   claimId: string,
-  input: { subject: string; body: string }
+  input: { subject: string; body: string } & PromiseAnswer
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/claims/${claimId}/messages`, input));
 }
@@ -160,7 +215,7 @@ export async function confirmDraftDates(taskId: string): Promise<void> {
 
 export function sendTask(
   taskId: string,
-  input: { promisedUpdateDate?: string | null; expectedTo?: string | null }
+  input: PromiseAnswer & { expectedTo?: string | null }
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/tasks/${taskId}/send`, input));
 }

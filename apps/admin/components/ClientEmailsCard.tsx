@@ -32,6 +32,10 @@ import {
   inputClass,
 } from '@/components/ui';
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
+import { ContactTakeover } from '@/components/ContactTakeover';
+import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
+import { emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
+import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { needsEvidenceCheck } from '@/lib/client-update-rules';
 
@@ -77,8 +81,15 @@ function Composer({
   const [body, setBody] = useState(
     `${firstName ? `Dear ${firstName},` : 'Hello,'}\n\n\n\nKind regards,\n${context.signature}`
   );
+  const next = context.nextUpdate;
+  const [promise, setPromise] = useState(emptyPromise);
   const send = useMutation({
-    mutationFn: () => sendClientMessage(claimId, { subject, body }),
+    mutationFn: () =>
+      sendClientMessage(claimId, {
+        subject,
+        body,
+        ...(next ? promiseView(promise, { subject, body }, next, todayBerlin()).answer : {}),
+      }),
     onSuccess: (outcome) => {
       if (outcome.sent) onSent();
     },
@@ -121,6 +132,16 @@ function Composer({
         />
       </Field>
       <PlaceholderHint text={`${subject}\n${body}`} curlyOnly />
+      {next && (
+        <PromisedDate
+          id="client-message-promised"
+          subject={subject}
+          body={body}
+          form={promise}
+          next={next}
+          onChange={(form, text) => { setPromise(form); setBody(text); }}
+        />
+      )}
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={!ready || send.isPending} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -142,6 +163,7 @@ function DraftTask({
   template,
   data,
   to,
+  next,
   onChanged,
 }: {
   task: ClientUpdateTask;
@@ -149,14 +171,18 @@ function DraftTask({
   data: ClientUpdateCase;
   /** The client's address as shown here; the server compares it. */
   to: string | null;
+  next: { current: string | null; ended: boolean };
   onChanged: () => void;
 }) {
   const [subject, setSubject] = useState(task.draftSubject ?? '');
   const [body, setBody] = useState(task.draftBody ?? '');
-  const [promised, setPromised] = useState('');
+  const [promise, setPromise] = useState(emptyPromise);
   useEffect(() => {
+    setPromise((form) => promiseAfterLoad(form, body, task.draftBody ?? ''));
     setSubject(task.draftSubject ?? '');
     setBody(task.draftBody ?? '');
+    // Only when another text arrives, not while staff type.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.draftSubject, task.draftBody]);
   const dirty = subject !== (task.draftSubject ?? '') || body !== (task.draftBody ?? '');
 
@@ -173,7 +199,7 @@ function DraftTask({
   const send = useMutation({
     mutationFn: async () => {
       if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
-      return sendTask(task.id, { promisedUpdateDate: promised || null, expectedTo: to });
+      return sendTask(task.id, { ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to });
     },
     onSuccess: (outcome) => {
       if (outcome.sent || dirty) onChanged();
@@ -250,13 +276,16 @@ function DraftTask({
           {putDeadline.isError && <ErrorText error={putDeadline.error} fallback="Could not change the date" />}
         </div>
       )}
-      <Field
-        label="Next update promised by (optional)"
-        htmlFor={`task-promised-${task.id}`}
-        hint="Only if the text promises a date; otherwise the schedule sets the next due date."
-      >
-        <input id={`task-promised-${task.id}`} type="date" value={promised} onChange={(e) => setPromised(e.target.value)} className={`${inputClass} max-w-[200px]`} />
-      </Field>
+      <PromisedDate
+        id={`task-promised-${task.id}`}
+        subject={subject}
+        body={body}
+        form={promise}
+        next={next}
+        schedule={data.nextUpdate}
+        action={data.case.nextOfficeAction}
+        onChange={(form, text) => { setPromise(form); setBody(text); }}
+      />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -323,6 +352,7 @@ export function ClientEmailsCard({
   const caseQuery = useQuery({ queryKey: caseKey, queryFn: () => getClientUpdateCase(claimId) });
   const refreshCase = () => {
     queryClient.invalidateQueries({ queryKey: caseKey });
+    queryClient.invalidateQueries({ queryKey: ['admin-client-message-context', claimId] });
     onSent();
   };
 
@@ -374,6 +404,7 @@ export function ClientEmailsCard({
               <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{data.case.sequenceStopReason ? ` (${data.case.sequenceStopReason})` : ''}</StatusDot></div>
             )}
           </dl>
+          <ContactTakeover claimId={claimId} onChanged={refreshCase} />
           {data.case.openPromise && (
             <OpenPromise claimId={data.case.claimId} date={data.case.openPromise} onChanged={refreshCase} />
           )}
@@ -386,7 +417,8 @@ export function ClientEmailsCard({
           )}
 
           <div>
-            <h3 className="mb-2 text-sm font-semibold text-gray-900">To send ({open.length})</h3>
+            <LatestCallNote data={data} />
+            <h3 className="mb-2 mt-3 text-sm font-semibold text-gray-900">To send ({open.length})</h3>
             {open.length === 0 ? (
               <p className="text-sm text-gray-400">No drafted updates waiting.</p>
             ) : (
@@ -395,7 +427,7 @@ export function ClientEmailsCard({
                   t.kind === 'senior_review' ? (
                     <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} decided={!!data.case.decisionReceivedAt} onChanged={refreshCase} />
                   ) : (
-                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} onChanged={refreshCase} />
+                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt }} onChanged={refreshCase} />
                   )
                 )}
               </ul>

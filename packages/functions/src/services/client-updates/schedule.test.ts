@@ -13,7 +13,6 @@ import {
   mentionsDate,
   milestones,
   nextScheduledOfficeAction,
-  nextUpdateDueAfterSend,
   previousWorkingDay,
   stageFor,
   todayIso,
@@ -78,49 +77,6 @@ describe('update interval (≤ 28 days, ≤ 14 from + 6 months)', () => {
   it('fortnightly phase flag', () => {
     expect(isFortnightlyPhase(submitted, '2027-03-15')).toBe(false);
     expect(isFortnightlyPhase(submitted, '2027-03-16')).toBe(true);
-  });
-});
-
-describe('nextUpdateDueAfterSend', () => {
-  const submissionDate = '2026-09-16';
-  it('uses the promised date when inside the interval', () => {
-    expect(
-      nextUpdateDueAfterSend({
-        submissionDate,
-        sentOn: '2026-10-14',
-        promisedDate: '2026-11-01',
-      })
-    ).toBe('2026-11-01');
-  });
-  it('clamps a promise beyond 28 days', () => {
-    expect(
-      nextUpdateDueAfterSend({
-        submissionDate,
-        sentOn: '2026-10-14',
-        promisedDate: '2026-12-01',
-      })
-    ).toBe('2026-11-11');
-  });
-  it('falls back to the interval without a promise or with a past date', () => {
-    expect(
-      nextUpdateDueAfterSend({ submissionDate, sentOn: '2026-10-14' })
-    ).toBe('2026-11-11');
-    expect(
-      nextUpdateDueAfterSend({
-        submissionDate,
-        sentOn: '2026-10-14',
-        promisedDate: '2026-10-01',
-      })
-    ).toBe('2026-11-11');
-  });
-  it('clamps to 14 days after six months', () => {
-    expect(
-      nextUpdateDueAfterSend({
-        submissionDate,
-        sentOn: '2027-04-01',
-        promisedDate: '2027-04-28',
-      })
-    ).toBe('2027-04-15');
   });
 });
 
@@ -388,19 +344,6 @@ describe('client dates on Berlin working days', () => {
   it('suggests an earlier date over the holidays', () => {
     expect(initialNextUpdateDue('2026-11-27')).toBe('2026-12-24');
     expect(latestNextUpdate('2026-09-01', '2026-11-27')).toBe('2026-12-24');
-  });
-
-  it('keeps a date the client was given, whatever day it is', () => {
-    const send = (promisedDate: string | null) =>
-      nextUpdateDueAfterSend({
-        submissionDate: '2026-09-01',
-        sentOn: '2026-11-27',
-        promisedDate,
-      });
-    expect(send('2026-12-20')).toBe('2026-12-20');
-    expect(send('2026-12-25')).toBe('2026-12-25');
-    expect(send('2026-12-28')).toBe('2026-12-24');
-    expect(send(null)).toBe('2026-12-24');
   });
 
   it('the draft is ready a Berlin working day before', () => {

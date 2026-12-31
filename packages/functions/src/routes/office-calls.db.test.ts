@@ -861,7 +861,7 @@ describe('what a caller writes and the client’s account', () => {
     expect(JSON.stringify(shown)).not.toContain('FREE-TEXT');
   });
 
-  it('a corrected entry leaves the account', async () => {
+  it('a logged contact never reaches the account, corrected or not', async () => {
     const claimId = await makeClaim();
     const userId = await ownClient(claimId);
     const first = await call(
@@ -876,7 +876,7 @@ describe('what a caller writes and the client’s account', () => {
         summaryEn: 'A decision in May',
       }
     );
-    expect(JSON.stringify(await account(userId))).toContain('in May');
+    expect(JSON.stringify(await account(userId))).not.toContain('in May');
     const fix = await log('manager', claimId, {
       correctsContactId: first.body.contactId,
       clientNote: 'Not before July',

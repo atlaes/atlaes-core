@@ -25,6 +25,7 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
 import { PayoutFlowService } from '../services/payout-flow';
 import { REVIEWER_ROLES } from '../services/client-updates/senior-review';
+import { ContactTakeover } from '../services/client-updates/takeover';
 import { readinessGated } from '../services/payout-flow/readiness';
 import {
   CLIENT_MESSAGE_LIMITS,
@@ -175,8 +176,13 @@ router.post(
   }
 );
 
-const sendSchema = z.object({
+/** What the sender says about the dates in the text: `PromiseAnswer`. */
+const promiseAnswer = {
   promisedUpdateDate: isoDate.nullable().optional(),
+  otherDates: z.array(isoDate).max(50).optional(),
+};
+const sendSchema = z.object({
+  ...promiseAnswer,
   routineAcknowledgement: z.boolean().optional(),
   statedContactDates: z.array(isoDate).optional(),
   expectedTo: z.string().max(255).nullable().optional(),
@@ -353,6 +359,67 @@ router.patch('/claims/:id', validateUuidParams('id'), async (c) => {
   }
 });
 
+/** Personal takeover of the client contact (task 70). */
+router.get('/claims/:id/takeover', validateUuidParams('id'), async (c) => {
+  try {
+    const takeover = await ContactTakeover.view(
+      c.req.param('id'),
+      actorOf(c).id
+    );
+    return c.json({ success: true, ...takeover });
+  } catch (error) {
+    return fail(c, error, 'Client contact takeover');
+  }
+});
+
+const takeoverReason = z.string().trim().min(3).max(1000);
+/** POST { role, reason } — the signed-in person takes over, nobody else. */
+router.post(
+  '/claims/:id/takeover',
+  validateUuidParams('id'),
+  requireCapability('customer.takeover'),
+  async (c) => {
+    const parsed = await parseJson(
+      c,
+      z.object({
+        // One line: it is the last line of the signature.
+        role: z
+          .string()
+          .trim()
+          .min(1)
+          .max(60)
+          .regex(/^[^\r\n]+$/),
+        reason: takeoverReason,
+      })
+    );
+    if (!parsed.ok) return parsed.res;
+    try {
+      const claimId = c.req.param('id') as string;
+      await ContactTakeover.start(claimId, actorOf(c), parsed.data);
+      return c.json({ success: true }, 201);
+    } catch (error) {
+      return fail(c, error, 'Client contact takeover');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/takeover/end',
+  validateUuidParams('id'),
+  requireCapability('customer.takeover'),
+  async (c) => {
+    const parsed = await parseJson(c, z.object({ reason: takeoverReason }));
+    if (!parsed.ok) return parsed.res;
+    try {
+      const claimId = c.req.param('id') as string;
+      await ContactTakeover.end(claimId, actorOf(c), parsed.data.reason);
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Client contact takeover');
+    }
+  }
+);
+
 /** POST /claims/:id/promise-settled { note } — closed case: news given. */
 router.post(
   '/claims/:id/promise-settled',
@@ -524,10 +591,12 @@ router.get(
 const messageSchema = z.object({
   subject: z.string().max(CLIENT_MESSAGE_LIMITS.subject),
   body: z.string().max(CLIENT_MESSAGE_LIMITS.body),
+  ...promiseAnswer,
 });
 
 /**
- * POST /claims/:id/messages { subject, body } — e-mails the client and
+ * POST /claims/:id/messages { subject, body, promisedUpdateDate?,
+ * otherDates? } — e-mails the client and
  * records the message on the claim timeline. 409 with `problems` when it
  * was not sent (empty text, placeholder left, no address, SES failure).
  */

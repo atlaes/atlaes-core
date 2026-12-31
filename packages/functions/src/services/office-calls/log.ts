@@ -8,6 +8,9 @@
  *    three-month enquiry included, stays as it is.
  *  - Nobody reached: the call stays open and moves to the next attempt. No
  *    e-mail, and the promise to the client stays due.
+ *  - After the third failed try in a row the case manager is asked to
+ *    decide on a letter (./failed-calls.ts).
+ *  - The caller proposes what the client is told (./client-proposal.ts).
  *  - Nothing here writes to the client or changes who does.
  */
 
@@ -33,6 +36,7 @@ import {
   type StaffTaskRow,
 } from '../../drizzle/schema/staff-tasks';
 import { db } from '../../utils/db';
+import { logger, toErrorMeta } from '../../utils/logger';
 import { can } from '../../utils/staff-roles';
 import type { StaffTaskPriority, TaskViewer } from '../../utils/staff-tasks';
 import { ClientUpdatesService } from '../client-updates';
@@ -47,7 +51,9 @@ import {
   type Executor,
 } from '../staff-tasks/store';
 import { OpsSettingsService } from '../ops-settings';
+import { tellCaseManager, type ClientUpdateChoice } from './client-proposal';
 import { contactValues, type CaseContactInput } from './contacts';
+import { failedInRow, letterNotNeeded, suggestLetter } from './failed-calls';
 import { callKey, lockClaim, syncCallTasks, withCall } from './link';
 import { saveCallPlan } from './plans';
 import { callItems } from './queue';
@@ -68,8 +74,8 @@ export interface LogCallInput {
   outcome: string;
   /**
    * A sentence the case manager can use in the client update. Internal: it
-   * never goes into the contact's `summaryEn`, which the client's account
-   * shows.
+   * never goes into the contact's `summaryEn`, which staff may offer to a
+   * draft; the client's account shows neither.
    */
   clientNote?: string | null;
   /** An estimate or a doubt, not a confirmed answer. */
@@ -87,6 +93,10 @@ export interface LogCallInput {
     agreed?: boolean;
     reason?: string | null;
   } | null;
+  /** Update the client now, with the next update, or not at all. */
+  clientUpdate?: ClientUpdateChoice | null;
+  /** False: no task for a letter, although the calls keep failing. */
+  askForLetter?: boolean;
   /** Work for client service that follows from the call. */
   clientTask?: {
     reason: string;
@@ -101,6 +111,10 @@ export interface LoggedCall {
   repeated: boolean;
   nextDue: IsoDate | null;
   clientTaskId: string | null;
+  /** The task to decide on a letter, if one is open for this enquiry. */
+  letterTaskId: string | null;
+  /** The task to update the client now. */
+  updateTaskId: string | null;
 }
 
 const invalid = (message: string) => new StaffTaskError(message, 400);
@@ -130,6 +144,8 @@ async function earlier(
     repeated: true,
     nextDue: row.nextDue,
     clientTaskId: row.customerTaskId,
+    letterTaskId: row.letterTaskId,
+    updateTaskId: row.updateTaskId,
   };
 }
 
@@ -170,6 +186,8 @@ interface Save {
   contactId: string;
   /** Owner of the call that was made: the next one stays theirs. */
   ownerId: string | null;
+  /** The follow-up that was planned as a call of its own. */
+  plannedKey: string | null;
 }
 
 /** The follow-up as a call of its own: in the slot when free, else a task. */
@@ -194,6 +212,7 @@ async function planNext(
     time,
     agreed,
   };
+  s.plannedKey = `action:${call.id}`;
   if (!isOpen(action))
     return {
       ...call,
@@ -225,6 +244,7 @@ async function planNext(
     dedupeKey: `office_call_next:${s.input.requestId}`,
     createdBy: s.viewer.id,
   });
+  s.plannedKey = task ? `task:${task.id}` : null;
   if (task) await saveCallPlan(s.tx, task.id, { time, agreed });
   return action;
 }
@@ -319,7 +339,18 @@ const answered = (input: LogCallInput): LogCallInput =>
         newOffice: null,
         correctsContactId: null,
         caseContact: null,
+        clientUpdate: input.clientUpdate ? 'none' : null,
       };
+
+/** The call is saved, and the case manager's task with it, whatever happens. */
+const draft = (claimId: string, contactId: string) =>
+  ClientUpdatesService.draftAfterCall(claimId, contactId).catch((error) =>
+    logger.error('Draft after a call failed', {
+      claimId,
+      contactId,
+      ...toErrorMeta(error),
+    })
+  );
 
 export async function logCall(
   claimId: string,
@@ -330,7 +361,10 @@ export async function logCall(
   check(input);
   // Before looking for the call: the first save has closed it.
   const known = await earlier(db, claimId, input.requestId);
-  if (known) return known;
+  if (known) {
+    await draft(claimId, known.contactId);
+    return known;
+  }
   const caller = !can(viewer.role, 'cases.work');
   const items = await callItems(viewer, claimId);
   const item = items.find((i) => i.key === input.itemKey);
@@ -398,6 +432,7 @@ export async function logCall(
       viewer,
       contactId: contact.id,
       ownerId: task?.ownerId ?? null,
+      plannedKey: null,
     };
 
     let action = row.nextOfficeAction;
@@ -422,7 +457,53 @@ export async function logCall(
       });
     }
 
-    const clientTaskId = await addClientTask(save, task?.createdBy ?? null);
+    // A try nobody had planned counts for the call it led to.
+    const enquiryKey =
+      kind === 'action' || kind === 'task' ? item!.key : save.plannedKey;
+    const failed =
+      input.reached || !enquiryKey
+        ? null
+        : (await failedInRow(tx, enquiryKey)) + 1;
+    const requestedBy = task?.createdBy ?? null;
+    const gpr = isClientUpdateCase(row);
+    let letterTaskId: string | null = null;
+    if (input.reached && enquiryKey === input.itemKey && enquiryKey)
+      await letterNotNeeded(
+        tx,
+        { claimId, enquiryKey },
+        { actorId: viewer.id, reason: 'The pension office was reached' },
+        'cancelled'
+      );
+    else if (
+      gpr &&
+      enquiryKey &&
+      failed !== null &&
+      input.askForLetter !== false &&
+      failed >=
+        (await OpsSettingsService.officeCallRules()).failedCallsBeforeLetter
+    )
+      letterTaskId = await suggestLetter(tx, {
+        claimId,
+        enquiryKey,
+        failed,
+        office: row.pensionOffice || row.drvOffice || null,
+        requestedBy,
+        viewer,
+      });
+    const clientUpdate = gpr ? (input.clientUpdate ?? null) : null;
+    const updateTaskId =
+      clientUpdate === 'now'
+        ? await tellCaseManager(tx, {
+            row,
+            requestId: input.requestId,
+            sentence: clean(input.clientNote),
+            uncertain: !!input.uncertain,
+            requestedBy,
+            viewer,
+          })
+        : null;
+
+    const clientTaskId = await addClientTask(save, requestedBy);
     const values = contactValues(input.caseContact ?? {});
     if (values)
       await tx.insert(officeCaseContacts).values({
@@ -447,6 +528,11 @@ export async function logCall(
       correctsContactId: input.correctsContactId ?? null,
       nextDue: input.next?.dueDate ?? null,
       customerTaskId: clientTaskId,
+      enquiryKey,
+      failedInRow: failed,
+      letterTaskId,
+      clientUpdate,
+      updateTaskId,
       loggedBy: viewer.id,
     });
     await tx.insert(auditLogs).values({
@@ -461,6 +547,10 @@ export async function logCall(
         reached: input.reached,
         next: input.next ?? null,
         clientTaskId,
+        failedInRow: failed,
+        letterTaskId,
+        clientUpdate,
+        updateTaskId,
         corrects: input.correctsContactId ?? null,
       },
     });
@@ -469,10 +559,14 @@ export async function logCall(
       repeated: false,
       nextDue: input.next?.dueDate ?? null,
       clientTaskId,
+      letterTaskId,
+      updateTaskId,
     };
   });
   // Nothing planned: the schedule's own next step, as after every contact.
   if (!result.repeated && input.reached && !input.next)
     await ClientUpdatesService.ensureOfficeAction(claimId);
+  // Safe to repeat: a second save finishes a draft the first one missed.
+  await draft(claimId, result.contactId);
   return result;
 }

@@ -125,6 +125,7 @@ export interface A1002ValiditySetting {
 export interface OfficeCallRulesSetting {
   retryWorkingDays: number;
   daysBeforeClientUpdate: number;
+  failedCallsBeforeLetter: number;
 }
 
 /** Berlin working days until a new automatic task is due. */

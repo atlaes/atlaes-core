@@ -36,6 +36,7 @@ import * as mail from '../services/email';
 import { env } from '../utils/env';
 import * as clientMail from '../services/client-updates/emails/send';
 import { OpsSettingsService } from '../services/ops-settings';
+import { asShown } from '../test/send-draft';
 
 // Firm-scoped portal routes against a real database. Mirrors
 // claims-stop.test.ts so it runs in isolation:
@@ -1549,7 +1550,11 @@ describe('Law firm portal routes', () => {
                 return signer.call(OpsSettingsService);
               });
             try {
-              const res = await updates('POST', `/tasks/${draft.id}/send`, {});
+              const res = await updates(
+                'POST',
+                `/tasks/${draft.id}/send`,
+                asShown(draft.draft_body)
+              );
               expect(res.status).toBe(409);
               expect((await res.json()).problems.join()).toMatch(
                 edited ? /Posting date changed/ : /draft changed/
@@ -1570,13 +1575,24 @@ describe('Law firm portal routes', () => {
             .mockImplementationOnce(async () => {
               // A second click meanwhile does not send it twice.
               expect(
-                (await updates('POST', `/tasks/${draft.id}/send`, {})).status
+                (
+                  await updates(
+                    'POST',
+                    `/tasks/${draft.id}/send`,
+                    asShown(draft.draft_body)
+                  )
+                ).status
               ).toBe(400);
               await fix(claim.id);
               return false;
             });
           try {
-            const send = () => updates('POST', `/tasks/${draft.id}/send`, {});
+            const send = () =>
+              updates(
+                'POST',
+                `/tasks/${draft.id}/send`,
+                asShown(draft.draft_body)
+              );
             const failed = await send();
             expect(failed.status).toBe(409);
             expect((await failed.json()).problems.join()).toMatch(
@@ -1651,7 +1667,11 @@ describe('Law firm portal routes', () => {
             .spyOn(clientMail, 'sendClientUpdateEmail')
             .mockResolvedValue(true);
           try {
-            const sent = await updates('POST', `/tasks/${draft.id}/send`, {});
+            const sent = await updates(
+              'POST',
+              `/tasks/${draft.id}/send`,
+              asShown(draft.draft_body)
+            );
             expect(sent.status).toBe(200);
           } finally {
             mail.mockRestore();
@@ -1679,7 +1699,11 @@ describe('Law firm portal routes', () => {
                 return false;
               });
             try {
-              await updates('POST', `/tasks/${draft.id}/send`, {});
+              await updates(
+                'POST',
+                `/tasks/${draft.id}/send`,
+                asShown(draft.draft_body)
+              );
               expect((await drafts(claim.id))[0].status).toBe('cancelled');
               // The same after a crash; an answer to a contact stays.
               await testClient`

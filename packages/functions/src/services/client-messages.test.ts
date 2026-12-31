@@ -13,6 +13,12 @@ const mocks = vi.hoisted(() => ({
   inserts: [] as { table: unknown; values: unknown }[],
 }));
 
+// The database here is a stand-in; takeover.db.test.ts has the real one.
+vi.mock('./client-updates/takeover', () => ({
+  personalSigner: async () => null,
+  takeoverProblem: async () => ({ signer: null, problem: null }),
+  signatureOf: () => '',
+}));
 vi.mock('../utils/env', () => ({ env: mocks.env }));
 vi.mock('../utils/logger', () => ({
   logger: { info: () => {}, warn: () => {}, error: () => {} },
@@ -40,6 +46,13 @@ vi.mock('../utils/db', () => {
     where: () => chain,
     limit: async () => mocks.claimRows,
   };
+  // Nothing was sent before; office-calls-follow-up.db.test.ts has the rest.
+  const none = {
+    from: () => none,
+    where: () => none,
+    orderBy: () => none,
+    limit: async () => [],
+  };
   const insert = (table: unknown) => ({
     values: async (values: unknown) => {
       mocks.inserts.push({ table, values });
@@ -48,7 +61,8 @@ vi.mock('../utils/db', () => {
   return {
     db: {
       select: () => chain,
-      transaction: async (fn: (tx: unknown) => Promise<void>) => fn({ insert }),
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({ insert, select: () => none, execute: async () => [] }),
     },
   };
 });
@@ -150,6 +164,7 @@ describe('ClientMessagesService.send', () => {
       body: 'Dear Ana,\n\nWe received your payslip.\n\nKind regards,\nJohannes',
       brand: 'gpr',
       replyTo: 'refund@germanypensionrefund.com',
+      signer: null,
     });
 
     const timeline = mocks.inserts.find((i) => i.table === claimWorkflowStates);
@@ -171,6 +186,23 @@ describe('ClientMessagesService.send', () => {
       action: 'client_message_sent',
       resourceId: CLAIM,
     });
+  });
+
+  it('another service: dates in the text need no answer, and nothing is promised', async () => {
+    mocks.claimRows = [claim({ caseType: 'bav_cashout', applicationId: null })];
+    const message = {
+      subject: 'Hello',
+      body: "You'll hear from us by 11 January 2099.",
+    };
+    expect(
+      await ClientMessagesService.send(CLAIM, actor, message)
+    ).toMatchObject({ sent: true });
+    expect(
+      await ClientMessagesService.send(CLAIM, actor, {
+        ...message,
+        promisedUpdateDate: '2099-01-11',
+      })
+    ).toMatchObject({ sent: false });
   });
 
   it('refuses empty text and leftover placeholders without sending', async () => {
