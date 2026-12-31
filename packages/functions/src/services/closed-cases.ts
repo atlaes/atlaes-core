@@ -411,6 +411,8 @@ const isObject = (v: JsonValue): v is { [key: string]: JsonValue } =>
 /** Removes what a case manager may not see of closed claims. */
 async function redact(value: JsonValue, masks: Mask[]): Promise<JsonValue> {
   if (typeof value === 'string') {
+    // A stretch of a random id can pass for an IBAN.
+    if (isUuid(value)) return value;
     const key = keyOfFileLink(value);
     if (key) return (await classifyFile(key)).open ? value : null;
     return masks.reduce(
