@@ -456,6 +456,7 @@ describe('at the law firm', () => {
     expect(asked.body.sent).toBe(true);
     expect(mails).toHaveLength(1);
     expect(mails[0].to).toBe(`${tag}-client@example.com`);
+    expect(mails[0].replyTo).toBe('refund@germanypensionrefund.com');
     expect(mails[0].text).toContain('Payment declaration');
     expect(mails[0].text).not.toContain('Power of attorney');
     expect(mails[0].text).toContain(ADDRESS[1]);
@@ -607,6 +608,9 @@ describe('postal receipt e-mail', () => {
     await sendDueReceiptMails();
     await sendDueReceiptMails();
     const mine = mails.filter((m) => m.to === `${tag}-client@example.com`);
+    expect(mine.map((m) => m.replyTo)).toEqual(
+      mine.map(() => 'refund@germanypensionrefund.com')
+    );
     expect(mine).toHaveLength(1);
     expect(mine[0].subject).toBe('We’ve received your original documents');
     expect(mine[0].text).toContain(
@@ -1282,6 +1286,25 @@ describe('after a correction', () => {
     await releaseByPerson(c.id, manager.id);
     expect((await receipt(c.id)).status).toBe(200);
     expect(await status()).toMatchObject({ a1310: 'signed' });
+  });
+
+  it('the task “Sign again” names the papers not to ask for online', async () => {
+    const byPost = await ordered(elsewhere);
+    await decide(byPost.id, true);
+    const online = await ordered(elsewhere);
+    for (const { id } of [byPost, online])
+      await DrvPackDataService.update(id, manager.id, { vsnr: '65120390S520' });
+    // By post: only the reply form is left to sign.
+    const [task, ...more] = await open(byPost.id);
+    expect(more).toHaveLength(0);
+    expect(task.detail).toContain('missing on: Reply form');
+    expect(task.detail).toMatch(
+      /Do not ask for these online: they come by post as paper originals \(([^)]*A1310[^)]*, Power of attorney|Power of attorney, [^)]*A1310[^)]*)\)/
+    );
+    // Without the paper route all are asked for online.
+    const [other] = await open(online.id);
+    expect(other.detail).toMatch(/A1310/);
+    expect(other.detail).not.toContain('Do not ask for these online');
   });
 
   it('no scan is taken for a paper that comes by post', async () => {
