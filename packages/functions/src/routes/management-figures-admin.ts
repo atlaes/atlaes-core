@@ -56,6 +56,7 @@ import {
   revenueFigures,
   revenuePage,
 } from '../services/management-figures/revenue';
+import { withPartnerRegister } from '../services/partner-register-store';
 import { isIsoDate, todayBerlin } from '../services/payout-flow/deadlines';
 import { logger, toErrorMeta } from '../utils/logger';
 import { getPresignedUrl } from '../utils/s3';
@@ -67,6 +68,9 @@ router.use(
   requireRole('admin'),
   requireCapability('finance.view')
 );
+
+// Sources carry the names of the partner register.
+router.use('/leads/*', withPartnerRegister);
 
 const page = z.coerce.number().int().min(1).max(1_000_000).default(1);
 const periodQuery = z.object({

@@ -2,8 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { claimsTable } from '../drizzle/schema/claims';
+import { leads } from '../drizzle/schema/leads';
 import {
   partnerHolds,
   partnerLinks,
@@ -24,6 +25,8 @@ import { refreshPartnerRegister } from '../services/partner-register-store';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { AuthService } from '../utils/auth';
 import { db } from '../utils/db';
+import { adminEligibilityLeads } from './eligibility-leads';
+import managementFiguresAdmin from './management-figures-admin';
 import partnerRegisterAdmin from './partner-register-admin';
 import partnersAdmin from './partners-admin';
 
@@ -36,6 +39,8 @@ type Json = any;
 const app = new Hono();
 app.route('/api/admin/partners', partnerRegisterAdmin);
 app.route('/api/admin/partners', partnersAdmin);
+app.route('/api/admin/management-figures', managementFiguresAdmin);
+app.route('/api/admin/eligibility-leads', adminEligibilityLeads);
 
 const ids: Record<string, string> = {};
 const tokens: Record<string, string> = {};
@@ -119,6 +124,41 @@ describe('partner register', () => {
       )
     ).toEqual(sort(INITIAL_PARTNERS));
     expect(sort(register.links)).toEqual(sort(INITIAL_LINKS));
+  });
+
+  it.each([
+    '/management-figures/leads?day=2009-03-15',
+    '/management-figures/leads/list?day=2009-03-15',
+    '/eligibility-leads?type=review&limit=100',
+    '/eligibility-leads/sources?type=review',
+  ])('a name added in another process shows in %s', async (url) => {
+    const id = `fresh${stamp}`;
+    const email = `test-register-fresh-${stamp}@example.com`;
+    await refreshPartnerRegister(true);
+    await db
+      .insert(partners)
+      .values({ id, label: 'Fresh name', kind: 'track' });
+    await db.insert(leads).values({
+      email,
+      type: 'gpr-elig-review',
+      source: 'test',
+      partner: id,
+      createdAt: new Date('2009-03-10T12:00:00Z'),
+    });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 61_000);
+    try {
+      const res = await app.request(`/api/admin${url}`, {
+        headers: { Authorization: `Bearer ${tokens.manager}` },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain('Fresh name');
+    } finally {
+      clock.mockRestore();
+      await db.delete(leads).where(eq(leads.email, email));
+      await db.delete(partners).where(eq(partners.id, id));
+      await refreshPartnerRegister(true);
+    }
   });
 
   it('lets managers only read and change it', async () => {

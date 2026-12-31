@@ -20,6 +20,7 @@ import {
   listEligibilityLeads,
   listEligibilityLeadSources,
 } from '../services/leads/eligibility-list';
+import { withPartnerRegister } from '../services/partner-register-store';
 import { introduceByCode } from '../services/friend-referrals/introductions';
 import { normalizeLeadBody } from './leads';
 
@@ -115,7 +116,13 @@ export default eligibilityLeads;
 // ------------------------------------------------------------------- admin
 
 export const adminEligibilityLeads = new Hono();
-adminEligibilityLeads.use('*', authMiddleware, requireRole('admin'));
+// Sources carry the names of the partner register.
+adminEligibilityLeads.use(
+  '*',
+  authMiddleware,
+  requireRole('admin'),
+  withPartnerRegister
+);
 
 adminEligibilityLeads.get('/', async (c) => {
   const parsed = leadListQuerySchema.safeParse(c.req.query());
