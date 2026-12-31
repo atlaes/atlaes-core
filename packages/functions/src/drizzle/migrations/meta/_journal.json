@@ -729,6 +729,20 @@
       "when": 1799005400000,
       "tag": "0112_after_payout",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1799006800000,
+      "tag": "0126_paper_originals",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1799006900000,
+      "tag": "0127_paper_original_guides",
+      "breakpoints": true
     }
   ]
 }

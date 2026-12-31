@@ -138,6 +138,12 @@ import {
 } from './correction-hold-state';
 import { papersToRenew, signaturesMissing } from './identity-correction-state';
 import { syncSignatureTask } from './identity-signature-task';
+import { withOriginals } from './paper-originals';
+import {
+  firmOriginals,
+  refusePostingWithoutOriginals,
+  type FirmOriginals,
+} from './paper-originals/state';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -268,6 +274,8 @@ export interface FirmContext {
 
 export interface FirmClaimListItem {
   id: string;
+  /** Two papers on paper (ch. 03); null: not needed. */
+  originals: FirmOriginals | null;
   claimantName: string | null;
   status: string | null;
   pensionType: string | null;
@@ -1334,10 +1342,12 @@ export class LawFirmService {
       .orderBy(desc(claimsTable.lawFirmAssignedAt), desc(claimsTable.createdAt))
       .limit(limit)
       .offset(offset);
+    const originals = await firmOriginals(rows.map((r) => r.id));
 
     return {
       claims: rows.map((r) => ({
         id: r.id,
+        originals: originals.get(r.id) ?? null,
         claimantName: claimantName(r),
         status: r.status,
         pensionType: r.pensionType,
@@ -1606,6 +1616,8 @@ export class LawFirmService {
           missingData,
           missingDataReported,
         },
+        /** Two papers on paper (ch. 03); null: not needed. */
+        originals: (await firmOriginals([claimId])).get(claimId) ?? null,
         copyFields: caseCopyFieldsFor(claim),
         copyBlock: caseCopyBlockFor(claim),
         claimant: {
@@ -2287,7 +2299,12 @@ export class LawFirmService {
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
         certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
-        renewed: renewed.papers,
+        renewed: await withOriginals(
+          claim,
+          mapping.client,
+          renewed.papers,
+          opts
+        ),
       });
       bytes = pack.pdf;
       manifest = pack.manifest;
@@ -3194,6 +3211,9 @@ export class LawFirmService {
       );
     }
 
+    if (input.event === 'submitted' && !postedAnyway)
+      await refusePostingWithoutOriginals(claimId);
+
     const next = nextCaseState(current, input.event);
     const now = new Date();
     const when = input.date ? new Date(`${input.date}T12:00:00Z`) : now;
@@ -3235,6 +3255,8 @@ export class LawFirmService {
           ? await openCorrectionHold(claimId, tx)
           : null;
       refusePostingDuringHold(correction, !!ended);
+      if (input.event === 'submitted' && !postedAnyway)
+        await refusePostingWithoutOriginals(claimId, tx);
       const posted =
         input.event === 'submitted'
           ? await this.versionPosted(tx, claimId, postedAnyway, {

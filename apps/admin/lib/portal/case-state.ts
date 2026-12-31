@@ -5,6 +5,7 @@
  */
 
 import { fmtDate, fmtDateTime } from './format';
+import { ORIGINALS_LABEL, type OriginalsState } from './originals-texts';
 
 export interface CaseStateInput {
   lawFirmRef: string | null;
@@ -15,11 +16,14 @@ export interface CaseStateInput {
   packFrozen?: boolean;
   firmSubmittedAt?: string | null;
   availableUntil?: string | null;
+  /** Two papers the client signs by hand; null: not needed. */
+  originals?: { state: OriginalsState } | null;
 }
 
 export type CaseStateKind =
   | 'stopped'
   | 'posted'
+  | 'originals'
   | 'needs_reference'
   | 'ready'
   | 'to_post';
@@ -52,6 +56,13 @@ export function caseState(c: CaseStateInput): CaseState {
         ? `Verfügbar bis ${fmtDateTime(c.availableUntil)}`
         : null,
       tone: 'green',
+    };
+  if (c.originals && c.originals.state !== 'received')
+    return {
+      kind: 'originals',
+      label: ORIGINALS_LABEL[c.originals.state],
+      detail: null,
+      tone: 'warn',
     };
   if (!c.lawFirmRef?.trim())
     return {

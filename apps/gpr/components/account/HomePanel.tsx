@@ -23,6 +23,7 @@ import {
   type TodoItem,
 } from './home-state';
 import { RejectionPanel } from './RejectionPanel';
+import { PaperOriginalsPanel } from './PaperOriginalsPanel';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
 import { usePayoutStateQuery } from './payout/usePayout';
 
@@ -374,6 +375,8 @@ export function HomePanel({ data }: { data: AccountCase }) {
               </p>
             </Card>
           ) : null}
+
+          <PaperOriginalsPanel claimId={data.caseId} />
 
           <TaskCard
             tasks={tasks}

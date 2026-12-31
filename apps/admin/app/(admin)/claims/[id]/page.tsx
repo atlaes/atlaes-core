@@ -33,6 +33,7 @@ import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurcharg
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
+import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
 import { identityHistoryTitle } from '@/lib/identity-window-rules';
 import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
@@ -707,6 +708,8 @@ export default function ClaimDetailPage() {
               onPreview={setViewer}
               onChanged={invalidate}
             />
+
+            {isDrv && claim.status !== 'draft' && <PaperOriginalsCard claimId={claim.id} wrap={(body) => <Section id="paper-originals" title="Paper originals">{body}</Section>} onChanged={invalidate} />}
 
             {isLawFirmClaim && isDrv && (
               <CorrectionHoldCard

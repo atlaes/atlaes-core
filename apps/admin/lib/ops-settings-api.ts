@@ -26,7 +26,8 @@ export type OpsSettingKey =
   | 'a1002_validity'
   | 'statement_warning'
   | 'statement_import'
-  | 'letter_translation';
+  | 'letter_translation'
+  | 'paper_originals';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -46,6 +47,13 @@ export interface LetterTranslationSetting {
   enabled: boolean;
   /** Staff who may check a German original, besides the managers. */
   german_readers: string[];
+}
+
+/** GPR: two forms signed by hand and posted to the law firm; empty = off. */
+export interface PaperOriginalsSetting {
+  firmAddress: string[];
+  startsOn: string | null;
+  receiptMailFrom: string | null;
 }
 
 export interface StatementWarningSetting {
@@ -316,6 +324,10 @@ export async function saveOpsSetting(
   value: PayoutCompletionSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'paper_originals',
+  value: PaperOriginalsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'identity_window',
   value: IdentityWindowSetting
 ): Promise<OpsSetting>;
@@ -397,6 +409,7 @@ export async function saveOpsSetting(
     | StatementWarningSetting
     | StatementImportSetting
     | LetterTranslationSetting
+    | PaperOriginalsSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

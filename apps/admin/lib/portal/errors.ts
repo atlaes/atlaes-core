@@ -6,6 +6,7 @@
  */
 
 import { fmtDate } from './format';
+import { ORIGINALS_DEFECT } from './originals-texts';
 
 export const SESSION_EXPIRED =
   'Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.';
@@ -95,6 +96,11 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
   [
     /not released to|not routed via/,
     'Dieses Mandat ist für Ihre Kanzlei nicht mehr freigegeben.',
+  ],
+  // Paper originals
+  [
+    /two paper originals of this case|so new originals are needed/,
+    ORIGINALS_DEFECT,
   ],
   // Posting date
   [

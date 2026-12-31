@@ -37,6 +37,8 @@ import {
   referenceChanged,
 } from '@/lib/portal/case-state';
 import { ReloadButton } from '@/components/portal/reload-button';
+import { PaperOriginalsSection } from '@/components/portal-cases/PaperOriginalsSection';
+import { postingWaitsForOriginals } from '@/lib/portal/originals-texts';
 import {
   AZ_DUPLICATE,
   DOCUMENT_UNAVAILABLE,
@@ -223,7 +225,11 @@ export default function PortalCasePage() {
   const halted = !isSubmitted && (!!blocked || !!claim.onHold);
   const azLocked = stopped || halted;
   const showAzForm = !azLocked && (!azValid || azEditing);
-  const canPost = azValid && !showAzForm && claim.postingOpen !== false;
+  const canPost =
+    azValid &&
+    !showAzForm &&
+    claim.postingOpen !== false &&
+    !postingWaitsForOriginals(claim.originals);
   const downloadAllowed =
     !halted &&
     (claim.download ? claim.download.allowed : azValid && claim.packageReady) &&
@@ -246,6 +252,7 @@ export default function PortalCasePage() {
     packFrozen: claim.pack?.frozen,
     firmSubmittedAt: submittedDate,
     availableUntil,
+    originals: claim.originals,
   };
   const state = caseState(stateInput);
 
@@ -663,6 +670,11 @@ export default function PortalCasePage() {
                       </Note>
                     )}
                 </div>
+
+                <PaperOriginalsSection
+                  claimId={id}
+                  originals={claim.originals}
+                />
 
                 <form
                   onSubmit={saveSubmission}
