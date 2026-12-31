@@ -142,6 +142,9 @@ const FOLLOW_UP: RegExp[] = [
   `POST /api/admin/letters/${ID}/outside/(acknowledge|reverse)`,
   // What a late letter says, and that somebody read the German original.
   `POST /api/admin/letters/${ID}/(facts|original-checked|translate)`,
+  // The actions that follow from it. Asking the client is another route.
+  `POST /api/admin/letters/${ID}/actions(/(review|links|office))?`,
+  `(PATCH|POST) /api/admin/letters/${ID}/actions/${ID}(/(settle|reopen))?`,
   // A late letter of the pension office, and checking what came in.
   `POST ${CLAIM}/drv-letters`,
   `POST ${CLAIM}/client-files/${ID}/reviewed`,

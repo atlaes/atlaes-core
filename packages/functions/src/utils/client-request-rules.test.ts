@@ -7,6 +7,7 @@ import {
   emptyItem,
   eventLine,
   filesToCheck,
+  lateDateText,
   mailNote,
   mailStart,
   mayMakeCurrent,
@@ -14,6 +15,11 @@ import {
   requestGroups,
   type AskForm,
 } from '../../../../apps/admin/lib/client-request-rules';
+
+import {
+  clientDateTooLate,
+  latestClientDate,
+} from '../services/client-requests/rules';
 
 const day = (v: string | null) => v ?? '';
 const form = (over: Partial<AskForm> = {}): AskForm => ({
@@ -226,4 +232,29 @@ it('asking again: the office deadline only when the form has it', () => {
     'officeDeadline',
     '2027-02-01'
   );
+});
+
+describe('the client’s date and the office deadline', () => {
+  const r = {
+    state: 'open' as const,
+    dueDate: '2027-01-15',
+    officeDeadline: '2027-01-12',
+  };
+
+  it('may be the deadline itself, not later', () => {
+    expect(latestClientDate('2027-01-12')).toBe('2027-01-12');
+    expect(latestClientDate(null)).toBeNull();
+    expect(clientDateTooLate(r)).toBe(true);
+    expect(clientDateTooLate({ ...r, dueDate: '2027-01-12' })).toBe(false);
+    expect(clientDateTooLate({ ...r, dueDate: null })).toBe(false);
+    expect(clientDateTooLate({ ...r, officeDeadline: null })).toBe(false);
+    expect(clientDateTooLate({ ...r, state: 'received' })).toBe(false);
+  });
+
+  it('says what to do, and that nothing was sent', () => {
+    const text = lateDateText(r, day);
+    expect(text).toContain('2027-01-15');
+    expect(text).toContain('2027-01-12');
+    expect(text).toContain('Nothing was sent');
+  });
 });

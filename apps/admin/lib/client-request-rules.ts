@@ -78,6 +78,13 @@ export function dateLine(
     .join(' · ');
 }
 
+/** The office's deadline moved to before the date the client was given. */
+export const lateDateText = (
+  r: Pick<ClientRequest, 'dueDate' | 'officeDeadline'>,
+  formatDate: FormatDate
+): string =>
+  `The client’s date (${formatDate(r.dueDate)}) is after the office deadline (${formatDate(r.officeDeadline)}). Set a new date under “Change dates” and tell the client. Nothing was sent to the client.`;
+
 /** Files of the latest round, which are the ones to check. */
 export const filesToCheck = <T extends Pick<ClientRequest, 'files' | 'round'>>(
   r: T

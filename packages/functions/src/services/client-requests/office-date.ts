@@ -6,30 +6,21 @@
  */
 import type { Executor } from '../staff-tasks/store';
 import type { IsoDate } from '../payout-flow/deadlines';
+import { officeDeadlinesOf } from '../letter-actions/deadline';
+import { latestClientDate } from './rules';
 import { ClientRequestError } from './store';
 
 /**
- * The office deadline that counts, per request.
- *
- * MERGE WITH LANE X2 (letter actions): replace the body with
- *   const all = await officeDeadlinesOf(exec, requests);
- *   return new Map([...all].map(([id, d]) => [id, latestClientDate(d)]));
- * (services/letter-actions/deadline.ts, services/client-requests/rules.ts),
- * so a newer letter counts. This is the only place to change.
+ * The latest date the client can be given, per request: the deadline of the
+ * newest letter about it, not only of its first one.
  */
 export async function latestClientDates(
-  _exec: Executor,
+  exec: Executor,
   requests: { id: string; officeDeadline: IsoDate | null }[]
 ): Promise<Map<string, IsoDate | null>> {
-  return new Map(requests.map((r) => [r.id, r.officeDeadline]));
+  const deadlines = await officeDeadlinesOf(exec, requests);
+  return new Map([...deadlines].map(([id, d]) => [id, latestClientDate(d)]));
 }
-
-/** The office's deadline moved to before the date the client works to. */
-export const clientDateTooLate = (r: {
-  dueDate: IsoDate | null;
-  officeDeadline: IsoDate | null;
-}): boolean =>
-  !!r.dueDate && !!r.officeDeadline && r.dueDate > r.officeDeadline;
 
 /** Why the client cannot be given this date; null: they can. */
 export function clientDateProblem(

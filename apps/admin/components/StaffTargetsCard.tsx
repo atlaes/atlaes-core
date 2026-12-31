@@ -18,6 +18,7 @@ const PREVIEW_KEY = ['staff-alert-preview'];
 const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['drv_letter', 'DRV letter: first review'],
   ['letter_original', 'DRV letter: check the German original'],
+  ['letter_action', 'DRV letter: action without a date of its own'],
   ['correction_review', 'Replacement document: check'],
   ['upload_check', 'Uploaded document: verify'],
   ['identity_change_review', 'Change before the certificate: check'],

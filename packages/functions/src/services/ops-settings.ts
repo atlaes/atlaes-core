@@ -604,6 +604,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   drv_letter: taskOwner,
   /** A German reader: a manager, or named in `letter_translation`. */
   letter_original: taskOwner,
+  /** Several actions on one letter, each with its own task. */
+  letter_action: taskOwner,
   outside_payment: taskOwner,
   /** Senior person for rejections and objection deadlines; a manager. */
   rejection_review: taskOwner,
@@ -651,6 +653,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   letter_original: taskTarget('letter_original'),
+  letter_action: taskTarget('letter_action'),
   payout_alert: taskTarget('payout_alert'),
   possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),

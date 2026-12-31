@@ -63,6 +63,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 1,
   },
+  // One of several actions that follow from a letter, with its own date
+  // (services/letter-actions). No target in the handover: two days.
+  letter_action: {
+    label: 'Follow up an action of a DRV letter',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
   // A payment of a case outside the platform; due on the agreed day, and
   // without one on the next working day.
   outside_payment: {
@@ -187,6 +194,7 @@ export type StaffTaskSource =
   | 'claim_identity'
   | 'drv_letter'
   | 'letter_text'
+  | 'letter_action'
   | 'drv_rejection'
   | 'lead'
   | 'payout_task'

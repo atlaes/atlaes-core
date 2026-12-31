@@ -14,6 +14,7 @@ import {
   type RequestAccepts,
 } from '@/lib/client-requests-api';
 import {
+  lateDateText,
   ACCEPTS_LABEL,
   askInput,
   changeOf,
@@ -350,6 +351,14 @@ function RequestRow({
           </div>
         </details>
       )}
+      {r.clientDateTooLate && (
+        <p
+          role="alert"
+          className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900"
+        >
+          {lateDateText(r, formatDate)}
+        </p>
+      )}
       {isActive(r) && r.lateForOffice && (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           The client expects to be later than the office deadline. Nothing was
@@ -436,7 +445,7 @@ function RequestRow({
                     part: r.part ?? '',
                     dueDate: '',
                     ...(r.kind !== 'correction' && {
-                      officeDeadline: r.officeDeadline ?? '',
+                      officeDeadline: r.firstOfficeDeadline ?? '',
                     }),
                   })
                 }
@@ -470,7 +479,7 @@ function RequestRow({
                       kind: 'dates',
                       text: '',
                       dueDate: r.dueDate ?? '',
-                      officeDeadline: r.officeDeadline ?? '',
+                      officeDeadline: r.firstOfficeDeadline ?? '',
                     })
                   }
                 >
@@ -571,7 +580,11 @@ function RequestRow({
                   <Field
                     label="Office deadline (optional)"
                     htmlFor={`${id}-office`}
-                    hint="Not shown to the client."
+                    hint={
+                      r.officeDeadline === r.firstOfficeDeadline
+                        ? 'Not shown to the client.'
+                        : `Not shown to the client. This is the date of the first letter; now ${r.officeDeadline ? formatDate(r.officeDeadline) : 'none'} counts, of a newer one.`
+                    }
                   >
                     <input
                       id={`${id}-office`}
@@ -657,15 +670,18 @@ function FormButtons({
   );
 }
 
-function AskFields({
+export function AskFields({
   claimId,
   letterId,
+  letterAction,
   roles,
   onClose,
   onSaved,
 }: {
   claimId: string;
   letterId: string | null;
+  /** The kind of action the letter gets for it. */
+  letterAction?: string;
   roles: { role: string; label: string }[];
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -706,7 +722,7 @@ function AskFields({
       : undefined
   );
   const save = useMutation({
-    mutationFn: () => askClient(claimId, input!),
+    mutationFn: () => askClient(claimId, { ...input!, letterAction }),
     onSuccess: (r) => onSaved(mailNote(r, !!input?.message)),
   });
   return (

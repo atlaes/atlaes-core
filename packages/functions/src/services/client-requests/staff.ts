@@ -55,6 +55,7 @@ import {
   REQUEST_KIND_LABELS,
   isActive,
   isRealDate,
+  clientDateTooLate,
   lateForOffice,
   remindersPaused,
   type RequestAccepts,
@@ -62,6 +63,12 @@ import {
   type RequestKind,
   type RequestState,
 } from './rules';
+import type { LetterActionKind } from '../../utils/letter-actions';
+import { officeDeadlinesOf } from '../letter-actions/deadline';
+import {
+  actionsForRequests,
+  requestDatesChanged,
+} from '../letter-actions/state';
 import { checkClientDate, latestClientDates } from './office-date';
 import {
   ClientRequestError,
@@ -100,10 +107,15 @@ export interface RequestView {
   documentLabel: string | null;
   part: string | null;
   dueDate: string | null;
+  /** That counts now: of the newest letter about it. */
   officeDeadline: string | null;
+  /** As asked with this request; what `setDates` changes. */
+  firstOfficeDeadline: string | null;
   expectedDate: string | null;
   /** The client's date is after the office's: amber. */
   lateForOffice: boolean;
+  /** The client's date is after the office's deadline that counts now. */
+  clientDateTooLate: boolean;
   remindersPaused: boolean;
   helpAskedAt: string | null;
   state: RequestState;
@@ -288,15 +300,14 @@ export async function changeDates(
   ) as typeof dates;
   // An earlier office deadline alone is always taken: the client keeps the
   // date they were told until staff set another.
+  const r = await patchRequest(tx, id, dates);
+  // Against the deadline that counts after the change, of any letter.
   if (changed.dueDate !== undefined)
     checkClientDate(
       changed.dueDate,
-      dates.officeDeadline !== undefined
-        ? dates.officeDeadline
-        : ((await latestClientDates(tx, [before])).get(id) ?? null),
+      (await latestClientDates(tx, [r])).get(id) ?? null,
       todayBerlin()
     );
-  const r = await patchRequest(tx, id, dates);
   await addEvent(
     tx,
     r,
@@ -306,6 +317,7 @@ export async function changeDates(
     changed
   );
   await audit(tx, actor, 'client_request_dates_changed', r, dates);
+  await requestDatesChanged(tx, before, r, { actorId: actor.id, reason });
   await StaffTaskSources.requestsChanged(
     tx,
     r.claimId,
@@ -333,6 +345,8 @@ export interface AskInput {
   dueDate?: string | null;
   officeDeadline?: string | null;
   letterId?: string | null;
+  /** The action on that letter, when it is not plain from the answer. */
+  letterAction?: LetterActionKind | null;
   formDocumentId?: string | null;
   message?: ClientMessageInput | null;
 }
@@ -417,6 +431,7 @@ export class StaffRequests {
             .where(eq(clientRequests.claimId, claimId)),
     ]);
     const today = todayBerlin();
+    const deadlines = await officeDeadlinesOf(db, rows);
     const requests = rows.map(
       (r): RequestView => ({
         id: r.id,
@@ -429,9 +444,17 @@ export class StaffRequests {
         documentLabel: label(r.documentRole),
         part: r.part,
         dueDate: r.dueDate,
-        officeDeadline: r.officeDeadline,
+        officeDeadline: deadlines.get(r.id) ?? null,
+        firstOfficeDeadline: r.officeDeadline,
         expectedDate: r.expectedDate,
-        lateForOffice: lateForOffice(r),
+        lateForOffice: lateForOffice({
+          officeDeadline: deadlines.get(r.id) ?? null,
+          expectedDate: r.expectedDate,
+        }),
+        clientDateTooLate: clientDateTooLate({
+          ...r,
+          officeDeadline: deadlines.get(r.id) ?? null,
+        }),
         remindersPaused: remindersPaused(r, today),
         helpAskedAt: r.helpAskedAt?.toISOString() ?? null,
         state: r.state,
@@ -611,6 +634,14 @@ export class StaffRequests {
           officeDeadline,
         });
       }
+      if (input.letterId)
+        await actionsForRequests(
+          tx,
+          input.letterId,
+          ids,
+          input.letterAction ?? null,
+          actor.id
+        );
       return ids;
     });
     return {
@@ -882,13 +913,7 @@ export class StaffRequests {
       input.officeDeadline === undefined
         ? undefined
         : realDate(input.officeDeadline, 'Office deadline');
-    checkClientDate(
-      dueDate,
-      officeDeadline === undefined
-        ? ((await latestClientDates(db, [request])).get(id) ?? null)
-        : officeDeadline,
-      todayBerlin()
-    );
+    checkClientDate(dueDate, null, todayBerlin());
     await checkDates(request.claimId, input.message);
     await db.transaction(async (tx: any) => {
       const r = await reopenRequest(
@@ -902,6 +927,11 @@ export class StaffRequests {
           dueDate,
           officeDeadline,
         }
+      );
+      checkClientDate(
+        dueDate,
+        (await latestClientDates(tx, [r])).get(id) ?? null,
+        todayBerlin()
       );
       await audit(tx, actor, 'client_request_reopened', r, {
         reason: input.reason,

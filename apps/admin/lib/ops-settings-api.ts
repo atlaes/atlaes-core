@@ -148,6 +148,7 @@ export interface StaffTaskOwnersSetting {
   drv_letter: string | null;
   /** A German reader. */
   letter_original: string | null;
+  letter_action: string | null;
   /** Managers. */
   rejection_review: string | null;
   objection_deadline: string | null;

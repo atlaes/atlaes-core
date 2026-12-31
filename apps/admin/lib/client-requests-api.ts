@@ -43,8 +43,12 @@ export interface ClientRequest {
   /** YYYY-MM-DD: the client's date, the office's, the client's own. */
   dueDate: string | null;
   officeDeadline: string | null;
+  /** As asked with this request; a newer letter may give another. */
+  firstOfficeDeadline: string | null;
   expectedDate: string | null;
   lateForOffice: boolean;
+  /** The office's deadline moved to before the client's date. */
+  clientDateTooLate: boolean;
   remindersPaused: boolean;
   helpAskedAt: string | null;
   state: RequestState;
@@ -101,6 +105,7 @@ export interface AskInput {
   officeDeadline: string | null;
   /** The letter of the office it is asked for. */
   letterId: string | null;
+  letterAction?: string;
   formDocumentId: string | null;
   message: ({ subject: string; body: string } & PromiseAnswer) | null;
 }

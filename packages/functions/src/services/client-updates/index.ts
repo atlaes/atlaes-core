@@ -154,7 +154,10 @@ import {
   type TemplateFacts,
 } from './applicable-templates';
 import { promisedDates, promiseOfText, promiseVariable } from './promise';
-import { clientDateProblem } from '../client-requests/office-date';
+import {
+  clientDateProblem,
+  latestClientDates,
+} from '../client-requests/office-date';
 import { shownBeforeRule } from './shown-dates';
 import { personalSigner, takeoverProblem } from './takeover';
 import {
@@ -186,6 +189,7 @@ import { sendClientUpdateEmail, sendTaskNoticeEmail } from './emails/send';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTasksService } from '../staff-tasks';
+import type { Executor } from '../staff-tasks/store';
 import { clientReplyTo } from '../mail-brand';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 import {
@@ -442,6 +446,11 @@ export interface ContactInput {
   statusParagraph?: M4StatusParagraph | null;
   infoRequestSource?: InfoRequestSource | null;
   newOffice?: string | null;
+  /**
+   * A transfer a letter of the office proves: the planned office action and
+   * calls stay as they are, and nobody asks for an acknowledgement.
+   */
+  keepOfficeAction?: boolean;
   /** Free e-mail variables for the draft (dates as ISO; formatted on render). */
   details?: Record<string, string | null> | null;
   loggedByName?: string | null;
@@ -561,8 +570,11 @@ const postingLimit = (
 export class ClientUpdatesService {
   // ---------------- case access ----------------
 
-  static async getCase(claimId: string): Promise<ClaimCaseRow | null> {
-    const [row] = await db
+  static async getCase(
+    claimId: string,
+    exec: Executor = db
+  ): Promise<ClaimCaseRow | null> {
+    const [row] = await exec
       .select()
       .from(claimCase)
       .where(eq(claimCase.id, claimId))
@@ -570,8 +582,11 @@ export class ClientUpdatesService {
     return row ?? null;
   }
 
-  private static async requireCase(claimId: string): Promise<ClaimCaseRow> {
-    const row = await this.getCase(claimId);
+  private static async requireCase(
+    claimId: string,
+    exec: Executor = db
+  ): Promise<ClaimCaseRow> {
+    const row = await this.getCase(claimId, exec);
     if (!row) throw new Error('Claim not found');
     return row;
   }
@@ -579,12 +594,13 @@ export class ClientUpdatesService {
   private static async patchCase(
     claimId: string,
     patch: Partial<typeof claimCase.$inferInsert>,
-    actorId: string | null = null
+    actorId: string | null = null,
+    exec: Executor = db
   ): Promise<void> {
     // A call planned next to the office action outlives a new action.
     const action = patch.nextOfficeAction as NextOfficeAction | undefined;
     if (action && action.plannedCall === undefined) {
-      const current = await this.getCase(claimId);
+      const current = await this.getCase(claimId, exec);
       const call = current && officeActionOf(current)?.plannedCall;
       if (call)
         patch = {
@@ -592,12 +608,12 @@ export class ClientUpdatesService {
           nextOfficeAction: { ...action, plannedCall: call },
         };
     }
-    await db
+    await exec
       .update(claimCase)
       .set({ ...patch, updatedAt: new Date() })
       .where(eq(claimCase.id, claimId));
     if ('nextOfficeAction' in patch)
-      await syncCallTasks(db, claimId, { actorId });
+      await syncCallTasks(exec, claimId, { actorId });
   }
 
   private static async claimantEmail(
@@ -689,9 +705,10 @@ export class ClientUpdatesService {
     actor: Actor | null,
     action: string,
     claimId: string,
-    details: Record<string, unknown>
+    details: Record<string, unknown>,
+    exec: Executor = db
   ): Promise<void> {
-    await db.insert(auditLogs).values({
+    await exec.insert(auditLogs).values({
       userId: actor?.id ?? null,
       action,
       resource: 'claim',
@@ -1723,17 +1740,30 @@ export class ClientUpdatesService {
    * Record a contact with the office and apply its side effects: office
    * actions completed, customer task opened, transfer recorded, and — when
    * updateWarranted — the matching e-mail drafted as a task.
+   *
+   * In a caller's transaction only a transfer that plans and drafts nothing
+   * (`keepOfficeAction`): the rest uses connections of its own.
    */
   static async logContact(
     claimId: string,
     input: ContactInput,
-    actor: Actor
+    actor: Actor,
+    exec: Executor = db
   ): Promise<{
     contactId: string;
     template: ClientUpdateTemplate | null;
     taskId: string | null;
   }> {
-    const row = await this.requireCase(claimId);
+    if (
+      exec !== db &&
+      !(
+        input.type === 'transfer' &&
+        input.keepOfficeAction &&
+        !input.updateWarranted
+      )
+    )
+      throw new Error('This contact cannot be part of another transaction');
+    const row = await this.requireCase(claimId, exec);
     if (
       input.type === 'office_reply' &&
       input.updateWarranted &&
@@ -1757,7 +1787,7 @@ export class ClientUpdatesService {
     // A letter filed late never replaces the office of a newer transfer.
     const outdated =
       input.type === 'transfer' &&
-      (await this.hasLaterTransfer(claimId, input));
+      (await this.hasLaterTransfer(claimId, input, exec));
 
     const chosen = selectContactTemplate({
       type: input.type,
@@ -1767,7 +1797,7 @@ export class ClientUpdatesService {
     });
     const template = outdated ? null : chosen;
 
-    const [contact] = await db
+    const [contact] = await exec
       .insert(clientContactLog)
       .values({
         claimId,
@@ -1850,7 +1880,13 @@ export class ClientUpdatesService {
       };
       // A call agreed with the office stays; the confirmation is a further
       // call beside it.
-      if (action?.agreed && action.status !== 'done' && isClientUpdateCase(row))
+      if (input.keepOfficeAction) {
+        // Nothing to plan.
+      } else if (
+        action?.agreed &&
+        action.status !== 'done' &&
+        isClientUpdateCase(row)
+      )
         await StaffTasksService.create(
           {
             claimId,
@@ -1877,7 +1913,7 @@ export class ClientUpdatesService {
       };
     }
     if (Object.keys(patch).length)
-      await this.patchCase(claimId, patch, actor.id);
+      await this.patchCase(claimId, patch, actor.id, exec);
     await this.requestsOfContact(claimId, contact.id, input, actor);
     if (
       input.channel === 'written' &&
@@ -1912,25 +1948,27 @@ export class ClientUpdatesService {
         .where(eq(clientContactLog.id, contact.id));
     }
 
-    await this.audit(actor, 'client_updates_contact', claimId, {
-      contactId: contact.id,
-      type: input.type,
-      template,
-      taskId,
-    });
+    await this.audit(
+      actor,
+      'client_updates_contact',
+      claimId,
+      { contactId: contact.id, type: input.type, template, taskId },
+      exec
+    );
     return { contactId: contact.id, template, taskId };
   }
 
   /** By the date of the letter if given, else of the contact. */
   private static async hasLaterTransfer(
     claimId: string,
-    input: Pick<ContactInput, 'contactDate' | 'details'>
+    input: Pick<ContactInput, 'contactDate' | 'details'>,
+    exec: Executor = db
   ): Promise<boolean> {
     const dated = (c: {
       contactDate: string;
       details?: Record<string, string | null> | null;
     }) => (isIsoDate(c.details?.date ?? '') ? c.details!.date! : c.contactDate);
-    const rows = await db
+    const rows = await exec
       .select({
         contactDate: clientContactLog.contactDate,
         details: clientContactLog.details,
@@ -2693,10 +2731,18 @@ export class ClientUpdatesService {
   /** The open request this draft tells the client about for the first time. */
   private static async requestOfDraft(
     task: Pick<DraftRow, 'contactLogId'>
-  ): Promise<{ id: string; dueDate: IsoDate | null } | null> {
+  ): Promise<{
+    id: string;
+    dueDate: IsoDate | null;
+    officeDeadline: IsoDate | null;
+  } | null> {
     if (!task.contactLogId) return null;
     const [r] = await db
-      .select({ id: clientRequests.id, dueDate: clientRequests.dueDate })
+      .select({
+        id: clientRequests.id,
+        dueDate: clientRequests.dueDate,
+        officeDeadline: clientRequests.officeDeadline,
+      })
       .from(clientRequests)
       .where(
         and(
@@ -2750,6 +2796,12 @@ export class ClientUpdatesService {
       return [
         `The client’s date (${formatLongDate(asked.dueDate)}) has passed. Put a later date in the draft below.`,
       ];
+    const late = clientDateProblem(
+      asked.dueDate,
+      (await latestClientDates(db, [asked])).get(asked.id) ?? null,
+      todayBerlin()
+    );
+    if (late) return [late.message];
     return mentionsDate(task.draftBody ?? '', asked.dueDate)
       ? []
       : [

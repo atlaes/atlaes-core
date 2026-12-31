@@ -39,10 +39,8 @@ import {
   type ReminderItemRow,
 } from '../../drizzle/schema/document-reminders';
 import { endedState } from '../claim-ended';
-import {
-  clientDateTooLate,
-  latestClientDates,
-} from '../client-requests/office-date';
+import { latestClientDates } from '../client-requests/office-date';
+import { clientDateTooLate } from '../client-requests/rules';
 import { pageUrl } from '../client-mails/gpr-mail';
 import { formatLongDate } from '../client-updates/schedule';
 import { OpsSettingsService } from '../ops-settings';
@@ -376,8 +374,9 @@ export async function officeItems(
         today <= dueDate &&
         !clientDateTooLate(r),
       expectedDate: r.expectedDate,
-      // "I need more time" has a task of its own for that day.
-      helpTaskOpen: !!r.helpAskedAt || !!r.expectedDate,
+      // "I need more time" has a task of its own for that day, and so has a
+      // date the office's deadline has overtaken (staff-tasks).
+      helpTaskOpen: !!r.helpAskedAt || !!r.expectedDate || clientDateTooLate(r),
       dueDate,
       // One more for a moved date, within the limit of the engine.
       maxMessages: Math.min(
@@ -468,8 +467,9 @@ export async function syncOfficeTasks(
         .update(clientReminderItems)
         .set({ pausedUntil: null, updatedAt: by.now ?? new Date() })
         .where(eq(clientReminderItems.id, item.id));
-    // "I need help" and "I need more time" have their own tasks.
-    if (r.helpAskedAt || r.expectedDate) continue;
+    // "I need help", "I need more time" and a client's date after the
+    // office's deadline have their own tasks.
+    if (r.helpAskedAt || r.expectedDate || clientDateTooLate(r)) continue;
     open.add(r.id);
     await openForSource(tx, {
       type: 'client_request',
