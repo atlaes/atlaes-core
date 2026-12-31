@@ -46,7 +46,7 @@ import { claimCase } from '../client-updates/case-columns';
 import { initialNextUpdateDue } from '../client-updates/schedule';
 import { sendOpsClaimAttentionEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
-import { oldProcessBlock } from '../old-process/blocks';
+import { oldProcessBlock, recordedTwice } from '../old-process/blocks';
 import { PAYOUT_TASK_LABELS, PayoutEmailService } from '../payout-emails';
 import { lockSettlements } from '../small-refunds';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -132,7 +132,7 @@ export const mustConfirmNothingSent = (
   lines: number
 ): boolean => r.status === 'signed' || lines > 0 || r.assignmentStopUncertain;
 
-async function openStaffTask(
+export async function openStaffTask(
   tx: any,
   values: typeof payoutTasks.$inferInsert & {
     kind: keyof typeof PAYOUT_TASK_LABELS;
@@ -146,7 +146,9 @@ async function openStaffTask(
   return task ?? null;
 }
 
-const showTask = async (task: typeof payoutTasks.$inferSelect | null) => {
+export const showTask = async (
+  task: typeof payoutTasks.$inferSelect | null
+) => {
   if (task)
     await StaffTaskSources.payoutAlertOpened(
       db,
@@ -504,6 +506,12 @@ export class WrongAssignmentService {
       const listed =
         release.assignmentStoppedAt && (await oldProcessBlock(tx, claimId));
       if (listed) throw new PayoutFlowError(listed, 409, 'old_process_open');
+      if (await recordedTwice(tx, releaseId))
+        throw new PayoutFlowError(
+          'The sender paid this refund twice, and this payout is the second one: it does not go on. If that was wrong, decide again under Funds received → Old process.',
+          409,
+          'paid_twice'
+        );
       return this.resumeIn(tx, claimId, releaseId, reason, actor);
     });
     if (resumed) await this.afterResume(claimId, releaseId, actor);
@@ -569,7 +577,7 @@ export class WrongAssignmentService {
     await PayoutEmailService.run(claimId);
   }
 
-  private static async closeStopTask(
+  static async closeStopTask(
     tx: any,
     releaseId: string,
     actor: Actor,
@@ -758,12 +766,14 @@ export class WrongAssignmentService {
     if (done) {
       // With this credit gone the decision can agree with what still waits,
       // or differ from it.
-      await PayoutFlowService.matchReleases(claimId, actor).catch((error) =>
-        logger.error('Payout: release match failed', {
-          claimId,
-          ...toErrorMeta(error),
-        })
-      );
+      await PayoutFlowService.checkAmountMismatch(claimId)
+        .then(() => PayoutFlowService.matchReleases(claimId, actor))
+        .catch((error) =>
+          logger.error('Payout: release match failed', {
+            claimId,
+            ...toErrorMeta(error),
+          })
+        );
       await PayoutEmailService.run(claimId);
     }
     return {
@@ -807,6 +817,8 @@ export class WrongAssignmentService {
         payoutDetailsReviewRequired: others.some(
           (r) => r.reviewRequired && !r.reviewClearedAt
         ),
+        // Compared this credit too; `undo` compares what is left again.
+        payoutAmountMismatch: false,
         updatedAt: new Date(),
       })
       .where(eq(claimsTable.id, claim.id));

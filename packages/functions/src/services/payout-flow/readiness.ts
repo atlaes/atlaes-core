@@ -94,6 +94,15 @@ export function autoMatchTarget<R extends ReadinessRelease>(
   return amountsMatch(payableEur, r.amountReceivedEur) ? r : null;
 }
 
+/**
+ * The payout is stopped because its credit may belong elsewhere
+ * (wrong-assignment.ts). Whatever ends another hold leaves `heldAt` as long
+ * as this is true; only that service ends this stop.
+ */
+export const isStoppedByAssignment = (
+  release: Pick<ReadinessRelease, 'assignmentStoppedAt'>
+): boolean => !!release.assignmentStoppedAt;
+
 /** The client may see and act on this release. */
 export function releaseOpenToClient(
   gated: boolean,
@@ -103,7 +112,7 @@ export function releaseOpenToClient(
   >
 ): boolean {
   if (release.status === 'cancelled') return false;
-  if (gated && release.assignmentStoppedAt) return false;
+  if (gated && isStoppedByAssignment(release)) return false;
   return !gated || release.status === 'signed' || !!release.matchedAt;
 }
 

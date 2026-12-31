@@ -56,7 +56,11 @@ import {
   todayBerlin,
   type IsoDate,
 } from '../payout-flow/deadlines';
-import { isContactPaused, readinessGated } from '../payout-flow/readiness';
+import {
+  isContactPaused,
+  isStoppedByAssignment,
+  readinessGated,
+} from '../payout-flow/readiness';
 import {
   caseReference,
   REFUND_TASK_KINDS,
@@ -180,6 +184,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   transfer_reported: 'Law firm reports a stopped transfer as sent',
   assignment_stopped: 'Payment may belong to another case: payout stopped',
   wrong_payment_told: 'Tell the client: the payment was not theirs',
+  return_to_sender: 'Paid twice by the sender: give the money back',
 };
 
 /** Shown in the platform only; no staff e-mail when they open. */
@@ -217,7 +222,7 @@ interface Snapshot {
 }
 
 const isStopped = (r: Pick<ReleaseRow, 'status' | 'assignmentStoppedAt'>) =>
-  r.status !== 'cancelled' && !!r.assignmentStoppedAt;
+  r.status !== 'cancelled' && isStoppedByAssignment(r);
 
 async function stoppedNow(claimId: string): Promise<boolean> {
   const [row] = await db

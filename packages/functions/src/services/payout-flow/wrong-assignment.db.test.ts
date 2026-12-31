@@ -181,6 +181,18 @@ describe('before the invoice', () => {
   });
 });
 
+describe('the note that decision and payment differ', () => {
+  const differs = async (id: string) =>
+    (await db.select().from(claimsTable).where(eq(claimsTable.id, id)))[0]
+      .payoutAmountMismatch;
+  it('goes with the payment that is taken back', async () => {
+    const { c, r } = await booked(3100, 3000);
+    expect(await differs(c.id)).toBe(true);
+    expect((await undo(c, r.id)).status).toBe(200);
+    expect(await differs(c.id)).toBe(false);
+  });
+});
+
 describe('stopped', () => {
   it('by a case manager: closed to the client, no mail, invoice or signature', async () => {
     const { c, r } = await booked(2201);

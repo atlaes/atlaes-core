@@ -1486,7 +1486,7 @@ export class PayoutFlowService {
   }
 
   /** OCR amount ≠ received amount → non-blocking admin flag. */
-  private static async checkAmountMismatch(claimId: string): Promise<void> {
+  static async checkAmountMismatch(claimId: string): Promise<void> {
     const decision = await this.latestDecision(claimId);
     const rows = (await this.releases(claimId)).filter(
       (r) => r.status !== 'cancelled'
