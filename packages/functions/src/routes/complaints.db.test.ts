@@ -14,7 +14,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 vi.mock('../services/client-updates/emails/send', async (original) => ({
   ...(await original<object>()),
@@ -32,7 +32,7 @@ import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { auditLogs } from '../drizzle/schema/shared';
-import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClientUpdatesService } from '../services/client-updates';
 import { claimCase } from '../services/client-updates/case-columns';
 import { sendClientUpdateEmail } from '../services/client-updates/emails/send';
@@ -886,5 +886,131 @@ describe('files and entries', () => {
       status: 'cancelled',
       contactLogId: null,
     });
+  });
+});
+
+describe('how far the complaint call may be moved', () => {
+  const move = (who: Who, taskId: string, dueDate: string) =>
+    w.call(who, 'POST', `/admin/staff-tasks/${taskId}/due-date`, {
+      dueDate,
+      reason: 'Office closed',
+    });
+  /** The call, with a caller. */
+  async function handedOver(set: object = {}) {
+    const id = await newCase(set);
+    await sent(id);
+    const [task] = await calls(id);
+    await w.call('manager', 'POST', `/admin/staff-tasks/${task.id}/assign`, {
+      ownerId: w.ids.caller,
+      reason: 'Please call',
+    });
+    return { id, taskId: task.id };
+  }
+  const due = async (id: string) => (await calls(id))[0].dueDate;
+
+  it('a caller: up to the promised update, never more than 14 days', async () => {
+    const a = await handedOver();
+    // The date is on day 14; the client was promised an update by day 9.
+    expect((await move('caller', a.taskId, day(3))).status).toBe(200);
+    expect((await move('caller', a.taskId, day(9))).status).toBe(200);
+    const far = await move('caller', a.taskId, day(10));
+    expect(far).toMatchObject({ status: 403, body: { code: 'manager_only' } });
+    expect((await move('caller', a.taskId, day(300))).status).toBe(403);
+    expect(await due(a.id)).toBe(day(9));
+
+    const b = await handedOver({ nextClientUpdateDue: day(25) });
+    expect((await move('caller', b.taskId, day(15))).status).toBe(403);
+    // No promise ahead: the days alone count.
+    const c = await handedOver({ nextClientUpdateDue: day(-2) });
+    expect((await move('caller', c.taskId, day(14))).status).toBe(200);
+    expect((await move('caller', c.taskId, day(15))).status).toBe(403);
+  });
+
+  it('a manager may move it further; the reason is recorded', async () => {
+    const { id, taskId } = await handedOver();
+    expect((await move('manager', taskId, day(30))).status).toBe(200);
+    expect(await due(id)).toBe(day(30));
+    // Earlier than now is no delay.
+    expect((await move('caller', taskId, day(28))).status).toBe(200);
+    const events = await db
+      .select()
+      .from(staffTaskEvents)
+      .where(eq(staffTaskEvents.taskId, taskId));
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        action: 'due_date_changed',
+        actorId: w.ids.manager,
+        toValue: day(30),
+        reason: 'Office closed',
+      })
+    );
+  });
+
+  it('the result of a call is no way around it', async () => {
+    const { id, taskId } = await handedOver();
+    const log = (who: Who, reached: boolean, next: object) =>
+      logCall(who, id, taskId, { reached, next });
+    expect((await log('caller', false, { dueDate: day(300) })).status).toBe(
+      403
+    );
+    expect((await log('caller', true, { dueDate: day(300) })).status).toBe(403);
+    expect(await due(id)).toBe(day(14));
+    // A manager gives the reason here too.
+    expect((await log('manager', false, { dueDate: day(40) })).status).toBe(
+      400
+    );
+    // After an answer the promised update does not limit the next step.
+    expect((await log('caller', true, { dueDate: day(14) })).status).toBe(201);
+  });
+
+  it('other calls stay as they were', async () => {
+    const id = await newCase();
+    const { task } = (
+      await w.call('manager', 'POST', '/admin/staff-tasks', {
+        claimId: id,
+        type: 'pension_office_call',
+        title: 'Ask for the status',
+        dueDate: day(2),
+        ownerId: w.ids.caller,
+      })
+    ).body;
+    expect((await move('caller', task.id, day(60))).status).toBe(200);
+  });
+});
+
+describe('something happens while the text about the complaint is sent', () => {
+  it.each([
+    ['a decision', { decisionReceivedAt: new Date() }],
+    ['the end of the claim', { status: 'completed' as const }],
+    ['stopped updates', { clientUpdateStoppedAt: new Date() }],
+    ['the money', { fundsReceivedAt: new Date() }],
+  ])('%s: refused, before and under the lock', async (_, change) => {
+    const who = { id: w.ids.manager, email: 'm@example.com' };
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    let sending!: ReturnType<typeof sendDraft>;
+    await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimCase.id })
+        .from(claimCase)
+        .where(eq(claimCase.id, id))
+        .for('update');
+      sending = sendDraft(taskId, who);
+      // Until the send waits for the claim.
+      await vi.waitFor(
+        async () => {
+          const [{ n }] = (await db.execute(
+            sql`select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock'`
+          )) as any;
+          expect(n).toBeGreaterThan(0);
+        },
+        { timeout: 5000, interval: 50 }
+      );
+      await tx.update(claimCase).set(change).where(eq(claimCase.id, id));
+    });
+    expect((await sending).sent).toBe(false);
+    expect((await draftOf(taskId)).status).toBe('open');
+    expect((await sendDraft(taskId, who)).sent).toBe(false);
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
   });
 });

@@ -56,6 +56,7 @@ import {
   continueComplaintCall,
   returnToManager,
 } from '../complaints/calls';
+import { callMoveProblem } from '../../utils/complaints';
 import { tellCaseManager, type ClientUpdateChoice } from './client-proposal';
 import { contactValues, type CaseContactInput } from './contacts';
 import { failedInRow, letterNotNeeded, suggestLetter } from './failed-calls';
@@ -428,6 +429,20 @@ export async function logCall(
       throw invalid(
         'Set the date of the next follow-up, or say that the office named no next step'
       );
+    const far =
+      complaintId &&
+      input.next &&
+      callMoveProblem({
+        manager: can(viewer.role, 'complaints.decide'),
+        today: todayBerlin(),
+        // After an answer the next step is a new one, and the client hears of
+        // it with the next update.
+        from: input.reached ? null : task!.dueDate,
+        to: input.next.dueDate,
+        promised: input.reached ? null : row.nextClientUpdateDue,
+        reason: input.next.reason,
+      });
+    if (far) throw new StaffTaskError(far.message, far.status, far.code);
 
     const [contact] = await tx
       .insert(clientContactLog)

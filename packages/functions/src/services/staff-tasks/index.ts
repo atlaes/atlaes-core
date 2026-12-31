@@ -70,6 +70,7 @@ import {
 import { endedState } from '../claim-ended';
 import { lockClaim, moveLinkedCall } from '../office-calls/link';
 import { complaintOfCall } from '../complaints/calls';
+import { callMoveProblem } from '../../utils/complaints';
 import { dropCallPlan } from '../office-calls/plans';
 import { OpsSettingsService } from '../ops-settings';
 import { claimCase } from '../client-updates/case-columns';
@@ -633,6 +634,17 @@ export class StaffTasksService {
       const task = await changeable(tx, taskId, actor, cover);
       mustBeOpen(task);
       if (task.dueDate === dueDate) return;
+      const far =
+        complaintOfCall(task) &&
+        callMoveProblem({
+          manager: can(actor.role, 'complaints.decide'),
+          today: todayBerlin(),
+          from: task.dueDate,
+          to: dueDate,
+          promised: locked?.nextClientUpdateDue ?? null,
+          reason,
+        });
+      if (far) throw new StaffTaskError(far.message, far.status, far.code);
       if (call) await moveLinkedCall(tx, call, task.sourceId!, dueDate, reason);
       else await dropCallPlan(tx, task.id);
       await tx

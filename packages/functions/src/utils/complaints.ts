@@ -42,6 +42,43 @@ export function complaintCallDue(
   return due < today ? today : due;
 }
 
+/**
+ * How many days ahead the complaint call may be moved without a manager. The
+ * client was told when we follow up, so the next promised update limits it too.
+ */
+export const COMPLAINT_CALL_MOVE_DAYS = 14;
+
+/** Why the call may not be moved to `to`; null: it may. */
+export function callMoveProblem(move: {
+  /** May decide on complaints: managers. */
+  manager: boolean;
+  today: IsoDate;
+  /** Null: a new step. */
+  from: IsoDate | null;
+  to: IsoDate;
+  /** The client's next promised update; one that has passed limits nothing. */
+  promised: IsoDate | null;
+  reason: string | null | undefined;
+}): { message: string; status: 400 | 403; code?: string } | null {
+  const { today, promised, to, from } = move;
+  const days = addDaysIso(today, COMPLAINT_CALL_MOVE_DAYS);
+  const last =
+    promised && promised >= today && promised < days ? promised : days;
+  if (to <= last || (from && to <= from)) return null;
+  if (!move.manager)
+    return {
+      message: `The call after a complaint can be moved to ${last} at the latest. For a later day ask a manager.`,
+      status: 403,
+      code: 'manager_only',
+    };
+  return move.reason?.trim()
+    ? null
+    : {
+        message: `Give the reason why this call is made after ${last}`,
+        status: 400,
+      };
+}
+
 const NUMBERS =
   'one two three four five six seven eight nine ten eleven twelve'.split(' ');
 /** "six months", for the text to the client. */

@@ -2359,14 +2359,31 @@ export class ClientUpdatesService {
     return changed;
   }
 
+  /** The case has moved on: M6A says that we still wait for an answer. */
+  private static complaintOver(row: ClaimCaseRow): string | null {
+    const over = row.fundsReceivedAt
+      ? 'The refund has arrived'
+      : row.decisionReceivedAt
+        ? 'The decision is on file'
+        : isClosedCase(row)
+          ? 'The claim is closed'
+          : row.clientUpdateStoppedAt
+            ? 'The routine updates have stopped'
+            : null;
+    return (
+      over &&
+      `${over}, and this text says we are still waiting: discard the draft`
+    );
+  }
+
   /** Why the text about the complaint cannot go out today; null: it can. */
   private static async complaintHeld(
     taskId: string,
     row: ClaimCaseRow,
     promising: IsoDate | null
   ): Promise<string | null> {
-    if (row.fundsReceivedAt)
-      return 'The refund has arrived, and this text says we are still waiting: discard the draft';
+    const over = this.complaintOver(row);
+    if (over) return over;
     if (!row.submissionDate) return null;
     if (await this.refreshComplaintDraft(row.id))
       return 'The planned call, the promised date or the months waited changed, and the draft with it: check the text, then send it';
@@ -2388,7 +2405,7 @@ export class ClientUpdatesService {
     const todo = await clientHasSomethingToDo(task.claimId);
     return db.transaction(async (tx: any) => {
       const row = await this.lockCase(tx, task.claimId);
-      if (row.fundsReceivedAt) return false;
+      if (this.complaintOver(row)) return false;
       if (row.submissionDate) {
         const dates = await this.complaintDates(row, tx);
         const [now]: DraftRow[] = await tx
@@ -3455,12 +3472,16 @@ export class ClientUpdatesService {
       const now = await this.getTask(taskId);
       if (now?.status !== 'open') throw new Error('Task is not open');
       const change = now.variables?.[DATES_CHANGED];
+      const over =
+        task.templateKey === 'M6A' &&
+        this.complaintOver(await this.requireCase(row.id));
       return {
         sent: false,
         problems: [
           change
             ? datesChangedProblem(change)
-            : 'The draft changed while it was being sent: reload it and check the text',
+            : over ||
+              'The draft changed while it was being sent: reload it and check the text',
         ],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
