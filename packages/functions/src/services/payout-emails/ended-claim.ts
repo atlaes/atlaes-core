@@ -31,14 +31,15 @@ export const inviteAnywayKey = (releaseId: string, cause: EndedCause) =>
 /** Why the client is not invited, as long as no manager decided on it. */
 export async function endedCauses(
   claim: ClaimRow,
-  releaseId: string
+  releaseId: string,
+  exec: Pick<typeof db, 'select'> = db
 ): Promise<EndedCause[]> {
   if (!readinessGated(claim)) return [];
   const causes: EndedCause[] = [];
   if (claim.status === 'rejected') causes.push('rejected');
-  if (await hasEffectiveWithdrawal(claim.id)) causes.push('withdrawn');
+  if (await hasEffectiveWithdrawal(claim.id, exec)) causes.push('withdrawn');
   if (!causes.length) return [];
-  const decided = await db
+  const decided: { key: string }[] = await exec
     .select({ key: payoutEmailLog.eventKey })
     .from(payoutEmailLog)
     .where(

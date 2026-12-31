@@ -168,7 +168,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   review_issue: 'Client reported an issue with the decision',
   no_signature: 'Payment instruction still not signed',
   ended_claim_payout:
-    'Payout matched on a rejected/withdrawn claim: decide whether to invite the client',
+    'Payout on a rejected/withdrawn claim: decide whether it goes on',
   invite_payout_customer: 'Payout customer is ready: send the invitation',
   transfer_record_incomplete: 'Record the SummitFX payment to the client',
   payment_not_received: 'Client reports the payment has not arrived',
@@ -318,7 +318,7 @@ export class PayoutEmailService {
             // Deadline alerts are internal: the task notice goes to the
             // case owner or the ops mailbox, never to the law firm.
             const opened = await this.openTask(snap, a);
-            if (a.task === 'ended_claim_payout') {
+            if (a.task === 'ended_claim_payout' && !a.inAppOnly) {
               // Until staff decide or close the task.
               const [open] = await db
                 .select({ id: payoutTasks.id })
@@ -675,6 +675,16 @@ export class PayoutEmailService {
     // a manager decided so.
     const ended = openRelease ? await endedCauses(claim, openRelease.id) : [];
 
+    const dispatchByPortal =
+      gated && (await OpsSettingsService.summitFxPortal()).enabled;
+    const portalStopped: NonNullable<PlannerCase['portalStopped']> = [];
+    if (dispatchByPortal)
+      for (const r of releases)
+        if (r.status === 'signed' && r.route === 'B' && !r.onwardTransferDate) {
+          const causes = await endedCauses(claim, r.id);
+          if (causes.length) portalStopped.push({ releaseId: r.id, causes });
+        }
+
     const contactPaused = isContactPaused(claim, today);
 
     return {
@@ -719,8 +729,8 @@ export class PayoutEmailService {
         sent: new Set(sentRows.map((r) => r.key)),
         timers,
         gated,
-        dispatchByPortal:
-          gated && (await OpsSettingsService.summitFxPortal()).enabled,
+        dispatchByPortal,
+        portalStopped,
         closed:
           claim.status === 'rejected' ||
           (claim.status === 'completed' &&

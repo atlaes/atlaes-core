@@ -12,8 +12,12 @@ import {
 import {
   getOperators,
   inviteOperator,
+  type PortalOperator,
   removeOperator,
+  resetAuthenticator,
+  sendInvitationAgain,
 } from '@/lib/summitfx-portal-api';
+import { invitationNotice } from '@/lib/summitfx-portal-rules';
 import {
   Button,
   ErrorText,
@@ -154,14 +158,39 @@ function Operators() {
   const [form, setForm] = useState(EMPTY);
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: OPERATORS_KEY });
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
   const invite = useMutation({
     mutationFn: () => inviteOperator(form),
-    onSuccess: () => {
+    onMutate: () => setNotice(null),
+    onSuccess: ({ mailSent }) => {
+      setNotice(invitationNotice(form.email, mailSent));
       setForm(EMPTY);
       refresh();
     },
   });
-  const remove = useMutation({ mutationFn: removeOperator, onSuccess: refresh });
+  const again = useMutation({
+    mutationFn: (o: PortalOperator) => sendInvitationAgain(o.id),
+    onMutate: () => setNotice(null),
+    onSuccess: ({ mailSent }, o) => {
+      setNotice(invitationNotice(o.email, mailSent));
+      refresh();
+    },
+  });
+  const reset = useMutation({
+    mutationFn: (o: PortalOperator) => resetAuthenticator(o.id),
+    onMutate: () => setNotice(null),
+    onSuccess: (_, o) =>
+      setNotice({
+        ok: true,
+        text: `${o.name} is signed out and sets up a new authenticator app at the next sign-in.`,
+      }),
+  });
+  const remove = useMutation({
+    mutationFn: removeOperator,
+    onSuccess: refresh,
+  });
   const active = (list.data ?? []).filter((o) => o.active);
   return (
     <div className="space-y-3 pt-4">
@@ -185,24 +214,63 @@ function Operators() {
                   {o.email} · invited {formatDate(o.invitedAt)}
                 </span>
               </span>
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={remove.isPending}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `Remove the access of ${o.name}? They are signed out at once.`
+              <span className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={again.isPending}
+                  onClick={() => again.mutate(o)}
+                >
+                  Send invitation again
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={reset.isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Reset the authenticator of ${o.name}? Make sure the request really comes from them. They are signed out at once.`
+                      )
                     )
-                  )
-                    remove.mutate(o.id);
-                }}
-              >
-                Remove
-              </Button>
+                      reset.mutate(o);
+                  }}
+                >
+                  Reset authenticator
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={remove.isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Remove the access of ${o.name}? They are signed out at once.`
+                      )
+                    )
+                      remove.mutate(o.id);
+                  }}
+                >
+                  Remove
+                </Button>
+              </span>
             </li>
           ))}
         </ul>
+      )}
+      {notice && (
+        <p
+          role={notice.ok ? 'status' : 'alert'}
+          className={`rounded-md p-3 text-sm ${
+            notice.ok ? 'bg-green-50 text-green-900' : 'bg-red-50 text-red-800'
+          }`}
+        >
+          {notice.text}
+        </p>
+      )}
+      {again.isError && (
+        <ErrorText error={again.error} fallback="Could not send it again" />
+      )}
+      {reset.isError && (
+        <ErrorText error={reset.error} fallback="Could not reset" />
       )}
       {remove.isError && (
         <ErrorText error={remove.error} fallback="Could not remove" />

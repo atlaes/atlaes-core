@@ -4,7 +4,8 @@
  * firm's transfers and the operator's own records. Reads only.
  *
  * The operator works on "cleared" payouts: GPR, signed, SummitFX, the bank
- * details reviewed, nothing on hold and not dispatched yet. A replaced
+ * details reviewed, nothing on hold, the claim neither withdrawn nor
+ * rejected, and not dispatched yet. A replaced
  * instruction starts again with the recipient; a funding transfer that
  * changed after the booking makes that booking void.
  */
@@ -31,10 +32,14 @@ import {
   type SummitfxSetup,
 } from '../../drizzle/schema/summitfx';
 import { db } from '../../utils/db';
+import { endedCauses } from '../payout-emails/ended-claim';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { clientDueCents } from '../payout-flow/due';
 import { readinessGated } from '../payout-flow/readiness';
-import { openTransferReports, replacedSent } from '../payout-flow/release-holds';
+import {
+  openTransferReports,
+  replacedSent,
+} from '../payout-flow/release-holds';
 import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
 
 type Reader = Pick<typeof db, 'select'>;
@@ -93,7 +98,9 @@ export function queuesOf(
   return [
     ...(s.setup ? [] : (['setup'] as const)),
     // From the first funding transfer on.
-    ...(!s.booking && (s.transfer?.sent ?? 0) > 0 ? (['booking'] as const) : []),
+    ...(!s.booking && (s.transfer?.sent ?? 0) > 0
+      ? (['booking'] as const)
+      : []),
   ];
 }
 
@@ -170,10 +177,16 @@ export async function clearedStates(
     await replacedSent(ids, exec),
     new Set((await openTransferReports(ids, exec)).map((r) => r.releaseId)),
   ];
-  return statesOf(
-    open.filter((p) => !replaced.has(p.release.id) && !reports.has(p.release.id)),
-    exec
-  );
+  const cleared: typeof open = [];
+  for (const p of open)
+    if (
+      !replaced.has(p.release.id) &&
+      !reports.has(p.release.id) &&
+      // Withdrawn or rejected, unless a manager decided on it.
+      !(await endedCauses(p.claim, p.release.id, exec)).length
+    )
+      cleared.push(p);
+  return statesOf(cleared, exec);
 }
 
 /** Whatever their state; for staff. */

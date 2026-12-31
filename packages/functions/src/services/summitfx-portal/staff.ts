@@ -16,6 +16,7 @@ import { lockRelease } from '../payout-flow/bank-change';
 import { todayBerlin } from '../payout-flow/deadlines';
 import { readinessGated } from '../payout-flow/readiness';
 import { voidRow } from '.';
+import { confirmedDispatches } from './confirmed';
 import { STEP_LABELS, openSteps, statesOf } from './state';
 
 export interface PortalProgress {
@@ -26,6 +27,13 @@ export interface PortalProgress {
     setUpOn: string | null;
     bookedOn: string | null;
     sentOn: string | null;
+    /** What SummitFX confirmed; a manager may have corrected it since. */
+    confirmed: {
+      amount: number;
+      currency: string;
+      sentOn: string;
+      expectedArrival: string | null;
+    } | null;
     /** What SummitFX still has to do, the first one in turn. */
     outstanding: string | null;
     question: { id: string; message: string; askedOn: string } | null;
@@ -48,15 +56,28 @@ export async function progressOf(claimId: string): Promise<PortalProgress> {
     )
     .orderBy(asc(payoutReleases.createdAt));
   const states = await statesOf(pairs.filter((p) => readinessGated(p.claim)));
+  const dispatches = await confirmedDispatches(
+    db,
+    states.map((s) => s.release.id)
+  );
   return {
     enabled,
     releases: states.map((s) => {
       const sentOn = s.release.onwardTransferDate;
+      const d = sentOn ? dispatches.get(s.release.id) : undefined;
       return {
         releaseId: s.release.id,
         setUpOn: s.setup ? todayBerlin(s.setup.setUpAt) : null,
         bookedOn: s.booking?.bookedOn ?? null,
         sentOn,
+        confirmed: d
+          ? {
+              amount: Number(d.amount),
+              currency: d.currency,
+              sentOn: d.sentOn,
+              expectedArrival: d.expectedArrival,
+            }
+          : null,
         outstanding: sentOn ? null : STEP_LABELS[openSteps(s)[0]],
         question:
           s.question && !sentOn

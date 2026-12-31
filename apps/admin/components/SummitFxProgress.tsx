@@ -23,7 +23,8 @@ import {
  * What SummitFX's operator recorded in the payment portal, their question,
  * and the way to take a wrong booking back. While the portal is on and the
  * payment is not sent, the staff form (children) stays away: the server
- * refuses it then.
+ * refuses it then. The form is told whether SummitFX confirmed the payment:
+ * then only a manager corrects it.
  */
 export function SummitFxProgress({
   claimId,
@@ -34,7 +35,7 @@ export function SummitFxProgress({
   claimId: string;
   releaseId: string;
   dispatched: boolean;
-  children: ReactNode;
+  children: (confirmed: boolean) => ReactNode;
 }) {
   const queryClient = useQueryClient();
   const queryKey = ['admin-summitfx-progress', claimId];
@@ -55,7 +56,7 @@ export function SummitFxProgress({
             fallback="Could not load what SummitFX recorded"
           />
         )}
-        {children}
+        {children(false)}
       </>
     );
   const { release: r, hideForm } = view;
@@ -79,6 +80,19 @@ export function SummitFxProgress({
             </li>
           ))}
         </ul>
+        {r.confirmed && (
+          <p className="text-xs text-gray-600">
+            SummitFX confirmed {r.confirmed.currency}{' '}
+            {r.confirmed.amount.toLocaleString('en-GB', {
+              minimumFractionDigits: 2,
+            })}
+            , sent on {formatDate(r.confirmed.sentOn)}
+            {r.confirmed.expectedArrival
+              ? `, expected on ${formatDate(r.confirmed.expectedArrival)}`
+              : ''}
+            .
+          </p>
+        )}
         {r.question && (
           <AnswerForm
             key={r.question.id}
@@ -101,7 +115,7 @@ export function SummitFxProgress({
           </p>
         )}
       </div>
-      {hideForm && !dispatched ? null : children}
+      {hideForm && !dispatched ? null : children(!!r.confirmed)}
     </>
   );
 }
@@ -117,8 +131,7 @@ function AnswerForm({
 }) {
   const [answer, setAnswer] = useState('');
   const save = useMutation({
-    mutationFn: () =>
-      answerPortalQuestion(claimId, question.id, answer.trim()),
+    mutationFn: () => answerPortalQuestion(claimId, question.id, answer.trim()),
     onSuccess: onDone,
   });
   return (

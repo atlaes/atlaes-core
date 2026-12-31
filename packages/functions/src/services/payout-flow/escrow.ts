@@ -87,6 +87,7 @@ import {
   type AwardBasis,
 } from './additional-award';
 import { endedCauses, inviteDecisions } from '../payout-emails/ended-claim';
+import { confirmedDispatches } from '../summitfx-portal/confirmed';
 import type { EndedCause } from '../payout-emails/planner';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
@@ -761,6 +762,11 @@ export class PayoutEscrowService {
        * transaction (services/summitfx-portal).
        */
       portal?: (tx: any) => Promise<void>;
+      /**
+       * Set by the route for a manager only. A dispatch SummitFX confirmed
+       * is corrected with it and a reason, or not at all.
+       */
+      correction?: { reason: string | null };
     },
     actor: Actor
   ): Promise<ReleaseRow> {
@@ -836,7 +842,12 @@ export class PayoutEscrowService {
       if (gated) {
         // Exclusive first: two of these at once must not both hold a share.
         const [locked] = await tx
-          .select({ onwardOn: payoutReleases.onwardTransferDate })
+          .select({
+            onwardOn: payoutReleases.onwardTransferDate,
+            amount: payoutReleases.onwardAmount,
+            currency: payoutReleases.onwardCurrency,
+            expectedArrival: payoutReleases.expectedArrivalDate,
+          })
           .from(payoutReleases)
           .where(eq(payoutReleases.id, r.id))
           .for('update');
@@ -861,6 +872,49 @@ export class PayoutEscrowService {
             409,
             'portal_only'
           );
+        if (
+          !input.portal &&
+          locked.onwardOn &&
+          (await confirmedDispatches(tx, [r.id])).has(r.id)
+        ) {
+          const reason = input.correction?.reason?.trim();
+          if (!input.correction)
+            throw new PayoutFlowError(
+              'SummitFX confirmed this payment. Only a manager can correct it, with a reason.',
+              403,
+              'dispatch_confirmed'
+            );
+          if (!reason)
+            throw new PayoutFlowError(
+              'Give the reason for correcting what SummitFX confirmed',
+              400,
+              'reason_required'
+            );
+          const before = {
+            amount: locked.amount,
+            currency: locked.currency,
+            transferDate: locked.onwardOn,
+            expectedArrival: locked.expectedArrival,
+          };
+          await PayoutFlowService.audit(
+            actor,
+            'summitfx_dispatch_corrected',
+            claimId,
+            {
+              releaseId,
+              reason,
+              before,
+              after: {
+                amount: set.onwardAmount ?? before.amount,
+                currency: set.onwardCurrency ?? before.currency,
+                transferDate: set.onwardTransferDate ?? before.transferDate,
+                expectedArrival:
+                  set.expectedArrivalDate ?? before.expectedArrival,
+              },
+            },
+            tx
+          );
+        }
         await input.portal?.(tx);
       }
       const [updated] = await tx
@@ -931,6 +985,12 @@ export class PayoutEscrowService {
   ): Promise<void> {
     if (date && !isIsoDate(date)) throw new PayoutFlowError('Invalid date');
     const r = await this.signedRelease(claimId, releaseId);
+    if (r.onwardTransferDate && (await confirmedDispatches(db, [r.id])).size)
+      throw new PayoutFlowError(
+        'SummitFX confirmed this payment. A manager corrects the arrival date together with the payment details.',
+        409,
+        'dispatch_confirmed'
+      );
     await db
       .update(payoutReleases)
       .set({ expectedArrivalDate: date, updatedAt: new Date() })

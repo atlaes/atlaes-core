@@ -737,6 +737,7 @@ router.post(
       const amount = amountRaw ? Number(amountRaw.replace(',', '.')) : null;
       if (amount !== null && !(amount > 0)) return bad(c, { amount: 'number' });
       const receipt = form.get('receipt');
+      const manager = !(await denyWithout(c, 'payout_hold.release'));
       const row = await PayoutEscrowService.recordOnwardTransfer(
         pid(c, 'id'),
         pid(c, 'releaseId'),
@@ -746,6 +747,9 @@ router.post(
           transferDate: str('transferDate'),
           expectedArrival: str('expectedArrival'),
           receipt: receipt && typeof receipt !== 'string' ? receipt : null,
+          ...(manager
+            ? { correction: { reason: str('reason')?.slice(0, 1000) ?? null } }
+            : {}),
         },
         actorOf(c)
       );

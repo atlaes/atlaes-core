@@ -1,11 +1,12 @@
 /**
  * Payment portal of the SummitFX operator (launch task 114). Mounted at
- * /api/summitfx. Every request checks, in this order: the role, that the
- * operator has not been removed, the two-factor sign-in, and that a manager
- * has the portal switched on. Which payouts are open is decided per request
- * in services/summitfx-portal.
+ * /api/summitfx. Every request checks, in this order: that a manager has the
+ * portal switched on (if not, every address answers 404 as if it did not
+ * exist, to anybody), the role, that the operator has not been removed, and
+ * the two-factor sign-in. Which payouts are open is decided per request in
+ * services/summitfx-portal.
  *
- *   GET  /me                        { enabled, historyDays }
+ *   GET  /me                        { historyDays }
  *   GET  /payouts?q=                { today, items, stopped }
  *   GET  /payouts/:id               { item } | { sent }
  *   POST /payouts/:id/recipient     { instructionVersion, field? }: full
@@ -55,15 +56,7 @@ const portalSetting = async (c: Context, next: Next) => {
     logger.error('Payment portal setting not readable', toErrorMeta(error));
     return c.json({ success: false, error: 'Access check failed' }, 503);
   }
-  if (!setting.enabled && !c.req.path.endsWith('/summitfx/me'))
-    return c.json(
-      {
-        success: false,
-        error: 'The payment portal is switched off at the moment.',
-        code: 'portal_off',
-      },
-      403
-    );
+  if (!setting.enabled) return c.notFound();
   c.set('summitfx', setting);
   c.header('Cache-Control', 'no-store');
   return next();
@@ -71,11 +64,11 @@ const portalSetting = async (c: Context, next: Next) => {
 
 router.use(
   '*',
+  portalSetting,
   authMiddleware,
   requireRole(PAYMENT_OPERATOR),
   activeOperator,
-  requirePortalSecurity,
-  portalSetting
+  requirePortalSecurity
 );
 
 const run =
@@ -110,8 +103,7 @@ const id = (c: Context) => c.req.param('id') as string;
 const body = async <T extends z.ZodTypeAny>(
   c: Context,
   schema: T
-): Promise<z.output<T>> =>
-  schema.parse(await c.req.json().catch(() => ({})));
+): Promise<z.output<T>> => schema.parse(await c.req.json().catch(() => ({})));
 const day = (label: string) =>
   z
     .string({
@@ -172,10 +164,7 @@ const search = (c: Context) => c.req.query('q')?.slice(0, 100);
 
 router.get(
   '/me',
-  run(async (c) => {
-    const { enabled, historyDays } = c.get('summitfx');
-    return { enabled, historyDays };
-  })
+  run(async (c) => ({ historyDays: c.get('summitfx').historyDays }))
 );
 router.get(
   '/payouts',
@@ -184,9 +173,7 @@ router.get(
 router.get(
   '/payouts/:id',
   validateUuidParams('id'),
-  run((c, actor) =>
-    Service.one(actor, id(c), c.get('summitfx').historyDays)
-  )
+  run((c, actor) => Service.one(actor, id(c), c.get('summitfx').historyDays))
 );
 router.post(
   '/payouts/:id/recipient',

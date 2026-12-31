@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   bookingBlocked,
+  correctionBlocked,
   dispatchBlocked,
+  invitationNotice,
   nextStep,
   parseAmount,
   paymentTarget,
+  portalClosed,
   queueItems,
   rateText,
   signInProblem,
@@ -97,9 +100,9 @@ describe('booking and dispatch forms', () => {
   it('asks for every transfer before the booking', () => {
     const form = { bookedOn: today, received: ['a', 'b'] };
     expect(bookingBlocked(item(), form, today)).toBeNull();
-    expect(
-      bookingBlocked(item(), { ...form, received: ['a'] }, today)
-    ).toMatch(/every/);
+    expect(bookingBlocked(item(), { ...form, received: ['a'] }, today)).toMatch(
+      /every/
+    );
     expect(
       bookingBlocked(item(), { ...form, bookedOn: '2027-01-04' }, today)
     ).toMatch(/before/);
@@ -197,5 +200,36 @@ describe('claim page', () => {
     expect(view(true)).toMatchObject({ hideForm: true });
     expect(view(true, { sentOn: today })).toMatchObject({ hideForm: false });
     expect(view(false, { setUpOn: today })).toMatchObject({ hideForm: false });
+  });
+
+  it('what SummitFX confirmed: a manager only, and with a reason', () => {
+    const confirmed = {
+      amount: 1,
+      currency: 'INR',
+      sentOn: today,
+      expectedArrival: null,
+    };
+    // Shown even when nothing of this instruction was set up in the portal.
+    expect(view(false, { sentOn: today, confirmed })).toMatchObject({
+      hideForm: false,
+    });
+    expect(correctionBlocked(false, false, '')).toBeNull();
+    expect(correctionBlocked(true, false, 'Typo')).toMatch(/Only a manager/);
+    expect(correctionBlocked(true, true, '  ')).toMatch(/reason/);
+    expect(correctionBlocked(true, true, 'Typo')).toBeNull();
+  });
+
+  it('a failed invitation mail does not look like a sent one', () => {
+    expect(invitationNotice('a@example.com', true).ok).toBe(true);
+    expect(invitationNotice('a@example.com', false)).toMatchObject({
+      ok: false,
+      text: expect.stringMatching(/could not be sent.*again/),
+    });
+  });
+
+  it('switched off is an address that does not exist', () => {
+    expect(portalClosed(404)).toBe(true);
+    for (const other of [401, 403, 500, undefined])
+      expect(portalClosed(other)).toBe(false);
   });
 });

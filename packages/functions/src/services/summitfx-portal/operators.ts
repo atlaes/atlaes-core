@@ -15,8 +15,10 @@ import { isNamedAdmin } from '../../utils/admin-allowlist';
 import { AuthService } from '../../utils/auth';
 import { db } from '../../utils/db';
 import { env } from '../../utils/env';
+import { logger, toErrorMeta } from '../../utils/logger';
 import { sendPaymentPortalEmail } from '../email';
 import { PayoutFlowError } from '../payout-flow';
+import { TotpService } from '../totp/service';
 import { UserService } from '../user';
 
 export interface OperatorView {
@@ -62,11 +64,116 @@ export async function isActiveOperator(userId: string): Promise<boolean> {
   return !!row;
 }
 
+export interface InvitationResult {
+  id: string;
+  /** False: access is set up, but the mail did not go out. */
+  mailSent: boolean;
+  magicLinkUrl?: string;
+}
+
+/** The mail with a fresh sign-in link; says whether it went out. */
+async function mailInvitation(
+  id: string,
+  email: string
+): Promise<InvitationResult> {
+  const token = AuthService.generateMagicLinkToken(email);
+  const magicLinkUrl = `${AuthService.generateMagicLinkUrl(
+    token,
+    env.ADMIN_URL
+  )}&redirect=${encodeURIComponent('/summitfx')}`;
+  const mailSent = await sendPaymentPortalEmail(email, {
+    magicLinkUrl,
+    invitation: true,
+  }).catch((error: unknown) => {
+    logger.error('Payment portal invitation not sent', toErrorMeta(error));
+    return false;
+  });
+  return {
+    id,
+    mailSent,
+    ...(env.NODE_ENV === 'development' || env.NODE_ENV === 'test'
+      ? { magicLinkUrl }
+      : {}),
+  };
+}
+
+async function activeOperatorRow(
+  operatorId: string
+): Promise<{ id: string; userId: string; email: string }> {
+  const [row] = await db
+    .select({
+      id: summitfxOperators.id,
+      userId: summitfxOperators.userId,
+      email: users.email,
+    })
+    .from(summitfxOperators)
+    .innerJoin(users, eq(users.id, summitfxOperators.userId))
+    .where(
+      and(
+        eq(summitfxOperators.id, operatorId),
+        eq(summitfxOperators.active, true)
+      )
+    );
+  if (!row) throw new PayoutFlowError('Operator not found', 404);
+  return row as { id: string; userId: string; email: string };
+}
+
+/** The invitation once more, e.g. after a mail that failed. */
+export async function sendInvitationAgain(
+  operatorId: string,
+  managerId: string
+): Promise<InvitationResult> {
+  const row = await activeOperatorRow(operatorId);
+  await db.transaction(async (tx: any) => {
+    await tx
+      .update(summitfxOperators)
+      .set({ invitedBy: managerId, invitedAt: new Date() })
+      .where(eq(summitfxOperators.id, row.id));
+    await tx.insert(auditLogs).values({
+      userId: managerId,
+      action: 'summitfx_operator_invited',
+      resource: 'summitfx_portal',
+      resourceId: row.id,
+      details: { operatorUserId: row.userId, email: row.email, again: true },
+    });
+  });
+  return mailInvitation(row.id, row.email);
+}
+
+/**
+ * Lost authenticator: the platform's own reset, and the operator is signed
+ * out, since the device may be in other hands. They set up a new one at the
+ * next sign-in.
+ */
+export async function resetAuthenticator(
+  operatorId: string,
+  managerId: string,
+  ip: string | null
+): Promise<{ reset: boolean }> {
+  const row = await activeOperatorRow(operatorId);
+  const reset = await TotpService.reset(row.userId, managerId, ip);
+  await db.transaction(async (tx: any) => {
+    const now = new Date();
+    await tx
+      .update(users)
+      .set({ sessionsRevokedAt: now, updatedAt: now })
+      .where(eq(users.id, row.userId));
+    await tx.insert(auditLogs).values({
+      userId: managerId,
+      action: 'summitfx_operator_authenticator_reset',
+      resource: 'summitfx_portal',
+      resourceId: row.id,
+      details: { operatorUserId: row.userId, reset },
+    });
+  });
+  return { reset };
+}
+
 /** Invites, or sends an operator a new invitation. */
 export async function inviteOperator(
   input: { email: string; firstName: string; lastName: string },
   managerId: string
-): Promise<{ id: string; magicLinkUrl?: string }> {
+): Promise<InvitationResult> {
   const email = input.email.trim().toLowerCase();
   let user = await UserService.findByEmail(email);
   // One account, one job: nobody releases and dispatches the same payment.
@@ -128,18 +235,7 @@ export async function inviteOperator(
     });
     return saved;
   });
-  const token = AuthService.generateMagicLinkToken(email);
-  const magicLinkUrl = `${AuthService.generateMagicLinkUrl(
-    token,
-    env.ADMIN_URL
-  )}&redirect=${encodeURIComponent('/summitfx')}`;
-  await sendPaymentPortalEmail(email, { magicLinkUrl, invitation: true });
-  return {
-    id: row.id,
-    ...(env.NODE_ENV === 'development' || env.NODE_ENV === 'test'
-      ? { magicLinkUrl }
-      : {}),
-  };
+  return mailInvitation(row.id, email);
 }
 
 /** Ends the access, the sessions and every link sent before. */

@@ -2,17 +2,28 @@
  * Payment portal of the SummitFX operator (launch task 114) through its
  * routes, against PostgreSQL. All people, accounts and amounts are made up.
  */
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { and, eq, inArray, like } from 'drizzle-orm';
+import { and, eq, inArray, like, sql } from 'drizzle-orm';
 import app from '../../index';
 import { moneyWorld } from '../../test/money';
+import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
-import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
+import {
+  payoutEmailLog,
+  payoutTasks,
+} from '../../drizzle/schema/payout-emails';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { payoutReleases, payoutSummaries } from '../../drizzle/schema/payout';
 import { payoutReturns } from '../../drizzle/schema/payout-holds';
-import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
+import {
+  auditLogs,
+  lawFirmMembers,
+  profiles,
+  users,
+} from '../../drizzle/schema/shared';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
+import { userTotp } from '../../drizzle/schema/two-factor';
 import {
   summitfxAllocations,
   summitfxBookings,
@@ -25,6 +36,7 @@ import * as s3 from '../../utils/s3';
 import { consumeMagicLinkToken } from '../../utils/link-tokens';
 import { clearOpsSettingsCache, OpsSettingsService } from '../ops-settings';
 import * as mail from '../email';
+import { PayoutEmailService } from '../payout-emails';
 import * as send from '../payout-emails/send';
 import { BankChangeService } from '../payout-flow/bank-change';
 import { PayoutEscrowService } from '../payout-flow/escrow';
@@ -40,6 +52,7 @@ const day = (offset: number) =>
 const today = day(0);
 const mails: string[] = [];
 let n = 0;
+let calls = 0;
 
 interface Person {
   id: string;
@@ -58,8 +71,8 @@ const token = (id: string, email: string, role: string, mfa = true) =>
     ...(mfa ? { mfa: Math.floor(Date.now() / 1000) } : {}),
   } as never).accessToken;
 
-async function as(
-  who: { token: string },
+async function call(
+  who: { token: string } | null,
   method: string,
   path: string,
   body?: unknown
@@ -67,8 +80,10 @@ async function as(
   const res = await app.request(`/api${path}`, {
     method,
     headers: {
-      'x-forwarded-for': '203.0.113.79',
-      Authorization: `Bearer ${who.token}`,
+      // Another address now and then: this file makes more calls than one
+      // person may.
+      'x-forwarded-for': `203.0.113.${100 + (Math.floor(calls++ / 50) % 100)}`,
+      ...(who ? { Authorization: `Bearer ${who.token}` } : {}),
       'Content-Type': 'application/json',
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -76,6 +91,12 @@ async function as(
   const text = await res.text();
   return { status: res.status, body: JSON.parse(text), text };
 }
+const as = (
+  who: { token: string },
+  method: string,
+  path: string,
+  body?: unknown
+) => call(who, method, path, body);
 const portal = (method: string, path: string, body?: unknown, who = op) =>
   as(who, method, `/summitfx${path}`, body);
 
@@ -209,8 +230,87 @@ const ready = async (p: P) => {
   await fund(p);
   expect((await book(p)).body).toMatchObject({ recorded: true });
 };
+/** Every address of the portal, with a body it would accept. */
+const everyRoute = (id: string): [string, string, unknown?][] => [
+  ['GET', '/me'],
+  ['GET', '/payouts'],
+  ['GET', `/payouts/${id}`],
+  ['POST', `/payouts/${id}/recipient`, { instructionVersion: 1 }],
+  ['POST', `/payouts/${id}/setup`, { instructionVersion: 1 }],
+  [
+    'POST',
+    `/payouts/${id}/booking`,
+    {
+      instructionVersion: 1,
+      bookedOn: today,
+      receiptConfirmed: true,
+      allocations: [
+        { lineId: '00000000-0000-4000-8000-000000000001', amountEur: 1 },
+      ],
+    },
+  ],
+  ['POST', `/payouts/${id}/dispatch`, sending()],
+  [
+    'POST',
+    `/payouts/${id}/question`,
+    { instructionVersion: 1, message: 'Which branch?' },
+  ],
+  ['GET', '/history'],
+];
+const ownerOf = async (p: P) =>
+  (
+    await db
+      .select({ id: users.id, email: users.email })
+      .from(users)
+      .innerJoin(claimsTable, eq(claimsTable.userId, users.id))
+      .where(eq(claimsTable.id, p.claimId))
+  )[0];
+const withdraw = async (p: P) => {
+  await db.insert(contractWithdrawals).values({
+    claimId: p.claimId,
+    userId: (await ownerOf(p)).id,
+    policyVersion: 'test',
+    declarationText: 'test',
+  });
+};
+const setClaim = (p: P, set: object) =>
+  db.update(claimsTable).set(set).where(eq(claimsTable.id, p.claimId));
+const logOf = (who: Person, action: string) =>
+  db
+    .select()
+    .from(auditLogs)
+    .where(and(eq(auditLogs.userId, who.id), eq(auditLogs.action, action)))
+    .orderBy(auditLogs.createdAt);
+const staffRecord = async (
+  who: 'manager' | 'case_manager',
+  p: P,
+  over: Record<string, string> = {}
+) => {
+  const form = new FormData();
+  for (const [k, v] of Object.entries({
+    amount: '1.00',
+    currency: 'INR',
+    transferDate: today,
+    ...over,
+  }))
+    form.append(k, v);
+  const res = await app.request(
+    `/api/admin/payout/claims/${p.claimId}/releases/${p.id}/onward`,
+    {
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '203.0.113.80',
+        Authorization: `Bearer ${token(w.ids[who], `money-${who}-${w.tag}@example.com`, 'admin')}`,
+      },
+      body: form,
+    }
+  );
+  return { status: res.status, body: (await res.json()) as any };
+};
 const row = async (p: P) =>
-  (await db.select().from(payoutReleases).where(eq(payoutReleases.id, p.id)))[0];
+  (
+    await db.select().from(payoutReleases).where(eq(payoutReleases.id, p.id))
+  )[0];
 const listed = async () =>
   (await portal('GET', '/payouts')).body.items.map((i: any) => i.releaseId);
 const tasks = (p: P) =>
@@ -227,6 +327,15 @@ const tasks = (p: P) =>
 beforeAll(async () => {
   await w.start();
   vi.spyOn(limits, 'dailyTransferLimitEur').mockReturnValue(5_000_000);
+  // The published sample account; a transfer without one is not recorded.
+  vi.spyOn(limits, 'collectionAccount').mockResolvedValue({
+    holder: 'Sample Collection',
+    iban: 'DE02120300000000202051',
+    bic: null,
+    bank: 'Sample Bank',
+    reference: null,
+    holderVerified: true,
+  });
   vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined);
   vi.spyOn(s3, 'getPresignedUrl').mockResolvedValue('https://files.test/x');
   vi.spyOn(send, 'sendRawPayoutEmail').mockImplementation(async (m) => {
@@ -255,7 +364,6 @@ describe('who gets in', () => {
       403
     );
     expect((await portal('GET', '/me')).body).toMatchObject({
-      enabled: true,
       historyDays: 30,
     });
   });
@@ -343,9 +451,29 @@ describe('the portal switched off', () => {
     expect((await pendingTransferMateRows()).length).toBe(0);
     await turn({ enabled: false });
     try {
-      expect((await portal('GET', '/payouts')).body.code).toBe('portal_off');
-      expect((await dispatch(p)).body.code).toBe('portal_off');
-      expect((await portal('GET', '/me')).body.enabled).toBe(false);
+      // Word for word what an address that does not exist answers.
+      const absent = async (method: string, path: string, body?: unknown) => {
+        const { status, body: b } = await portal(method, path, body);
+        return { status, error: b.error, message: b.message };
+      };
+      const nothing = await as(op, 'GET', '/no-such-address');
+      const plain = {
+        token: token(op.id, op.email, 'payment_operator', false),
+      };
+      for (const [method, path, body] of everyRoute(p.id)) {
+        expect(await absent(method, path, body), path).toEqual({
+          status: 404,
+          error: nothing.body.error,
+          message: nothing.body.message,
+        });
+        expect((await as(plain, method, `/summitfx${path}`, body)).status).toBe(
+          404
+        );
+        expect(
+          (await call(null, method, `/summitfx${path}`, body)).status
+        ).toBe(404);
+      }
+      expect((await row(p)).onwardTransferDate).toBeNull();
       expect((await pendingTransferMateRows()).length).toBeGreaterThan(0);
       await record();
       expect((await row(p)).onwardTransferDate).toBe(today);
@@ -607,14 +735,7 @@ describe('what the operator sees', () => {
     }
     const page = await one(p);
     expect(page.text).toContain('6789');
-    for (const secret of [
-      ACCOUNT,
-      p.claimId,
-      '12500',
-      '2500',
-      '178.5',
-      'FX-',
-    ])
+    for (const secret of [ACCOUNT, p.claimId, '12500', '2500', '178.5', 'FX-'])
       expect(page.text, secret).not.toContain(secret);
   });
 
@@ -848,4 +969,421 @@ describe('customer service', () => {
         .where(eq(summitfxOperators.userId, op.id))
     ).toHaveLength(1);
   });
+});
+
+describe('nobody else', () => {
+  it('no other token opens any address of the portal', async () => {
+    const p = await payout();
+    const client = await ownerOf(p);
+    const [lawyer] = await db
+      .insert(users)
+      .values({
+        email: `fx-firm-${w.tag}@example.com`,
+        emailVerified: true,
+        role: 'law_firm',
+      })
+      .returning();
+    await db
+      .insert(lawFirmMembers)
+      .values({ lawFirmId: w.firmId(), userId: lawyer.id });
+    const strangers: [string, { token: string } | null, number][] = [
+      ['client', { token: token(client.id, client.email!, 'user') }, 403],
+      ['law firm', { token: token(lawyer.id, lawyer.email!, 'law_firm') }, 403],
+      [
+        'client who claims the role',
+        { token: token(client.id, client.email!, 'payment_operator') },
+        401,
+      ],
+      [
+        'operator without the second factor',
+        { token: token(op.id, op.email, 'payment_operator', false) },
+        403,
+      ],
+      ['nobody', null, 401],
+    ];
+    for (const [method, path, body] of everyRoute(p.id)) {
+      for (const [name, who, status] of strangers)
+        expect(
+          (await call(who, method, `/summitfx${path}`, body)).status,
+          `${name} ${path}`
+        ).toBe(status);
+      expect(
+        (await w.call('manager', method, `/summitfx${path}`, body)).status
+      ).toBe(403);
+    }
+    expect(await db.select().from(summitfxOperators)).not.toContainEqual(
+      expect.objectContaining({ userId: client.id })
+    );
+    await db.delete(lawFirmMembers).where(eq(lawFirmMembers.userId, lawyer.id));
+    await db.delete(users).where(eq(users.id, lawyer.id));
+  });
+
+  it('another operator learns nothing about a sent payment', async () => {
+    const p = await payout();
+    await ready(p);
+    await dispatch(p);
+    for (const [method, path, body] of everyRoute(p.id).filter(([, x]) =>
+      x.includes(p.id)
+    ))
+      expect((await portal(method, path, body, other)).status, path).toBe(
+        path.endsWith('/dispatch') ? 409 : 404
+      );
+    // After the interval nobody does, with any address.
+    await db
+      .update(summitfxDispatches)
+      .set({ sentOn: day(-31) })
+      .where(eq(summitfxDispatches.releaseId, p.id));
+    for (const [method, path, body] of everyRoute(p.id).filter(
+      ([, x]) => x.includes(p.id) && !x.endsWith('/dispatch')
+    ))
+      expect((await portal(method, path, body)).status, path).toBe(404);
+  });
+});
+
+describe('a payout that must not go out', () => {
+  // Each comes after the booking, with the payout open on the screen.
+  it.each<[string, (p: P) => Promise<unknown>]>([
+    ['a withdrawal', withdraw],
+    ['a rejected claim', (p) => setClaim(p, { status: 'rejected' })],
+    ['a hold on the claim', (p) => setClaim(p, { payoutHoldAt: new Date() })],
+    [
+      'a check of the bank details',
+      (p) => setClaim(p, { payoutDetailsReviewRequired: true }),
+    ],
+    [
+      'a hold on the payout',
+      (p) =>
+        db
+          .update(payoutReleases)
+          .set({ heldAt: new Date() })
+          .where(eq(payoutReleases.id, p.id)),
+    ],
+    [
+      'a cancelled payout',
+      (p) =>
+        db
+          .update(payoutReleases)
+          .set({ status: 'cancelled', updatedAt: new Date() })
+          .where(eq(payoutReleases.id, p.id)),
+    ],
+    [
+      'a payout released back for a new signature',
+      (p) =>
+        db
+          .update(payoutReleases)
+          .set({ status: 'open' })
+          .where(eq(payoutReleases.id, p.id)),
+    ],
+  ])('%s: not listed, not opened, not recorded', async (_name, stop) => {
+    const p = await payout();
+    await ready(p);
+    expect(await listed()).toContain(p.id);
+    await stop(p);
+    expect(await listed()).not.toContain(p.id);
+    expect(
+      (await portal('GET', `/payouts?q=${p.id.slice(0, 8)}`)).body.items
+    ).toEqual([]);
+    expect((await portal('GET', '/payouts')).body.stopped).toContain(
+      p.id.slice(0, 8)
+    );
+    for (const [method, path, body] of everyRoute(p.id).filter(([, x]) =>
+      x.includes(p.id)
+    )) {
+      const res = await portal(method, path, body);
+      expect(res.status, path).toBe(404);
+      expect(res.body.error, path).toMatch(/Do not carry it out/);
+      expect(res.text).not.toContain(ACCOUNT);
+    }
+    expect((await row(p)).onwardTransferDate).toBeNull();
+    expect(
+      await db
+        .select()
+        .from(summitfxDispatches)
+        .where(eq(summitfxDispatches.releaseId, p.id))
+    ).toEqual([]);
+  });
+
+  it('a hold that comes with the dispatch stops it in the same words', async () => {
+    const p = await payout();
+    await ready(p);
+    const real =
+      PayoutEscrowService.recordOnwardTransfer.bind(PayoutEscrowService);
+    const spy = vi
+      .spyOn(PayoutEscrowService, 'recordOnwardTransfer')
+      .mockImplementationOnce(async (...args) => {
+        await setClaim(p, { payoutHoldAt: new Date() });
+        return real(...args);
+      })
+      .mockImplementationOnce(async (...args) => {
+        await withdraw(p);
+        return real(...args);
+      });
+    expect((await dispatch(p)).body).toMatchObject({
+      code: 'not_available',
+      error: expect.stringMatching(/Do not carry it out/),
+    });
+    await setClaim(p, { payoutHoldAt: null });
+    expect((await dispatch(p)).body.code).toBe('not_available');
+    spy.mockRestore();
+    expect((await row(p)).onwardTransferDate).toBeNull();
+  });
+
+  it('staff get one task, no mail, until the withdrawal is settled', async () => {
+    const p = await payout();
+    await ready(p);
+    await withdraw(p);
+    const ops = vi.spyOn(mail, 'sendOpsClaimAttentionEmail');
+    const open = async () => {
+      await PayoutEmailService.run(p.claimId);
+      return db
+        .select()
+        .from(payoutTasks)
+        .where(
+          and(
+            eq(payoutTasks.releaseId, p.id),
+            eq(payoutTasks.kind, 'ended_claim_payout'),
+            eq(payoutTasks.status, 'open')
+          )
+        );
+    };
+    await open();
+    const [task, ...more] = await open();
+    expect(more).toEqual([]);
+    expect(task.detail).toMatch(/withdrew.*SummitFX/s);
+    expect(ops).not.toHaveBeenCalled();
+    ops.mockRestore();
+    // Settled: SummitFX sees the payout again and the task is over.
+    await db
+      .update(contractWithdrawals)
+      .set({ notEffectiveAt: new Date() })
+      .where(eq(contractWithdrawals.claimId, p.claimId));
+    expect(await open()).toEqual([]);
+    expect((await dispatch(p)).body).toMatchObject({ recorded: true });
+  });
+});
+
+describe('the log of what was looked at', () => {
+  it('names each payout shown, also from the history, and no person', async () => {
+    const p = await payout();
+    await ready(p);
+    await portal('GET', '/payouts?q=Holder');
+    expect((await logOf(op, 'summitfx_list_opened')).pop()).toMatchObject({
+      details: { releaseIds: expect.arrayContaining([p.id]) },
+    });
+    await one(p);
+    const opened = async () =>
+      (await logOf(op, 'summitfx_payout_opened')).filter(
+        (l) => (l.details as any).releaseId === p.id
+      );
+    expect(await opened()).toHaveLength(1);
+    await dispatch(p);
+    await one(p);
+    expect(await opened()).toHaveLength(2);
+    expect((await opened())[1]).toMatchObject({
+      resourceId: p.claimId,
+      details: { releaseId: p.id, sent: true },
+      createdAt: expect.any(Date),
+    });
+    await portal('GET', '/history?q=Holder');
+    expect((await logOf(op, 'summitfx_history_opened')).pop()).toMatchObject({
+      details: { releaseIds: expect.arrayContaining([p.id]), search: true },
+    });
+    const all = JSON.stringify(
+      await db.select().from(auditLogs).where(eq(auditLogs.userId, op.id))
+    );
+    expect(all).not.toContain('Holder');
+    expect(all).not.toContain(ACCOUNT);
+  });
+});
+
+describe('a dispatch SummitFX confirmed', () => {
+  it('only a manager corrects it, with a reason; the first entry stays', async () => {
+    const p = await payout();
+    await ready(p);
+    await dispatch(p);
+    const refused = await staffRecord('case_manager', p, { reason: 'Typo' });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toMatch(/manager/);
+    const silent = await staffRecord('manager', p);
+    expect(silent.status).toBe(400);
+    expect(silent.body.code).toBe('reason_required');
+    // Not by the way of the arrival date either.
+    expect(
+      (
+        await w.call(
+          'case_manager',
+          'PUT',
+          `/admin/payout/claims/${p.claimId}/releases/${p.id}/arrival`,
+          { date: day(3) }
+        )
+      ).status
+    ).toBe(409);
+    expect(await row(p)).toMatchObject({
+      onwardAmount: '905000.50',
+      onwardRecordedBy: op.id,
+      expectedArrivalDate: null,
+    });
+    // Switched off, it is still SummitFX's entry.
+    await turn({ enabled: false });
+    expect((await staffRecord('case_manager', p)).status).toBe(403);
+    await turn({ enabled: true });
+
+    expect(
+      (
+        await staffRecord('manager', p, {
+          amount: '905000.05',
+          reason: 'Two digits swapped',
+        })
+      ).status
+    ).toBe(200);
+    expect((await row(p)).onwardAmount).toBe('905000.05');
+    const [log, ...more] = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, p.claimId),
+          eq(auditLogs.action, 'summitfx_dispatch_corrected')
+        )
+      );
+    expect(more).toEqual([]);
+    expect(log).toMatchObject({
+      userId: w.ids.manager,
+      details: {
+        releaseId: p.id,
+        reason: 'Two digits swapped',
+        before: { amount: '905000.50', currency: 'INR', transferDate: today },
+        after: { amount: '905000.05', currency: 'INR', transferDate: today },
+      },
+    });
+    // What SummitFX confirmed stays in its history and on the claim page.
+    expect(
+      (await portal('GET', `/history?q=${p.id.slice(0, 8)}`)).body.items
+    ).toMatchObject([{ amount: 905_000.5 }]);
+    const progress = await w.call(
+      'case_manager',
+      'GET',
+      `/admin/summitfx/claims/${p.claimId}`
+    );
+    expect(progress.body.data.releases[0].confirmed).toMatchObject({
+      amount: 905_000.5,
+      currency: 'INR',
+      sentOn: today,
+    });
+  });
+
+  it('two operators and staff at the same moment: one dispatch', async () => {
+    const p = await payout();
+    await ready(p);
+    const [a, b, staff] = await Promise.all([
+      dispatch(p),
+      dispatch(p, {}, other),
+      staffRecord('case_manager', p),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect([403, 409]).toContain(staff.status);
+    expect((await row(p)).onwardAmount).toBe('905000.50');
+    expect(
+      await db
+        .select()
+        .from(summitfxDispatches)
+        .where(eq(summitfxDispatches.releaseId, p.id))
+    ).toHaveLength(1);
+  });
+});
+
+describe('helping an operator', () => {
+  const operatorId = async (who: Person) =>
+    (
+      await w.call('manager', 'GET', '/admin/summitfx/operators')
+    ).body.data.operators.find((o: any) => o.email === who.email).id;
+
+  it('a manager resets a lost authenticator, logged', async () => {
+    const who = await invite('lost');
+    await db.insert(userTotp).values({
+      userId: who.id,
+      secretEncrypted: 'made-up',
+      enabled: true,
+      enabledAt: new Date(),
+    });
+    const path = `/admin/summitfx/operators/${await operatorId(who)}/authenticator/reset`;
+    expect((await w.call('case_manager', 'POST', path)).status).toBe(403);
+    const enrolled = () =>
+      db.select().from(userTotp).where(eq(userTotp.userId, who.id));
+    expect(await enrolled()).toHaveLength(1);
+    expect((await w.call('manager', 'POST', path)).body.data).toEqual({
+      reset: true,
+    });
+    expect(await enrolled()).toHaveLength(0);
+    // The device may be in other hands: signed out as well.
+    expect((await portal('GET', '/me', undefined, who)).status).toBe(401);
+    const log = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.userId, w.ids.manager),
+          eq(auditLogs.action, 'summitfx_operator_authenticator_reset')
+        )
+      );
+    expect(log).toHaveLength(1);
+    expect(log[0].details).toMatchObject({ operatorUserId: who.id });
+    // Of an operator only, not of any account.
+    expect(
+      (
+        await w.call(
+          'manager',
+          'POST',
+          `/admin/summitfx/operators/${w.ids.case_manager}/authenticator/reset`
+        )
+      ).status
+    ).toBe(404);
+    await forget(who);
+  });
+
+  it('an invitation mail that failed is said, and can be sent again', async () => {
+    const spy = vi
+      .spyOn(mail, 'sendPaymentPortalEmail')
+      .mockResolvedValueOnce(false);
+    const email = `fx-refused-${w.tag}@example.com`;
+    const res = await w.call('manager', 'POST', '/admin/summitfx/operators', {
+      email,
+      firstName: 'Sam',
+      lastName: 'refused',
+    });
+    expect(res.body.data).toMatchObject({ mailSent: false });
+    const [u] = await db.select().from(users).where(eq(users.email, email));
+    const who = { id: u.id, email, token: '' };
+    const path = `/admin/summitfx/operators/${await operatorId(who)}/invitation`;
+    expect((await w.call('case_manager', 'POST', path)).status).toBe(403);
+    spy.mockRejectedValueOnce(new Error('mail server down'));
+    expect((await w.call('manager', 'POST', path)).body.data).toMatchObject({
+      mailSent: false,
+    });
+    expect((await w.call('manager', 'POST', path)).body.data).toMatchObject({
+      mailSent: true,
+    });
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(new Set(spy.mock.calls.map((c) => c[0]))).toEqual(new Set([email]));
+    spy.mockRestore();
+    await forget(who);
+  });
+});
+
+it('the migration runs twice and keeps what is there', async () => {
+  const count = async () =>
+    (await db.select({ id: summitfxDispatches.id }).from(summitfxDispatches))
+      .length;
+  const before = await count();
+  expect(before).toBeGreaterThan(0);
+  const file = readFileSync(
+    new URL(
+      '../../drizzle/migrations/0144_summitfx_portal.sql',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  for (const statement of file.split('--> statement-breakpoint'))
+    if (statement.trim()) await db.execute(sql.raw(statement));
+  expect(await count()).toBe(before);
 });

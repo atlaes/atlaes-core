@@ -28,7 +28,10 @@ import {
 import { db } from '../../utils/db';
 import { addDays } from '../client-updates/schedule';
 import { blankBankDetails } from '../old-process/bank-details';
-import { OpsSettingsService, type SummitFxPortalSetting } from '../ops-settings';
+import {
+  OpsSettingsService,
+  type SummitFxPortalSetting,
+} from '../ops-settings';
 import { PayoutEmailService } from '../payout-emails';
 import { PayoutFlowError, PayoutFlowService, type Actor } from '../payout-flow';
 import { lockRelease } from '../payout-flow/bank-change';
@@ -288,7 +291,10 @@ export class SummitFxPortalService {
       action: 'summitfx_list_opened',
       resource: 'summitfx_portal',
       // Not the search text: it can be a name.
-      details: { payouts: items.length, search: !!query?.trim() },
+      details: {
+        releaseIds: items.map((i) => i.releaseId),
+        search: !!query?.trim(),
+      },
     });
     return {
       today: todayBerlin(),
@@ -350,6 +356,12 @@ export class SummitFxPortalService {
     }
     const [sent] = await this.ownDispatches(actor, historyDays, releaseId);
     if (!sent) throw unavailable();
+    await PayoutFlowService.audit(
+      actor,
+      'summitfx_payout_opened',
+      sent.d.claimId,
+      { releaseId, instructionVersion: sent.d.instructionVersion, sent: true }
+    );
     return { today, sent: historyItem(sent) };
   }
 
@@ -555,6 +567,9 @@ export class SummitFxPortalService {
         actor
       );
     } catch (error) {
+      // Stopped at this very moment: the operator reads the same as after it.
+      if (error instanceof PayoutFlowError && error.code === 'payout_hold')
+        throw unavailable();
       if (!(error instanceof AlreadyDispatched)) throw error;
       if (await this.repeated(actor, releaseId, claimId, input))
         return { recorded: false };
@@ -634,9 +649,19 @@ export class SummitFxPortalService {
 
   static async history(actor: Actor, historyDays: number, query?: string) {
     const rows = await this.ownDispatches(actor, historyDays);
-    return rows
+    const items = rows
       .map(historyItem)
       .filter((r) => found(query, [r.releaseId, r.recipient?.holder ?? null]));
+    await db.insert(auditLogs).values({
+      userId: actor.id,
+      action: 'summitfx_history_opened',
+      resource: 'summitfx_portal',
+      details: {
+        releaseIds: [...new Set(items.map((i) => i.releaseId))],
+        search: !!query?.trim(),
+      },
+    });
+    return items;
   }
 
   /** The operator's own, until the last day of the interval. */
@@ -701,9 +726,7 @@ async function claimOf(releaseId: string): Promise<string> {
 
 /** Only about the client: of a third party nothing else is known. */
 function personalRows({ claim, release }: PortalState) {
-  if (
-    (release.reviewReasons ?? []).some((r) => r.kind === 'holder_not_client')
-  )
+  if ((release.reviewReasons ?? []).some((r) => r.kind === 'holder_not_client'))
     return [];
   const address = [
     claim.currentAddressLine1,

@@ -6,7 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
 import { getPortalMe } from '@/lib/summitfx-portal-api';
-import { paymentSignIn } from '@/lib/summitfx-portal-rules';
+import { paymentSignIn, portalClosed } from '@/lib/summitfx-portal-rules';
 import { Button, EmptyState, ErrorText, Spinner } from '@/components/ui';
 
 /** Shell of the payment portal; the server checks every request itself. */
@@ -59,15 +59,17 @@ export default function PaymentPortalLayout({
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 py-6">
-        {me.isError ? (
-          <ErrorText error={me.error} fallback="Could not open the portal" />
-        ) : me.data?.enabled ? (
+        {!me.isError ? (
           children
-        ) : (
+        ) : portalClosed(
+            (me.error as { response?: { status?: number } }).response?.status
+          ) ? (
           <EmptyState
-            title="The payment portal is switched off at the moment"
+            title="The payment portal is not available"
             hint="Germany Pension Refund will tell you when it opens."
           />
+        ) : (
+          <ErrorText error={me.error} fallback="Could not open the portal" />
         )}
       </main>
     </div>

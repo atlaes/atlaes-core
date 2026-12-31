@@ -160,7 +160,35 @@ export function signInProblem(
     : 'This code is not correct. Please try again.';
 }
 
+/** Switched off, the server answers as if the portal did not exist. */
+export const portalClosed = (status: number | undefined): boolean =>
+  status === 404;
+
 // ------------------------------------------------------------------ staff
+
+/** What the manager reads after an invitation. */
+export const invitationNotice = (
+  email: string,
+  mailSent: boolean
+): { ok: boolean; text: string } =>
+  mailSent
+    ? { ok: true, text: `Invitation sent to ${email}.` }
+    : {
+        ok: false,
+        text: `The e-mail to ${email} could not be sent. Access is set up, but they have no link yet. Send the invitation again.`,
+      };
+
+/** Why staff cannot change what SummitFX confirmed; null: they can. */
+export function correctionBlocked(
+  confirmed: boolean,
+  manager: boolean,
+  reason: string
+): string | null {
+  if (!confirmed) return null;
+  if (!manager)
+    return 'SummitFX confirmed this payment. Only a manager can correct it.';
+  return reason.trim() ? null : 'Enter the reason for the correction';
+}
 
 /**
  * What the claim page shows of a SummitFX payout. Null: the portal has no
@@ -173,7 +201,10 @@ export function staffView(
   const release = progress?.releases.find((r) => r.releaseId === releaseId);
   if (!progress || !release) return null;
   const begun =
-    !!release.setUpOn || !!release.question || release.answered.length > 0;
+    !!release.setUpOn ||
+    !!release.confirmed ||
+    !!release.question ||
+    release.answered.length > 0;
   if (!progress.enabled && !begun) return null;
   return { release, hideForm: progress.enabled && !release.sentOn };
 }

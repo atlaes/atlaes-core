@@ -5,6 +5,9 @@
  *   GET    /operators                                        managers
  *   POST   /operators            { email, firstName, lastName }  managers;
  *                                mails the invitation
+ *                                { id, mailSent }
+ *   POST   /operators/:id/invitation   sends it again        managers
+ *   POST   /operators/:id/authenticator/reset  { reset }     managers
  *   DELETE /operators/:id                                    managers
  *   GET    /claims/:claimId      PortalProgress
  *   POST   /claims/:claimId/questions/:questionId/answer  { answer }
@@ -23,9 +26,12 @@ import {
   inviteOperator,
   listOperators,
   removeOperator,
+  resetAuthenticator,
+  sendInvitationAgain,
 } from '../services/summitfx-portal/operators';
 import { answerQuestion } from '../services/summitfx-portal/questions';
 import { progressOf, takeBookingBack } from '../services/summitfx-portal/staff';
+import { portalClientIp } from '../services/totp/portal-guard';
 import { logger, toErrorMeta } from '../utils/logger';
 
 const router = new Hono();
@@ -81,6 +87,20 @@ router.post(
   requireCapability('staff.manage'),
   run(async (c, actor) =>
     inviteOperator(inviteSchema.parse(await json(c)), actor.id)
+  )
+);
+router.post(
+  '/operators/:id/invitation',
+  requireCapability('staff.manage'),
+  validateUuidParams('id'),
+  run((c, actor) => sendInvitationAgain(param(c, 'id'), actor.id))
+);
+router.post(
+  '/operators/:id/authenticator/reset',
+  requireCapability('staff.manage'),
+  validateUuidParams('id'),
+  run((c, actor) =>
+    resetAuthenticator(param(c, 'id'), actor.id, portalClientIp(c))
   )
 );
 router.delete(

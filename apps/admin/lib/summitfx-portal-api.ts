@@ -73,8 +73,8 @@ const BASE = '/summitfx';
 const q = (search: string) =>
   search.trim() ? { params: { q: search.trim() } } : undefined;
 
+/** 404 while the portal is switched off, like every address of it. */
 export const getPortalMe = async (): Promise<{
-  enabled: boolean;
   historyDays: number;
 }> => (await apiClient.get(`${BASE}/me`)).data;
 
@@ -157,6 +157,13 @@ export interface PortalProgressRelease {
   setUpOn: string | null;
   bookedOn: string | null;
   sentOn: string | null;
+  /** What SummitFX confirmed; a manager may have corrected it since. */
+  confirmed: {
+    amount: number;
+    currency: string;
+    sentOn: string;
+    expectedArrival: string | null;
+  } | null;
   outstanding: string | null;
   question: { id: string; message: string; askedOn: string } | null;
   answered: { message: string; answer: string; answeredOn: string }[];
@@ -172,11 +179,30 @@ const ADMIN = '/admin/summitfx';
 export const getOperators = async (): Promise<PortalOperator[]> =>
   (await apiClient.get(`${ADMIN}/operators`)).data.data.operators;
 
+/** `mailSent` false: access is set up, but the mail did not go out. */
+export interface InvitationResult {
+  id: string;
+  mailSent: boolean;
+}
+
 export const inviteOperator = async (body: {
   email: string;
   firstName: string;
   lastName: string;
-}) => (await apiClient.post(`${ADMIN}/operators`, body)).data.data;
+}): Promise<InvitationResult> =>
+  (await apiClient.post(`${ADMIN}/operators`, body)).data.data;
+
+export const sendInvitationAgain = async (
+  id: string
+): Promise<InvitationResult> =>
+  (await apiClient.post(`${ADMIN}/operators/${id}/invitation`)).data.data;
+
+/** Lost authenticator; also signs the operator out. */
+export const resetAuthenticator = async (
+  id: string
+): Promise<{ reset: boolean }> =>
+  (await apiClient.post(`${ADMIN}/operators/${id}/authenticator/reset`)).data
+    .data;
 
 export const removeOperator = async (id: string) =>
   (await apiClient.delete(`${ADMIN}/operators/${id}`)).data.data;
