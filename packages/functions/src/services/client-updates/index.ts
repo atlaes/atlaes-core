@@ -174,6 +174,11 @@ import { shownBeforeRule } from './shown-dates';
 import { NO_NEXT_UPDATE, SENT_FROM_FILE } from './emails/forwarded';
 import { contactOfDispatch } from '../document-dispatches/lookup';
 import {
+  keepStaffOffice,
+  keepTransfer,
+  transferEdited,
+} from '../office-times/history';
+import {
   complaintProblem,
   complaintVariables,
   refreshComplaint,
@@ -2013,7 +2018,10 @@ export class ClientUpdatesService {
       Object.entries(rest).filter(([, v]) => v !== undefined)
     ) as Partial<typeof claimCase.$inferInsert>;
     if (Object.keys(clean).length) await this.patchCase(claimId, clean);
-    if (rest.pensionOffice !== undefined) await settleOfficeReports(claimId);
+    if (rest.pensionOffice !== undefined) {
+      await settleOfficeReports(claimId);
+      await keepStaffOffice(row, rest.pensionOffice, actor.id);
+    }
     if (submissionDate && !row.submissionDate) {
       await this.onSubmitted(claimId, submissionDate, {
         keepExisting: true,
@@ -2303,6 +2311,8 @@ export class ClientUpdatesService {
         templateKey: template,
       })
       .returning();
+    if (input.type === 'transfer')
+      await keepTransfer(exec, row, contact, outdated);
 
     // unsuccessful_attempt: logged; no email; no date change.
     if (input.type === 'unsuccessful_attempt') {
@@ -2644,6 +2654,7 @@ export class ClientUpdatesService {
       existing.claimId,
       { contactId, patch }
     );
+    await transferEdited(existing, row);
     return row;
   }
 
