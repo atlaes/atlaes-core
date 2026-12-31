@@ -53,6 +53,7 @@ import { Hono, type Context } from 'hono';
 import { PayoutOverviewService } from '../services/payout-flow/overview';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
+import { blankTypedText } from '../middleware/typed-text';
 import { adminMiddleware } from '../middleware/admin';
 import {
   denyWithout,
@@ -794,6 +795,7 @@ const reasonSchema = z.object({ reason: z.string().trim().min(1).max(500) });
 
 router.post(
   '/claims/:id/releases/:releaseId/onward-returned',
+  blankTypedText,
   validateUuidParams('id', 'releaseId'),
   async (c) => {
     const parsed = reasonSchema.safeParse(await json(c));

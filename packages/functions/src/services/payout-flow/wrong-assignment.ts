@@ -9,6 +9,9 @@
  *    for a case again and the invoice is corrected once.
  *    `resume`: a manager, when the assignment was right after all.
  *
+ * A transfer that comes back stops the payout the same way when the sender
+ * paid a refund of the case twice (`stopReturned`).
+ *
  * What was started, and how the credit came to the case, is kept in
  * `assignment_corrections`. Everything here can be repeated.
  */
@@ -46,12 +49,18 @@ import { claimCase } from '../client-updates/case-columns';
 import { initialNextUpdateDue } from '../client-updates/schedule';
 import { sendOpsClaimAttentionEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
-import { oldProcessBlock, recordedTwice } from '../old-process/blocks';
+import { blankBankDetails } from '../old-process/bank-details';
+import {
+  oldProcessBlock,
+  recordedTwice,
+  twiceInForce,
+} from '../old-process/blocks';
 import { PAYOUT_TASK_LABELS, PayoutEmailService } from '../payout-emails';
 import { lockSettlements } from '../small-refunds';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { lockRelease } from './bank-change';
 import { todayBerlin } from './deadlines';
+import { readinessGated } from './readiness';
 import { executionStage } from './release-holds';
 import { claimantName, PayoutFlowError, PayoutFlowService } from '.';
 
@@ -62,6 +71,8 @@ type Receipt = typeof fundsReceipts.$inferSelect;
 export const STOP_TEXT: Record<AssignmentStopKind, string> = {
   wrong_case: 'The payment may belong to another case.',
   old_process: 'The refund may have been paid by the old process already.',
+  returned:
+    'A transfer to the client came back, and the sender paid a refund of this case twice.',
 };
 
 const euro = (v: string | number) => `EUR ${Number(v).toFixed(2)}`;
@@ -71,7 +82,7 @@ const stopKey = (releaseId: string) => `assignment_stopped:${releaseId}`;
 const required = (text: string | null | undefined, message: string) => {
   const t = text?.trim();
   if (!t) throw new PayoutFlowError(message, 400, 'reason_required');
-  return t;
+  return blankBankDetails(t);
 };
 
 /** Why the assignment cannot be taken back now; the code is for the screen. */
@@ -493,6 +504,45 @@ export class WrongAssignmentService {
     });
   }
 
+  /**
+   * A transfer to the client came back. Where the sender paid a refund of
+   * the case twice, or a manager still has to decide that, nothing is sent
+   * again until a manager lets this payout go on with a reason. What can go
+   * then is only the transfer that came back; the payout of the second
+   * payment itself never goes on (`resume`). Call it in the transaction that
+   * records the return, before the line changes; show the task afterwards.
+   */
+  static async stopReturned(
+    tx: any,
+    claimId: string,
+    releaseId: string,
+    actor: Actor
+  ): Promise<typeof payoutTasks.$inferSelect | null> {
+    const { release, claim } = await lockRelease(tx, claimId, releaseId);
+    if (release.status === 'cancelled' || !readinessGated(claim)) return null;
+    const open = await oldProcessBlock(tx, claimId);
+    if (open)
+      return this.stopIn(
+        tx,
+        claimId,
+        releaseId,
+        { kind: 'old_process', reason: open },
+        actor
+      );
+    if (!(await twiceInForce(tx, claimId)).length) return null;
+    return this.stopIn(
+      tx,
+      claimId,
+      releaseId,
+      {
+        kind: 'returned',
+        reason:
+          'The second payment belongs to the sender. Only what came back of this payout may be sent again: check first what the client still holds.',
+      },
+      actor
+    );
+  }
+
   /** The assignment was right: the payout goes on where it stood. */
   static async resume(
     claimId: string,
@@ -624,7 +674,7 @@ export class WrongAssignmentService {
       input.reason,
       'Give the reason for taking this payment back'
     );
-    const evidence = input.evidence?.trim() || null;
+    const evidence = blankBankDetails(input.evidence?.trim() ?? '') || null;
     const done = await db.transaction(async (tx: any) => {
       // Before the release: marking small refunds as settled takes it first.
       await lockSettlements(tx);

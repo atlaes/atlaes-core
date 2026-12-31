@@ -7,10 +7,13 @@
  * it and is found by the check that follows the entry.
  */
 
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
+import { payoutReleases } from '../../drizzle/schema/payout';
+import { statementLines } from '../../drizzle/schema/payout-queue';
 import {
+  assignmentCorrections,
   oldProcessDecisions,
   oldProcessPayments,
   type OldProcessDecisionRow,
@@ -79,17 +82,12 @@ export async function hitsOf(
   }));
 }
 
-/** This payout is the second one of a refund the sender paid twice. */
-export async function recordedTwice(
+/** Decisions in force that the sender paid a refund of this case twice. */
+export async function twiceInForce(
   executor: any,
-  releaseId: string
-): Promise<boolean> {
-  const named: OldProcessDecisionRow[] = await executor
-    .select()
-    .from(oldProcessDecisions)
-    .where(eq(oldProcessDecisions.releaseId, releaseId));
-  if (!named.some((d) => d.decision === 'twice')) return false;
-  const inForce: OldProcessDecisionRow[] = await executor
+  claimId: string
+): Promise<OldProcessDecisionRow[]> {
+  const rows: { d: OldProcessDecisionRow }[] = await executor
     .select({ d: oldProcessDecisions })
     .from(oldProcessDecisions)
     .innerJoin(
@@ -98,17 +96,109 @@ export async function recordedTwice(
     )
     .where(
       and(
-        eq(oldProcessDecisions.claimId, named[0].claimId),
+        eq(oldProcessDecisions.claimId, claimId),
         isNull(oldProcessPayments.removedAt)
       )
     )
-    .orderBy(asc(oldProcessDecisions.seq))
-    .then((rows: { d: OldProcessDecisionRow }[]) => [
-      ...new Map(rows.map(({ d }) => [d.entryId, d])).values(),
-    ]);
-  return inForce.some(
-    (d) => d.decision === 'twice' && d.releaseId === releaseId
+    .orderBy(asc(oldProcessDecisions.seq));
+  return [...new Map(rows.map(({ d }) => [d.entryId, d])).values()].filter(
+    (d) => d.decision === 'twice'
   );
+}
+
+/** This payout is the second one of a refund the sender paid twice. */
+export async function recordedTwice(
+  executor: any,
+  releaseId: string
+): Promise<boolean> {
+  const [release] = await executor
+    .select({ claimId: payoutReleases.claimId })
+    .from(payoutReleases)
+    .where(eq(payoutReleases.id, releaseId));
+  return (
+    !!release &&
+    (await twiceInForce(executor, release.claimId)).some(
+      (d) => d.releaseId === releaseId
+    )
+  );
+}
+
+const TO_SENDER =
+  'This money was paid a second time by the sender and goes back to them. It is not booked to a case. If that was wrong, a manager decides again under Funds received → Old process.';
+
+/**
+ * The credit is the second payment of a sender: null, or the text to refuse
+ * its booking with, on whatever case. One typed by hand has no line; it is
+ * the same money when amount and day are those of a marked payment of the
+ * case. Inside the transaction that books.
+ */
+export async function belongsToSender(
+  tx: any,
+  credit: {
+    claimId: string;
+    lineId: string | null;
+    amountEur: number;
+    valueDate: string;
+  }
+): Promise<string | null> {
+  await lockEntriesShared(tx);
+  const { lineId } = credit;
+  if (!lineId) {
+    for (const d of await twiceInForce(tx, credit.claimId)) {
+      const [paid] = d.releaseId
+        ? await tx
+            .select({
+              amount: payoutReleases.amountReceivedEur,
+              day: payoutReleases.valueDate,
+            })
+            .from(payoutReleases)
+            .where(eq(payoutReleases.id, d.releaseId))
+        : d.statementLineId
+          ? await tx
+              .select({
+                amount: statementLines.amount,
+                day: statementLines.valueDate,
+              })
+              .from(statementLines)
+              .where(eq(statementLines.id, d.statementLineId))
+          : [];
+      if (
+        paid?.day === credit.valueDate &&
+        Math.round(Number(paid.amount) * 100) ===
+          Math.round(credit.amountEur * 100)
+      )
+        return TO_SENDER;
+    }
+    return null;
+  }
+  // Named itself, or through the payout it was taken back from.
+  const from: { id: string }[] = await tx
+    .select({ id: assignmentCorrections.releaseId })
+    .from(assignmentCorrections)
+    .where(eq(assignmentCorrections.statementLineId, lineId));
+  const releases = from.map((r) => r.id);
+  const marked: OldProcessDecisionRow[] = await tx
+    .select()
+    .from(oldProcessDecisions)
+    .where(
+      and(
+        eq(oldProcessDecisions.decision, 'twice'),
+        or(
+          eq(oldProcessDecisions.statementLineId, lineId),
+          releases.length
+            ? inArray(oldProcessDecisions.releaseId, releases)
+            : undefined
+        )
+      )
+    );
+  for (const claimId of new Set(marked.map((d) => d.claimId)))
+    if (
+      (await twiceInForce(tx, claimId)).some((d) =>
+        marked.some((m) => m.id === d.id)
+      )
+    )
+      return TO_SENDER;
+  return null;
 }
 
 /** What staff read where a case waits. */

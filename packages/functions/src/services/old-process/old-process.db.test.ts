@@ -22,6 +22,9 @@ import { moneyWorld, type MoneyCase } from '../../test/money';
 import { PayoutFlowService } from '../payout-flow';
 import { readOnly } from '../privacy/retention';
 import { loadCandidates } from '../privacy/retention-candidates';
+import { isStoppedByAssignment } from '../payout-flow/readiness';
+import { OutsideHandoffService } from '../outside-handoffs';
+import { PayoutQueueService } from '../payout-queue';
 import { WrongAssignmentService } from '../payout-flow/wrong-assignment';
 import { FundsService } from '../payout-queue/funds';
 import { StatementImportService } from '../statement-import';
@@ -437,6 +440,229 @@ describe('paid a second time by the sender', () => {
   });
 });
 
+describe('money of the sender never goes to the client', () => {
+  const mine = (id: string) => eq(payoutLines.payoutReleaseId, id);
+  const clientLines = async (id: string) =>
+    (await db.select().from(payoutLines).where(mine(id)))
+      .filter((l: { kind: string }) => l.kind === 'client')
+      .sort((a: { part: number }, b: { part: number }) => a.part - b.part);
+  const pay = (lineId: string) =>
+    PayoutQueueService.markLinePaid({
+      firmId: w.firmId(),
+      lineId,
+      confirmOverrun: true,
+      actorId: w.ids.manager,
+    });
+  /** The bank returned it; the law firm takes its mark back. */
+  const comeBack = (lineId: string) =>
+    PayoutQueueService.correctLine({
+      firmId: w.firmId(),
+      lineId,
+      paidOn: null,
+      reason: 'Returned by the bank',
+      actorId: w.ids.manager,
+    });
+  const sent = async (amount: number) => {
+    const c = await w.newCase();
+    await w.decide(c.id, amount);
+    const { lines } = await arrive([[text(c), amount]]);
+    const [r] = await live(c.id);
+    await w.sign(c, r.id);
+    for (const l of await clientLines(r.id)) await pay(l.id);
+    return { c, r, credit: lines[0] };
+  };
+  const twice = (id: string, c: MoneyCase, over: object) =>
+    decide(id, c, { decision: 'twice', nothingSent: true, ...over });
+  const resume = (c: MoneyCase, releaseId: string) =>
+    w.call(
+      'manager',
+      'POST',
+      `/admin/payout/claims/${c.id}/releases/${releaseId}/assignment/resume`,
+      { reason: 'Checked with the firm' }
+    );
+  const noWayToPay = async (releaseId: string) => {
+    expect(isStoppedByAssignment(await release(releaseId))).toBe(true);
+    expect((await release(releaseId)).heldAt).not.toBeNull();
+    for (const l of await clientLines(releaseId))
+      if (l.status === 'open') await expect(pay(l.id)).rejects.toBeTruthy();
+  };
+
+  it('marked before the payout is sent: no case takes the credit', async () => {
+    const c = await w.newCase();
+    await w.decide(c.id, 2801);
+    const { lines } = await arrive([[text(c), 2801]]);
+    const [r] = await live(c.id);
+    await w.sign(c, r.id);
+    const { id } = await enter(c);
+    expect((await twice(id, c, { releaseId: r.id })).status).toBe(200);
+    expect((await release(r.id)).status).toBe('cancelled');
+    // The handoff is taken back by mistake: still nobody can book it.
+    await OutsideHandoffService.reverse(
+      'statement_line',
+      lines[0],
+      'By mistake',
+      w.ids.manager
+    );
+    const other = await w.newCase();
+    for (const claimId of [c.id, other.id])
+      await expect(
+        StatementImportService.assign({
+          lineId: lines[0],
+          claimId,
+          adminId: w.ids.manager,
+          note: 'Checked',
+          confirmOtherCase: true,
+          reassignmentReason: 'Checked',
+          separateReason: 'Checked',
+          duplicateEvidence: 'Checked',
+        })
+      ).rejects.toMatchObject({ code: 'belongs_to_sender' });
+    await StatementImportService.recheckOpenLines(w.firmId(), w.ids.manager);
+    // Nor typed in by hand.
+    const byHand = (amountEur: number) =>
+      FundsService.recordFundsReceived({
+        claimId: c.id,
+        amountEur,
+        valueDate: r.valueDate,
+        actorId: w.ids.manager,
+        confirmAdditionalPayment: true,
+      });
+    await expect(byHand(2801)).rejects.toMatchObject({
+      code: 'belongs_to_sender',
+    });
+    expect(await live(c.id)).toHaveLength(0);
+    // Another payment of the case is free.
+    await byHand(150.5);
+    expect(await live(c.id)).toHaveLength(1);
+  });
+
+  it('marked after it was sent in full, then returned', async () => {
+    const { c, r } = await sent(2802);
+    const { id } = await enter(c);
+    const both = await Promise.all([
+      twice(id, c, { releaseId: r.id }),
+      twice(id, c, { releaseId: r.id }),
+    ]);
+    expect(both.map((x) => x.status)).toEqual([200, 200]);
+    expect(isStoppedByAssignment(await release(r.id))).toBe(true);
+    const [line] = await clientLines(r.id);
+    await comeBack(line.id);
+    expect((await clientLines(r.id))[0].status).toBe('open');
+    await OldProcessService.sweep();
+    await noWayToPay(r.id);
+    expect((await resume(c, r.id)).body.code).toBe('paid_twice');
+    await noWayToPay(r.id);
+    // The firm tried to record a transfer: that is settled first.
+    expect((await twice(id, c, { releaseId: r.id })).body.code).toBe(
+      'transfer_open'
+    );
+  });
+
+  it('marked, returned, and taken from the case: the credit stays free of cases', async () => {
+    const { c, r, credit } = await sent(2803);
+    const { id } = await enter(c);
+    await twice(id, c, { releaseId: r.id });
+    await comeBack((await clientLines(r.id))[0].id);
+    await WrongAssignmentService.undo(
+      c.id,
+      r.id,
+      { reason: 'Came back', nothingSent: true },
+      w.actor()
+    );
+    expect((await w.line(credit)).status).toBe('unmatched');
+    await StatementImportService.recheckOpenLines(w.firmId(), w.ids.manager);
+    await expect(w.assign(credit, c.id, 'manager')).rejects.toMatchObject({
+      code: 'belongs_to_sender',
+    });
+    // Decided once more: kept for the sender like any other second credit.
+    expect((await twice(id, c, { releaseId: r.id })).status).toBe(200);
+    expect((await w.line(credit)).status).toBe('outside');
+    expect(await live(c.id)).toHaveLength(0);
+  });
+
+  it('the mark was a mistake: it is the client’s money again, also after a return', async () => {
+    const { c, r } = await sent(2804);
+    const { id } = await enter(c);
+    await twice(id, c, { releaseId: r.id });
+    expect((await decide(id, c, { decision: 'separate' })).status).toBe(200);
+    expect(isStoppedByAssignment(await release(r.id))).toBe(false);
+    const [line] = await clientLines(r.id);
+    await comeBack(line.id);
+    expect(isStoppedByAssignment(await release(r.id))).toBe(false);
+    await pay(line.id);
+    expect(await clientLines(r.id)).toMatchObject([{ status: 'paid' }]);
+  });
+
+  it('a part of it is returned', async () => {
+    const c = await w.newCase();
+    await w.decide(c.id, 2805);
+    await arrive([[text(c), 2805]]);
+    const [r] = await live(c.id);
+    await w.sign(c, r.id);
+    const [whole] = await clientLines(r.id);
+    const { id: _id, ...rest } = whole;
+    await db
+      .update(payoutLines)
+      .set({ amount: '1000.00', parts: 2 })
+      .where(eq(payoutLines.id, whole.id));
+    await db.insert(payoutLines).values({
+      ...rest,
+      amount: (Number(whole.amount) - 1000).toFixed(2),
+      part: 2,
+      parts: 2,
+    });
+    for (const l of await clientLines(r.id)) await pay(l.id);
+    const { id } = await enter(c);
+    await twice(id, c, { releaseId: r.id });
+    await comeBack((await clientLines(r.id))[1].id);
+    expect(
+      (await clientLines(r.id)).map((l: { status: string }) => l.status)
+    ).toEqual(['paid', 'open']);
+    await noWayToPay(r.id);
+    expect((await resume(c, r.id)).body.code).toBe('paid_twice');
+  });
+
+  it('the client’s own payout is returned: a manager, and only that amount', async () => {
+    // Sent rightly; the second payment of the sender waits and is marked.
+    const { c, r } = await sent(2806);
+    const { id } = await enter(c);
+    const { lines } = await arrive([[text(c), 2807]]);
+    expect((await twice(id, c, { lineId: lines[0] })).status).toBe(200);
+    expect(isStoppedByAssignment(await release(r.id))).toBe(false);
+    const [line] = await clientLines(r.id);
+    await comeBack(line.id);
+    expect((await release(r.id)).assignmentStopKind).toBe('returned');
+    await noWayToPay(r.id);
+    // A decision about another entry is none about this payout.
+    const other = await enter(c);
+    await decide(other.id, c, { decision: 'separate' });
+    await noWayToPay(r.id);
+    const path = `/admin/payout/claims/${c.id}/releases/${r.id}/assignment/resume`;
+    expect(
+      (await w.call('case_manager', 'POST', path, { reason: 'Checked it' }))
+        .status
+    ).toBe(403);
+    expect((await w.call('manager', 'POST', path, {})).status).toBe(400);
+    expect((await resume(c, r.id)).status).toBe(200);
+    expect(await clientLines(r.id)).toMatchObject([
+      { id: line.id, status: 'open', amount: line.amount },
+    ]);
+    await pay(line.id);
+    expect(await clientLines(r.id)).toMatchObject([
+      { status: 'paid', amount: line.amount },
+    ]);
+  });
+
+  it('returned while nobody decided yet: stopped at once', async () => {
+    const { c, r } = await sent(2808);
+    await enter(c);
+    expect(isStoppedByAssignment(await release(r.id))).toBe(false);
+    await comeBack((await clientLines(r.id))[0].id);
+    expect((await release(r.id)).assignmentStopKind).toBe('old_process');
+    await noWayToPay(r.id);
+  });
+});
+
 describe('free text of the old records', () => {
   // The example number of the IBAN standard.
   const IBAN = 'DE89 3704 0044 0532 0130 00';
@@ -485,6 +711,73 @@ describe('free text of the old records', () => {
       .from(oldProcessDecisions)
       .where(eq(oldProcessDecisions.entryId, row.id));
     expect(d.reason).toMatch(/^privateword \[/);
+  });
+
+  it('is cleaned in every column, and the case is still found', async () => {
+    const c = await w.newCase();
+    const at = `${w.tag} columns`;
+    const res = await w.call('case_manager', 'POST', `${OLD}/import`, {
+      file: [
+        OLD_PROCESS_COLUMNS.join(';'),
+        `Someone;Else;${c.vsnr};${IBAN};;;${at} 1;`,
+        `Someone;Else;DE89370400440532013;${c.az} IBANDE89370400440532013000;;;${at} 2;`,
+        `Someone;Else de89_3704_0044_0532_0130_00;;${c.az};;;${at} 3;Konto 0532013000 BLZ 37040044`,
+      ].join('\n'),
+    });
+    expect(res.body).toMatchObject({ added: 3, blanked: 3 });
+    const rows = await db
+      .select()
+      .from(oldProcessPayments)
+      .where(like(oldProcessPayments.reference, `${at}%`))
+      .orderBy(oldProcessPayments.reference);
+    expect(JSON.stringify(rows)).not.toMatch(/3704|0532/);
+    expect(rows).toMatchObject([
+      { vsnr: c.vsnr, lawFirmRef: null },
+      { vsnr: null, lawFirmRef: expect.stringContaining(c.az) },
+      { lastName: expect.stringMatching(/^Else \[/), lawFirmRef: c.az },
+    ]);
+    for (const row of rows) expect(await caseIn(row.id, c)).toBeTruthy();
+  });
+
+  it('staff are told when an account number was taken out of a reason', async () => {
+    const c = await w.newCase();
+    await w.decide(c.id, 2602);
+    await arrive([[text(c), 2602]]);
+    const [r] = await live(c.id);
+    const at = `/admin/payout/claims/${c.id}/releases/${r.id}/assignment`;
+    const plain = await w.call('manager', 'POST', `${at}/stop`, {
+      reason: 'Fits another case',
+    });
+    expect(plain.status).toBe(200);
+    expect(plain.body.accountNumberRemoved).toBeUndefined();
+    const undone = await w.call('manager', 'POST', `${at}/undo`, {
+      reason: `Belongs to ${IBAN} of somebody else`,
+      evidence: 'Letter names de89-3704-0044-0532-0130-00',
+      nothingSent: true,
+    });
+    expect(undone).toMatchObject({
+      status: 200,
+      body: { success: true, accountNumberRemoved: true },
+    });
+    const logs = JSON.stringify(
+      await db.select().from(auditLogs).where(eq(auditLogs.resourceId, c.id))
+    );
+    expect(logs).toContain('Belongs to [account number removed] of somebody');
+    expect(logs).not.toMatch(/3704.?0044/);
+    const [line] = (await arrive([['No case here', 2603]])).lines;
+    const assigned = await w.call(
+      'manager',
+      'POST',
+      `/admin/payouts/reconciliation/${line}/assign`,
+      { claimId: c.id, note: `Same as ${IBAN}` }
+    );
+    expect(assigned).toMatchObject({
+      status: 200,
+      body: { accountNumberRemoved: true },
+    });
+    expect((await w.line(line)).resolutionNote).toBe(
+      'Same as [account number removed]'
+    );
   });
 });
 

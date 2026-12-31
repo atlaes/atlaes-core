@@ -1137,15 +1137,27 @@ export class PayoutEscrowService {
     if (!reason.trim()) throw new PayoutFlowError('Enter a reason');
     if (r.route !== 'B' || !r.onwardTransferDate)
       throw new PayoutFlowError('No onward transfer is recorded', 409);
-    await db
-      .update(payoutReleases)
-      .set({
-        onwardAmount: null,
-        onwardCurrency: null,
-        onwardTransferDate: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, r.id));
+    const { WrongAssignmentService, showTask } =
+      await import('./wrong-assignment');
+    const stopped = await db.transaction(async (tx: any) => {
+      const task = await WrongAssignmentService.stopReturned(
+        tx,
+        claimId,
+        r.id,
+        actor
+      );
+      await tx
+        .update(payoutReleases)
+        .set({
+          onwardAmount: null,
+          onwardCurrency: null,
+          onwardTransferDate: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(payoutReleases.id, r.id));
+      return task;
+    });
+    await showTask(stopped);
     // v1.6: the summary no longer describes a payment that arrived.
     await PayoutSummaryService.withdraw(
       r.id,

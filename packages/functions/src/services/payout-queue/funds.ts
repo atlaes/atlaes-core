@@ -39,7 +39,7 @@ import { InvoicingService } from '../invoicing';
 import { isAmountMismatch } from './lines';
 import { lockCredit } from './booked-elsewhere';
 import { notifyPayoutFlowFundsRecorded } from './hooks';
-import { oldProcessBlock } from '../old-process/blocks';
+import { belongsToSender, oldProcessBlock } from '../old-process/blocks';
 import {
   PayoutFlowError,
   PayoutFlowService,
@@ -167,6 +167,16 @@ export class FundsService {
         const listed =
           readinessGated(claim) && (await oldProcessBlock(tx, claim.id));
         if (listed) throw new PayoutFlowError(listed, 409, 'old_process_open');
+        // The second payment of a sender funds no payout, on no case.
+        const theirs =
+          (input.statementLineId || readinessGated(claim)) &&
+          (await belongsToSender(tx, {
+            claimId: claim.id,
+            lineId: input.statementLineId ?? null,
+            amountEur: split.amountReceived,
+            valueDate: input.valueDate,
+          }));
+        if (theirs) throw new PayoutFlowError(theirs, 409, 'belongs_to_sender');
         await input.beforeBooking?.(tx);
         if (input.statementLineId)
           await this.takeStatementLine(

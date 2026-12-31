@@ -28,6 +28,7 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { requireCapability } from '../middleware/roles';
+import { blankTypedText } from '../middleware/typed-text';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { BankChangeService } from '../services/payout-flow/bank-change';
 import { PayoutReleaseDetailService } from '../services/payout-flow/release-detail';
@@ -55,6 +56,7 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const note = z.string().trim().min(5).max(1000);
 const RELEASE = '/claims/:id/releases/:releaseId';
 const ids = validateUuidParams('id', 'releaseId');
+router.use(`${RELEASE}/*`, blankTypedText);
 
 router.get(RELEASE, ids, async (c) => {
   try {

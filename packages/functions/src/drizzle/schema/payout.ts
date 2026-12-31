@@ -46,7 +46,7 @@ export interface PayoutDecisionPeriod {
 export const DECISION_RECIPIENTS = ['law_firm', 'client', 'atlaes'] as const;
 export type DecisionRecipient = (typeof DECISION_RECIPIENTS)[number];
 
-export type AssignmentStopKind = 'wrong_case' | 'old_process';
+export type AssignmentStopKind = 'wrong_case' | 'old_process' | 'returned';
 
 export const PAYOUT_REVIEW_OUTCOMES = ['confirmed', 'disputed'] as const;
 export type PayoutReviewOutcome = (typeof PAYOUT_REVIEW_OUTCOMES)[number];

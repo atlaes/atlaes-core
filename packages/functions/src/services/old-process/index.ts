@@ -9,7 +9,8 @@
  *    outside the platform; before a credit came, none is booked;
  *  - `twice`: the sender paid the refund again. The second credit is marked
  *    the same way and one task says to give it back. A payout that was sent
- *    already stays as it is, and what is left of it never goes on.
+ *    already stays as it is, and nothing of it goes to the client again, also
+ *    when the bank returns it.
  *
  * The list holds free text of old records. Account numbers in it are blanked
  * when it is saved, and the audit log gets row ids, never the text.
@@ -39,7 +40,7 @@ import {
   WrongAssignmentService,
 } from '../payout-flow/wrong-assignment';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
-import { blankBankDetails } from './bank-details';
+import { blankBankDetails, withoutBankDetails } from './bank-details';
 import {
   hitsOf,
   lockEntries,
@@ -208,16 +209,27 @@ export class OldProcessService {
     added: number;
     known: number;
     stopped: number;
-    /** Rows whose free text had something like an account number. */
+    /** Rows that had something like an account number. */
     blanked: number;
   }> {
     let blanked = 0;
     const clean = rows.map((row) => {
       const reference = row.reference && blankBankDetails(row.reference);
       const note = row.note && blankBankDetails(row.note);
-      if (reference === row.reference && note === row.note) return row;
+      const next = {
+        ...row,
+        firstName: blankBankDetails(row.firstName),
+        lastName: blankBankDetails(row.lastName),
+        // Numbers a case is found by: nothing is written in their place.
+        vsnr: row.vsnr && withoutBankDetails(row.vsnr),
+        lawFirmRef: row.lawFirmRef && withoutBankDetails(row.lawFirmRef),
+        reference,
+        note,
+      };
+      const keys = Object.keys(next) as (keyof OldProcessInput)[];
+      if (keys.every((k) => next[k] === row[k])) return row;
       blanked++;
-      return { ...row, reference, note };
+      return next;
     });
     const added = await db.transaction(async (tx: any) => {
       await lockEntries(tx);
@@ -640,12 +652,9 @@ export class OldProcessService {
         reason: blankBankDetails(input.reason),
         decidedBy: actor.id,
       });
-      if (
-        sent &&
-        locked &&
-        executionStage(locked.release, locked.lines) !== 'sent'
-      ) {
-        // The rest of it: stopped for good, and one task is enough.
+      if (sent) {
+        // What is left of it, and what the bank may return later: stopped
+        // for good, and one task is enough.
         await WrongAssignmentService.stopIn(
           tx,
           claimId,
@@ -682,7 +691,7 @@ export class OldProcessService {
         .reduce((s, l) => s + Math.round(Number(l.amount) * 100), 0);
       const detail = `The old process paid this refund already (${entryText(h.entry)}), and the sender paid it again: EUR ${Number(amount).toFixed(2)}, value date ${day}. This money belongs to the sender. ${
         sent
-          ? `EUR ${(paid / 100).toFixed(2)} of it was already sent to the client: clarify how it is recovered. Nothing more is paid out.`
+          ? `EUR ${(paid / 100).toFixed(2)} of it was already sent to the client: clarify how it is recovered. Nothing more is paid out, also when the bank returns a transfer.`
           : 'It is not booked and not paid to the client.'
       } Arrange the return with the law firm and close this task when the money is back with the sender.`;
       const values = {

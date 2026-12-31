@@ -1382,14 +1382,30 @@ export class PayoutQueueService {
       if (later.some((l) => l.status === 'paid'))
         throw new PayoutQueueError('Correct the later part first.');
     }
-    await db
-      .update(payoutLines)
-      .set(
-        input.paidOn
-          ? { paidOn: input.paidOn }
-          : { status: 'open', paidOn: null, paidBy: null, paidAt: null }
-      )
-      .where(eq(payoutLines.id, line.id));
+    const { WrongAssignmentService, showTask } =
+      await import('../payout-flow/wrong-assignment');
+    const stopped = await db.transaction(async (tx: any) => {
+      // Before the line is open again: nobody can pay it in between.
+      const task =
+        !input.paidOn && line.kind === 'client'
+          ? await WrongAssignmentService.stopReturned(
+              tx,
+              line.claimId,
+              line.payoutReleaseId,
+              { id: input.actorId }
+            )
+          : null;
+      await tx
+        .update(payoutLines)
+        .set(
+          input.paidOn
+            ? { paidOn: input.paidOn }
+            : { status: 'open', paidOn: null, paidBy: null, paidAt: null }
+        )
+        .where(eq(payoutLines.id, line.id));
+      return task;
+    });
+    await showTask(stopped);
     await db.insert(auditLogs).values({
       userId: input.actorId,
       action: 'payout_line_corrected',

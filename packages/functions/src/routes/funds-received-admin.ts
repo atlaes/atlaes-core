@@ -37,6 +37,7 @@ import { Hono, type Context } from 'hono';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
+import { blankTypedText } from '../middleware/typed-text';
 import { clientIp } from '../middleware/rate-limiter';
 import {
   requireCapability,
@@ -95,6 +96,10 @@ import { can, forbiddenMessage } from '../utils/staff-roles';
 
 const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
+// A new entry of the old process is cleaned, and counted, by its service.
+router.use('*', (c, next) =>
+  c.req.path.endsWith('/old-process') ? next() : blankTypedText(c, next)
+);
 const work = requireCapability('cases.work');
 const finance = requireCapability('finance.view');
 // The same right as undoing one booking on its case.

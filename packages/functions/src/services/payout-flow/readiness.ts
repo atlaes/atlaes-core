@@ -95,7 +95,8 @@ export function autoMatchTarget<R extends ReadinessRelease>(
 }
 
 /**
- * The payout is stopped because its credit may belong elsewhere
+ * The payout is stopped because its credit may belong elsewhere, or belongs
+ * to a sender who paid twice; the latter also after it was sent in full
  * (wrong-assignment.ts). Whatever ends another hold leaves `heldAt` as long
  * as this is true; only that service ends this stop.
  */
