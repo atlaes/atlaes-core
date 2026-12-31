@@ -15,7 +15,7 @@ import {
   vi,
 } from 'vitest';
 import { Hono } from 'hono';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { desc, eq, inArray, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
@@ -45,8 +45,13 @@ import { V0901AnswersService } from '../services/v0901-answers-admin';
 import { recordOrderSignature } from '../services/document-signing/store';
 import * as drvPack from '../services/drv-pack/pack';
 import * as directPack from '../services/drv-pack/direct-pack';
+import {
+  packOutOfDate,
+  packsOutOfDate,
+} from '../services/document-signing/pack-current';
 import { signaturesMissing } from '../services/identity-correction-state';
 import { LawFirmService } from '../services/law-firm';
+import { todayBerlin } from '../services/payout-flow/deadlines';
 import account from './account';
 import correctionHolds from './correction-holds-admin';
 import directAdmin from './direct-submission-admin';
@@ -964,6 +969,140 @@ describe('a signature only stands on what the client signed', () => {
         false
       );
     });
+  });
+
+  describe('"already sent before the change" on the direct route', () => {
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
+    const day = (n: number) => todayBerlin(daysAgo(n));
+    const lastAudit = async (id: string, at: Date) => {
+      const [last] = await db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.resourceId, id))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(1);
+      expect(last.action).toBe('claim_client_details_updated');
+      await db
+        .update(auditLogs)
+        .set({ createdAt: at })
+        .where(eq(auditLogs.id, last.id));
+    };
+    const send = (id: string, date: string) =>
+      call(
+        'manager',
+        'POST',
+        `/api/admin/direct-submission/claims/${id}/dispatch`,
+        {
+          sender: 'Office',
+          method: 'post',
+          date,
+          sentOutdated: true,
+          note: 'Taken to the post office',
+        }
+      );
+    /** Released ten days ago; the street changed five days ago. */
+    const changed = async () => {
+      const id = await makeClaim(direct);
+      await db.insert(claimDocuments).values({
+        claimId: id,
+        documentId: await addFile(id, 'passport.pdf'),
+        documentRole: 'passport' as any,
+      });
+      await DirectSubmissionService.generate(id, staff());
+      await DirectSubmissionService.release(id, staff());
+      await set(id, { directPackReleasedAt: daysAgo(10) });
+      await move(id);
+      await lastAudit(id, daysAgo(5));
+      return id;
+    };
+
+    it('refuses a day after the change', async () => {
+      const id = await changed();
+      for (const n of [0, 4]) {
+        const r = await send(id, day(n));
+        expect(r.status).toBe(409);
+        expect(r.body.error).toContain(`changed on ${day(5)}`);
+      }
+      // A second change does not move the day.
+      await move(id, '3 Example Road');
+      await lastAudit(id, daysAgo(2));
+      expect((await send(id, day(3))).status).toBe(409);
+      expect((await claimOf(id)).submissionDispatchedAt).toBeNull();
+    });
+
+    it('records a true earlier day, with the task', async () => {
+      const id = await changed();
+      // Logged earlier, but nothing the pack prints.
+      await db.insert(auditLogs).values({
+        userId: who.manager.id,
+        action: 'claim_client_details_updated',
+        resource: 'claim',
+        resourceId: id,
+        details: { before: { email: 'a@e2e.test' }, after: {} },
+        createdAt: daysAgo(8),
+      });
+      const r = await send(id, day(6));
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(
+        (await db.select().from(staffTasks).where(eq(staffTasks.claimId, id)))
+          .filter((t) => t.status === 'open')
+          .map((t) => t.title)
+      ).toContain('Sent with the old details: decide how to correct it');
+    });
+
+    it('takes the day of the change itself', async () => {
+      expect((await send(await changed(), day(5))).status).toBe(200);
+    });
+  });
+
+  it("the firm's list: one check for the page, same result", async () => {
+    const release = { lawFirmReleasedAt: new Date() };
+    const built = async (extra: NewClaim = {}) => {
+      const id = await makeClaim({ ...release, ...extra });
+      await LawFirmService.getDownloadForFirm(
+        firmId,
+        id,
+        who.manager.id,
+        'package'
+      );
+      return id;
+    };
+    const current = await built();
+    const moved = await built();
+    await move(moved);
+    const phone = await built();
+    await set(phone, { phone: '+491700000000' });
+    const posted = await built();
+    await set(posted, {
+      lawFirmSubmittedAt: new Date(),
+      lawFirmSubmissionSavedAt: new Date(),
+    });
+    await move(posted);
+    const noPack = await makeClaim(release);
+    await move(noPack);
+    const ids = [current, moved, phone, posted, noPack];
+
+    const together = await packsOutOfDate(ids);
+    for (const id of ids)
+      expect(together.has(id), id).toBe(await packOutOfDate(id));
+    expect([...together].sort()).toEqual([moved, phone, noPack].sort());
+
+    const list = await LawFirmService.listClaimsForFirm(firmId, {
+      limit: 100,
+    });
+    const held = (id: string) => list.claims.find((c) => c.id === id)?.onHold;
+    expect(ids.map(held)).toEqual([false, true, true, false, false]);
+
+    const queries = async (list: string[]) => {
+      const spies = [vi.spyOn(db, 'select'), vi.spyOn(db, 'transaction')];
+      await packsOutOfDate(list);
+      const n = spies.reduce((sum, s) => sum + s.mock.calls.length, 0);
+      spies.forEach((s) => s.mockRestore());
+      return n;
+    };
+    const one = await queries([moved]);
+    expect(one).toBeGreaterThan(0);
+    expect(await queries(ids)).toBe(one);
   });
 
   describe('a scan', () => {

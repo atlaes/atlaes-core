@@ -145,6 +145,7 @@ import {
   PACK_OUT_OF_DATE,
   packContent,
   packOutOfDate,
+  packsOutOfDate,
   sameAsBuilt,
 } from './document-signing/pack-current';
 import { syncSignatureTask } from './identity-signature-task';
@@ -1348,9 +1349,14 @@ export class LawFirmService {
       .limit(limit)
       .offset(offset);
 
-    const outdated = new Set<string>();
-    for (const r of rows)
-      if (!r.ended && (await this.outdatedStop(r))) outdated.add(r.id);
+    // As `outdatedStop`, in one go for the page.
+    const outdated = await packsOutOfDate(
+      rows
+        .filter(
+          (r) => !r.ended && r.submissionPackS3Key && !r.lawFirmSubmittedAt
+        )
+        .map((r) => r.id)
+    );
     return {
       claims: rows.map((r) => ({
         id: r.id,

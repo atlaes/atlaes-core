@@ -38,12 +38,18 @@ export const contentOf = async <T extends { handlingRoute?: string | null }>(
 export const contentKey = (paper: SignablePaper, d: PaperDetails): string =>
   createHash('sha256').update(printed(paper, d)).digest('hex');
 
-/**
- * All versions of a claim, the newest first. A savepoint: between a deploy
- * and its migration a missing table must not end the caller's transaction.
- */
-export const versionsOf = async (
+/** All versions of a claim, the newest first. */
+export const versionsOf = (
   claimId: string,
+  exec: any = db
+): Promise<DocumentAuthorisationRow[]> => versionsOfAll([claimId], exec);
+
+/**
+ * The same for many claims in one query. A savepoint: between a deploy and
+ * its migration a missing table must not end the caller's transaction.
+ */
+export const versionsOfAll = async (
+  claimIds: string[],
   exec: any = db
 ): Promise<DocumentAuthorisationRow[]> => {
   const rows = await whenTableExists<DocumentAuthorisationRow[]>(
@@ -52,7 +58,7 @@ export const versionsOf = async (
         tx
           .select()
           .from(table)
-          .where(eq(table.claimId, claimId))
+          .where(inArray(table.claimId, claimIds))
           .orderBy(desc(table.version))
       ),
     []

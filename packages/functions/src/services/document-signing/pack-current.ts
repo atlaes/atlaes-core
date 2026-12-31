@@ -13,15 +13,20 @@
  */
 
 import { createHash } from 'crypto';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { auditLogs } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
-import { openCorrectionHold } from '../correction-hold-state';
-import { signaturesMissing } from '../identity-correction-state';
-import { detailsOf } from './rules';
-import { contentOf, versionsOf } from './store';
+import { heldAsPosted, openCorrectionHold } from '../correction-hold-state';
+import { claimsMissingSignatures } from '../identity-correction-state';
+import { DEFAULT_POSTAL_AGENT } from '../ops-settings';
+import { DETAIL_CHANGES } from './contents';
+import { detailsOf, type PaperDetails } from './rules';
+import { contentOf, versionsOfAll } from './store';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
+type Content = Record<string, string>;
+type Manifest = { content?: Content; signed?: boolean } | null;
 
 export const PACK_OUT_OF_DATE =
   'this pack is out of date: the client’s details changed and ATLAES is replacing it. Please do not send it. If it was already sent, tell ATLAES the date.';
@@ -34,13 +39,14 @@ const PACK_ONLY = ['passportIssueDate', 'passportExpiryDate', 'phone'] as const;
  * manifest. By field, so that one added here later does not make every
  * pack built before look out of date.
  */
-export async function packContent(
-  claim: ClaimRow
-): Promise<Record<string, string>> {
+export const packContent = async (claim: ClaimRow): Promise<Content> =>
+  hashes(await contentOf<ClaimRow>(claim));
+
+function hashes(claim: ClaimRow & PaperDetails): Content {
   const values = {
     ...detailsOf(
       claim.handlingRoute === 'direct' ? 'direct_forms' : 'a1310',
-      await contentOf(claim)
+      claim
     ),
     ...Object.fromEntries(PACK_ONLY.map((f) => [f, claim[f] ?? null])),
     v0901Answers: claim.v0901Answers ?? null,
@@ -59,14 +65,14 @@ export async function packContent(
 }
 
 export const sameAsBuilt = async (
-  built: Record<string, string> | undefined,
+  built: Content | undefined,
   claim: ClaimRow
-): Promise<boolean> => {
-  const now = await packContent(claim);
-  return Object.entries(built ?? {}).every(
+): Promise<boolean> => fits(built, await packContent(claim));
+
+const fits = (built: Content | undefined, now: Content): boolean =>
+  Object.entries(built ?? {}).every(
     ([field, key]) => !(field in now) || now[field] === key
   );
-};
 
 /** Posted or sent: recorded, or the firm said so. */
 export const isPosted = async (
@@ -76,30 +82,109 @@ export const isPosted = async (
   !!(claim.lawFirmSubmittedAt || claim.submissionDispatchedAt) ||
   (await openCorrectionHold(claim.id, exec))?.firmAnswer === 'posted';
 
-export async function packOutOfDate(
+export const packOutOfDate = async (
   claimId: string,
   exec: any = db
-): Promise<boolean> {
-  const [claim]: ClaimRow[] = await exec
+): Promise<boolean> => (await packsOutOfDate([claimId], exec)).has(claimId);
+
+/** Which of these claims; the number of queries does not grow with them. */
+export async function packsOutOfDate(
+  claimIds: string[],
+  exec: any = db
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!claimIds.length) return out;
+  const rows: ClaimRow[] = await exec
     .select()
     .from(claimsTable)
-    .where(eq(claimsTable.id, claimId));
-  if (!claim || resolveCaseType(claim) !== 'drv_refund') return false;
-  if (await isPosted(claim, exec)) return false;
-  const m = claim.submissionPackManifest as {
-    content?: Record<string, string>;
-    signed?: boolean;
-  } | null;
-  // A direct pack can be built with empty signature lines, for reading.
-  const unsigned = claim.handlingRoute === 'direct' && m?.signed === false;
-  if (!unsigned && (await signaturesMissing(claimId, exec))) return true;
-  const builtAt = claim.submissionPackGeneratedAt;
-  if (!claim.submissionPackS3Key || !builtAt) return false;
-  if (!(await sameAsBuilt(m?.content, claim))) return true;
-  return (await versionsOf(claimId, exec)).some(
-    (v) =>
-      v.state === 'authorised' &&
-      (v.source === 'online' || v.source === 'paper') &&
-      v.authorisedAt! > builtAt
+    .where(inArray(claimsTable.id, claimIds));
+  const heldPosted = await heldAsPosted(claimIds, exec);
+  // Not posted or sent, as `isPosted`.
+  const claims = rows.filter(
+    (c) =>
+      resolveCaseType(c) === 'drv_refund' &&
+      !c.lawFirmSubmittedAt &&
+      !c.submissionDispatchedAt &&
+      !heldPosted.has(c.id)
+  );
+  if (!claims.length) return out;
+  const ids = claims.map((c) => c.id);
+  const unsigned = await claimsMissingSignatures(ids, exec);
+  const versions = await versionsOfAll(ids, exec);
+  for (const claim of claims) {
+    const m = claim.submissionPackManifest as Manifest;
+    // A direct pack can be built with empty signature lines, for reading.
+    const forReading = claim.handlingRoute === 'direct' && m?.signed === false;
+    const builtAt = claim.submissionPackGeneratedAt;
+    if (
+      (!forReading && unsigned.has(claim.id)) ||
+      (claim.submissionPackS3Key &&
+        builtAt &&
+        (!(await sameAsBuilt(m?.content, claim)) ||
+          versions.some(
+            (v) =>
+              v.claimId === claim.id &&
+              v.state === 'authorised' &&
+              (v.source === 'online' || v.source === 'paper') &&
+              v.authorisedAt! > builtAt
+          )))
+    )
+      out.add(claim.id);
+  }
+  return out;
+}
+
+/**
+ * When did the released direct pack go out of date? The first change since
+ * the release after which the claim no longer said what the pack prints: the
+ * logged changes are taken back, the newest first, until it does again.
+ * Null when no change was logged.
+ */
+export async function outOfDateSince(
+  claim: ClaimRow,
+  exec: any = db
+): Promise<Date | null> {
+  const changes: { at: Date; action: string; details: unknown }[] = await exec
+    .select({
+      at: auditLogs.createdAt,
+      action: auditLogs.action,
+      details: auditLogs.details,
+    })
+    .from(auditLogs)
+    .where(
+      and(
+        gt(auditLogs.createdAt, claim.directPackReleasedAt!),
+        or(
+          and(
+            eq(auditLogs.resourceId, claim.id),
+            inArray(auditLogs.action, DETAIL_CHANGES)
+          ),
+          and(
+            eq(auditLogs.action, 'ops_setting_updated'),
+            sql`${auditLogs.details}->>'key' = 'postal_agent'`
+          )
+        )
+      )
+    )
+    .orderBy(desc(auditLogs.createdAt));
+  let then: PaperDetails & ClaimRow = await contentOf<ClaimRow>(claim);
+  const states = changes.map(({ at, action, details }) => {
+    const before = (details as { before?: any } | null)?.before;
+    then = {
+      ...then,
+      ...(action === 'ops_setting_updated'
+        ? { postalAgent: before ?? DEFAULT_POSTAL_AGENT }
+        : action === 'claim_v0901_answers_updated'
+          ? { v0901Answers: before ?? null }
+          : before),
+    };
+    return { at, content: hashes(then) };
+  });
+  // A pack from before the content was kept: what the claim said then.
+  const built =
+    (claim.submissionPackManifest as Manifest)?.content ??
+    states.at(-1)?.content;
+  return (
+    (states.find((s) => fits(built, s.content)) ?? states.at(-1))?.at ?? null
   );
 }

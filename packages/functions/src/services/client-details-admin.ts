@@ -128,7 +128,11 @@ async function stateOf(row: Row): Promise<ClientDetailsState> {
     values: { ...values, email: row.email ?? null },
     otherClaimsOnAccount: n,
     packNote: frozen
-      ? `${frozen} A changed address is not in it: tell the law firm about the new address.`
+      ? `${frozen} A changed address is not in it. ${
+          row.claim.lawFirmSubmittedAt || row.claim.submissionDispatchedAt
+            ? 'It was already sent and stays as it is.'
+            : 'After a change, replace the pack.'
+        }`
       : null,
   };
 }

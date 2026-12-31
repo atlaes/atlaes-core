@@ -4,7 +4,7 @@
  * the service.
  */
 
-import { and, desc, eq, gt, isNotNull, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { whenTableExists } from '../utils/missing-table';
 import { claimsTable } from '../drizzle/schema/claims';
@@ -38,6 +38,30 @@ export function openCorrectionHold(
         return row ?? null;
       }),
     null
+  );
+}
+
+/** Of these claims, those held where the firm answered that it posted. */
+export function heldAsPosted(
+  claimIds: string[],
+  exec: any = db
+): Promise<Set<string>> {
+  return whenTableExists(
+    () =>
+      exec.transaction(async (tx: any) => {
+        const rows: { id: string }[] = await tx
+          .select({ id: correctionHolds.claimId })
+          .from(correctionHolds)
+          .where(
+            and(
+              inArray(correctionHolds.claimId, claimIds),
+              isNull(correctionHolds.endedAt),
+              eq(correctionHolds.firmAnswer, 'posted')
+            )
+          );
+        return new Set(rows.map((r) => r.id));
+      }),
+    new Set<string>()
   );
 }
 

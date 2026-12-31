@@ -83,7 +83,11 @@ import {
   type StageBenefit,
 } from './provider-refund/providers';
 import { ClaimHoldService } from './claim-holds';
-import { packContent, packOutOfDate } from './document-signing/pack-current';
+import {
+  outOfDateSince,
+  packContent,
+  packOutOfDate,
+} from './document-signing/pack-current';
 import { addFirmTask } from './firm-task';
 import { missingPapersOf } from './orders';
 import { openUncheckedUploads } from './unchecked-uploads';
@@ -895,6 +899,19 @@ export class DirectSubmissionService {
       await mustHaveNoOpenChange(tx, claim.id);
       outdated = await packOutOfDate(claim.id, tx);
       if (outdated && !input.sentOutdated) throw outOfDateError();
+      if (outdated) {
+        const [locked] = await tx
+          .select()
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claim.id));
+        const changed = await outOfDateSince(locked, tx);
+        const day = changed && todayBerlin(changed);
+        if (day && input.date > day)
+          throw new DirectSubmissionError(
+            `The client’s details changed on ${day}, so a pack sent before the change cannot have a later date. Enter the day it was sent. If it was not sent yet, do not send it: withdraw the release and generate the pack again.`,
+            409
+          );
+      }
       const saved = await tx
         .update(claimsTable)
         .set({

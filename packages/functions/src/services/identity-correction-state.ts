@@ -11,7 +11,7 @@
  * that document needs a new signature.
  */
 
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { whenTableExists } from '../utils/missing-table';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
@@ -20,10 +20,11 @@ import {
   type IdentityCorrectionRow,
   type SignedDocument,
 } from '../drizzle/schema/identity-corrections';
+import type { DocumentAuthorisationRow } from '../drizzle/schema/document-authorisations';
 import { documents, signatures } from '../drizzle/schema/shared';
 import { papersOnRoute, sameContent } from './document-signing/rules';
 import { signedByPost } from './document-signing/paper-route';
-import { contentOf, versionsOf } from './document-signing/store';
+import { contentOf, versionsOf, versionsOfAll } from './document-signing/store';
 import { hasReply, signedPapers } from './identity-correction-rules';
 
 export interface PaperToRenew {
@@ -33,16 +34,26 @@ export interface PaperToRenew {
   evidenceDocumentId: string | null;
 }
 
+type Renewals = Map<SignedDocument['key'], PaperToRenew>;
+
 /**
  * Per paper what replaces it. An online signature made after the correction
  * covers its papers; the certified A1002 always needs its own new original.
  */
-export async function papersToRenew(
+export const papersToRenew = async (
   claimId: string,
   exec: any = db
-): Promise<Map<SignedDocument['key'], PaperToRenew>> {
-  const out = new Map<SignedDocument['key'], PaperToRenew>();
-  const rows = await whenTableExists<IdentityCorrectionRow[]>(
+): Promise<Renewals> =>
+  (await papersToRenewOfAll([claimId], exec)).get(claimId)!;
+
+/** The same for many claims; the number of queries does not grow. */
+async function papersToRenewOfAll(
+  claimIds: string[],
+  exec: any
+): Promise<Map<string, Renewals>> {
+  const all = new Map<string, Renewals>(claimIds.map((id) => [id, new Map()]));
+  if (!claimIds.length) return all;
+  const corrections = await whenTableExists<IdentityCorrectionRow[]>(
     () =>
       exec.transaction((tx: any) =>
         tx
@@ -50,7 +61,7 @@ export async function papersToRenew(
           .from(identityCorrections)
           .where(
             and(
-              eq(identityCorrections.claimId, claimId),
+              inArray(identityCorrections.claimId, claimIds),
               eq(identityCorrections.person, 'applicant')
             )
           )
@@ -58,14 +69,56 @@ export async function papersToRenew(
       ),
     []
   );
-  const versions = await versionsOf(claimId, exec);
-  const current = versions.filter((v) => v.state === 'authorised');
-  if (!rows.length && !versions.length) return out;
-  const [{ claim: row, signedAt }] = await exec
-    .select({ claim: claimsTable, signedAt: signatures.createdAt })
+  const versions = await versionsOfAll(claimIds, exec);
+  const ids = claimIds.filter((id) =>
+    [...corrections, ...versions].some((r) => r.claimId === id)
+  );
+  if (!ids.length) return all;
+  const claims: Signed['claim'][] = await exec
+    .select({ row: claimsTable, signedAt: signatures.createdAt })
     .from(claimsTable)
     .leftJoin(signatures, eq(signatures.id, claimsTable.signatureId))
-    .where(eq(claimsTable.id, claimId));
+    .where(inArray(claimsTable.id, ids));
+  const certified: { claimId: string; at: Date | null }[] = await exec
+    .select({ claimId: claimDocuments.claimId, at: documents.createdAt })
+    .from(claimDocuments)
+    .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
+    .where(
+      and(
+        inArray(claimDocuments.claimId, ids),
+        eq(claimDocuments.documentRole, 'certified_id_form')
+      )
+    );
+  for (const claim of claims) {
+    const own = (r: { claimId: string | null }) => r.claimId === claim.row.id;
+    all.set(
+      claim.row.id,
+      await renewals({
+        claim,
+        rows: corrections.filter(own),
+        versions: versions.filter(own),
+        certified: certified.filter(own),
+      })
+    );
+  }
+  return all;
+}
+
+interface Signed {
+  claim: { row: typeof claimsTable.$inferSelect; signedAt: Date | null };
+  rows: IdentityCorrectionRow[];
+  versions: DocumentAuthorisationRow[];
+  certified: { at: Date | null }[];
+}
+
+async function renewals({
+  claim: { row, signedAt },
+  rows,
+  versions,
+  certified,
+}: Signed): Promise<Renewals> {
+  const out: Renewals = new Map();
+  const current = versions.filter((v) => v.state === 'authorised');
   const claim = {
     route: row.handlingRoute,
     nationality: row.nationality,
@@ -73,16 +126,6 @@ export async function papersToRenew(
     signatureId: row.signatureId,
     signedAt,
   };
-  const certified: { at: Date | null }[] = await exec
-    .select({ at: documents.createdAt })
-    .from(claimDocuments)
-    .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
-    .where(
-      and(
-        eq(claimDocuments.claimId, claimId),
-        eq(claimDocuments.documentRole, 'certified_id_form')
-      )
-    );
   for (const r of rows) {
     const keys = new Set(
       signedPapers(r.changes, {
@@ -156,13 +199,21 @@ export async function signedAgainOn(
 }
 
 /** What is still missing; not the papers the client signs by hand and posts. */
-export async function papersMissing(
+export const papersMissing = async (
   claimId: string,
   exec: any = db
-): Promise<[SignedDocument['key'], PaperToRenew][]> {
-  const missing = [...(await papersToRenew(claimId, exec))].filter(
-    ([, p]) => !p.evidenceDocumentId
-  );
+): Promise<Missing> =>
+  stillMissing(claimId, await papersToRenew(claimId, exec), exec);
+
+type Missing = [SignedDocument['key'], PaperToRenew][];
+
+/** Asks about the post only for a claim that misses something. */
+async function stillMissing(
+  claimId: string,
+  papers: Renewals,
+  exec: any
+): Promise<Missing> {
+  const missing = [...papers].filter(([, p]) => !p.evidenceDocumentId);
   if (!missing.length) return missing;
   const byPost = await signedByPost(claimId, exec);
   return missing.filter(([key]) => !byPost.has(key));
@@ -174,4 +225,15 @@ export async function signaturesMissing(
   exec: any = db
 ): Promise<boolean> {
   return (await papersMissing(claimId, exec)).length > 0;
+}
+
+/** The same gate for a list: which of these claims miss a signature. */
+export async function claimsMissingSignatures(
+  claimIds: string[],
+  exec: any = db
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const [id, papers] of await papersToRenewOfAll(claimIds, exec))
+    if ((await stillMissing(id, papers, exec)).length) out.add(id);
+  return out;
 }
