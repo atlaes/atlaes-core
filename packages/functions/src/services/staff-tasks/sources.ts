@@ -84,6 +84,7 @@ import {
 } from './client-requests';
 import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
+import { waitsForActions } from '../letter-actions/state';
 import { syncOriginalTask } from '../drv-letters/original-check';
 import { alertOverdue } from './overdue';
 import { closeReleaseTaskUnlessReady } from './release-ready';
@@ -491,8 +492,11 @@ export class StaffTaskSources {
         .limit(1);
       const claimId = l ? letterClaim(l) : null;
       const other = !!claimId && !(await isGprClaim(tx, claimId));
+      // Reviewed: what is left has a task for each action.
+      const toReview =
+        !!l && letterOpen(l) && !(await waitsForActions(tx, letterId));
       if (!task) {
-        if (!l || !letterOpen(l) || other) return;
+        if (!toReview || other) return;
         return openForSource(tx, {
           type: 'drv_letter',
           dedupeKey: letterKey(l.id),
@@ -503,7 +507,7 @@ export class StaffTaskSources {
           rule: 'drv_letter_received',
         });
       }
-      if (l && letterOpen(l) && !other) {
+      if (toReview && !other) {
         // Moved back from a claim of another service.
         if (task.status !== 'open')
           await setReopened(tx, task, by.actorId, by.reason);
@@ -978,6 +982,11 @@ export class StaffTaskSources {
         return this.letterChanged(exec, sourceId, by);
       case 'letter_text':
         return syncOriginalTask(exec, sourceId, by);
+      case 'letter_action': {
+        // Loaded on use: that file imports this one.
+        const { refreshActionTask } = await import('../letter-actions');
+        return refreshActionTask(exec, task, by);
+      }
       case 'drv_rejection':
         return refreshRejection(exec, sourceId);
       case 'lead': {
@@ -1131,6 +1140,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   letter_text:
     'It closes when a German reader confirms the original on the letter.',
+  letter_action:
+    'It closes when the action is settled under “Actions” on the letter.',
   drv_rejection:
     'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
   outside_handoff:

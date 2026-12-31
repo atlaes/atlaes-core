@@ -57,6 +57,8 @@ import {
   type RequestKind,
   type RequestState,
 } from './rules';
+import type { LetterActionKind } from '../../utils/letter-actions';
+import { actionsForRequests } from '../letter-actions/state';
 import {
   ClientRequestError,
   acceptRequest,
@@ -274,6 +276,8 @@ export interface AskInput {
   dueDate?: string | null;
   officeDeadline?: string | null;
   letterId?: string | null;
+  /** The action on that letter, when it is not plain from the answer. */
+  letterAction?: LetterActionKind | null;
   formDocumentId?: string | null;
   message?: ClientMessageInput | null;
 }
@@ -551,6 +555,14 @@ export class StaffRequests {
           officeDeadline,
         });
       }
+      if (input.letterId)
+        await actionsForRequests(
+          tx,
+          input.letterId,
+          ids,
+          input.letterAction ?? null,
+          actor.id
+        );
       return ids;
     });
     return {

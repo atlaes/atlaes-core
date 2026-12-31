@@ -21,6 +21,7 @@ const ROWS: [Row, string][] = [
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter'],
   ['letter_original', 'DRV letter: a German reader for the original'],
+  ['letter_action', 'DRV letter: actions that follow from it'],
   ['rejection_review', 'Possible DRV rejection'],
   ['objection_deadline', 'Objection deadline'],
   ['outside_payment', 'Payment handled outside: acknowledgement'],

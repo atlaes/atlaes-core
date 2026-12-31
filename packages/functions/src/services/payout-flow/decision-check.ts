@@ -413,6 +413,8 @@ export async function reopenLetter(
   documentId: string,
   actor: Actor
 ): Promise<void> {
+  const { decisionTakenBack } = await import('../letter-actions/state');
+  await decisionTakenBack(tx, documentId, actor.id);
   const [letter] = await tx
     .update(lawFirmLetters)
     .set({

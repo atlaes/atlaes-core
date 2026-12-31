@@ -439,6 +439,11 @@ export interface ContactInput {
   statusParagraph?: M4StatusParagraph | null;
   infoRequestSource?: InfoRequestSource | null;
   newOffice?: string | null;
+  /**
+   * A transfer a letter of the office proves: the planned office action and
+   * calls stay as they are, and nobody asks for an acknowledgement.
+   */
+  keepOfficeAction?: boolean;
   /** Free e-mail variables for the draft (dates as ISO; formatted on render). */
   details?: Record<string, string | null> | null;
   loggedByName?: string | null;
@@ -1838,7 +1843,13 @@ export class ClientUpdatesService {
       };
       // A call agreed with the office stays; the confirmation is a further
       // call beside it.
-      if (action?.agreed && action.status !== 'done' && isClientUpdateCase(row))
+      if (input.keepOfficeAction) {
+        // Nothing to plan.
+      } else if (
+        action?.agreed &&
+        action.status !== 'done' &&
+        isClientUpdateCase(row)
+      )
         await StaffTasksService.create(
           {
             claimId,

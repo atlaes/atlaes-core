@@ -75,6 +75,18 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { openPossible } from '../drv-rejections/lookup';
 import { handoffsOf, type OutsideView } from '../outside-handoffs/view';
 import {
+  actionsMoved,
+  addAction,
+  closingStep,
+  countsOf,
+  countsOfLetter,
+  lockLetter,
+  markReviewed,
+  openActionsText,
+  settleOptional,
+  type ActionCounts,
+} from '../letter-actions/state';
+import {
   classifyLetter,
   extractLetterFields,
   hasRejectionWording,
@@ -144,6 +156,8 @@ export interface AdminLetterView extends LetterView {
   decisionPublishedAt: string | null;
   /** Read deadline, and whether a German reader is needed; null: no text. */
   reading: LetterBadge | null;
+  /** Null: no actions, only the single next step. */
+  actions: ActionCounts | null;
   fileType: string;
   fileSize: number;
   ocrStatus: string;
@@ -278,7 +292,7 @@ async function sameFiles(
 }
 
 /** Refuses what the state of the letter does not allow. */
-function assertWorkable(letter: LetterRow): void {
+export function assertWorkable(letter: LetterRow): void {
   if (letter.status === 'outside')
     throw new LetterError(
       'Invalid: this letter is handled outside the platform. Take that back first.',
@@ -294,7 +308,7 @@ function assertWorkable(letter: LetterRow): void {
 }
 
 /** A letter that may be a rejection does not leave the queue unanswered. */
-async function refusePossible(letterId: string): Promise<void> {
+export async function refusePossible(letterId: string): Promise<void> {
   if (await openPossible(letterId))
     throw new LetterError(
       'Invalid: this letter may be a rejection. A manager records the rejection, or says that it is none, first.',
@@ -302,6 +316,13 @@ async function refusePossible(letterId: string): Promise<void> {
       'possible_rejection'
     );
 }
+
+const actionsOpen = (n: number) =>
+  new LetterError(
+    `Invalid: ${openActionsText(n)}. Settle each of them, or use “Review finished”: the letter then closes with the last one.`,
+    409,
+    'actions_open'
+  );
 
 /** Locks the letter and refuses when someone else worked on it meanwhile. */
 export async function lockUnchanged(tx: any, letter: LetterRow): Promise<void> {
@@ -593,7 +614,7 @@ export class LawFirmLettersService {
       for (const id of r.letter.candidateClaimIds ?? []) caseIds.add(id);
     }
     const letterIds = (rows as Row[]).map((r) => r.letter.id);
-    const [cases, caseTypes, outside, copies, published, badges] =
+    const [cases, caseTypes, outside, copies, published, badges, actions] =
       await Promise.all([
         casesById([...caseIds]),
         caseTypesById((rows as Row[]).flatMap((r) => r.letter.claimId ?? [])),
@@ -605,6 +626,7 @@ export class LawFirmLettersService {
           )
         ),
         letterBadges((rows as Row[]).map((r) => r.letter)),
+        countsOf(db, letterIds),
       ]);
     return (rows as Row[]).map((r) => ({
       id: r.letter.id,
@@ -640,6 +662,7 @@ export class LawFirmLettersService {
         ? (published.get(r.letter.claimId!) ?? null)
         : null,
       reading: badges.get(r.letter.id) ?? null,
+      actions: actions.get(r.letter.id) ?? null,
       fileType: r.letter.fileType,
       fileSize: r.letter.fileSize,
       ocrStatus: r.letter.ocrStatus,
@@ -755,6 +778,16 @@ export class LawFirmLettersService {
         letter.claimId ??
         (letter.correspondenceId ? letter.knownClaimId : null);
       const moved = !!before && before !== claimId;
+      const actions = await actionsMoved(tx, letterId, claimId, {
+        actorId: actor.id,
+        reason: note ?? 'The letter was filed to another claim',
+      });
+      if (actions.blocked)
+        throw new LetterError(
+          'Invalid: the client of this claim was asked for something because of the letter. Accept or close that request on the claim first.',
+          409,
+          'request_open'
+        );
       if (moved) await takeOffCase(tx, letter, before, actor.id);
       const correspondenceId = await fileToCase(
         tx,
@@ -887,6 +920,14 @@ export class LawFirmLettersService {
     const block = await originalBlock(letter, input.action, input.blankPages);
     if (block) throw new LetterError(block.message, 409, block.code);
     const claimId = letter.claimId;
+    const counts = await countsOfLetter(db, letterId);
+    if (input.action === 'mark_handled' && counts.required)
+      throw actionsOpen(counts.required);
+    if (input.action !== 'mark_handled' && counts.steps.includes(input.action))
+      throw new LetterError(
+        'Invalid: this next step was already taken for this letter',
+        409
+      );
     let result: Record<string, unknown> = {};
     if (input.action !== 'record_decision') await refusePossible(letterId);
 
@@ -962,17 +1003,53 @@ export class LawFirmLettersService {
     const note =
       input.action === 'mark_handled' ? input.note : (input.note ?? null);
     await db.transaction(async (tx: any) => {
-      await tx
-        .update(lawFirmLetters)
-        .set({
-          nextStepStatus: 'done',
-          nextStepAction: input.action,
-          handledBy: actor.id,
-          handledAt: new Date(),
-          handledNote: note,
-          updatedAt: new Date(),
-        })
-        .where(eq(lawFirmLetters.id, letterId));
+      await lockLetter(tx, letterId);
+      const now = await countsOfLetter(tx, letterId);
+      // Added while this was open on the screen.
+      if (input.action === 'mark_handled' && now.required)
+        throw actionsOpen(now.required);
+      if (now.total && input.action !== 'mark_handled')
+        await addAction(
+          tx,
+          letter,
+          {
+            kind: input.action,
+            title:
+              input.action === 'notify_client'
+                ? input.customerAction
+                : letter.fileName,
+            status: 'done',
+            outcome: note ?? HANDLED_AS[input.action],
+          },
+          actor.id
+        );
+      // The step is taken; the letter stays open for its other actions.
+      const finished = !now.required;
+      if (finished) {
+        if (now.total) {
+          await settleOptional(tx, letterId, actor.id);
+          await markReviewed(
+            tx,
+            letterId,
+            note ?? HANDLED_AS[input.action],
+            actor.id
+          );
+        }
+        await tx
+          .update(lawFirmLetters)
+          .set({
+            nextStepStatus: 'done',
+            nextStepAction:
+              input.action === 'mark_handled'
+                ? closingStep(now.steps)
+                : input.action,
+            handledBy: actor.id,
+            handledAt: new Date(),
+            handledNote: note,
+            updatedAt: new Date(),
+          })
+          .where(eq(lawFirmLetters.id, letterId));
+      }
       await tx.insert(auditLogs).values({
         userId: actor.id,
         action: 'drv_letter_next_step',
@@ -982,6 +1059,7 @@ export class LawFirmLettersService {
           letterId,
           action: input.action,
           note,
+          ...(finished ? {} : { openActions: now.required }),
           ...(input.blankPages?.length ? { blankPages: input.blankPages } : {}),
           ...result,
         },
@@ -990,7 +1068,7 @@ export class LawFirmLettersService {
         actorId: actor.id,
         reason: [HANDLED_AS[input.action], note].filter(Boolean).join(': '),
       });
-      await clientLetterReviewed(tx, letter, actor.id);
+      if (finished) await clientLetterReviewed(tx, letter, actor.id);
     });
     return { letter: await this.getAdmin(letterId), result };
   }

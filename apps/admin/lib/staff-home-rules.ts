@@ -162,7 +162,7 @@ export function taskTarget(
       hash: '',
       label: 'Open letter',
     };
-  if (t.source?.type === 'letter_text')
+  if (t.source?.type === 'letter_text' || t.source?.type === 'letter_action')
     return { path: `/letters/${t.source.id}`, hash: '', label: 'Open letter' };
   if (t.source?.type === 'drv_rejection')
     return t.claim

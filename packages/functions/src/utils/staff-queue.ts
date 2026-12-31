@@ -114,7 +114,12 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'drv_letters',
     label: 'DRV letters',
-    types: ['drv_letter', 'letter_original', ...REJECTION_TYPES],
+    types: [
+      'drv_letter',
+      'letter_original',
+      'letter_action',
+      ...REJECTION_TYPES,
+    ],
   },
   {
     key: 'payments',

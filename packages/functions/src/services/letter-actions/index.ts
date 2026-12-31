@@ -1,0 +1,868 @@
+/**
+ * What staff do with the actions of a DRV letter (handover v1.2 ch. 05):
+ * add, change, settle and open them again, finish the first review while
+ * they go on, record a change of office, and link a reminder or a later
+ * found original. Rows, tasks and the closing rule: ./state.ts.
+ *
+ * Requests to the client are opened under services/client-requests with the
+ * letter's id; their action follows by itself. A rejection is recorded in
+ * services/drv-rejections only.
+ */
+
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { db } from '../../utils/db';
+import { claimCase } from '../client-updates/case-columns';
+import { clientRequests } from '../../drizzle/schema/client-requests';
+import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
+import {
+  letterActionEvents,
+  letterActionLinks,
+  letterActions,
+  letterReviews,
+  type LetterActionRow,
+} from '../../drizzle/schema/letter-actions';
+import { auditLogs } from '../../drizzle/schema/shared';
+import {
+  staffTasks,
+  type StaffTaskRow,
+} from '../../drizzle/schema/staff-tasks';
+import {
+  LETTER_ACTION_KINDS,
+  currentDeadline,
+  type LetterActionKind,
+  type LetterLinkRole,
+} from '../../utils/letter-actions';
+import type { TaskViewer } from '../../utils/staff-tasks';
+import { isActive } from '../client-requests/rules';
+import { ClientUpdatesService } from '../client-updates';
+import { DRV_OFFICES } from '../drv-refund-decision-extraction';
+import { gprClaims, receivedOn, type LetterRow } from '../drv-letters/filing';
+import { originalBlock } from '../drv-letters/original-check';
+import {
+  LawFirmLettersService,
+  LetterError,
+  assertWorkable,
+  clientLetterReviewed,
+  loadLetter,
+  refusePossible,
+  type Actor,
+} from '../law-firm-letters';
+import { officeKey } from '../office-calls/offices';
+import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { StaffTasksService, people, type TaskPerson } from '../staff-tasks';
+import { guarded } from '../staff-tasks/guarded';
+import { StaffTaskSources } from '../staff-tasks/sources';
+import {
+  addEvents,
+  closeForSource,
+  eligibleOwner,
+  updateFacts,
+  type Executor,
+} from '../staff-tasks/store';
+import {
+  actionTaskKey,
+  actionsExist,
+  addAction,
+  addEvent,
+  countsOfLetter,
+  finishIfSettled,
+  lockLetter,
+  markReviewed,
+  openTask,
+  refreshTask,
+  reopenWithAction,
+  setStatus,
+  taskOf,
+  type ActionCounts,
+  type By,
+} from './state';
+
+export interface ActionView {
+  id: string;
+  letterId: string;
+  letterFileName: string;
+  kind: LetterActionKind;
+  kindLabel: string;
+  required: boolean;
+  title: string;
+  person: string | null;
+  period: string | null;
+  instructions: string | null;
+  /** As the office first set it. */
+  officeDeadline: IsoDate | null;
+  /** The date that counts now: of the latest reminder, if one gave a date. */
+  currentDeadline: IsoDate | null;
+  status: LetterActionRow['status'];
+  outcome: string | null;
+  evidence: string | null;
+  request: { id: string; state: string; dueDate: IsoDate | null } | null;
+  /** Null: settled when it was added. */
+  task: { id: string; dueDate: IsoDate; owner: TaskPerson | null } | null;
+  links: {
+    letterId: string;
+    fileName: string;
+    role: LetterLinkRole;
+    deadline: IsoDate | null;
+    note: string | null;
+  }[];
+  createdAt: string;
+  createdBy: string | null;
+  settledAt: string | null;
+  settledBy: string | null;
+  history: {
+    event: string;
+    by: string | null;
+    text: string | null;
+    details: Record<string, unknown> | null;
+    at: string;
+  }[];
+}
+
+export interface LetterActionsView {
+  /** GPR letters on a claim; others keep the single next step. */
+  applicable: boolean;
+  actions: ActionView[];
+  /** Of other letters of the claim, newest first: to link to. */
+  others: ActionView[];
+  counts: ActionCounts;
+  review: { at: string; by: string | null; note: string } | null;
+  claimOffice: string | null;
+  offices: readonly string[];
+}
+
+export interface ActionInput {
+  /** From the screen, so that a repeated call adds nothing twice. */
+  id?: string;
+  kind: LetterActionKind;
+  title?: string | null;
+  required?: boolean;
+  person?: string | null;
+  period?: string | null;
+  instructions?: string | null;
+  officeDeadline?: IsoDate | null;
+  dueDate?: IsoDate | null;
+  ownerId?: string | null;
+  /** Kinds that are settled at once: why nothing has to be done. */
+  outcome?: string | null;
+  evidence?: string | null;
+}
+
+export type ActionChanges = Partial<
+  Pick<
+    ActionInput,
+    | 'title'
+    | 'required'
+    | 'person'
+    | 'period'
+    | 'instructions'
+    | 'officeDeadline'
+    | 'dueDate'
+    | 'ownerId'
+  >
+> & { reason?: string | null };
+
+const text = (v: string | null | undefined) => v?.trim() || null;
+const actorBy = (actor: { id: string }, reason: string): By => ({
+  actorId: actor.id,
+  reason,
+});
+
+const day = (v: string | null | undefined, label: string): IsoDate | null => {
+  if (!v) return null;
+  if (!isIsoDate(v)) throw new LetterError(`${label}: use a real date`);
+  return v;
+};
+const comingDay = (v: string | null | undefined, label: string) => {
+  const d = day(v, label);
+  if (d && d < todayBerlin())
+    throw new LetterError(`${label}: choose today or later`);
+  return d;
+};
+
+/** A letter whose work goes on: filed to a GPR claim, not finished. */
+function mustBeOpen(letter: LetterRow | null): LetterRow & { claimId: string } {
+  if (!letter) throw new LetterError('Letter not found', 404);
+  assertWorkable(letter);
+  if (!letter.claimId)
+    throw new LetterError('File the letter to a case first', 409);
+  if (letter.nextStepStatus !== 'pending')
+    throw new LetterError(
+      'This letter is finished. Please reload.',
+      409,
+      'letter_finished'
+    );
+  return letter as LetterRow & { claimId: string };
+}
+
+async function mustBeGpr(claimId: string): Promise<void> {
+  if (!(await gprClaims([claimId])).has(claimId))
+    throw new LetterError(
+      'Several actions are for pension refund claims only. Use the next step of the letter.',
+      409,
+      'not_gpr'
+    );
+}
+
+const audit = (
+  tx: any,
+  actor: { id: string },
+  action: string,
+  letterId: string,
+  details: Record<string, unknown>
+) =>
+  tx.insert(auditLogs).values({
+    userId: actor.id,
+    action,
+    resource: 'law_firm_letter',
+    resourceId: letterId,
+    details,
+  });
+
+/** Locks letter and action, in that order everywhere. */
+async function lockAction(
+  tx: Executor,
+  letterId: string,
+  actionId: string
+): Promise<{ letter: LetterRow; action: LetterActionRow }> {
+  const letter = await lockLetter(tx, letterId);
+  const [action]: LetterActionRow[] = await tx
+    .select()
+    .from(letterActions)
+    .where(
+      and(eq(letterActions.id, actionId), eq(letterActions.letterId, letterId))
+    )
+    .for('update');
+  if (!letter || !action) throw new LetterError('Action not found', 404);
+  return { letter, action };
+}
+
+export class LetterActionsService {
+  // ------------------------------------------------------------- reading
+
+  static async list(letterId: string): Promise<LetterActionsView> {
+    const letter = await loadLetter(letterId);
+    const { claimId } = letter;
+    const applicable =
+      !!claimId &&
+      letter.channel !== 'client_decision' &&
+      letter.status !== 'outside' &&
+      (await actionsExist(db)) &&
+      (await gprClaims([claimId])).has(claimId);
+    const empty = {
+      applicable,
+      actions: [],
+      others: [],
+      counts: await countsOfLetter(db, letterId),
+      review: null,
+      claimOffice: null,
+      offices: DRV_OFFICES,
+    };
+    if (!applicable) return empty;
+    const rows: LetterActionRow[] = await db
+      .select()
+      .from(letterActions)
+      .where(eq(letterActions.claimId, claimId))
+      .orderBy(desc(letterActions.createdAt));
+    const [all, reviews, [claim]] = await Promise.all([
+      this.views(rows),
+      db
+        .select()
+        .from(letterReviews)
+        .where(eq(letterReviews.letterId, letterId)),
+      db
+        .select({ office: claimCase.pensionOffice, drv: claimCase.drvOffice })
+        .from(claimCase)
+        .where(eq(claimCase.id, claimId)),
+    ]);
+    const review = reviews[0];
+    const who = await people([review?.reviewedBy ?? null]);
+    const reviewer = who.get(review?.reviewedBy ?? '');
+    return {
+      ...empty,
+      actions: all.filter((a) => a.letterId === letterId).reverse(),
+      others: all.filter((a) => a.letterId !== letterId),
+      review: review
+        ? {
+            at: review.reviewedAt.toISOString(),
+            by: reviewer ? (reviewer.name ?? reviewer.email) : null,
+            note: review.note,
+          }
+        : null,
+      claimOffice: claim?.office || claim?.drv || null,
+    };
+  }
+
+  private static async views(rows: LetterActionRow[]): Promise<ActionView[]> {
+    if (!rows.length) return [];
+    const ids = rows.map((r) => r.id);
+    const requestIds = rows.flatMap((r) => r.clientRequestId ?? []);
+    const [tasks, links, events, requests] = await Promise.all([
+      db
+        .select()
+        .from(staffTasks)
+        .where(inArray(staffTasks.dedupeKey, ids.map(actionTaskKey))),
+      db
+        .select({ link: letterActionLinks, fileName: lawFirmLetters.fileName })
+        .from(letterActionLinks)
+        .innerJoin(
+          lawFirmLetters,
+          eq(lawFirmLetters.id, letterActionLinks.letterId)
+        )
+        .where(inArray(letterActionLinks.actionId, ids))
+        .orderBy(asc(letterActionLinks.createdAt)),
+      db
+        .select()
+        .from(letterActionEvents)
+        .where(inArray(letterActionEvents.actionId, ids))
+        .orderBy(asc(letterActionEvents.createdAt)),
+      requestIds.length
+        ? db
+            .select({
+              id: clientRequests.id,
+              state: clientRequests.state,
+              dueDate: clientRequests.dueDate,
+            })
+            .from(clientRequests)
+            .where(inArray(clientRequests.id, requestIds))
+        : [],
+    ]);
+    const files: { id: string; fileName: string }[] = await db
+      .select({ id: lawFirmLetters.id, fileName: lawFirmLetters.fileName })
+      .from(lawFirmLetters)
+      .where(
+        inArray(lawFirmLetters.id, [...new Set(rows.map((r) => r.letterId))])
+      );
+    const who = await people([
+      ...rows.flatMap((r) => [r.createdBy, r.settledBy]),
+      ...tasks.map((t: StaffTaskRow) => t.ownerId),
+      ...events.map((e: { actorId: string | null }) => e.actorId),
+    ]);
+    const name = (id: string | null) => {
+      const p = id ? who.get(id) : undefined;
+      return p ? (p.name ?? p.email) : null;
+    };
+    return rows.map((r): ActionView => {
+      const task = tasks.find(
+        (t: StaffTaskRow) => t.dedupeKey === actionTaskKey(r.id)
+      );
+      const own = links.filter(
+        (l: (typeof links)[number]) => l.link.actionId === r.id
+      );
+      return {
+        id: r.id,
+        letterId: r.letterId,
+        letterFileName: files.find((f) => f.id === r.letterId)?.fileName ?? '',
+        kind: r.kind,
+        kindLabel: LETTER_ACTION_KINDS[r.kind].label,
+        required: r.required,
+        title: r.title,
+        person: r.person,
+        period: r.period,
+        instructions: r.instructions,
+        officeDeadline: r.officeDeadline,
+        currentDeadline: currentDeadline(
+          r.officeDeadline,
+          own
+            .map((l: (typeof links)[number]) => l.link)
+            .filter((l: { role: string }) => l.role === 'reminder')
+        ),
+        status: r.status,
+        outcome: r.outcome,
+        evidence: r.evidence,
+        request:
+          requests.find((q: { id: string }) => q.id === r.clientRequestId) ??
+          null,
+        task: task
+          ? {
+              id: task.id,
+              dueDate: task.dueDate,
+              owner: (task.ownerId && who.get(task.ownerId)) || null,
+            }
+          : null,
+        links: own.map((l: (typeof links)[number]) => ({
+          letterId: l.link.letterId,
+          fileName: l.fileName,
+          role: l.link.role,
+          deadline: l.link.deadline,
+          note: l.link.note,
+        })),
+        createdAt: r.createdAt.toISOString(),
+        createdBy: name(r.createdBy),
+        settledAt: r.settledAt?.toISOString() ?? null,
+        settledBy: name(r.settledBy),
+        history: events
+          .filter((e: { actionId: string }) => e.actionId === r.id)
+          .map((e: (typeof events)[number]) => ({
+            event: e.event,
+            by: name(e.actorId),
+            text: e.text,
+            details: e.details,
+            at: e.createdAt.toISOString(),
+          })),
+      };
+    });
+  }
+
+  // ------------------------------------------------------------- changes
+
+  static async add(
+    letterId: string,
+    input: ActionInput,
+    actor: Actor
+  ): Promise<void> {
+    const { label, way } = LETTER_ACTION_KINDS[input.kind];
+    if (way !== 'staff' && way !== 'record')
+      throw new LetterError(
+        way === 'request'
+          ? 'Ask the client with a request: the action is added with it.'
+          : 'This action has its own form.'
+      );
+    const outcome = text(input.outcome);
+    if (way === 'record' && !outcome)
+      throw new LetterError('Say why nothing has to be done');
+    const dueDate = comingDay(input.dueDate, 'Due date');
+    if (input.kind === 'follow_up' && !dueDate)
+      throw new LetterError('Choose the follow-up date');
+    const officeDeadline = day(input.officeDeadline, 'Date of the office');
+    if (
+      input.ownerId &&
+      !(await eligibleOwner(db, 'letter_action', input.ownerId))
+    )
+      throw new LetterError('This person cannot take this task');
+    const { claimId } = mustBeOpen(await loadLetter(letterId));
+    await mustBeGpr(claimId);
+    await db.transaction(async (tx: any) => {
+      const letter = mustBeOpen(await lockLetter(tx, letterId));
+      const a = await addAction(
+        tx,
+        letter,
+        {
+          ...(input.id ? { id: input.id } : {}),
+          kind: input.kind,
+          title: text(input.title) ?? label,
+          required: input.required ?? true,
+          person: text(input.person),
+          period: text(input.period),
+          instructions: text(input.instructions),
+          officeDeadline,
+          evidence: text(input.evidence),
+          ...(way === 'record' ? { status: 'done', outcome } : {}),
+          dueDate,
+          ownerId: input.ownerId,
+        },
+        actor.id
+      );
+      if (a)
+        await audit(tx, actor, 'letter_action_added', letterId, {
+          actionId: a.id,
+          kind: a.kind,
+          required: a.required,
+        });
+    });
+  }
+
+  static async change(
+    letterId: string,
+    actionId: string,
+    input: ActionChanges,
+    actor: TaskViewer
+  ): Promise<void> {
+    const reason = text(input.reason);
+    const dueDate = comingDay(input.dueDate, 'Due date');
+    if (input.dueDate === null)
+      throw new LetterError('An open action needs a due date');
+    const taskId = await db.transaction(async (tx: any) => {
+      const { letter, action } = await lockAction(tx, letterId, actionId);
+      mustBeOpen(letter);
+      if (action.status !== 'open')
+        throw new LetterError(
+          'This action is settled. Open it again first.',
+          409
+        );
+      const set: Partial<typeof letterActions.$inferInsert> = {};
+      if (input.title !== undefined) {
+        const title = text(input.title);
+        if (!title) throw new LetterError('Say what has to be done');
+        set.title = title;
+      }
+      for (const key of ['person', 'period', 'instructions'] as const)
+        if (input[key] !== undefined) set[key] = text(input[key]);
+      if (input.officeDeadline !== undefined)
+        set.officeDeadline = day(input.officeDeadline, 'Date of the office');
+      if (input.required !== undefined) set.required = input.required;
+      const changed = Object.fromEntries(
+        Object.entries(set).filter(
+          ([k, v]) => v !== action[k as keyof LetterActionRow]
+        )
+      );
+      if (('required' in changed || 'officeDeadline' in changed) && !reason)
+        throw new LetterError('Give the reason for the change');
+      const task = await taskOf(tx, actionId);
+      if (!Object.keys(changed).length) return task?.id ?? null;
+      const [next] = await tx
+        .update(letterActions)
+        .set({ ...changed, updatedAt: new Date() })
+        .where(eq(letterActions.id, actionId))
+        .returning();
+      await addEvent(tx, actionId, 'changed', actor.id, reason, changed);
+      await audit(tx, actor, 'letter_action_changed', letterId, {
+        actionId,
+        ...changed,
+        reason,
+      });
+      const by = actorBy(actor, reason ?? 'Action changed');
+      await refreshTask(tx, next, by);
+      // Not required any more: it may have been the last one.
+      await finishIfSettled(tx, letterId, by);
+      return task?.id ?? null;
+    });
+    // Owner and date are the task's, with its rules and its history.
+    if (!taskId) return;
+    if (input.ownerId !== undefined)
+      await StaffTasksService.assign(
+        taskId,
+        { ownerId: input.ownerId, reason },
+        actor
+      );
+    if (dueDate)
+      await StaffTasksService.setDueDate(
+        taskId,
+        { dueDate, reason: reason ?? '' },
+        actor
+      );
+  }
+
+  /**
+   * The result, or the reason why nothing has to be done. Also for other
+   * services that finish an action, e.g. when documents were forwarded.
+   */
+  static async settle(
+    letterId: string,
+    actionId: string,
+    input: {
+      result: 'done' | 'not_needed';
+      outcome: string;
+      evidence?: string | null;
+    },
+    actor: { id: string }
+  ): Promise<void> {
+    const outcome = text(input.outcome);
+    if (!outcome) throw new LetterError('Say what was done, or why not');
+    await db.transaction(async (tx: any) => {
+      const { letter, action } = await lockAction(tx, letterId, actionId);
+      mustBeOpen(letter);
+      if (action.status !== 'open')
+        throw new LetterError('This action is settled already', 409);
+      if (action.clientRequestId) {
+        const [r] = await tx
+          .select({ state: clientRequests.state })
+          .from(clientRequests)
+          .where(eq(clientRequests.id, action.clientRequestId));
+        if (r && isActive(r.state))
+          throw new LetterError(
+            'Accept or close the request to the client on the claim: the action is settled with it.',
+            409,
+            'request_open'
+          );
+      }
+      const by = actorBy(actor, outcome);
+      await setStatus(tx, action, input.result, by, text(input.evidence));
+      await audit(tx, actor, 'letter_action_settled', letterId, {
+        actionId,
+        kind: action.kind,
+        result: input.result,
+        outcome,
+      });
+      await finishIfSettled(tx, letterId, by);
+    });
+  }
+
+  /** Settled by mistake, or there is more to do: the letter opens with it. */
+  static async reopen(
+    letterId: string,
+    actionId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<void> {
+    await db.transaction(async (tx: any) => {
+      const { letter, action } = await lockAction(tx, letterId, actionId);
+      assertWorkable(letter);
+      if (action.status === 'open')
+        throw new LetterError('This action is open already', 409);
+      if (LETTER_ACTION_KINDS[action.kind].way === 'own')
+        throw new LetterError(
+          'This was recorded on the claim: correct it there.',
+          409
+        );
+      if (action.clientRequestId)
+        throw new LetterError(
+          'Ask the client again on the claim: the action opens with the request.',
+          409
+        );
+      const by = actorBy(actor, reason);
+      await setStatus(tx, action, 'open', by);
+      await audit(tx, actor, 'letter_action_reopened', letterId, {
+        actionId,
+        reason,
+      });
+      if (action.required) await reopenWithAction(tx, letterId, by);
+    });
+  }
+
+  /**
+   * The first review is finished. Without open required actions the letter
+   * is; with some it stays open, each of them with its own task and date,
+   * and closes with the last one.
+   */
+  static async reviewed(
+    letterId: string,
+    input: { note: string; blankPages?: number[] },
+    actor: Actor
+  ): Promise<{ finished: boolean }> {
+    const letter = mustBeOpen(await loadLetter(letterId));
+    const { required } = await countsOfLetter(db, letterId);
+    if (!required) {
+      await LawFirmLettersService.complete(
+        letterId,
+        { action: 'mark_handled', ...input },
+        actor
+      );
+      return { finished: true };
+    }
+    const block = await originalBlock(letter, 'mark_handled', input.blankPages);
+    if (block) throw new LetterError(block.message, 409, block.code);
+    await refusePossible(letterId);
+    return db.transaction(async (tx: any) => {
+      const now = mustBeOpen(await lockLetter(tx, letterId));
+      await markReviewed(tx, letterId, input.note, actor.id);
+      await audit(tx, actor, 'drv_letter_reviewed', letterId, {
+        note: input.note,
+        openActions: required,
+        ...(input.blankPages?.length ? { blankPages: input.blankPages } : {}),
+      });
+      await StaffTaskSources.letterChanged(tx, letterId, {
+        actorId: actor.id,
+        reason: `Review finished: ${input.note}`,
+      });
+      await clientLetterReviewed(tx, now, actor.id);
+      // The last one may have been settled meanwhile.
+      const finished = await finishIfSettled(
+        tx,
+        letterId,
+        actorBy(actor, input.note)
+      );
+      return { finished };
+    });
+  }
+
+  // ---------------------------------------------------- change of office
+
+  /**
+   * A transfer notice (Abgabemitteilung). In the order of the letters'
+   * dates, not of the scans: an older one is kept on record and changes
+   * nothing. The filing date, planned calls and promised dates stay, and no
+   * e-mail is drafted.
+   */
+  static async changeOffice(
+    letterId: string,
+    input: { office: string; eventDate: IsoDate; note?: string | null },
+    actor: Actor
+  ): Promise<{ current: boolean; office: string }> {
+    const office = DRV_OFFICES.find(
+      (o) => officeKey(o) === officeKey(input.office)
+    );
+    if (!office) throw new LetterError('Choose the office from the list');
+    const eventDate = day(input.eventDate, 'Date of the letter');
+    if (!eventDate || eventDate > todayBerlin())
+      throw new LetterError('The date of the letter cannot be in the future');
+    const { claimId } = mustBeOpen(await loadLetter(letterId));
+    await mustBeGpr(claimId);
+    const officeOf = async () => {
+      const [c] = await db
+        .select({ office: claimCase.pensionOffice, drv: claimCase.drvOffice })
+        .from(claimCase)
+        .where(eq(claimCase.id, claimId));
+      return c?.office || c?.drv || null;
+    };
+    return db.transaction(async (tx: any) => {
+      const letter = mustBeOpen(await lockLetter(tx, letterId));
+      if (letter.claimId !== claimId)
+        throw new LetterError('The letter was moved. Please reload.', 409);
+      const [before] = await tx
+        .select({ id: letterActions.id })
+        .from(letterActions)
+        .where(
+          and(
+            eq(letterActions.letterId, letterId),
+            eq(letterActions.kind, 'change_office')
+          )
+        )
+        .limit(1);
+      if (before)
+        throw new LetterError(
+          'The change of office is recorded for this letter already',
+          409,
+          'office_recorded'
+        );
+      const from = await officeOf();
+      const { contactId } = await ClientUpdatesService.logContact(
+        claimId,
+        {
+          contactDate: receivedOn(letter),
+          channel: 'written',
+          type: 'transfer',
+          outcome: `The case moved to ${office} (letter of ${eventDate}, ${letter.fileName}).`,
+          newOffice: office,
+          updateWarranted: false,
+          keepOfficeAction: true,
+          details: { date: eventDate, previousOffice: from },
+        },
+        actor
+      );
+      const now = await officeOf();
+      const current = officeKey(now) === officeKey(office);
+      const outcome = !current
+        ? `On record. A later transfer is known, so the case stays with ${now ?? 'its office'}.`
+        : officeKey(from) === officeKey(office)
+          ? `The case was with ${office} already; the date of the transfer is on record.`
+          : `Office changed from ${from ?? 'none'} to ${office}.`;
+      const a = await addAction(
+        tx,
+        letter,
+        {
+          kind: 'change_office',
+          title: office,
+          status: 'done',
+          outcome: [outcome, text(input.note)].filter(Boolean).join(' '),
+          contactLogId: contactId,
+        },
+        actor.id
+      );
+      await audit(tx, actor, 'letter_office_recorded', letterId, {
+        actionId: a?.id,
+        claimId,
+        from,
+        to: office,
+        eventDate,
+        current,
+      });
+      return { current, office: now ?? office };
+    });
+  }
+
+  // ------------------------------------------- reminders and originals
+
+  /**
+   * This letter is about an action of another letter of the claim. A
+   * reminder gives the open task its new date; the first deadline stays on
+   * the action. An original found later adds its date and nothing else. No
+   * second action or task comes of either.
+   */
+  static async link(
+    letterId: string,
+    input: {
+      actionId: string;
+      role: LetterLinkRole;
+      deadline?: IsoDate | null;
+      urgent?: boolean;
+      note?: string | null;
+    },
+    actor: Actor
+  ): Promise<void> {
+    const deadline = day(input.deadline, 'Date of the letter’s deadline');
+    // A finished original can still be linked: nothing on it changes.
+    const letter = await loadLetter(letterId);
+    if (input.role === 'reminder') mustBeOpen(letter);
+    const [found] = await db
+      .select({
+        letterId: letterActions.letterId,
+        claimId: letterActions.claimId,
+      })
+      .from(letterActions)
+      .where(eq(letterActions.id, input.actionId));
+    if (!found || !letter.claimId || found.claimId !== letter.claimId)
+      throw new LetterError('This action belongs to another claim', 404);
+    if (found.letterId === letterId)
+      throw new LetterError('The action belongs to this letter already', 409);
+    await db.transaction(async (tx: any) => {
+      const { action } = await lockAction(tx, found.letterId, input.actionId);
+      const [link] = await tx
+        .insert(letterActionLinks)
+        .values({
+          actionId: action.id,
+          letterId,
+          role: input.role,
+          deadline,
+          note: text(input.note),
+          createdBy: actor.id,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!link)
+        throw new LetterError('This letter is linked already', 409, 'linked');
+      const details = {
+        letterId,
+        deadline,
+        firstDeadline: action.officeDeadline,
+      };
+      await addEvent(
+        tx,
+        action.id,
+        input.role,
+        actor.id,
+        text(input.note),
+        details
+      );
+      await audit(tx, actor, 'letter_action_linked', letterId, {
+        actionId: action.id,
+        role: input.role,
+        ...details,
+      });
+      if (input.role !== 'reminder' || action.status !== 'open') return;
+      const task = await taskOf(tx, action.id);
+      if (!task || task.status !== 'open') return;
+      const reason = 'Reminder of the pension office';
+      await openTask(tx, action, actorBy(actor, reason));
+      if (deadline && task.dueDate > deadline) {
+        // Not after the new date; the day itself is a person's to move.
+        await tx
+          .update(staffTasks)
+          .set({ dueDate: deadline, updatedAt: new Date() })
+          .where(eq(staffTasks.id, task.id));
+        await addEvents(tx, task.id, actor.id, [
+          {
+            action: 'due_date_changed',
+            from: task.dueDate,
+            to: deadline,
+            reason,
+          },
+        ]);
+      }
+      if (input.urgent)
+        await updateFacts(
+          tx,
+          (await taskOf(tx, action.id))!,
+          actor.id,
+          { priority: 'urgent' },
+          reason
+        );
+    });
+  }
+}
+
+/** The daily check: a task whose action is settled or gone is closed. */
+export function refreshActionTask(
+  exec: Executor,
+  task: StaffTaskRow,
+  by: By
+): Promise<void> {
+  const id = task.dedupeKey?.slice(actionTaskKey('').length) ?? '';
+  return guarded(exec, 'letter action', { id }, async (tx) => {
+    const [open] = await tx
+      .select({ id: letterActions.id })
+      .from(letterActions)
+      .where(and(eq(letterActions.id, id), eq(letterActions.status, 'open')))
+      .limit(1);
+    if (!open) await closeForSource(tx, { dedupeKeys: [task.dedupeKey!] }, by);
+  });
+}

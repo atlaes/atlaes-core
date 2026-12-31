@@ -36,6 +36,7 @@ import {
   StaffRequests,
   type StaffActor,
 } from '../services/client-requests/staff';
+import { REQUEST_KINDS, type LetterActionKind } from '../utils/letter-actions';
 import { CLIENT_MESSAGE_LIMITS } from '../services/client-messages';
 import { logger, toErrorMeta } from '../utils/logger';
 
@@ -116,6 +117,7 @@ const askSchema = z.object({
   dueDate: isoDate.nullish(),
   officeDeadline: isoDate.nullish(),
   letterId: z.string().uuid().nullish(),
+  letterAction: z.enum(REQUEST_KINDS as [LetterActionKind]).nullish(),
   formDocumentId: z.string().uuid().nullish(),
   message,
 });
