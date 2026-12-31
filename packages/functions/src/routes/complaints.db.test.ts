@@ -28,7 +28,8 @@ import {
   clientContactLog,
   clientUpdateTasks,
 } from '../drizzle/schema/client-updates';
-import { claimWorkflowStates } from '../drizzle/schema/claims';
+import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
+import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { auditLogs } from '../drizzle/schema/shared';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
@@ -223,6 +224,25 @@ describe('the decision', () => {
       (await w.call('manager', 'GET', `/admin/complaints/claims/${bav.id}`))
         .status
     ).toBe(400);
+  });
+
+  it('after a rejection it is a matter of the objection; the call stays', async () => {
+    const id = await newCase();
+    await sent(id);
+    const [{ userId }] = await db
+      .select({ userId: claimsTable.userId })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, id));
+    const letter = await w.clientLetter({ userId }, null);
+    await db.insert(drvRejections).values({
+      letterId: letter.id,
+      claimId: id,
+      state: 'recorded',
+    } as any);
+    const res = await decide(id);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('DRV rejection');
+    expect(await calls(id)).toHaveLength(1);
   });
 
   it('callers do not see it', async () => {

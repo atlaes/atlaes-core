@@ -49,6 +49,7 @@ import {
   type ClaimCaseRow,
 } from '../client-updates/case-columns';
 import { formatLongDate, milestones } from '../client-updates/schedule';
+import { hasRecordedRejection } from '../drv-rejections/lookup';
 import { lockClaim, syncCallTasks } from '../office-calls/link';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
@@ -163,12 +164,16 @@ const ended = (row: ClaimCaseRow) =>
 /** Why a manager cannot decide on a complaint now. */
 function problemOf(
   row: ClaimCaseRow,
-  current: OfficeComplaintRow | null
+  current: OfficeComplaintRow | null,
+  /** The office rejected the application: an objection, not a complaint. */
+  rejected: boolean
 ): string | null {
   if (ended(row)) return 'The claim is closed.';
   if (!row.submissionDate)
     return 'The application has not been posted yet, so there is no delay to complain about.';
   if (row.decisionReceivedAt) return 'The refund decision is on file.';
+  if (rejected)
+    return 'The pension office rejected the application. What follows is decided under “DRV rejection”.';
   if (current?.status === 'decided' && current.decision === 'file')
     return 'A complaint is decided and not sent yet. Record the proof, or withdraw that decision first.';
   return null;
@@ -278,7 +283,11 @@ export class ComplaintsService {
       OpsSettingsService.officeCallRules(),
     ]);
     const current = currentOf(rows);
-    const problem = problemOf(claim, current);
+    const problem = problemOf(
+      claim,
+      current,
+      await hasRecordedRejection(claimId)
+    );
     return {
       claimId,
       complaints: await this.views(rows, contacts, letters),
@@ -430,11 +439,12 @@ export class ComplaintsService {
     if (!reason) throw invalid('Give the reason for the decision');
     const contactIds = [...new Set(input.contactIds)];
     const letterIds = [...new Set(input.letterIds)];
+    const rejected = await hasRecordedRejection(claimId);
     return db.transaction(async (tx: any) => {
       const claim = (await lockClaim(tx, claimId))!;
       const rows = await complaintsOf(tx, claimId);
       if ((rows[0]?.id ?? null) !== input.after) throw changed();
-      const problem = problemOf(claim, currentOf(rows));
+      const problem = problemOf(claim, currentOf(rows), rejected);
       if (problem) throw conflict(problem);
       await this.checkEvidence(tx, claimId, contactIds, letterIds);
       const before = rows.find((r) => r.status === 'sent');

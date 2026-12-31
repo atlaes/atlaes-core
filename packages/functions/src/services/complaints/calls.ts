@@ -106,7 +106,7 @@ export const needsDecision = (
 
 /** The office was reached and a next step agreed: the call goes on. */
 export async function continueComplaintCall(
-  tx: Executor,
+  tx: Executor & Pick<typeof db, 'delete'>,
   task: StaffTaskRow,
   next: {
     dueDate: IsoDate;
