@@ -35,6 +35,7 @@ import {
 } from '../client-updates/schedule';
 import { chaseFrom } from '../client-requests/rules';
 import { activeRequests } from '../client-requests/store';
+import { answeredLetters } from '../filings';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError, people } from '../staff-tasks';
@@ -278,6 +279,7 @@ export class OfficeCallsService {
         ),
       db
         .select({
+          id: lawFirmLetters.id,
           extracted: lawFirmLetters.extracted,
           createdAt: lawFirmLetters.createdAt,
           action: lawFirmLetters.nextStepAction,
@@ -292,6 +294,10 @@ export class OfficeCallsService {
         ),
     ]);
     const closed = isClosedCase(row);
+    // The application was filed again after these.
+    const over = rejections.length
+      ? await answeredLetters(row.id)
+      : new Set<string>();
     // Confirmed by the client, or what they reported about it is settled.
     const reported = reports.filter(
       (r: (typeof reports)[number]) => r.decisionId === decision?.id
@@ -332,13 +338,15 @@ export class OfficeCallsService {
         : null,
       latestResult: history.find((e) => e.current) ?? null,
       warnings: rejectionWarning({
-        rejections: rejections.map((l: (typeof rejections)[number]) => ({
-          date: isIsoDate(l.extracted?.letterDate)
-            ? l.extracted.letterDate
-            : todayBerlin(l.createdAt),
-          receivedAt: l.createdAt,
-          granted: l.action === 'record_decision',
-        })),
+        rejections: rejections
+          .filter((l: (typeof rejections)[number]) => !over.has(l.id))
+          .map((l: (typeof rejections)[number]) => ({
+            date: isIsoDate(l.extracted?.letterDate)
+              ? l.extracted.letterDate
+              : todayBerlin(l.createdAt),
+            receivedAt: l.createdAt,
+            granted: l.action === 'record_decision',
+          })),
         decisionAt: decision?.createdAt ?? null,
         closed,
         hasDeadline: !!objection,

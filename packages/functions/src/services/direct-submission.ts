@@ -89,6 +89,7 @@ import {
   packOutOfDate,
 } from './document-signing/pack-current';
 import { addFirmTask } from './firm-task';
+import { keepFirstFiling } from './filings';
 import { missingPapersOf } from './orders';
 import { openUncheckedUploads } from './unchecked-uploads';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
@@ -957,6 +958,8 @@ export class DirectSubmissionService {
       s3Key: claim.submissionPackS3Key,
       ...(outdated ? { sentOutdated: true } : {}),
     });
+
+    await keepFirstFiling(claim.id);
 
     if (directKindOf(claim) === 'provider') {
       // Provider refunds: the dispatch ends the submission hold. The GPR

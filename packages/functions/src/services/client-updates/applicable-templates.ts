@@ -181,17 +181,34 @@ function interimProblem(
   return told ? 'the client has been told this news already' : null;
 }
 
+/** Why no text may say that we wait for a decision; null: it may. */
+export function notWaitingProblem(
+  f: Pick<
+    TemplateFacts,
+    'decisionOnFile' | 'decisionWaiting' | 'officeRejected'
+  >
+): string | null {
+  if (f.decisionOnFile)
+    return 'a decision is on file, and this text says we are waiting for one';
+  if (!f.decisionWaiting) return null;
+  return f.officeRejected
+    ? 'the pension office rejected the application, and this text says we are waiting for its decision'
+    : 'a refund decision waits to be checked; publish or reject it first';
+}
+
 /** Why this template does not fit the case; null: it may be used. */
 export function templateProblem(
   template: ClientUpdateTemplate,
   f: TemplateFacts
 ): string | null {
-  if (WAITING.includes(template) && f.decisionOnFile)
-    return 'a decision is on file, and this text says we are waiting for one';
-  if (f.decisionWaiting && SAYS_WAITING.includes(template))
-    return f.officeRejected
-      ? 'the pension office rejected the application, and this text says we are waiting for its decision'
-      : 'a refund decision waits to be checked; publish or reject it first';
+  const says = SAYS_WAITING.includes(template)
+    ? notWaitingProblem({
+        ...f,
+        // M5 and M6A tell about an event too: they may still go out.
+        decisionOnFile: f.decisionOnFile && WAITING.includes(template),
+      })
+    : null;
+  if (says) return says;
   if (WAITING.includes(template) && f.interim) return INTERIM_OFFER[f.interim];
   if (INTERIM_TEXTS.includes(template)) return interimProblem(template, f);
   const sixMonths =
@@ -200,13 +217,18 @@ export function templateProblem(
     case 'T1':
       if (f.submissionDate) return 'the application has already been posted';
       return f.handedOver ? null : 'the case is not with the law firm yet';
-    case 'M0':
+    case 'M0': {
+      // It says that the office has to decide next.
+      const over = notWaitingProblem(f);
+      if (over) return over;
+      if (f.interim) return INTERIM_OFFER[f.interim];
       if (!f.submissionDate) return 'no posting date is recorded';
       if (f.sent.includes('M0')) return 'it was already sent on this case';
       // It announces the first update, 28 days after posting.
       return f.today < initialNextUpdateDue(f.submissionDate)
         ? null
         : 'the first update after posting is already due';
+    }
     case 'M1':
     case 'M2':
     case 'M3_ONWARD':
@@ -281,8 +303,9 @@ export function draftProblem(
   // Whether they are still true: scheduled-choice.ts (`outdatedReason`).
   if (UPDATE_TEXTS.includes(template)) return null;
   const facts = { ...f, decisionWaiting: false };
+  // Written before the decision, it is untrue after it: with all of `f`.
   if (template === 'M0' && f.submissionDate)
-    return templateProblem(template, { ...facts, today: f.submissionDate });
+    return templateProblem(template, { ...f, today: f.submissionDate });
   return templateProblem(template, facts);
 }
 

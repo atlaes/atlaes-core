@@ -29,6 +29,7 @@ import {
   type RejectionReason,
 } from '@/lib/rejection-rules';
 import type { TaskPerson } from '@/lib/staff-tasks-api';
+import { ObjectionPanel } from '@/components/ObjectionPanel';
 import { RejectionMessageEditor } from '@/components/RejectionMessageEditor';
 import {
   Button,
@@ -405,6 +406,9 @@ function RejectionItem({
           File the letter to a claim to record the rejection. The deadline can
           be entered now.
         </p>
+      )}
+      {r.state === 'recorded' && (
+        <ObjectionPanel rejectionId={r.id} onChanged={onChanged} />
       )}
       {r.message && (
         <RejectionMessageEditor

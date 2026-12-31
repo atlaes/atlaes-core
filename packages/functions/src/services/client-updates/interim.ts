@@ -11,6 +11,7 @@ import { and, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
 import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { db } from '../../utils/db';
+import { laterFiling, sinceRecorded } from '../filings';
 import { hitsOf, waits } from '../old-process/blocks';
 import { RefundDocumentsService } from '../payout-flow/refund-documents';
 import type { ClaimCaseRow } from './case-columns';
@@ -107,8 +108,11 @@ export const interimOf = async (row: Case, now?: Date): Promise<Interim> =>
  */
 export async function updateLimit(row: Case): Promise<number | null> {
   const interim = await interimOf(row);
-  const sent: { key: string | null }[] = await db
-    .select({ key: clientUpdateTasks.templateKey })
+  const sent: { key: string | null; createdAt: Date | null }[] = await db
+    .select({
+      key: clientUpdateTasks.templateKey,
+      createdAt: clientUpdateTasks.createdAt,
+    })
     .from(clientUpdateTasks)
     .where(
       and(
@@ -116,5 +120,6 @@ export async function updateLimit(row: Case): Promise<number | null> {
         eq(clientUpdateTasks.status, 'sent')
       )
     );
-  return intervalLimit({ interim, sent: sent.flatMap((t) => t.key ?? []) });
+  const current = sinceRecorded(sent, await laterFiling(row.id));
+  return intervalLimit({ interim, sent: current.flatMap((t) => t.key ?? []) });
 }

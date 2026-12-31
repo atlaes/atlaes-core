@@ -22,13 +22,21 @@ export type OpsSettingKey =
   | 'law_firm_monitor'
   | 'retention_trial_runs'
   | 'office_call_rules'
+  | 'objections'
   | 'client_more_time'
   | 'a1002_validity'
   | 'intake_checks'
   | 'statement_warning'
   | 'statement_import'
   | 'letter_translation'
-  | 'paper_originals';
+  | 'paper_originals'
+  | 'refiling';
+
+/** A second application after a rejection; empty and off by default. */
+export interface RefilingSetting {
+  releaseEnabled: boolean;
+  letterText: string;
+}
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -170,6 +178,12 @@ export interface OfficeCallRulesSetting {
   failedCallsBeforeLetter: number;
   /** Calendar days from a complaint to the call after it. */
   complaintCallDays: number;
+}
+
+/** Objections: client updates in days, one review in calendar months. */
+export interface ObjectionsSetting {
+  updateDays: number;
+  reviewMonths: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
@@ -373,6 +387,10 @@ export async function saveOpsSetting(
   value: OfficeCallRulesSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'objections',
+  value: ObjectionsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'client_more_time',
   value: ClientMoreTimeSetting
 ): Promise<OpsSetting>;
@@ -391,6 +409,10 @@ export async function saveOpsSetting(
 export async function saveOpsSetting(
   key: 'letter_translation',
   value: LetterTranslationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'refiling',
+  value: RefilingSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'statement_warning',
@@ -417,6 +439,7 @@ export async function saveOpsSetting(
     | StaffOverdueAlertSetting
     | LawFirmMonitorSetting
     | OfficeCallRulesSetting
+    | ObjectionsSetting
     | ClientMoreTimeSetting
     | A1002ValiditySetting
     | IntakeChecksSetting
@@ -424,6 +447,7 @@ export async function saveOpsSetting(
     | StatementImportSetting
     | LetterTranslationSetting
     | PaperOriginalsSetting
+    | RefilingSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

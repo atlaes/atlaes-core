@@ -13,7 +13,7 @@
  *    everything proposed before it.
  */
 
-import { and, desc, eq, inArray, isNull, like, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, like, sql } from 'drizzle-orm';
 import { clientContactLog } from '../../drizzle/schema/client-updates';
 import { officeCallLog } from '../../drizzle/schema/office-calls';
 import { users } from '../../drizzle/schema/shared';
@@ -21,6 +21,7 @@ import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { db } from '../../utils/db';
 import { taskDueDate, type TaskViewer } from '../../utils/staff-tasks';
 import type { ClaimCaseRow } from '../client-updates/case-columns';
+import { laterFiling } from '../filings';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { people } from '../staff-tasks';
@@ -126,6 +127,8 @@ export interface CallSentence {
 export async function sentenceForClient(
   claimId: string
 ): Promise<CallSentence | null> {
+  // About the application the case is on, not one before it.
+  const later = await laterFiling(claimId);
   const [row] = await db
     .select({
       contactId: officeCallLog.contactId,
@@ -144,6 +147,7 @@ export async function sentenceForClient(
       and(
         eq(officeCallLog.claimId, claimId),
         eq(officeCallLog.reached, true),
+        later ? gte(clientContactLog.contactDate, later.filedOn) : undefined,
         notCorrected
       )
     )

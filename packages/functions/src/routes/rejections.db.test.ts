@@ -587,6 +587,8 @@ describe('the three choices', () => {
       'found',
       'recorded',
       'disposition_objection_submitted',
+      'objection_started',
+      'message_written',
     ]);
   });
 

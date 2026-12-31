@@ -21,6 +21,7 @@ import {
   and,
   desc,
   eq,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -95,6 +96,13 @@ import { publishedRejections, sentInError } from '../drv-rejections/published';
 import type { ClientStatus } from '../drv-rejections/texts';
 import { claimEndings, type ClaimEnding } from './ended-by';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
+import {
+  filingsOf,
+  keepFirstFiling,
+  laterFiling,
+  sinceFiling,
+  sinceRecorded,
+} from '../filings';
 import { REVIEW_NOTE, waitingLead, waitingNote } from '../identity-window/copy';
 import {
   hasIdentityWindow,
@@ -327,12 +335,16 @@ async function decisionWaits(row: ClaimCaseRow): Promise<boolean> {
   if (!isClientUpdateCase(row)) return false;
   // Nor may a draft say "we are still waiting" once the office rejected.
   if (await hasRecordedRejection(row.id)) return true;
-  const [waiting] = await db
+  return uncheckedDecision(row.id, db);
+}
+
+async function uncheckedDecision(claimId: string, exec: any): Promise<boolean> {
+  const [waiting] = await exec
     .select({ id: payoutDecisions.id })
     .from(payoutDecisions)
     .where(
       and(
-        eq(payoutDecisions.claimId, row.id),
+        eq(payoutDecisions.claimId, claimId),
         isNull(payoutDecisions.publishedAt),
         ne(payoutDecisions.source, UPLOAD_REJECTED)
       )
@@ -718,19 +730,24 @@ export class ClientUpdatesService {
     /** `interimStates` of several cases, read once. */
     interim?: Interim
   ) {
-    const [contacts, tasks] = await Promise.all([
+    const [everyContact, tasks, later] = await Promise.all([
       this.listContacts(row.id),
       db
         .select()
         .from(clientUpdateTasks)
         .where(eq(clientUpdateTasks.claimId, row.id))
         .orderBy(desc(clientUpdateTasks.sentAt)),
+      laterFiling(row.id),
     ]);
-    const review = (tasks as DraftRow[]).find(
+    // Filed again: calls, updates and the review of the first application
+    // say nothing about this one.
+    const contacts: typeof everyContact = sinceFiling(everyContact, later);
+    const current = sinceRecorded(tasks as DraftRow[], later);
+    const review = current.find(
       (t) => t.kind === 'senior_review' && t.status === 'done'
     );
-    const last = (tasks as DraftRow[]).find((t) => t.status === 'sent');
-    const since = last?.sentAt?.getTime() ?? 0;
+    const last = current.find((t) => t.status === 'sent');
+    const since = (last?.sentAt ?? later?.recordedAt)?.getTime() ?? 0;
     const missing = interim === undefined ? await interimOf(row) : interim;
     const facts: TemplateFacts = {
       ...(await this.sinceLastUpdate(row.id, contacts, since)),
@@ -738,7 +755,8 @@ export class ClientUpdatesService {
       told: missing
         ? await newsTold(
             row,
-            (tasks as DraftRow[]).filter((t) => t.status === 'sent')
+            current.filter((t) => t.status === 'sent'),
+            later
           )
         : [],
       officeKnown: !!(row.pensionOffice || row.drvOffice),
@@ -756,11 +774,11 @@ export class ClientUpdatesService {
       review: review
         ? { complaintFiled: review.variables?.complaintFiled === 'true' }
         : null,
-      sent: (tasks as DraftRow[]).flatMap((t) =>
+      sent: current.flatMap((t) =>
         t.status === 'sent' && t.templateKey ? [t.templateKey] : []
       ),
     };
-    return { facts, contacts, tasks: tasks as DraftRow[] };
+    return { facts, contacts, tasks: tasks as DraftRow[], current };
   }
 
   /** What came in since the client last heard from us. */
@@ -912,7 +930,11 @@ export class ClientUpdatesService {
       .limit(1);
     if (!some) return 0;
     const today = todayIso(opts.now);
-    const { facts, tasks } = await this.templateFacts(row, today, opts.interim);
+    const { facts, tasks, current } = await this.templateFacts(
+      row,
+      today,
+      opts.interim
+    );
     const byHand = await this.changedByHand(claimId);
     return refreshDrafts(
       { ...row, nextOfficeAction: visibleOfficeAction(row) },
@@ -924,7 +946,7 @@ export class ClientUpdatesService {
           const input = await this.scheduledInput(
             row,
             facts,
-            scheduledSent(tasks),
+            scheduledSent(current),
             today
           );
           if (!input) return null;
@@ -1124,6 +1146,24 @@ export class ClientUpdatesService {
     /** A repeat: a date that is already set stays. */
     opts: { keepExisting?: boolean; actor?: Pick<Actor, 'id'> } = {}
   ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate | null }> {
+    // Filed again since: the clock runs from there, and only there.
+    const later = await laterFiling(claimId);
+    if (later)
+      return {
+        submissionDate: later.filedOn,
+        nextClientUpdateDue:
+          (await this.requireCase(claimId)).nextClientUpdateDue ?? '',
+      };
+    const result = await this.startClock(claimId, submissionDate, opts);
+    await keepFirstFiling(claimId);
+    return result;
+  }
+
+  private static async startClock(
+    claimId: string,
+    submissionDate: Date | IsoDate,
+    opts: { keepExisting?: boolean; actor?: Pick<Actor, 'id'> }
+  ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate | null }> {
     const offered = isoFromDate(submissionDate)!;
     for (let attempt = 0; attempt < 5; attempt++) {
       const row = await this.requireCase(claimId);
@@ -1290,6 +1330,11 @@ export class ClientUpdatesService {
   ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate | null }> {
     const { date } = input;
     const reason = input.reason?.trim();
+    const later = await laterFiling(claimId);
+    if (later)
+      throw new Error(
+        `Invalid submission date: the application was filed again on ${later.filedOn}; correct a date under "Filings" on the claim page`
+      );
     await db.transaction(async (tx: any) => {
       const row = await this.lockCase(tx, claimId);
       this.requireFirmDate(row, date);
@@ -1319,8 +1364,35 @@ export class ClientUpdatesService {
     return result;
   }
 
+  /** A refund decision on the claim: nothing may say that we wait for one. */
+  static async decisionState(
+    claimId: string,
+    exec: any = db
+  ): Promise<'on_file' | 'unchecked' | null> {
+    const [row] = await exec
+      .select({ receivedAt: claimCase.decisionReceivedAt })
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId));
+    if (await uncheckedDecision(claimId, exec)) return 'unchecked';
+    return row?.receivedAt ? 'on_file' : null;
+  }
+
+  /** The M0 draft of an application that was filed again (services/filings). */
+  static async refiledDraft(
+    row: ClaimCaseRow,
+    posted: IsoDate
+  ): Promise<typeof clientUpdateTasks.$inferInsert> {
+    return this.renderDraft({
+      row,
+      template: 'M0',
+      trigger: 'submitted',
+      dueDate: todayIso(),
+      variables: { date: formatLongDate(initialNextUpdateDue(posted)) },
+    });
+  }
+
   /** The client has this date from an e-mail; else it is only planned. */
-  private static async promiseWasSent(
+  static async promiseWasSent(
     executor: any,
     row: Pick<ClaimCaseRow, 'id' | 'nextClientUpdateDue'>
   ): Promise<boolean> {
@@ -1723,6 +1795,8 @@ export class ClientUpdatesService {
   static async onOfficeRejection(claimId: string, actor: Actor): Promise<void> {
     const row = await this.requireCase(claimId);
     if (!isClientUpdateCase(row)) return;
+    // Only changed on paper: the application was filed again after it.
+    if (!(await hasRecordedRejection(claimId))) return;
     if (!row.clientUpdateStoppedAt)
       await this.patchCase(claimId, {
         clientUpdateStoppedAt: new Date(),
@@ -4528,7 +4602,7 @@ export class ClientUpdatesService {
             )
             .limit(1);
           if (!open) {
-            const { facts, tasks } = await this.templateFacts(
+            const { facts, current } = await this.templateFacts(
               // With the office action `ensureOfficeAction` has just set.
               await this.requireCase(row.id),
               today,
@@ -4537,7 +4611,7 @@ export class ClientUpdatesService {
             const input = await this.scheduledInput(
               row,
               facts,
-              scheduledSent(tasks),
+              scheduledSent(current),
               due
             );
             // Nothing true to say: a warning asks a person (updatePrompts).
@@ -4636,6 +4710,7 @@ export class ClientUpdatesService {
   }
 
   private static async latestVerifiedContact(claimId: string) {
+    const later = await laterFiling(claimId);
     const [row] = await db
       .select()
       .from(clientContactLog)
@@ -4644,6 +4719,7 @@ export class ClientUpdatesService {
           eq(clientContactLog.claimId, claimId),
           eq(clientContactLog.uncertain, false),
           sql`${clientContactLog.type} <> 'unsuccessful_attempt'`,
+          later ? gte(clientContactLog.contactDate, later.filedOn) : undefined,
           // Not one a later entry corrects.
           sql`not exists (select 1 from ${officeCallLog} where ${officeCallLog.correctsContactId} = ${clientContactLog.id})`
         )
@@ -5062,7 +5138,8 @@ export class ClientUpdatesService {
     const task = tasks[0] ?? null;
     // A decision or payment that is still internal is not hinted at. Once
     // the client knows, a step that ended with it is gone here too.
-    const knows = await newsTold(row, sent);
+    const later = await laterFiling(row.id);
+    const knows = await newsTold(row, sinceRecorded(sent, later), later);
     const action = visibleOfficeAction({
       ...row,
       decisionReceivedAt: knows.includes('decision')
@@ -5081,6 +5158,13 @@ export class ClientUpdatesService {
         text: `Your application was sent to ${office}.`,
       });
     }
+    // Filed again: the earlier ones stay in the history.
+    for (const f of (await filingsOf(row.id)).slice(0, -1))
+      activity.push({
+        date: f.filedOn,
+        kind: 'submitted',
+        text: 'Your application was sent to the pension office.',
+      });
     for (const t of sent) {
       if (t.sentAt)
         activity.push({
@@ -5207,7 +5291,9 @@ export class ClientUpdatesService {
           url: await withUrl(d.s3Key),
         });
     const told =
-      stage === 'decision' || stage === 'payout' ? undefined : rejections[0];
+      stage === 'decision' || stage === 'payout'
+        ? undefined
+        : rejections.find((r) => !r.filedAgain);
 
     const identity: IdentityStepView =
       stage === 'preparing' && !stopped && !closed

@@ -30,6 +30,8 @@ import lawFirmLettersRoutes, { adminLetters } from '../routes/law-firm-letters';
 import { adminPayouts } from '../routes/law-firm-payouts';
 import payoutAdmin from '../routes/payout-admin';
 import rejectionsAdmin from '../routes/rejections-admin';
+import refilingsAdmin, { firmRefilings } from '../routes/refilings';
+import objectionsAdmin from '../routes/objections-admin';
 
 type Who = 'manager' | 'case_manager' | 'caller' | 'client' | 'firm';
 
@@ -44,6 +46,9 @@ export function letterWorld(
   app.route('/api/admin/payouts', adminPayouts);
   app.route('/api/admin/payout', payoutAdmin);
   app.route('/api/admin/rejections', rejectionsAdmin);
+  app.route('/api/admin/refilings', refilingsAdmin);
+  app.route('/api/law-firm/refilings', firmRefilings);
+  app.route('/api/admin/objections', objectionsAdmin);
   app.route('/api/admin', admin);
   app.route('/api/law-firm/letters', lawFirmLettersRoutes);
 

@@ -118,7 +118,7 @@ function Cases({ rows }: { rows: MonitorCase[] }) {
       </TableHead>
       <TableBody>
         {rows.map((c) => (
-          <tr key={c.claimId}>
+          <tr key={`${c.claimId}-${c.releasedOn}-${c.secondApplication}`}>
             <Td nowrap={false}>
               <Link
                 href={`/claims/${c.claimId}`}
@@ -130,6 +130,7 @@ function Cases({ rows }: { rows: MonitorCase[] }) {
                 {c.lawFirmRef
                   ? `AZ ${c.lawFirmRef}`
                   : `Claim ${c.claimId.slice(0, 8)}`}
+                {c.secondApplication && ' · second application'}
               </div>
             </Td>
             <Td>{formatDate(c.releasedOn)}</Td>

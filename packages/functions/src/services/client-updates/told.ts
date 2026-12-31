@@ -8,10 +8,12 @@
  * the message. The words only fill that box in; they never decide.
  */
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
 import { claimWorkflowStates } from '../../drizzle/schema/claims';
 import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
+import type { ClaimFilingRow } from '../../drizzle/schema/claim-filings';
 import { db } from '../../utils/db';
+import { laterFiling, sinceRecorded } from '../filings';
 import type { ClaimCaseRow } from './case-columns';
 import { interimOf } from './interim';
 import { todayIso, toIsoDate } from './schedule';
@@ -108,7 +110,9 @@ export async function newsTold(
     templateKey: string | null;
     variables: Record<string, string | null> | null;
     sentAt: Date | null;
-  }[]
+  }[],
+  /** Filed again: messages before it were about another application. */
+  later: Pick<ClaimFilingRow, 'recordedAt'> | null
 ): Promise<News[]> {
   const free: { answer: string | null; at: Date | null }[] = await db
     .select({
@@ -121,7 +125,8 @@ export async function newsTold(
     .where(
       and(
         eq(claimWorkflowStates.claimId, row.id),
-        sql`${claimWorkflowStates.metadata}->>'type' = 'client_message'`
+        sql`${claimWorkflowStates.metadata}->>'type' = 'client_message'`,
+        later ? gte(claimWorkflowStates.createdAt, later.recordedAt) : undefined
       )
     );
   // An answer from before the event was about something else.
@@ -157,8 +162,10 @@ export async function untoldNews(
   if (!row.decisionReceivedAt && !row.fundsReceivedAt) return null;
   const news = await interimOf(row);
   if (news !== 'funds' && news !== 'decision') return null;
+  const later = await laterFiling(row.id);
   const sent = await db
     .select({
+      createdAt: clientUpdateTasks.createdAt,
       templateKey: clientUpdateTasks.templateKey,
       variables: clientUpdateTasks.variables,
       sentAt: clientUpdateTasks.sentAt,
@@ -170,5 +177,7 @@ export async function untoldNews(
         eq(clientUpdateTasks.status, 'sent')
       )
     );
-  return (await newsTold(row, sent)).includes(news) ? null : news;
+  return (await newsTold(row, sinceRecorded(sent, later), later)).includes(news)
+    ? null
+    : news;
 }

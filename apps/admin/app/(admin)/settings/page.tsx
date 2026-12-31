@@ -40,6 +40,7 @@ import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
+import { ObjectionSettingsCard } from '@/components/ObjectionSettingsCard';
 import { StatementConfirmCard } from '@/components/StatementConfirmCard';
 import { LetterTranslationCard } from '@/components/letters/LetterTranslationCard';
 import { StatementWarningCard } from '@/components/StatementWarningCard';
@@ -47,6 +48,7 @@ import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { A1002ValidityCard } from '@/components/A1002ValidityCard';
 import { IntakeChecksCard } from '@/components/IntakeChecksCard';
+import { RefilingSettingsCard } from '@/components/RefilingSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 import { CustomerViewLog } from '@/components/CustomerView';
 
@@ -99,7 +101,9 @@ function SettingsContent() {
         <LawFirmMonitorSettingsCard />
         <A1002ValidityCard />
         <IntakeChecksCard />
+        <RefilingSettingsCard />
         <OfficeCallSettingsCard />
+        <ObjectionSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <CustomerViewLog />

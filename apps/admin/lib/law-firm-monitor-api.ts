@@ -46,6 +46,8 @@ export interface MonitorCase {
   overdue: boolean;
   /** The client's paper originals are outstanding: not ready to post. */
   waitsForOriginals: boolean;
+  /** Filed again after a rejection: the claim can be in a list twice. */
+  secondApplication: boolean;
 }
 
 export interface MonitorUpload {

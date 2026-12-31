@@ -55,6 +55,7 @@ import { DocumentSigningCard } from '@/components/DocumentSigningCard';
 import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
 import { ComplaintCard } from '@/components/ComplaintCard';
+import { RefilingCard } from '@/components/RefilingCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
 import { DocumentDispatchCard } from '@/components/DocumentDispatchCard';
@@ -880,6 +881,7 @@ export default function ClaimDetailPage() {
             )}
             {isDrv && claim.status !== 'draft' && <RejectionCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="rejection" title="DRV rejection" action={action}>{body}</Section>} />}
             {isDrv && claim.status !== 'draft' && <ComplaintCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="complaints" title="Complaints to the pension office" action={action}>{body}</Section>} />}
+            {isDrv && claim.status !== 'draft' && <RefilingCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="refiling" title="Applications to the DRV">{body}</Section>} />}
             {isDrv && <ClaimLettersCard claimId={claim.id} onPreview={setViewer} wrap={(body, action) => <Section id="client-files" title="From the client and the pension office" action={action}>{body}</Section>} />}
             <ClientEmailsCard
               claimId={claim.id}

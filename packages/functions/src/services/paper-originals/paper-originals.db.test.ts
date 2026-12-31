@@ -1645,3 +1645,53 @@ it('migration 0126 completes the table of an earlier draft, also twice', async (
     })
   ).rejects.toBe(undo);
 });
+
+describe('a full second application', () => {
+  it('waits for originals although the flow does not ask for them', async () => {
+    await switchOn(); // starts today
+    const { mayNeedPaperOriginals } =
+      await import('../refilings/paper-originals');
+    const { originalsOf } = await import('./state');
+    const view = async (id: string) =>
+      (await originalsOf([await claimOf(id)])).get(id)!;
+    const ask = async (id: string) => ({
+      need: (await view(id)).need,
+      needed: (await view(id)).needed,
+      refused: await mayNeedPaperOriginals(await claimOf(id), db),
+    });
+    // All ordered before the start day.
+    const oldenburg = await makeClaim(older());
+    const check = await makeClaim({ vsnr: '65120390S512', ...older() });
+    const usual = await makeClaim({
+      nationality: 'IN',
+      currentCountry: 'IN',
+      vsnr: '65120390S512',
+      ...older(),
+    });
+    expect(await ask(oldenburg)).toEqual({
+      need: 'required',
+      needed: false,
+      refused: true,
+    });
+    expect(await ask(check)).toEqual({
+      need: 'check',
+      needed: false,
+      refused: true,
+    });
+    expect(await ask(usual)).toEqual({
+      need: 'normal',
+      needed: false,
+      refused: false,
+    });
+    // Staff verified the office: none needed, until the details change.
+    await db.insert(paperOriginals).values({
+      claimId: check,
+      needed: false,
+      source: 'staff',
+      decidedFor: (await view(check)).facts,
+    });
+    expect((await ask(check)).refused).toBe(false);
+    await change(check, { vsnr: '28120390S512' });
+    expect((await ask(check)).refused).toBe(true);
+  });
+});

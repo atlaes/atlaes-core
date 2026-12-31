@@ -217,6 +217,8 @@ export function taskTarget(
     return { path, hash: 'order', label: 'Open upload' };
   if (t.source?.type === 'claim_identity')
     return { path, hash: 'identity', label: 'Open identity step' };
+  if (t.source?.type === 'drv_objection')
+    return { path, hash: 'rejection', label: 'Open objection' };
   if (t.source?.type === 'client_request')
     return { path, hash: 'client-requests', label: 'Open request' };
   if (t.source?.type === 'payout_task')
