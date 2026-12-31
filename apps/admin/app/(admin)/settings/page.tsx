@@ -42,6 +42,7 @@ import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
+import { OtherRefundsSettingsCard } from '@/components/OtherRefundsSettingsCard';
 import { ObjectionSettingsCard } from '@/components/ObjectionSettingsCard';
 import { StatementConfirmCard } from '@/components/StatementConfirmCard';
 import { LetterTranslationCard } from '@/components/letters/LetterTranslationCard';
@@ -108,6 +109,7 @@ function SettingsContent() {
         <RefilingSettingsCard />
         <OfficeCallSettingsCard />
         <ObjectionSettingsCard />
+        <OtherRefundsSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <CustomerViewLog />

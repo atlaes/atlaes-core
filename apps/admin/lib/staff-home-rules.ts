@@ -108,6 +108,7 @@ const REVIEW_TYPES = [
   'internal_review',
   'senior_review',
   'possible_duplicate',
+  'additional_service_check',
 ];
 export const isReview = (t: Pick<QueueTask, 'type'>) =>
   REVIEW_TYPES.includes(t.type);
@@ -184,6 +185,12 @@ export function taskTarget(
       path: `/eligibility-leads?lead=${t.source.id}`,
       hash: '',
       label: 'Open enquiry',
+    };
+  if (t.source?.type === 'service_check')
+    return {
+      path: `/additional-services?check=${t.source.id}`,
+      hash: '',
+      label: 'Open check',
     };
   if (t.source?.type === 'privacy_request')
     return {

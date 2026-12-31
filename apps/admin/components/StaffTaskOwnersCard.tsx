@@ -19,6 +19,7 @@ const ROWS: [Row, string][] = [
   ['client_request', 'Client needs help or more time'],
   ['document_follow_up', 'Documents still missing after the reminders'],
   ['firm_release', 'Approved application to release to the firm'],
+  ['additional_service_check', 'Check of another German pension'],
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter'],
   ['letter_original', 'DRV letter: a German reader for the original'],

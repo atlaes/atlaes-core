@@ -89,7 +89,7 @@ async function uploads(c: Context) {
     return typeof v === 'string' && v.trim() ? v : null;
   };
   return {
-    files: (form?.getAll('files') ?? []).filter(
+    files: ((form?.getAll('files') ?? []) as unknown[]).filter(
       (f): f is File => f instanceof File
     ),
     ask: z

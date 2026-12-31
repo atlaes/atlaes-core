@@ -39,6 +39,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   rejection: 'communication',
   complaints: 'communication',
   'client-files': 'communication',
+  'other-refunds': 'communication',
   'client-emails': 'communication',
   payout: 'payout',
 };

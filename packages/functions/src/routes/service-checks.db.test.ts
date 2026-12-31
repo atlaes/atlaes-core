@@ -4,7 +4,8 @@
  *   pnpm vitest run src/routes/service-checks.db.test.ts
  */
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { readFileSync } from 'node:fs';
+import { and, eq, sql } from 'drizzle-orm';
 
 const mail = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('../services/client-updates/emails/send', async (original) => ({
@@ -567,4 +568,16 @@ it('the daily check finds a decision the event missed; no e-mail to a client', a
   await StaffTaskSources.daily();
   expect((await task(id)).status).toBe('open');
   expect(mail).not.toHaveBeenCalled();
+});
+
+it('the migration can run twice and keeps the checks', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  const file = readFileSync(
+    new URL('../drizzle/migrations/0148_service_checks.sql', import.meta.url),
+    'utf8'
+  );
+  for (const part of file.split('--> statement-breakpoint'))
+    await db.execute(sql.raw(part));
+  expect((await detail(id)).files).toHaveLength(1);
 });
