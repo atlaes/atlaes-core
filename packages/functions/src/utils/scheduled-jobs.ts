@@ -17,7 +17,8 @@ export const SCHEDULED_JOBS = {
     dailyAtUtc: '07:00',
   },
   retention: {
-    label: 'Retention trial runs (a list only, nothing is deleted)',
+    label:
+      'Retention trial runs and notices to inactive accounts (nothing is deleted)',
     dailyAtUtc: '05:30',
   },
   letter_reading: {
@@ -68,6 +69,10 @@ export function itemProblems(
     const failed = count(result?.failed);
     const due = count(result?.due) || count(result?.sent) + failed;
     return failed ? `${failed} of ${due} due reminders were not sent` : null;
+  }
+  if (job === 'retention') {
+    const failed = count(result?.noticesFailed);
+    return failed ? `${failed} deletion notices were not sent` : null;
   }
   if (job === 'letter_reading') {
     const failed = count(result?.failed);

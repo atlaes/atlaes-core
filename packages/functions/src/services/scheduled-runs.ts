@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'crypto';
 import { and, desc, eq, isNull } from 'drizzle-orm';
+import { noticesStartOn } from './privacy/deletion-settings';
 import { OpsSettingsService } from './ops-settings';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
@@ -166,7 +167,8 @@ export interface JobView {
 /** Jobs with a switch in the settings; the others are always on. */
 const switchedOff = async (job: ScheduledJob): Promise<boolean> =>
   job === 'retention'
-    ? !(await OpsSettingsService.retentionTrialRuns()).automatic
+    ? !(await OpsSettingsService.retentionTrialRuns()).automatic &&
+      !(await noticesStartOn())
     : job === 'application_reminders'
       ? !(await OpsSettingsService.applicationReminders()).startsOn
       : job === 'inactive_orders'

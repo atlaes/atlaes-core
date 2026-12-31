@@ -81,10 +81,13 @@ describe('a trial run', () => {
     expect(block([cls(), cls({ eligible: 0, confirmed: false })])).toBeNull();
   });
 
-  it('never reads as if something was deleted', () => {
-    expect(
-      screen.batchState({ status: 'approved', recheckedAt: null }).text
-    ).toBe('Approved, nothing deleted');
+  it('says whether something was deleted', () => {
+    expect(screen.batchState({ status: 'approved', deleted: 0 }).text).toBe(
+      'Approved, nothing deleted'
+    );
+    expect(screen.batchState({ status: 'approved', deleted: 2 }).text).toBe(
+      'Approved, 2 items deleted'
+    );
   });
 
   it('names records and leads to them', () => {
@@ -95,6 +98,20 @@ describe('a trial run', () => {
     expect(screen.subjectHref({ type: 'claim', id: 'c' })).toBe('/claims/c');
     expect(screen.subjectHref({ type: 'user', id: 'u' })).toBeNull();
   });
+});
+
+it('a second application: given up, and taken back', () => {
+  const g = (withdrawn: unknown) => ({ withdrawn });
+  expect(
+    screen.givenUpActions({ open: ['refiling_open'], givenUp: [] })
+  ).toEqual({ record: true, withdraw: false });
+  expect(screen.givenUpActions({ open: [], givenUp: [g(null)] })).toEqual({
+    record: false,
+    withdraw: true,
+  });
+  expect(
+    screen.givenUpActions({ open: ['staff_task_open'], givenUp: [g({})] })
+  ).toEqual({ record: false, withdraw: false });
 });
 
 it('Home opens the request and the run, also without a claim', () => {

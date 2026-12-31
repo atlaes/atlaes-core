@@ -81,7 +81,7 @@ export const PRIVACY_PERIODS = {
     unit: 'days',
     amount: 30,
     max: 365,
-    starts: 'the e-mail (not built yet, nothing is sent)',
+    starts: 'the e-mail to the client',
   },
   // The handover gives no number: one month is Art. 12 (3) GDPR.
   request_response: {

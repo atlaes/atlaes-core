@@ -10,7 +10,8 @@ import type {
   REQUEST_STATUSES,
 } from './privacy-rules';
 
-/** Backend routes/privacy-admin.ts. Nothing here deletes or sends. */
+/** Backend routes/privacy-admin.ts. Nothing here deletes or sends;
+ * the deletion is in privacy-deletion-api.ts. */
 const BASE = '/admin/privacy';
 export const PRIVACY_KEY = ['privacy'] as const;
 
@@ -136,6 +137,8 @@ export interface BatchView {
   decidedBy: TaskPerson | null;
   decisionNote: string | null;
   recheckedAt: string | null;
+  /** Items deleted for good. */
+  deleted: number;
   classes: {
     class: string;
     label: string;
@@ -188,6 +191,17 @@ export interface HoldView {
 export interface ClaimRetention {
   /** Why the newest entry does not count. */
   problem: string | null;
+  /** What is still open and protects the claim: keys of REASONS. */
+  open: string[];
+  /** Second applications recorded as given up; newest first. */
+  givenUp: {
+    id: string;
+    on: string;
+    evidence: string;
+    by: TaskPerson | null;
+    at: string;
+    withdrawn: { at: string; by: TaskPerson | null; reason: string } | null;
+  }[];
   closures: {
     id: string;
     kind: ClosureKind;
@@ -320,6 +334,18 @@ export const withdrawClosure = (
   reason: string
 ): Promise<ClaimRetention> =>
   post(`/retention/closures/${id}/withdraw`, { reason });
+
+export const recordGivenUp = (
+  claimId: string,
+  input: { on: string; evidence: string }
+): Promise<ClaimRetention> =>
+  post(`/retention/claims/${claimId}/given-up`, input);
+
+export const withdrawGivenUp = (
+  id: string,
+  reason: string
+): Promise<ClaimRetention> =>
+  post(`/retention/given-up/${id}/withdraw`, { reason });
 
 export const placeHold = async (input: {
   subject: { type: 'claim' | 'user' | 'lead'; id: string };

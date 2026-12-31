@@ -351,8 +351,21 @@ describe('the privacy code writes its own tables only', () => {
       (f) => `services/privacy/${f}`
     ),
     'routes/privacy-admin.ts',
+    'routes/privacy-answer.ts',
+    'routes/retention-delete-admin.ts',
+    'routes/test-data-admin.ts',
     'retention-cron.handler.ts',
   ].filter((f) => !f.endsWith('.test.ts'));
+  /**
+   * Part (b): the only files that may delete client data. All of them stop
+   * when the global switch is off (services/privacy/retention-delete.db.
+   * test.ts); no other file may call them, see below.
+   */
+  const DELETE = [
+    'services/privacy/erase.ts',
+    'services/privacy/retention-delete.ts',
+    'services/privacy/test-data.ts',
+  ];
   const OWN = [
     'accountSignIns',
     'auditLogs', // insert only, see below
@@ -362,24 +375,73 @@ describe('the privacy code writes its own tables only', () => {
     'retentionBatchItems',
     'retentionBatches',
     'retentionClosures',
+    'retentionDeletions',
+    'retentionFiles',
+    'retentionGivenUp',
     'retentionHolds',
+    'retentionNotices',
+    'retentionSettings',
     'staffTasks',
   ];
   const source = (f: string) => readFileSync(join(root, f), 'utf8');
 
   it.each(files)('%s', (file) => {
     const code = source(file);
-    const writes = [
-      ...code.matchAll(/(?<!Service)\.(insert|update|delete)\(\s*(\w*)/g),
-    ];
+    // Works on tables named by the catalog, see its header.
+    const writes = file.endsWith('/erase.ts')
+      ? []
+      : [
+          ...code.matchAll(
+            /(?<!Service|createHash\('sha256'\)\s*)\.(insert|update|delete)\(\s*(\w*)/g
+          ),
+        ];
     for (const [, verb, table] of writes) {
       expect(verb, table).not.toBe('delete');
       expect(OWN).toContain(table);
       if (table === 'auditLogs') expect(verb).toBe('insert');
     }
     // No way around the query builder, to storage or to a mail.
-    expect(code).not.toMatch(/\.execute\(|DeleteObject|S3Service|sendEmail/);
+    if (!DELETE.includes(file)) expect(code).not.toMatch(/\.execute\(/);
+    expect(code).not.toMatch(/DeleteObject|S3Service|sendEmail/);
     expect(code).not.toMatch(/services\/email|client-s3|client-ses/);
+  });
+
+  it('only the checked ways lead to a deletion', () => {
+    const all = (readdirSync(root, { recursive: true }) as string[]).filter(
+      (f) => f.endsWith('.ts') && !f.endsWith('.test.ts')
+    );
+    const users = (module: RegExp) =>
+      all.filter((f) => module.test(source(f))).sort();
+    expect(users(/\bplanErase\(|\berase\(/)).toEqual(DELETE);
+    expect(users(/\beraseStoredFile\(/)).toEqual([
+      'services/privacy/erase-files.ts',
+      'utils/s3-erase.ts',
+    ]);
+    expect(users(/\bdeleteItem\(|\beraseWaitingFiles\(/)).toEqual([
+      'services/privacy/erase-files.ts',
+      'services/privacy/retention-delete.ts',
+      'services/privacy/test-data.ts',
+    ]);
+    // By a manager's request only, never by a job.
+    expect(users(/\bTestDataService\b/)).toEqual([
+      'routes/test-data-admin.ts',
+      'services/privacy/test-data.ts',
+    ]);
+    expect(users(/\bRetentionDeleteService\.run\(/)).toEqual([
+      'routes/retention-delete-admin.ts',
+    ]);
+  });
+
+  it('test data: no outside service is contacted', () => {
+    expect(source('services/privacy/test-data.ts')).not.toMatch(
+      /lexoffice|lexware['/]|lettershop|stripe['/]|client-mails|fetch\(/i
+    );
+  });
+
+  it('only the notices before a deletion may send an e-mail', () => {
+    expect(files.filter((f) => /gpr-mail'/.test(source(f)))).toEqual([
+      'services/privacy/deletion-notices.ts',
+    ]);
   });
 
   it('the rules are read without any way to write', () => {

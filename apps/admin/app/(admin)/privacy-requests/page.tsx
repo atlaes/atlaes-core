@@ -10,6 +10,7 @@ import { keepTask } from '@/lib/staff-home-rules';
 import { CreatePrivacyRequest, nameOf } from '@/components/PrivacyRequestsCard';
 import { PrivacyRequestWork } from '@/components/PrivacyRequestWork';
 import { RetentionPanel } from '@/components/RetentionPanel';
+import { TestDataPanel } from '@/components/TestDataPanel';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
 import {
   Button,
@@ -31,6 +32,7 @@ const TABS = {
   open: 'Open requests',
   completed: 'Completed requests',
   retention: 'Retention',
+  test_data: 'Test data',
 } as const;
 type Tab = keyof typeof TABS;
 
@@ -67,7 +69,7 @@ function Content() {
         title="Privacy requests"
         subtitle="Requests of single persons, and trial runs of the retention rules (GPR)"
         actions={
-          tab !== 'retention' &&
+          (tab === 'open' || tab === 'completed') &&
           !request &&
           !creating && (
             <Button onClick={() => setCreating(true)}>
@@ -94,7 +96,7 @@ function Content() {
               </Button>
             ))}
           </div>
-          {creating && tab !== 'retention' && (
+          {creating && (tab === 'open' || tab === 'completed') && (
             <div className="space-y-2">
               <p className="text-sm text-gray-600">
                 For someone without a claim or an enquiry. Otherwise create it
@@ -114,6 +116,8 @@ function Content() {
               batchId={batch}
               onBatch={(id) => go(id ? { batch: id } : { tab: 'retention' })}
             />
+          ) : tab === 'test_data' ? (
+            <TestDataPanel />
           ) : (
             <Requests
               key={tab}
