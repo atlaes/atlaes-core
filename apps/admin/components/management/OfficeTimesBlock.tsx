@@ -381,9 +381,7 @@ export function OfficeTimesBlock({
           <p className="text-sm text-gray-500">
             German pension refunds only, by the month the application was first
             posted. Days are calendar days.
-            {from &&
-              to &&
-              ` ${monthLabel(from)} to ${monthLabel(to)}.`}
+            {from && to && ` ${monthLabel(from)} to ${monthLabel(to)}.`}
             {o && ` As of ${berlinTime(o.observedAt)} (Berlin).`}
           </p>
         </div>
