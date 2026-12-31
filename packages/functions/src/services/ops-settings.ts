@@ -35,7 +35,8 @@
  *   whether it leads to Google or ProvenExpert. Off until a manager sets the
  *   day, so that no old payout is invited at a deploy.
  * - "refund_confirmation": from which completion day on the confirmation
- *   document of a payout is created. Off until Vividius approved it.
+ *   document of a payout is created, and the record that Vividius approved
+ *   its text. Without that record none is created, whatever the date says.
  * - "staff_task_owners": who gets a new automatic staff task, per type
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
@@ -68,6 +69,7 @@ import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 import { todayBerlin } from './payout-flow/deadlines';
+import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
 
 const line = (max: number) =>
   z
@@ -359,12 +361,69 @@ export const refundConfirmationSettingSchema = z.object({
     .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date')
     .nullable()
     .default(null),
+  /** "Wording approved by the firm"; null: not recorded. */
+  approval: z
+    .object({
+      /** The text the approval is for (refund-confirmation-version.ts). */
+      textVersion: z.string().min(1).max(60),
+      approvedOn: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the day of the approval')
+        .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date'),
+      note: z
+        .string()
+        .trim()
+        .min(10, 'Enter how the firm gave its approval')
+        .max(1000),
+      /** Set by the server. */
+      recordedAt: z.string().optional(),
+      recordedBy: z.string().optional(),
+    })
+    .nullable()
+    .default(null),
 });
 export type RefundConfirmationSetting = z.output<
   typeof refundConfirmationSettingSchema
 >;
 export const DEFAULT_REFUND_CONFIRMATION: RefundConfirmationSetting =
   refundConfirmationSettingSchema.parse({});
+/** First completion day with a document; null: off, or the text of today is
+ * not approved. */
+export const refundConfirmationFrom = (
+  v: RefundConfirmationSetting
+): string | null =>
+  v.approval?.textVersion === REFUND_CONFIRMATION_VERSION ? v.startsOn : null;
+
+/** The approval as it is stored: new ones are for the text of today only. */
+function recordedApproval(
+  input: RefundConfirmationSetting,
+  before: unknown,
+  actor: Actor,
+  now: Date
+): RefundConfirmationSetting {
+  const a = input.approval;
+  if (!a) return input;
+  const stands =
+    refundConfirmationSettingSchema.safeParse(before).data?.approval;
+  if (
+    stands &&
+    stands.textVersion === a.textVersion &&
+    stands.approvedOn === a.approvedOn &&
+    stands.note === a.note
+  )
+    return { ...input, approval: stands };
+  const refuse = (path: string, message: string): never => {
+    throw new OpsSettingsError(message, [{ path, message }]);
+  };
+  if (a.textVersion !== REFUND_CONFIRMATION_VERSION)
+    refuse('approval', 'The text has changed. Reload and check the approval');
+  if (a.approvedOn > todayBerlin(now))
+    refuse('approval.approvedOn', 'The approval cannot be in the future');
+  return {
+    ...input,
+    approval: { ...a, recordedAt: now.toISOString(), recordedBy: actor.id },
+  };
+}
 
 export const payoutCompletionSettingSchema = z.object({
   /** Final transfers from this day on; null = off. */
@@ -692,6 +751,8 @@ export interface OpsSettingView {
   source: 'admin' | 'default';
   updatedAt: string | null;
   updatedByEmail: string | null;
+  /** refund_confirmation: the text an approval is recorded for. */
+  textVersion?: string;
 }
 
 export interface Actor {
@@ -739,16 +800,17 @@ async function load(): Promise<Map<string, OpsSettingView>> {
 }
 
 function view(key: OpsSettingKey, rows: Map<string, OpsSettingView>) {
-  return (
-    rows.get(key) ?? {
-      key,
-      label: SETTINGS[key].label,
-      value: SETTINGS[key].fallback,
-      source: 'default' as const,
-      updatedAt: null,
-      updatedByEmail: null,
-    }
-  );
+  const found = rows.get(key) ?? {
+    key,
+    label: SETTINGS[key].label,
+    value: SETTINGS[key].fallback,
+    source: 'default' as const,
+    updatedAt: null,
+    updatedByEmail: null,
+  };
+  return key === 'refund_confirmation'
+    ? { ...found, textVersion: REFUND_CONFIRMATION_VERSION }
+    : found;
 }
 
 /** Multiline postal block: name, optional c/o line, street, "PLZ City". */
@@ -1065,18 +1127,27 @@ export class OpsSettingsService {
         throw new OpsSettingsError(message, [{ path: 'startsOn', message }]);
       }
     }
+    const value =
+      key === 'refund_confirmation'
+        ? recordedApproval(
+            parsed.data as RefundConfirmationSetting,
+            before?.value,
+            actor,
+            now
+          )
+        : parsed.data;
     await db
       .insert(opsSettings)
-      .values({ key, value: parsed.data, updatedBy: actor.id, updatedAt: now })
+      .values({ key, value, updatedBy: actor.id, updatedAt: now })
       .onConflictDoUpdate({
         target: opsSettings.key,
-        set: { value: parsed.data, updatedBy: actor.id, updatedAt: now },
+        set: { value, updatedBy: actor.id, updatedAt: now },
       });
     await db.insert(auditLogs).values({
       userId: actor.id,
       action: 'ops_setting_updated',
       resource: 'ops_setting',
-      details: { key, before: before?.value ?? null, after: parsed.data },
+      details: { key, before: before?.value ?? null, after: value },
       ipAddress: actor.ipAddress ?? null,
       userAgent: actor.userAgent ?? null,
     });

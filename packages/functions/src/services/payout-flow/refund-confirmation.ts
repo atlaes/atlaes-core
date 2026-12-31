@@ -1,7 +1,8 @@
 /**
  * The confirmation document of a completed GPR payout (launch handover
  * ch. 08). Written once per payout when it completes, for payouts completed
- * from the start date a manager sets after the law firm approved the text.
+ * from the start date a manager sets, and only while the law firm's approval
+ * of the text in use is on record.
  * No e-mail and no notice goes with it.
  *
  * `sync` runs after every action on the case and once a day: a payout that
@@ -31,7 +32,7 @@ import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { LAW_FIRM } from '../bav-letters/constants';
 import { wrapText } from '../claim-pdf/text-layout';
-import { OpsSettingsService } from '../ops-settings';
+import { OpsSettingsService, refundConfirmationFrom } from '../ops-settings';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
 import { todayBerlin, type IsoDate } from './deadlines';
@@ -171,6 +172,13 @@ const same = (a: unknown, b: ConfirmationFacts) => {
   );
 };
 
+/** The same amounts and dates, whatever the wording around them. */
+const sameFigures = (a: unknown, b: ConfirmationFacts) => {
+  const values = (x: ConfirmationFacts) =>
+    JSON.stringify(x.rows.map((row) => row[1]));
+  return !!a && values(a as ConfirmationFacts) === values(b);
+};
+
 export class RefundConfirmationService {
   /** The version in force of each payout, ready or not. */
   static async live(releaseIds: string[]): Promise<RefundConfirmation[]> {
@@ -200,7 +208,9 @@ export class RefundConfirmationService {
         .from(payoutReleases)
         .where(eq(payoutReleases.claimId, claimId));
       const live = await this.live(releases.map((r) => r.id));
-      const { startsOn } = await OpsSettingsService.refundConfirmation();
+      const startsOn = refundConfirmationFrom(
+        await OpsSettingsService.refundConfirmation()
+      );
       if (!startsOn && !live.length) return;
       for (const r of releases) {
         const current = live.find((v) => v.releaseId === r.id) ?? null;
@@ -221,13 +231,10 @@ export class RefundConfirmationService {
     }
   }
 
-  private static async write(
+  private static async content(
     claim: ClaimRow,
-    r: ReleaseRow,
-    current: RefundConfirmation | null,
-    wanted: boolean,
-    now: Date
-  ): Promise<void> {
+    r: ReleaseRow
+  ): Promise<{ problems: string[]; facts: ConfirmationFacts | null }> {
     const [decision] = r.decisionId
       ? await db
           .select({ office: payoutDecisions.office })
@@ -247,9 +254,25 @@ export class RefundConfirmationService {
       decision?.office ?? null
     );
     const problems = confirmationProblems(input);
-    const facts = problems.length ? null : confirmationFacts(input);
+    return {
+      problems,
+      facts: problems.length ? null : confirmationFacts(input),
+    };
+  }
+
+  private static async write(
+    claim: ClaimRow,
+    r: ReleaseRow,
+    current: RefundConfirmation | null,
+    wanted: boolean,
+    now: Date
+  ): Promise<void> {
+    const { problems, facts } = await this.content(claim, r);
     if (current?.status === 'ready') {
-      if (facts && same(current.facts, facts)) return;
+      // While no new one may be written, another wording is no reason to
+      // take this one away; wrong figures are.
+      const unchanged = wanted ? same : sameFigures;
+      if (facts && unchanged(current.facts, facts)) return;
       // What it states is no longer what is on file.
       await this.withdraw(current, 'The figures or transfers changed');
       current = null;
@@ -382,7 +405,8 @@ export class RefundConfirmationService {
 
   /**
    * Staff: try a failed one again, or with a reason take the current one
-   * back and write the next version. Only this document is touched.
+   * back and write the next version. Only this document is touched, and
+   * only if a new one can be written: otherwise the client keeps it.
    */
   static async retry(
     claimId: string,
@@ -396,9 +420,32 @@ export class RefundConfirmationService {
     );
     if (!current)
       throw new PayoutFlowError('There is no confirmation to renew', 404);
-    if (current.status === 'ready') {
-      if (!reason)
-        throw new PayoutFlowError('Enter why the confirmation is replaced');
+    if (current.status === 'ready' && !reason)
+      throw new PayoutFlowError('Enter why the confirmation is replaced');
+    const kept =
+      current.status === 'ready' ? ' The client keeps the current one.' : '';
+    const [r] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    const [claim] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    const from = refundConfirmationFrom(
+      await OpsSettingsService.refundConfirmation()
+    );
+    if (!from || !r?.completedAt || todayBerlin(r.completedAt) < from)
+      throw new PayoutFlowError(
+        `No new confirmation can be written: it is switched off for this payout, or the firm’s approval of the text is not on record.${kept}`,
+        409
+      );
+    if (current.status === 'ready' && reason) {
+      const { problems } = await this.content(claim, r);
+      if (problems.length)
+        throw new PayoutFlowError(`${problems.join(' ')}${kept}`, 409);
       await this.withdraw(current, reason, actor.id);
     }
     await this.sync(claimId);
@@ -406,7 +453,7 @@ export class RefundConfirmationService {
     if (now?.status !== 'ready')
       throw new PayoutFlowError(
         now?.error ??
-          'The confirmation was withdrawn. No new one is written: the document is switched off for this payout.',
+          'The new confirmation is not written yet. It is tried again every day.',
         409
       );
   }

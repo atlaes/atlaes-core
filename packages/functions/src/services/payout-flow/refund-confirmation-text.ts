@@ -4,7 +4,8 @@
  * and CompanyPension; where the money came from and how it left are chosen
  * independently.
  *
- * DRAFT wording: the law firm has to approve it before it is switched on.
+ * DRAFT wording: no document is written before a manager has recorded the
+ * law firm's approval of this version (Settings, "refund_confirmation").
  * No signature, no tax statement and no word that the money arrived. A
  * figure that is missing or does not add up stops the document; it is never
  * filled with zero.
@@ -14,7 +15,7 @@ import { LAW_FIRM } from '../bav-letters/constants';
 import { longDate, money } from './summary';
 import type { IsoDate } from './deadlines';
 
-export const REFUND_CONFIRMATION_VERSION = 'confirmation-v1-2026-12-31';
+export { REFUND_CONFIRMATION_VERSION } from './refund-confirmation-version';
 export const REFUND_CONFIRMATION_TITLE =
   'Vividius Confirmation of Pension Refund and Transfer of Funds';
 

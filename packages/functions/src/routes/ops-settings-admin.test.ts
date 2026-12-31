@@ -10,7 +10,9 @@ import {
   OpsSettingsService,
   clearOpsSettingsCache,
   postalAgentLines,
+  refundConfirmationFrom,
 } from '../services/ops-settings';
+import { REFUND_CONFIRMATION_VERSION } from '../services/payout-flow/refund-confirmation-version';
 
 // Admin-managed ops settings against a real database (migration 0035).
 //   pnpm vitest run src/routes/ops-settings-admin.test.ts
@@ -183,5 +185,51 @@ describe('admin ops settings', () => {
     expect(
       (await call('PUT', '/ops-settings/unknown', adminToken, {})).status
     ).toBe(404);
+  });
+
+  it('the confirmation document needs the firm’s approval on record', async () => {
+    const path = '/ops-settings/refund_confirmation';
+    const put = async (body: unknown) => {
+      const res = await call('PUT', path, adminToken, body);
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const approval = {
+      textVersion: REFUND_CONFIRMATION_VERSION,
+      approvedOn: '2026-12-30',
+      note: 'By e-mail, sample note',
+    };
+    const from = async () =>
+      refundConfirmationFrom(await OpsSettingsService.refundConfirmation());
+    // The date alone switches nothing on.
+    expect((await put({ startsOn: '2027-01-01' })).status).toBe(200);
+    expect(await from()).toBeNull();
+    for (const bad of [
+      { ...approval, note: '' },
+      { ...approval, approvedOn: '' },
+      { ...approval, approvedOn: '2099-01-01' },
+      { ...approval, textVersion: 'confirmation-v0' },
+    ])
+      expect(
+        (await put({ startsOn: '2027-01-01', approval: bad })).status
+      ).toBe(400);
+    const saved = await put({ startsOn: '2027-01-01', approval });
+    expect(saved.status).toBe(200);
+    expect(await from()).toBe('2027-01-01');
+    const { approval: stored } =
+      (await OpsSettingsService.refundConfirmation())!;
+    expect(stored).toMatchObject({ ...approval, recordedBy: userIds[0] });
+    // An approval of another text does not count.
+    expect(
+      refundConfirmationFrom({
+        startsOn: '2027-01-01',
+        approval: { ...approval, textVersion: 'confirmation-v0' },
+      })
+    ).toBeNull();
+    // Another date keeps the record of the approval as it was made.
+    await put({ startsOn: '2027-02-01', approval });
+    expect((await OpsSettingsService.refundConfirmation()).approval).toEqual(
+      stored
+    );
+    await put({ startsOn: null });
   });
 });

@@ -55,6 +55,7 @@ import { OpsSettingsService } from '../ops-settings';
 import { PayoutEmailService } from '../payout-emails';
 import { classifyFile } from '../closed-cases';
 import { RefundConfirmationService } from './refund-confirmation';
+import { REFUND_CONFIRMATION_VERSION } from './refund-confirmation-version';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const NOW = new Date('2027-01-20T10:00:00Z');
@@ -64,6 +65,7 @@ app.route('/api/admin/payout', payoutAdmin);
 const claimIds: string[] = [];
 let n = 0;
 let startsOn: string | null = '2027-01-01';
+let approvedText: string | null;
 
 const person = async (role: 'user' | 'admin' = 'user') => {
   const email = `rd-${++n}-${tag}@example.com`;
@@ -208,11 +210,21 @@ const tasks = (releaseId: string) =>
 
 beforeAll(() => {
   vi.spyOn(OpsSettingsService, 'refundConfirmation').mockImplementation(
-    async () => ({ startsOn })
+    async () => ({
+      startsOn,
+      approval: approvedText
+        ? {
+            textVersion: approvedText,
+            approvedOn: '2026-12-30',
+            note: 'By e-mail, sample',
+          }
+        : null,
+    })
   );
 });
 beforeEach(() => {
   startsOn = '2027-01-01';
+  approvedText = REFUND_CONFIRMATION_VERSION;
   store.fail = false;
 });
 afterAll(async () => {
@@ -416,5 +428,54 @@ describe('the confirmation document', () => {
       claimIds: [p.claimId],
       open: true,
     });
+  });
+
+  it('without the firm’s approval of this text: none, whatever the date', async () => {
+    const p = await payout();
+    for (const text of [null, 'confirmation-v0']) {
+      approvedText = text;
+      await sync(p.claimId);
+      expect(await versions(p.releaseId)).toHaveLength(0);
+    }
+    approvedText = REFUND_CONFIRMATION_VERSION;
+    await sync(p.claimId);
+    expect(await versions(p.releaseId)).toMatchObject([{ status: 'ready' }]);
+  });
+
+  it('“Replace” takes nothing away when no new one can be written', async () => {
+    const p = await payout();
+    await sync(p.claimId);
+    const staff = await person('admin');
+    const replace = () =>
+      RefundConfirmationService.retry(
+        p.claimId,
+        p.releaseId,
+        'Name misspelt',
+        staff
+      );
+    const kept = async () => {
+      expect(await versions(p.releaseId)).toMatchObject([
+        { version: 1, status: 'ready' },
+      ]);
+      expect(await kinds(p)).toContain('confirmation');
+    };
+    startsOn = null;
+    await expect(replace()).rejects.toMatchObject({ status: 409 });
+    await kept();
+    startsOn = '2027-01-21';
+    await expect(replace()).rejects.toMatchObject({ status: 409 });
+    startsOn = '2027-01-01';
+    approvedText = null;
+    await expect(replace()).rejects.toMatchObject({ status: 409 });
+    await kept();
+    // Another wording without an approval does not remove it either.
+    const [v] = await versions(p.releaseId);
+    const facts = v.facts as { paragraphs: string[] };
+    await db
+      .update(refundConfirmations)
+      .set({ facts: { ...facts, paragraphs: ['Earlier wording'] } as never })
+      .where(eq(refundConfirmations.id, v.id));
+    await sync(p.claimId);
+    await kept();
   });
 });

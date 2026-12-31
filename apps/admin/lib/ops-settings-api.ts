@@ -72,6 +72,13 @@ export interface ReviewInvitationSetting {
 export interface RefundConfirmationSetting {
   /** Null: off. */
   startsOn: string | null;
+  /** The firm's approval of one version of the text; null: not recorded. */
+  approval: {
+    textVersion: string;
+    approvedOn: string;
+    note: string;
+    recordedAt?: string;
+  } | null;
 }
 
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
@@ -204,6 +211,8 @@ export interface OpsSetting {
   source: 'admin' | 'default';
   updatedAt: string | null;
   updatedByEmail: string | null;
+  /** refund_confirmation: the text an approval is recorded for. */
+  textVersion?: string;
 }
 
 export async function getOpsSettings(): Promise<OpsSetting[]> {

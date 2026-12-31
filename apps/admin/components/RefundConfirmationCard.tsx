@@ -31,9 +31,9 @@ export function RefundConfirmationCard() {
       <p className="mt-1 text-sm text-gray-500">
         A PDF in the law firm’s name that says what was received and
         transferred. It is added to the client’s refund documents when a payout
-        completes, without an e-mail and without a signature. Set a date only
-        after Vividius has approved the text and its automatic use. Off until
-        then.
+        completes, without an e-mail and without a signature. It needs both: the
+        record that the firm approved the wording and its automatic use, and a
+        start date.
       </p>
       <div className="mt-3">
         {settings.isLoading ? (
@@ -53,11 +53,33 @@ export function RefundConfirmationCard() {
 
 function ConfirmationForm({ setting }: { setting: OpsSetting }) {
   const queryClient = useQueryClient();
-  const current = (setting.value as RefundConfirmationSetting).startsOn ?? '';
-  const [value, setValue] = useState(current);
+  const stored = setting.value as RefundConfirmationSetting;
+  // An approval counts for the wording it was given for.
+  const approval =
+    stored.approval && stored.approval.textVersion === setting.textVersion
+      ? stored.approval
+      : null;
+  const [value, setValue] = useState(stored.startsOn ?? '');
+  const [approvedOn, setApprovedOn] = useState(approval?.approvedOn ?? '');
+  const [note, setNote] = useState(approval?.note ?? '');
+  const changed =
+    value !== (stored.startsOn ?? '') ||
+    approvedOn !== (approval?.approvedOn ?? '') ||
+    note.trim() !== (approval?.note ?? '');
+  const half = !!approvedOn !== !!note.trim();
   const save = useMutation({
     mutationFn: () =>
-      saveOpsSetting('refund_confirmation', { startsOn: value || null }),
+      saveOpsSetting('refund_confirmation', {
+        startsOn: value || null,
+        approval:
+          approvedOn && note.trim()
+            ? {
+                textVersion: setting.textVersion ?? '',
+                approvedOn,
+                note: note.trim(),
+              }
+            : null,
+      }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   });
   return (
@@ -68,6 +90,37 @@ function ConfirmationForm({ setting }: { setting: OpsSetting }) {
         save.mutate();
       }}
     >
+      <Field
+        label="Wording approved by the firm on"
+        htmlFor="confirmation-approved"
+        hint={
+          stored.approval && !approval
+            ? 'The wording changed since the last approval. Record the new one.'
+            : `For the text ${setting.textVersion ?? ''}. Without it no document is created.`
+        }
+      >
+        <input
+          id="confirmation-approved"
+          type="date"
+          className={inputClass}
+          value={approvedOn}
+          onChange={(e) => setApprovedOn(e.target.value)}
+        />
+      </Field>
+      <Field
+        label="How the firm gave its approval"
+        htmlFor="confirmation-approval-note"
+        hint="For example the date and subject of its e-mail. At least 10 characters."
+      >
+        <textarea
+          id="confirmation-approval-note"
+          rows={2}
+          maxLength={1000}
+          className={inputClass}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </Field>
       <Field
         label="For payouts completed on or after"
         htmlFor="confirmation-start"
@@ -92,7 +145,7 @@ function ConfirmationForm({ setting }: { setting: OpsSetting }) {
       <Button
         type="submit"
         size="sm"
-        disabled={value === current || save.isPending}
+        disabled={!changed || half || save.isPending}
       >
         {save.isPending ? 'Saving…' : 'Save'}
       </Button>

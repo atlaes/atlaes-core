@@ -40,7 +40,7 @@ export function RefundConfirmationPanel({
     mutationFn: () =>
       renewRefundConfirmation(claimId, releaseId, reason.trim() || null),
     onSuccess: () => setReason(''),
-    // Also after a refusal: the old version may be withdrawn by then.
+    // Also after a refusal: something else may have changed by then.
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });
   if (q.isError)
@@ -77,7 +77,7 @@ export function RefundConfirmationPanel({
         <Field
           label="Replace it, because"
           htmlFor={`confirmation-${releaseId}`}
-          hint="The client loses access to the old version at once. No e-mail is sent."
+          hint="The client sees the new version instead. If none can be written, the current one stays. No e-mail is sent."
         >
           <input
             id={`confirmation-${releaseId}`}
