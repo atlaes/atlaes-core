@@ -1,14 +1,18 @@
 /**
- * The one switch for live deletion (shared.retention_settings). OFF unless
- * the row says otherwise; read fresh from the database every time, never
- * from a cache.
+ * The two switches for deletion (shared.retention_settings): one for
+ * approved retention items, one for test data. Each is OFF unless the row
+ * says otherwise; read fresh from the database every time, never from a
+ * cache.
  */
 
 import { eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { retentionSettings } from '../../drizzle/schema/retention-deletion';
+import {
+  retentionSettings,
+  type DeletionKind,
+} from '../../drizzle/schema/retention-deletion';
 import { auditLogs } from '../../drizzle/schema/shared';
-import { TURN_ON_PHRASE } from '../../utils/retention-delete-rules';
+import { TURN_ON_PHRASES } from '../../utils/retention-delete-rules';
 import { whenTableExists } from '../../utils/missing-table';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
@@ -26,9 +30,14 @@ export interface LiveDeletionView {
  * between this and the end of it. A problem reading it is thrown, so
  * nothing is deleted.
  */
-export async function liveDeletionOn(tx: Tx): Promise<boolean> {
+export async function deletionOn(tx: Tx, kind: DeletionKind): Promise<boolean> {
   const [row] = await tx
-    .select({ on: retentionSettings.liveDeletion })
+    .select({
+      on:
+        kind === 'retention'
+          ? retentionSettings.liveDeletion
+          : retentionSettings.testDataDeletion,
+    })
     .from(retentionSettings)
     .where(eq(retentionSettings.id, 1))
     .for('share');
@@ -49,58 +58,88 @@ export async function noticesStartOn(): Promise<IsoDate | null> {
   return row?.on ?? null;
 }
 
-export const deletionIsOff = () =>
-  new StaffTaskError(
-    'Live deletion is turned off. Nothing was deleted.',
-    409,
-    'live_deletion_off'
-  );
+export const deletionIsOff = (kind: DeletionKind) =>
+  kind === 'retention'
+    ? new StaffTaskError(
+        'Live deletion is turned off. Nothing was deleted.',
+        409,
+        'live_deletion_off'
+      )
+    : new StaffTaskError(
+        'The deletion of test data is turned off. Nothing was deleted.',
+        409,
+        'test_data_deletion_off'
+      );
 
 export class DeletionSettingsService {
-  static async live(): Promise<LiveDeletionView> {
+  static async switch(kind: DeletionKind): Promise<LiveDeletionView> {
     const [row] = await db.select().from(retentionSettings);
     if (!row) return { on: false, changed: null };
-    const by = row.liveDeletionChangedBy;
+    const [on, at, by, reason] =
+      kind === 'retention'
+        ? [
+            row.liveDeletion,
+            row.liveDeletionChangedAt,
+            row.liveDeletionChangedBy,
+            row.liveDeletionReason,
+          ]
+        : [
+            row.testDataDeletion,
+            row.testDataDeletionChangedAt,
+            row.testDataDeletionChangedBy,
+            row.testDataDeletionReason,
+          ];
     return {
-      on: row.liveDeletion,
-      changed: row.liveDeletionChangedAt && {
-        at: row.liveDeletionChangedAt.toISOString(),
+      on,
+      changed: at && {
+        at: at.toISOString(),
         by: (by && (await people([by])).get(by)) || null,
-        reason: row.liveDeletionReason ?? '',
+        reason: reason ?? '',
       },
     };
   }
 
   static async setLive(
-    input: { on: boolean; reason: string; confirm?: string | null },
+    input: {
+      kind: DeletionKind;
+      on: boolean;
+      reason: string;
+      confirm?: string | null;
+    },
     actor: TaskViewer
   ): Promise<LiveDeletionView> {
     const reason = input.reason.trim();
     if (!reason) throw new StaffTaskError('Say why, and who agreed', 400);
-    if (input.on && input.confirm?.trim() !== TURN_ON_PHRASE)
-      throw new StaffTaskError(
-        `Type ${TURN_ON_PHRASE} to turn live deletion on`,
-        400
-      );
+    const phrase = TURN_ON_PHRASES[input.kind];
+    if (input.on && input.confirm?.trim() !== phrase)
+      throw new StaffTaskError(`Type ${phrase} to turn it on`, 400);
     await db.transaction(async (tx: Tx) => {
-      const set = {
-        liveDeletion: input.on,
-        liveDeletionChangedAt: new Date(),
-        liveDeletionChangedBy: actor.id,
-        liveDeletionReason: reason,
-      };
+      const set =
+        input.kind === 'retention'
+          ? {
+              liveDeletion: input.on,
+              liveDeletionChangedAt: new Date(),
+              liveDeletionChangedBy: actor.id,
+              liveDeletionReason: reason,
+            }
+          : {
+              testDataDeletion: input.on,
+              testDataDeletionChangedAt: new Date(),
+              testDataDeletionChangedBy: actor.id,
+              testDataDeletionReason: reason,
+            };
       await tx
         .insert(retentionSettings)
         .values({ id: 1, ...set })
         .onConflictDoUpdate({ target: retentionSettings.id, set });
       await tx.insert(auditLogs).values({
         userId: actor.id,
-        action: input.on ? 'live_deletion_on' : 'live_deletion_off',
+        action: `${input.kind === 'retention' ? 'live' : 'test_data'}_deletion_${input.on ? 'on' : 'off'}`,
         resource: 'retention_settings',
         details: { reason },
       });
     });
-    return this.live();
+    return this.switch(input.kind);
   }
 
   /** Null turns the notices off. */

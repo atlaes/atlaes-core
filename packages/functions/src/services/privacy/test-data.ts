@@ -1,8 +1,9 @@
 /**
  * Removes test claims and accounts that a manager selects one by one (task
  * 179). Shows first what would go, and deletes only after a typed
- * confirmation of exactly that, while live deletion is on (retention_
- * settings). No job calls it, and it contacts no outside service: Lexware,
+ * confirmation of exactly that, while its own switch is on (retention_
+ * settings). What could be a real client is refused, whatever is typed
+ * (TEST_DATA_BLOCKERS). No job calls it, and it contacts no outside service: Lexware,
  * the law firm, the letter service, the bank and Stripe keep what they have.
  */
 
@@ -22,6 +23,8 @@ import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { applications, pendingSessions } from '../../drizzle/schema/gpr';
 import { leads } from '../../drizzle/schema/leads';
+import { claimFilings } from '../../drizzle/schema/claim-filings';
+import { documentAuthorisations } from '../../drizzle/schema/document-authorisations';
 import {
   invoices,
   smallRefundSettlements,
@@ -31,6 +34,7 @@ import { privacyRequests, retentionHolds } from '../../drizzle/schema/privacy';
 import {
   retentionDeletions,
   retentionFiles,
+  type RemovedSubject,
 } from '../../drizzle/schema/retention-deletion';
 import {
   auditLogs,
@@ -45,15 +49,19 @@ import {
   MONEY_TABLES,
   TEST_DATA_MAX,
   TEST_DATA_PHRASE,
+  isTestAddress,
 } from '../../utils/test-data-rules';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
-import { deletionIsOff, liveDeletionOn } from './deletion-settings';
+import { claimCase } from '../client-updates/case-columns';
+import { deletionIsOff, deletionOn } from './deletion-settings';
 import {
+  contentOf,
   countsOf,
   erase,
   has,
   planErase,
+  moneyTables,
   type ErasePlan,
   type Tx,
 } from './erase';
@@ -95,7 +103,10 @@ export interface TestDataPreview {
   blockers: string[];
   /** TEST_DATA_WARNINGS codes. */
   warnings: string[];
-  /** Of what is shown; the deletion takes exactly this or nothing. */
+  /**
+   * Of the content of everything that would go, not only of its ids: any
+   * change after the list was made stops the deletion.
+   */
   fingerprint: string;
 }
 
@@ -106,15 +117,8 @@ const iso = (d: Date | null) => d?.toISOString() ?? null;
 const within = (column: any, ids: string[]) =>
   ids.length ? inArray(column, ids) : sql`false`;
 
-function fingerprint(plan: ErasePlan, files: Iterable<string>): string {
-  const parts = [...plan.rows]
-    // Opening a claim can add a line to the history: no reason to stop.
-    .filter(([t]) => t !== 'shared.audit_logs')
-    .flatMap(([t, ids]) => [...ids].map((id) => `${t}:${id}`));
-  return createHash('sha256')
-    .update([...parts, ...files].sort().join('\n'))
-    .digest('hex');
-}
+const fingerprint = (parts: string[]): string =>
+  createHash('sha256').update(parts.join('\n')).digest('hex');
 
 function checkSelection(s: Selection): Selection {
   const claimIds = [...new Set(s.claimIds)];
@@ -130,7 +134,11 @@ async function inspect(
   tx: Tx,
   selection: Selection,
   lock: boolean
-): Promise<{ plan: ErasePlan; preview: TestDataPreview }> {
+): Promise<{
+  plan: ErasePlan;
+  preview: TestDataPreview;
+  subjects: RemovedSubject[];
+}> {
   const { claimIds, userIds } = selection;
   const accounts: { id: string; email: string; role: string | null }[] =
     await tx
@@ -160,6 +168,10 @@ async function inspect(
     .from(leads)
     .where(within(leads.userId, userIds));
 
+  const ofAccounts: { id: string }[] = await tx
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(within(claimsTable.userId, userIds));
   const plan = await planErase(
     tx,
     [
@@ -175,7 +187,11 @@ async function inspect(
         ids: await byEmail(partnerIntroductions),
       },
     ],
-    { lock, unusedParents: true }
+    {
+      lock,
+      unusedParents: true,
+      claims: [...new Set([...claimIds, ...ofAccounts.map((c) => c.id)])],
+    }
   );
   const ids = (t: string) => [...(plan.rows.get(t) ?? [])];
   const allClaims = ids('claims.claims');
@@ -211,7 +227,9 @@ async function inspect(
   };
   block(
     'payout',
-    MONEY_TABLES.some((t) => ids(t).length > 0) ||
+    [...MONEY_TABLES, ...moneyTables(plan.catalog)].some(
+      (t) => t !== 'claims.invoices' && ids(t).length > 0
+    ) ||
       claimRows.some(
         (c: typeof claimsTable.$inferSelect) => !!c.bavPayoutRecordedAt
       ) ||
@@ -254,6 +272,49 @@ async function inspect(
         i.status === 'paid' || !!i.paidAt || !!i.paidOn
     )
   );
+  // Once issued it is in Lexware, also when it was cancelled later.
+  block(
+    'invoice_issued',
+    invoiceRows.some(
+      (i: typeof invoices.$inferSelect) =>
+        i.status !== 'pending' || !!i.providerId || !!i.invoiceNumber
+    )
+  );
+  block(
+    'signed',
+    claimRows.some(
+      (c: typeof claimsTable.$inferSelect) =>
+        !!(c.signatureCompletedAt || c.signatureId)
+    ) ||
+      (await any(
+        documentAuthorisations,
+        and(
+          within(documentAuthorisations.claimId, allClaims),
+          isNotNull(documentAuthorisations.authorisedAt)
+        )!
+      ))
+  );
+  block(
+    'firm_downloaded',
+    claimRows.some(
+      (c: typeof claimsTable.$inferSelect) => !!c.lawFirmDownloadedAt
+    )
+  );
+  block(
+    'posted',
+    claimRows.some(
+      (c: typeof claimsTable.$inferSelect) =>
+        !!(c.lawFirmSubmittedAt || c.submissionDispatchedAt)
+    ) ||
+      (await any(
+        claimCase,
+        and(
+          within(claimCase.id, allClaims),
+          isNotNull(claimCase.submissionDate)
+        )!
+      )) ||
+      (await any(claimFilings, within(claimFilings.claimId, allClaims)))
+  );
   block(
     'staff',
     accounts.some((a) => (a.role ?? 'user') !== 'user') ||
@@ -277,6 +338,15 @@ async function inspect(
   const owners = [
     ...new Set(claimRows.map((c: typeof claimsTable.$inferSelect) => c.userId)),
   ].filter(Boolean) as string[];
+  const addresses = new Map<string, string>(
+    (
+      await tx
+        .select({ id: users.id, email: users.email })
+        .from(users)
+        .where(within(users.id, [...new Set([...allUsers, ...owners])]))
+    ).map((u: { id: string; email: string }) => [u.id, u.email])
+  );
+  block('not_test_address', ![...addresses.values()].every(isTestAddress));
   block(
     'hold',
     await any(
@@ -313,22 +383,25 @@ async function inspect(
 
   const warnings = [
     ...(claimRows.some(
-      (c: typeof claimsTable.$inferSelect) => c.lawFirmDownloadedAt
+      (c: typeof claimsTable.$inferSelect) => c.lawFirmReleasedAt
     )
-      ? ['firm_downloaded']
-      : []),
-    ...(claimRows.some(
-      (c: typeof claimsTable.$inferSelect) =>
-        c.signatureCompletedAt || c.signatureId
-    )
-      ? ['signed']
-      : []),
-    ...(invoiceRows.some((i: typeof invoices.$inferSelect) => i.providerId)
-      ? ['invoices']
+      ? ['firm_released']
       : []),
   ];
   return {
     plan,
+    subjects: [
+      ...claimRows.map((c: typeof claimsTable.$inferSelect) => ({
+        type: 'claim' as const,
+        id: c.id,
+        address: addresses.get(c.userId) ?? '',
+      })),
+      ...allUsers.map((id) => ({
+        type: 'account' as const,
+        id,
+        address: addresses.get(id) ?? '',
+      })),
+    ],
     preview: {
       claims: claimRows.map((c: typeof claimsTable.$inferSelect) => ({
         id: c.id,
@@ -355,7 +428,11 @@ async function inspect(
       })),
       blockers,
       warnings,
-      fingerprint: fingerprint(plan, plan.fileKeys),
+      fingerprint: fingerprint([
+        ...(await contentOf(tx, plan)),
+        ...blockers,
+        ...warnings,
+      ]),
     },
   };
 }
@@ -425,7 +502,7 @@ export class TestDataService {
     );
   }
 
-  /** The dry run. Reads only; works while live deletion is off. */
+  /** The dry run. Reads only; works while the switch is off. */
   static async preview(selection: Selection): Promise<TestDataPreview> {
     const s = checkSelection(selection);
     return db.transaction(
@@ -450,9 +527,10 @@ export class TestDataService {
     if (!reason)
       throw new StaffTaskError('Say who agreed that this is test data', 400);
     const { logId, counts } = await db.transaction(async (tx: Tx) => {
-      if (!(await liveDeletionOn(tx))) throw deletionIsOff();
+      if (!(await deletionOn(tx, 'test_data')))
+        throw deletionIsOff('test_data');
       await lockRules(tx);
-      const { plan, preview } = await inspect(tx, s, true);
+      const { plan, preview, subjects } = await inspect(tx, s, true);
       if (preview.blockers.length)
         throw new StaffTaskError(
           'This cannot be deleted. Look at the reasons again.',
@@ -474,6 +552,7 @@ export class TestDataService {
           result: 'deleted',
           counts: preview.counts,
           files: files.length,
+          subjects,
           actorId: actor.id,
           attemptedAt: now,
           deletedAt: now,
@@ -493,13 +572,14 @@ export class TestDataService {
         details: {
           claims: preview.claims.length,
           accounts: preview.accounts.length,
+          subjects,
           reason,
         },
       });
       return { logId: log.id as string, counts: preview.counts };
     });
-    await eraseWaitingFiles([logId]);
-    return { counts, filesWaiting: await filesWaiting([logId]) };
+    await eraseWaitingFiles('test_data', [logId]);
+    return { counts, filesWaiting: await filesWaiting('test_data', [logId]) };
   }
 
   static async log(): Promise<
@@ -510,6 +590,7 @@ export class TestDataService {
       counts: Record<string, number>;
       files: number;
       filesWaiting: number;
+      subjects: RemovedSubject[];
     }[]
   > {
     const rows = await db
@@ -528,7 +609,8 @@ export class TestDataService {
         by: (r.actorId && who.get(r.actorId)) || null,
         counts: r.counts,
         files: r.files,
-        filesWaiting: await filesWaiting([r.id]),
+        filesWaiting: await filesWaiting('test_data', [r.id]),
+        subjects: r.subjects,
       }))
     );
   }

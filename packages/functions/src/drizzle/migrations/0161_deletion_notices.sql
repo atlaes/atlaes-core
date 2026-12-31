@@ -3,6 +3,10 @@
 -- and without a notice no account is deleted. Idempotent.
 ALTER TABLE "shared"."retention_settings" ADD COLUMN IF NOT EXISTS "notices_start_on" date;
 --> statement-breakpoint
+-- The proof of the notice stays with the log when the account is gone: days
+-- and how the client was told, without the person.
+ALTER TABLE "shared"."retention_deletions" ADD COLUMN IF NOT EXISTS "notice" jsonb;
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "shared"."retention_notices" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"item_id" uuid NOT NULL,

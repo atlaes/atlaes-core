@@ -32,10 +32,7 @@ import {
   recordsText,
   subjectHref,
 } from '@/lib/privacy-rules';
-import {
-  BatchDeletion,
-  LiveDeletionSwitch,
-} from '@/components/RetentionDeletion';
+import { BatchDeletion, DeletionSwitch } from '@/components/RetentionDeletion';
 import {
   HoldRow,
   nameOf,
@@ -112,7 +109,7 @@ export function RetentionPanel({
         nothing: that is a separate step, and it works only while live deletion
         is turned on.
       </p>
-      <LiveDeletionSwitch />
+      <DeletionSwitch kind="retention" />
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -46,7 +46,7 @@ import {
   eligibleOwner,
   insertTask,
 } from '../staff-tasks/store';
-import { liveDeletionOn, noticesStartOn } from './deletion-settings';
+import { deletionOn, noticesStartOn } from './deletion-settings';
 import type { Tx } from './erase';
 import { errorName } from './erase-files';
 import { PrivacyPeriodsService } from './periods';
@@ -139,7 +139,7 @@ async function prepareNotice(
   today: IsoDate
 ): Promise<Prepared> {
   return db.transaction(async (tx: Tx): Promise<Prepared> => {
-    if (!(await liveDeletionOn(tx))) return null;
+    if (!(await deletionOn(tx, 'retention'))) return null;
     const period = await PrivacyPeriodsService.one('deletion_notice', tx);
     if (!period.confirmed) return null;
     const [item]: RetentionBatchItemRow[] = await tx
@@ -266,7 +266,8 @@ export class DeletionNoticeService {
       if (await markProblem(id, 'sending', 'unknown', today))
         result.noticesFailed += 1;
     if (!start || today < start) return result;
-    if (!(await db.transaction((tx: Tx) => liveDeletionOn(tx)))) return result;
+    if (!(await db.transaction((tx: Tx) => deletionOn(tx, 'retention'))))
+      return result;
     result.noticesOn = true;
     await this.remind(today);
     for (const id of await this.waiting(today)) {

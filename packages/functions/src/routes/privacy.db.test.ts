@@ -1012,9 +1012,10 @@ describe('trial runs', () => {
       receivedOn: today,
       receivedVia: 'email',
     });
+    // The request, and the staff task that comes with it.
     expect(await recheck()).toEqual({
       ok: false,
-      reasons: ['privacy_request'],
+      reasons: ['staff_task_open', 'privacy_request'],
     });
     await db
       .delete(privacyRequests)

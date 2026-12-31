@@ -11,9 +11,10 @@ import {
 } from '../../drizzle/schema/privacy';
 import {
   retentionNotices,
+  type NoticeProof,
   type RetentionNoticeRow,
 } from '../../drizzle/schema/retention-deletion';
-import type { IsoDate } from '../payout-flow/deadlines';
+import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import type { Tx } from './erase';
 
 /** A DELETION_REASONS code; null: the account may go. */
@@ -40,4 +41,22 @@ export async function noticeProblem(
   for (const at of [seen?.lastSignInAt, seen?.lastSessionAt])
     if (at && at >= notice.createdAt) return 'signed_in';
   return asOf < notice.deleteOn ? 'notice_waiting' : null;
+}
+
+/** Kept in the log when the account and its notice go. No name, no note. */
+export async function noticeProof(
+  tx: Tx,
+  itemId: string
+): Promise<NoticeProof | null> {
+  const [n]: RetentionNoticeRow[] = await tx
+    .select()
+    .from(retentionNotices)
+    .where(eq(retentionNotices.itemId, itemId));
+  if (n?.state !== 'sent' && n?.state !== 'informed') return null;
+  const at = n.state === 'sent' ? n.sentAt : n.handledAt;
+  return {
+    how: n.state,
+    toldOn: at && todayBerlin(at),
+    deleteOn: n.deleteOn,
+  };
 }

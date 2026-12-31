@@ -14,6 +14,7 @@ import {
   type PeriodUnit,
   type RetentionClass,
 } from './privacy-periods';
+import { OPEN_MATTERS } from './open-matters';
 
 export interface Period {
   amount: number;
@@ -97,6 +98,7 @@ export const EXCLUSIONS = {
   submission_hold: 'The claim is on hold',
   claim_open: 'The claim is still running',
   payment_open: 'A payment or a payment check is still open',
+  ...OPEN_MATTERS,
   enquiry_open: 'The enquiry is still open',
   reminder_waiting: 'A reminder the person asked for is still to be sent',
   order_unclear: 'Signed but not submitted: decide if there is a contract',

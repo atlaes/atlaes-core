@@ -5,7 +5,7 @@ import {
   DELETE_ORDER,
   DELETE_PHRASE,
   DELETION_REASONS,
-  TURN_ON_PHRASE,
+  TURN_ON_PHRASES,
   deletionProblems,
   takesKeptRecords,
 } from './retention-delete-rules';
@@ -98,6 +98,14 @@ it('nothing goes along that has its own period or was not approved', () => {
     expect(takesKeptRecords(rows([table, 'c2']), own, listed)).toBe(true);
 });
 
+it('a record of a payment never goes along unnoticed', () => {
+  const rows = new Map([['claims.payout_new', new Set(['p1'])]]);
+  const money = new Set(['claims.payout_new']);
+  expect(takesKeptRecords(rows, [], [], money)).toBe(true);
+  const own = [records('claims.payout_new', 'p1')];
+  expect(takesKeptRecords(rows, own, [], money)).toBe(false);
+});
+
 it('every class has its place in the order', () => {
   expect([...DELETE_ORDER].sort()).toEqual([...RETENTION_CLASS_KEYS].sort());
 });
@@ -106,7 +114,7 @@ describe('the screen', () => {
   it('uses the words of the server', () => {
     expect(screen.DELETION_REASONS).toEqual(DELETION_REASONS);
     expect(screen.DELETE_PHRASE).toBe(DELETE_PHRASE);
-    expect(screen.TURN_ON_PHRASE).toBe(TURN_ON_PHRASE);
+    expect(screen.TURN_ON_PHRASES).toEqual(TURN_ON_PHRASES);
   });
 
   it('says why nothing can be deleted, and what happened', () => {
@@ -139,6 +147,18 @@ describe('the screen', () => {
         reasons: ['hold_tax'],
       } as any)
     ).toBe('Hold: tax');
+    expect(
+      screen.logText({
+        ...log,
+        result: 'deleted',
+        reasons: ['shared_kept'],
+        notice: { how: 'sent', toldOn: '2027-01-01', deleteOn: '2027-01-31' },
+      } as any)
+    ).toBe(
+      '3 records, 1 file; What another claim still uses was kept; Client told on 2027-01-01, for 2027-01-31'
+    );
+    expect(screen.filesWaitingText(0)).toBeNull();
+    expect(screen.filesWaitingText(2)).toMatch('2 stored files');
   });
 
   it('names the state of a notice', () => {

@@ -42,6 +42,7 @@ export interface TestDataLog {
   counts: Record<string, number>;
   files: number;
   filesWaiting: number;
+  subjects: { type: 'claim' | 'account'; id: string; address: string }[];
 }
 
 export const findTestData = async (q: string): Promise<TestDataHit[]> =>

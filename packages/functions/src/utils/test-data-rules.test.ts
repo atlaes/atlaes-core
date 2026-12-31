@@ -4,7 +4,24 @@ import {
   TEST_DATA_BLOCKERS,
   TEST_DATA_PHRASE,
   TEST_DATA_WARNINGS,
+  isTestAddress,
 } from './test-data-rules';
+
+it('only addresses that nobody can own are test addresses', () => {
+  for (const ok of ['a@e2e.test', 'A@Example.com', 'a@mail.example.org'])
+    expect(isTestAddress(ok)).toBe(true);
+  for (const no of [
+    'a@atlaes.de',
+    'a@gmail.com',
+    'test@test.de',
+    'a@example.com.evil.de',
+    'a@notexample.com',
+    'a@test',
+    '',
+    null,
+  ])
+    expect(isTestAddress(no)).toBe(false);
+});
 
 describe('the screen for test data', () => {
   it('uses the words of the server', () => {
@@ -23,6 +40,12 @@ describe('the screen for test data', () => {
     expect(block(true, free, TEST_DATA_PHRASE, ' ')).toMatch('Say who');
     expect(block(true, free, 'delete', 'x')).toMatch('Type');
     expect(block(true, free, TEST_DATA_PHRASE, 'x')).toBeNull();
+  });
+
+  it('names what was removed', () => {
+    expect(
+      screen.subjectText({ type: 'claim', id: 'c1', address: 'a@e2e.test' })
+    ).toBe('Claim c1 (a@e2e.test)');
   });
 
   it('selects one by one', () => {

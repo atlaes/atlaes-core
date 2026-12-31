@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { deletionNoticeMail, openingLine } from './deletion-notice';
+import {
+  NOTICE_LINES,
+  deletionNoticeMail,
+  openingLine,
+} from './deletion-notice';
 import { renderGprMail } from './gpr-mail';
 
 const known = (on: string) => ({ on, known: true });
@@ -40,5 +44,13 @@ describe('the notice before an inactive account is deleted', () => {
     expect(openingLine(known('2021-06-30'), '2027-01-01')).toBe(
       'You last accessed your Germany Pension Refund account on 30 June 2021.'
     );
+  });
+
+  it('marks the two lines the handover does not have as drafts', () => {
+    expect(NOTICE_LINES.filter((l) => !l.approved).map((l) => l.text)).toEqual([
+      'You last accessed your Germany Pension Refund account on [date].',
+      "You haven't accessed your Germany Pension Refund account since at least [date].",
+    ]);
+    expect(NOTICE_LINES).toHaveLength(7);
   });
 });

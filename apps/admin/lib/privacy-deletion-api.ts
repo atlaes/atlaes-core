@@ -4,6 +4,9 @@ import type { TaskPerson } from './staff-tasks-api';
 /** Backend routes/retention-delete-admin.ts. Managers only. */
 const BASE = '/admin/privacy/deletion';
 
+/** Approved retention items, and test data: a switch for each. */
+export type DeletionKind = 'retention' | 'test_data';
+
 export interface LiveDeletion {
   on: boolean;
   changed: { at: string; by: TaskPerson | null; reason: string } | null;
@@ -23,6 +26,12 @@ export interface DeletionView {
     reasons: string[];
     counts: Record<string, number>;
     files: number;
+    /** Accounts: when and how the client was told. */
+    notice: {
+      how: 'sent' | 'informed';
+      toldOn: string | null;
+      deleteOn: string | null;
+    } | null;
     attempts: number;
     at: string;
     by: TaskPerson | null;
@@ -41,10 +50,16 @@ export interface DeletionNotice {
   handled: { at: string; by: TaskPerson | null; note: string } | null;
 }
 
-export const getDeletionSettings = async (): Promise<{
+export interface DeletionSettings {
   live: LiveDeletion;
+  testData: LiveDeletion;
+  filesWaiting: Record<DeletionKind, number>;
   noticesStartOn: string | null;
-}> => (await apiClient.get(`${BASE}/settings`)).data;
+  /** The notice line by line; `when`: used in this case only. */
+  noticeLines: { text: string; approved: boolean; when?: string }[];
+}
+export const getDeletionSettings = async (): Promise<DeletionSettings> =>
+  (await apiClient.get(`${BASE}/settings`)).data;
 
 export const setNoticesStart = async (
   startOn: string | null
@@ -67,11 +82,12 @@ export const resolveNotice = async (
 };
 
 export const setLiveDeletion = async (input: {
+  kind: DeletionKind;
   on: boolean;
   reason: string;
   confirm?: string;
 }): Promise<LiveDeletion> =>
-  (await apiClient.put(`${BASE}/settings`, input)).data.live;
+  (await apiClient.put(`${BASE}/settings`, input)).data.changed;
 
 export const getDeletion = async (batchId: string): Promise<DeletionView> =>
   (await apiClient.get(`${BASE}/batches/${batchId}`)).data.deletion;
@@ -95,6 +111,7 @@ export async function deleteApproved(
 }
 
 export const retryFiles = async (
+  kind: DeletionKind,
   confirm: string
 ): Promise<{ deleted: number; failed: number; filesWaiting: number }> =>
-  (await apiClient.post(`${BASE}/files/retry`, { confirm })).data;
+  (await apiClient.post(`${BASE}/files/retry`, { kind, confirm })).data;

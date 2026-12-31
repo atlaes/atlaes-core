@@ -14,6 +14,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { AuthService } from '../../utils/auth';
 import { eraseStoredFile } from '../../utils/s3-erase';
+import { claimFilings } from '../../drizzle/schema/claim-filings';
 import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
 import { applications, pendingSessions } from '../../drizzle/schema/gpr';
 import { leads } from '../../drizzle/schema/leads';
@@ -34,6 +35,7 @@ import {
   documents,
   lawFirms,
   profiles,
+  signatures,
   users,
 } from '../../drizzle/schema/shared';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
@@ -128,6 +130,8 @@ async function makeClaim(userId: string) {
     s3Key,
   };
 }
+/** Prepared, not issued. */
+const PENDING = { status: 'pending', providerId: null, invoiceNumber: null };
 const makeInvoice = (claimId: string, set: object = {}) =>
   db.insert(invoices).values({
     claimId,
@@ -141,6 +145,8 @@ const makeInvoice = (claimId: string, set: object = {}) =>
     ...set,
   } as never);
 
+const claimSet = (id: string, set: object) =>
+  db.update(claimsTable).set(set).where(eq(claimsTable.id, id));
 const preview = async (claims: string[], accounts: string[] = []) =>
   (await call('POST', '/preview', { claimIds: claims, userIds: accounts })).body
     .preview;
@@ -168,7 +174,12 @@ const exists = async (table: any, id: string) =>
   (await db.select().from(table).where(eq(table.id, id))).length === 1;
 const setLive = (on: boolean) =>
   DeletionSettingsService.setLive(
-    { on, reason: 'Test', confirm: 'TURN ON DELETION' },
+    {
+      kind: 'test_data',
+      on,
+      reason: 'Test',
+      confirm: 'TURN ON TEST DATA DELETION',
+    },
     manager
   );
 
@@ -217,7 +228,7 @@ afterAll(async () => {
     .delete(privacyRequests)
     .where(inArray(privacyRequests.createdBy, userIds));
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
-  for (const t of [applications, documents, profiles, auditLogs])
+  for (const t of [applications, documents, signatures, profiles, auditLogs])
     await db.delete(t).where(inArray(t.userId, userIds));
   await db.delete(users).where(inArray(users.id, userIds));
   // Lexware, the letter service and the like are reached this way.
@@ -259,16 +270,16 @@ describe('removing test data', () => {
   it('shows what would go, deletes nothing before the typed words', async () => {
     const u = await makeUser();
     const c = await makeClaim(u.id);
-    await makeInvoice(c.id);
+    await makeInvoice(c.id, PENDING);
     await setLive(false);
     const p = await preview([c.id]);
     expect(p).toMatchObject({
       claims: [{ id: c.id }],
       accounts: [],
       files: 1,
-      invoices: [{ number: `RE-${tag}`, inLexware: true }],
+      invoices: [{ number: null, inLexware: false }],
       blockers: [],
-      warnings: ['invoices'],
+      warnings: [],
     });
     expect(p.counts).toMatchObject({
       'claims.claims': 1,
@@ -278,7 +289,10 @@ describe('removing test data', () => {
     });
     // The dry run works while deletion is off; the deletion does not.
     const off = await remove([c.id], [], p.fingerprint);
-    expect([off.status, off.body.code]).toEqual([409, 'live_deletion_off']);
+    expect([off.status, off.body.code]).toEqual([
+      409,
+      'test_data_deletion_off',
+    ]);
     await setLive(true);
     for (const set of [{ confirm: 'DELETE' }, { reason: ' ' }])
       expect((await remove([c.id], [], p.fingerprint, set)).status).toBe(400);
@@ -292,7 +306,7 @@ describe('removing test data', () => {
     const u = await makeUser();
     const c = await makeClaim(u.id);
     const other = await makeClaim(u.id);
-    await makeInvoice(c.id);
+    await makeInvoice(c.id, PENDING);
     const p = await preview([c.id]);
     const { status, body } = await remove([c.id], [], p.fingerprint);
     expect(status).toBe(200);
@@ -311,9 +325,18 @@ describe('removing test data', () => {
     expect((await remove([c.id], [], p.fingerprint)).status).toBe(404);
     const { log } = (await call('GET', '/log')).body;
     expect(log[0]).toMatchObject({ files: 1, filesWaiting: 0 });
-    expect(JSON.stringify([log[0].counts, log[0].files])).not.toMatch(
-      new RegExp(`${c.id}|${u.id}|Probe|test/`)
+    // It says which test claim went, and nothing else about it.
+    expect(log[0].subjects).toEqual([
+      { type: 'claim', id: c.id, address: u.email },
+    ]);
+    expect(JSON.stringify({ ...log[0], by: null })).not.toMatch(
+      /Probe|Mei|test\//
     );
+    const [audit] = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.action, 'test_data_deleted'));
+    expect(JSON.stringify(audit.details)).toContain(c.id);
   });
 
   it('an account goes with claims, enquiries and calculations', async () => {
@@ -342,6 +365,91 @@ describe('removing test data', () => {
     expect(await exists(leads, lead.id)).toBe(false);
     expect(await exists(pendingSessions, session.id)).toBe(false);
     for (const c of claims) expect(await exists(claimsTable, c.id)).toBe(false);
+    const { subjects } = (await call('GET', '/log')).body.log[0];
+    expect(subjects.map((s: any) => [s.type, s.id]).sort()).toEqual(
+      [
+        ['account', u.id],
+        ['claim', claims[0].id],
+        ['claim', claims[1].id],
+      ].sort()
+    );
+  });
+
+  it('keeps the files and the application another claim uses', async () => {
+    const u = await makeUser();
+    const c = await makeClaim(u.id);
+    const other = await makeClaim(u.id);
+    await db.insert(claimDocuments).values({
+      claimId: other.id,
+      documentId: c.docId,
+      documentRole: 'passport',
+    });
+    await claimSet(other.id, { applicationId: c.applicationId });
+    const p = await preview([c.id]);
+    expect(p.files).toBe(0);
+    expect((await remove([c.id], [], p.fingerprint)).status).toBe(200);
+    expect(await exists(claimsTable, c.id)).toBe(false);
+    expect(await exists(documents, c.docId)).toBe(true);
+    expect(await exists(applications, c.applicationId)).toBe(true);
+    expect(eraseFile).not.toHaveBeenCalled();
+  });
+
+  it('the dry run writes nothing', async () => {
+    const u = await makeUser();
+    const c = await makeClaim(u.id);
+    const all = async () => {
+      const tables = (await db.execute(
+        sql`select table_schema || '.' || table_name as t
+            from information_schema.tables where table_type = 'BASE TABLE'
+              and table_schema in ('shared', 'gpr', 'claims', 'vbl')`
+      )) as unknown as { t: string }[];
+      const out: Record<string, unknown> = {};
+      for (const { t } of tables)
+        out[t] = (
+          (await db.execute(
+            sql`select md5(coalesce(string_agg(x::text, '|' order by x::text), '')) as h from ${sql.raw(t)} x`
+          )) as unknown as { h: string }[]
+        )[0].h;
+      return out;
+    };
+    const before = await all();
+    await preview([c.id], [u.id]);
+    expect(await all()).toEqual(before);
+  });
+
+  it.each([
+    ['the claim was submitted', { status: 'documents_required' }],
+    ['a detail was changed', { firstName: 'Mai' }],
+  ])('takes nothing when %s after the list', async (_, set) => {
+    const u = await makeUser();
+    const c = await makeClaim(u.id);
+    const p = await preview([c.id]);
+    await claimSet(c.id, set);
+    const res = await remove([c.id], [], p.fingerprint);
+    expect([res.status, res.body.code]).toEqual([409, 'changed']);
+    expect(await exists(claimsTable, c.id)).toBe(true);
+    // The new list can be confirmed.
+    const again = await preview([c.id]);
+    expect((await remove([c.id], [], again.fingerprint)).status).toBe(200);
+  });
+
+  it('the switch for retention does not turn this on', async () => {
+    const u = await makeUser();
+    const c = await makeClaim(u.id);
+    await setLive(false);
+    await DeletionSettingsService.setLive(
+      {
+        kind: 'retention',
+        on: true,
+        reason: 'Test',
+        confirm: 'TURN ON DELETION',
+      },
+      manager
+    );
+    const p = await preview([c.id]);
+    const res = await remove([c.id], [], p.fingerprint);
+    expect(res.body.code).toBe('test_data_deletion_off');
+    expect(await exists(claimsTable, c.id)).toBe(true);
   });
 
   it('takes nothing when something was added after the list', async () => {
@@ -355,8 +463,6 @@ describe('removing test data', () => {
       expect(await exists(claimsTable, id)).toBe(true);
   });
 
-  const claimSet = (id: string, set: object) =>
-    db.update(claimsTable).set(set).where(eq(claimsTable.id, id));
   const REFUSED: [string, (c: { id: string; userId: string }) => unknown][] = [
     [
       'payout',
@@ -373,6 +479,54 @@ describe('removing test data', () => {
         } as never),
     ],
     ['customer_payment', (c) => claimSet(c.id, { paidAt: new Date() })],
+    ['invoice_issued', (c) => makeInvoice(c.id)],
+    [
+      'invoice_issued',
+      (c) => makeInvoice(c.id, { ...PENDING, status: 'cancelled' }),
+    ],
+    [
+      'invoice_issued',
+      (c) => makeInvoice(c.id, { ...PENDING, providerId: randomUUID() }),
+    ],
+    ['signed', (c) => claimSet(c.id, { signatureCompletedAt: new Date() })],
+    [
+      'signed',
+      async (c) => {
+        const [s] = await db
+          .insert(signatures)
+          .values({ userId: c.userId, signatureData: 'x' })
+          .returning();
+        await claimSet(c.id, { signatureId: s.id });
+      },
+    ],
+    [
+      'firm_downloaded',
+      (c) => claimSet(c.id, { lawFirmDownloadedAt: new Date() }),
+    ],
+    ['posted', (c) => claimSet(c.id, { lawFirmSubmittedAt: new Date() })],
+    ['posted', (c) => claimSet(c.id, { submissionDispatchedAt: new Date() })],
+    [
+      'posted',
+      (c) =>
+        db.execute(
+          sql`update claims.claims set submission_date = '2026-12-01' where id = ${c.id}`
+        ),
+    ],
+    [
+      'posted',
+      (c) =>
+        db
+          .insert(claimFilings)
+          .values({ claimId: c.id, number: 1, filedOn: '2026-12-01' } as never),
+    ],
+    [
+      'not_test_address',
+      (c) =>
+        db
+          .update(users)
+          .set({ email: `mei-${c.id}@real-provider.de` })
+          .where(eq(users.id, c.userId)),
+    ],
     ['invoice_paid', (c) => makeInvoice(c.id, { status: 'paid' })],
     ['other_product', (c) => claimSet(c.id, { caseType: 'vbl_refund' })],
     [
@@ -420,6 +574,26 @@ describe('removing test data', () => {
       expect(eraseFile).not.toHaveBeenCalled();
     }
   );
+
+  it('refuses what looks like a real client, whatever is typed', async () => {
+    const u = await makeUser();
+    const c = await makeClaim(u.id);
+    await makeInvoice(c.id);
+    await claimSet(c.id, {
+      signatureCompletedAt: new Date(),
+      lawFirmDownloadedAt: new Date(),
+    });
+    const p = await preview([c.id]);
+    expect(p.blockers).toEqual(
+      expect.arrayContaining(['invoice_issued', 'signed', 'firm_downloaded'])
+    );
+    const res = await remove([c.id], [], p.fingerprint, {
+      confirm: 'DELETE TEST DATA',
+      reason: 'Really a test',
+    });
+    expect([res.status, res.body.code]).toEqual([409, 'blocked']);
+    expect(await exists(claimsTable, c.id)).toBe(true);
+  });
 
   it('a claim marked as paid out is refused, without a payout record', async () => {
     const u = await makeUser();
@@ -494,5 +668,16 @@ describe('removing test data', () => {
     const p = await preview([c.id]);
     expect((await remove([c.id], [], p.fingerprint)).body.filesWaiting).toBe(1);
     expect((await call('GET', '/log')).body.log[0].filesWaiting).toBe(1);
+    eraseFile.mockReset().mockResolvedValue(undefined);
+    const retry = await app.request('/api/admin/privacy/deletion/files/retry', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${managerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ kind: 'test_data', confirm: 'DELETE' }),
+    });
+    expect(await retry.json()).toMatchObject({ deleted: 1, filesWaiting: 0 });
+    expect(eraseFile.mock.calls).toEqual([[c.s3Key]]);
   });
 });

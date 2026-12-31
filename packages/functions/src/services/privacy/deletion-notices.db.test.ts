@@ -182,7 +182,12 @@ beforeEach(async () => {
   await save('account_data', 3);
   await save('deletion_notice', 30);
   await DeletionSettingsService.setLive(
-    { on: true, reason: 'Test', confirm: 'TURN ON DELETION' },
+    {
+      kind: 'retention',
+      on: true,
+      reason: 'Test',
+      confirm: 'TURN ON DELETION',
+    },
     manager
   );
   await DeletionSettingsService.setNoticesStart(today, manager);
@@ -250,6 +255,40 @@ describe('the e-mail', () => {
     expect(await exists(a.id)).toBe(true);
     expect(await tryDelete(a.itemId, in30)).toEqual(['deleted']);
     expect(await exists(a.id)).toBe(false);
+    // The proof stays with the log, without the person.
+    expect(await noticeOf(a.itemId)).toBeUndefined();
+    const { log } = (await call('GET', `/batches/${a.batchId}`)).body.deletion;
+    expect(log[0].notice).toEqual({
+      how: 'sent',
+      toldOn: expect.stringMatching(/^\d{4}-\d\d-\d\d$/),
+      deleteOn: in30,
+    });
+    const [row] = await db
+      .select()
+      .from(retentionDeletions)
+      .where(eq(retentionDeletions.itemId, a.itemId));
+    expect(JSON.stringify(row)).not.toMatch(
+      new RegExp(`${a.id}|${a.email}|Tanaka|Mei`)
+    );
+  });
+
+  it('is not sent while a task about the account is open', async () => {
+    const a = await approved();
+    const [task] = await db
+      .insert(staffTasks)
+      .values({
+        type: 'drv_letter',
+        title: 'Test',
+        sourceType: 'user',
+        sourceId: a.id,
+        dueDate: '2020-01-01',
+      } as never)
+      .returning();
+    expect((await run()).noticesSent).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(await tryDelete(a.itemId)).toEqual(['skipped', 'staff_task_open']);
+    await db.delete(staffTasks).where(eq(staffTasks.id, task.id));
+    expect((await run()).noticesSent).toBe(1);
   });
 
   it('is off without a start date, before it, and without deletion', async () => {
@@ -263,7 +302,10 @@ describe('the e-mail', () => {
     );
     expect(await run()).toEqual(off);
     await DeletionSettingsService.setNoticesStart(today, manager);
-    await DeletionSettingsService.setLive({ on: false, reason: 'x' }, manager);
+    await DeletionSettingsService.setLive(
+      { kind: 'retention', on: false, reason: 'x' },
+      manager
+    );
     expect(await run()).toEqual(off);
     expect(send).not.toHaveBeenCalled();
     expect(await db.select().from(retentionNotices)).toEqual([]);

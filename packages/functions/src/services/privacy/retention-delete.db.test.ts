@@ -13,6 +13,8 @@ import {
   vi,
 } from 'vitest';
 import { randomUUID } from 'crypto';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -36,26 +38,46 @@ import {
   claimCorrespondence,
   claimDocuments,
   claimsTable,
+  contractWithdrawals,
 } from '../../drizzle/schema/claims';
-import { claimDocumentVersions } from '../../drizzle/schema/client-requests';
+import {
+  claimDocumentVersions,
+  clientRequests,
+} from '../../drizzle/schema/client-requests';
 import { applications, pendingSessions } from '../../drizzle/schema/gpr';
 import { leads } from '../../drizzle/schema/leads';
 import { invoices } from '../../drizzle/schema/payout-queue';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import {
+  payoutReleaseHolds,
+  payoutReturns,
+  payoutTransferReports,
+} from '../../drizzle/schema/payout-holds';
+import { claimRefilings } from '../../drizzle/schema/claim-refilings';
+import { officeComplaints } from '../../drizzle/schema/complaints';
+import { correctionHolds } from '../../drizzle/schema/correction-holds';
+import { drvObjections } from '../../drizzle/schema/drv-objections';
+import { drvRejections } from '../../drizzle/schema/drv-rejections';
+import { internalReviews } from '../../drizzle/schema/internal-reviews';
+import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
+import { letterActions } from '../../drizzle/schema/letter-actions';
+import {
   auditLogs,
   documents,
   profiles,
+  signatures,
   users,
 } from '../../drizzle/schema/shared';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import privacyAdmin from '../../routes/privacy-admin';
 import { RETENTION_CLASS_KEYS } from '../../utils/privacy-periods';
+import { OPEN_MATTERS, type OpenMatter } from '../../utils/open-matters';
 import { HOLD_KINDS } from '../../utils/retention-rules';
 import type { TaskViewer } from '../../utils/staff-tasks';
-import { readCatalog, ruleFor } from './erase';
+import { ID_LISTS, moneyTables, readCatalog, ruleFor } from './erase';
 import { eraseWaitingFiles } from './erase-files';
+import { openMatters } from './open-matters';
 import { PrivacyPeriodsService } from './periods';
 import { RetentionService } from './retention';
 import { deleteItem } from './retention-delete';
@@ -199,6 +221,7 @@ async function makeContract() {
     sourceType: 'correspondence',
     sourceId: claim.id,
     dueDate: '2001-06-01',
+    status: 'done',
   } as never);
   return {
     userId,
@@ -288,9 +311,17 @@ async function run(batchId: string) {
 }
 const setLive = async (on: boolean) =>
   call('PUT', '/deletion/settings', {
+    kind: 'retention',
     on,
     reason: 'Test',
     confirm: 'TURN ON DELETION',
+  });
+const setTestData = async (on: boolean) =>
+  call('PUT', '/deletion/settings', {
+    kind: 'test_data',
+    on,
+    reason: 'Test',
+    confirm: 'TURN ON TEST DATA DELETION',
   });
 const logOf = async (batchIds: string[]) =>
   db
@@ -336,13 +367,17 @@ afterAll(async () => {
     .delete(privacyRequests)
     .where(inArray(privacyRequests.createdBy, userIds));
   await db.delete(staffTasks).where(inArray(staffTasks.sourceId, claimIds));
+  await db
+    .delete(contractWithdrawals)
+    .where(inArray(contractWithdrawals.userId, userIds));
   for (const t of [invoices, payoutReleases])
     await db.delete(t).where(inArray(t.claimId, claimIds));
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
   await db.delete(auditLogs).where(inArray(auditLogs.resourceId, claimIds));
   await db.delete(applications).where(inArray(applications.userId, userIds));
-  await db.delete(documents).where(inArray(documents.userId, userIds));
+  for (const t of [documents, signatures])
+    await db.delete(t).where(inArray(t.userId, userIds));
   await db.delete(profiles).where(inArray(profiles.userId, userIds));
   await db.delete(users).where(inArray(users.id, userIds));
 });
@@ -384,6 +419,7 @@ describe('the switch', () => {
           expect(await deleteItem(i.id, manager)).toEqual({ state: 'off' });
       }
       const file = await call('POST', '/deletion/files/retry', {
+        kind: 'retention',
         confirm: 'DELETE',
       });
       // Nothing is waiting, so nothing is tried.
@@ -402,7 +438,7 @@ describe('the switch', () => {
     await run(first);
     await setLive(false);
     eraseFile.mockReset().mockResolvedValue(undefined);
-    expect(await eraseWaitingFiles()).toEqual({
+    expect(await eraseWaitingFiles('retention')).toEqual({
       deleted: 0,
       failed: 0,
       off: true,
@@ -414,12 +450,17 @@ describe('the switch', () => {
   it('is for managers, with a reason and the typed words', async () => {
     const put = (body: object, token?: string) =>
       call('PUT', '/deletion/settings', body, token);
-    const good = { on: true, reason: 'Agreed', confirm: 'TURN ON DELETION' };
+    const good = {
+      kind: 'retention',
+      on: true,
+      reason: 'Agreed',
+      confirm: 'TURN ON DELETION',
+    };
     expect((await put(good, caseToken)).status).toBe(403);
     expect((await put({ ...good, confirm: 'yes' })).status).toBe(400);
     expect((await put({ ...good, reason: ' ' })).status).toBe(400);
     expect((await call('GET', '/deletion/settings')).body.live.on).toBe(false);
-    expect((await put(good)).body.live).toMatchObject({
+    expect((await put(good)).body.changed).toMatchObject({
       on: true,
       changed: { reason: 'Agreed', by: { id: manager.id } },
     });
@@ -443,7 +484,675 @@ describe('the switch', () => {
   });
 });
 
+it('every list of ids is known', async () => {
+  // A list has no reference in the database: ID_LISTS (erase.ts) says
+  // whether it holds documents that another claim may still use.
+  const rows = (await db.execute(
+    sql`select table_schema || '.' || table_name || '.' || column_name as c
+        from information_schema.columns
+        where table_schema in ('shared', 'gpr', 'claims', 'vbl')
+          and column_name like '%\\_ids' order by 1`
+  )) as unknown as { c: string }[];
+  expect(rows.map((r) => r.c).sort()).toEqual(ID_LISTS);
+});
+
+describe('two switches', () => {
+  it('neither turns the other on, and bad input turns nothing on', async () => {
+    const both = async () => {
+      const { live, testData } = (await call('GET', '/deletion/settings')).body;
+      return [live.on, testData.on];
+    };
+    const put = (body: unknown) =>
+      call('PUT', '/deletion/settings', body as object);
+    const good = {
+      kind: 'retention',
+      on: true,
+      reason: 'x',
+      confirm: 'TURN ON DELETION',
+    };
+    for (const body of [
+      { data: good },
+      [good],
+      {},
+      { ...good, on: 'true' },
+      { ...good, on: 1 },
+      { ...good, kind: undefined },
+      { ...good, kind: 'all' },
+      // The words of the other switch.
+      { ...good, kind: 'test_data' },
+      { ...good, confirm: 'TURN ON TEST DATA DELETION' },
+    ])
+      expect((await put(body)).status).toBe(400);
+    expect(await both()).toEqual([false, false]);
+    await setTestData(true);
+    expect(await both()).toEqual([false, true]);
+    const c = await makeContract();
+    const [batch] = await approved([c.claimId], ['contract_identity']);
+    expect((await run(batch)).body.code).toBe('live_deletion_off');
+    expect(await exists(documents, c.passport.id)).toBe(true);
+    await setLive(true);
+    await setTestData(false);
+    expect(await both()).toEqual([true, false]);
+  });
+
+  it('files are tried again only under their own switch', async () => {
+    const waiting = async (kind: 'retention' | 'test_data') => {
+      const [d] = await db
+        .insert(retentionDeletions)
+        .values({ kind, result: 'deleted', files: 1, deletedAt: old } as never)
+        .returning();
+      await db.insert(retentionFiles).values({
+        deletionId: d.id,
+        objectKey: `test/${tag}/${kind}`,
+      } as never);
+    };
+    await waiting('retention');
+    await waiting('test_data');
+    await setTestData(true);
+    const retry = (kind: string, token?: string) =>
+      call('POST', '/deletion/files/retry', { kind, confirm: 'DELETE' }, token);
+    expect((await retry('retention')).body.code).toBe('live_deletion_off');
+    expect((await retry('test_data', caseToken)).status).toBe(403);
+    expect((await call('GET', '/deletion/settings')).body.filesWaiting).toEqual(
+      { retention: 1, test_data: 1 }
+    );
+    expect((await retry('test_data')).body).toMatchObject({
+      deleted: 1,
+      filesWaiting: 0,
+    });
+    expect(eraseFile.mock.calls).toEqual([[`test/${tag}/test_data`]]);
+    await db.delete(retentionFiles);
+    await db.delete(retentionDeletions);
+  });
+});
+
+/** Something open on a claim; `settle` ends it. */
+const release = async (claimId: string) =>
+  (
+    await db
+      .insert(payoutReleases)
+      .values({
+        claimId,
+        status: 'paid',
+        amountReceivedEur: '100.00',
+        valueDate: '2001-01-05',
+        feeEur: '10.00',
+        lawFirmFeeEur: '1.00',
+        atlaesShareEur: '9.00',
+        clientAmountEur: '90.00',
+        createdAt: old,
+      } as never)
+      .returning()
+  )[0].id as string;
+const rejection = async (claimId: string, set: object = {}) =>
+  (
+    await db
+      .insert(drvRejections)
+      .values({
+        claimId,
+        state: 'recorded',
+        disposition: 'no_objection',
+        decisionDate: '2001-05-01',
+        ...set,
+      } as never)
+      .returning()
+  )[0].id as string;
+const add = (table: any, values: object) =>
+  db.insert(table).values(values as never);
+const change = (table: any, claimId: string, set: object) =>
+  db
+    .update(table)
+    .set(set as never)
+    .where(eq(table.claimId, claimId));
+type Case = [
+  OpenMatter,
+  string,
+  (id: string) => Promise<unknown>,
+  (id: string) => Promise<unknown>,
+];
+const objection = (state: string): Case => [
+  'objection_open',
+  state,
+  async (claimId) =>
+    add(drvObjections, {
+      rejectionId: await rejection(claimId, {
+        disposition: 'objection_submitted',
+      }),
+      state,
+    }),
+  () =>
+    db
+      .update(drvObjections)
+      .set({ state: 'resolved', outcome: 'rejected' } as never)
+      .where(eq(drvObjections.state, state as never)),
+];
+const refiling = (state: string): Case => [
+  'refiling_open',
+  state,
+  async (claimId) =>
+    add(claimRefilings, {
+      claimId,
+      rejectionId: await rejection(claimId),
+      state,
+      createdAt: old,
+    }),
+  async (claimId) => {
+    await change(claimRefilings, claimId, { state: 'filed' });
+    await rejection(claimId);
+  },
+];
+const OPEN_CASES: Case[] = [
+  objection('preparing'),
+  objection('pending'),
+  [
+    'rejection_open',
+    'not confirmed',
+    (id) => rejection(id, { state: 'possible' }),
+    (id) => change(drvRejections, id, { state: 'dismissed' }),
+  ],
+  [
+    'rejection_open',
+    'not decided',
+    (id) => rejection(id, { disposition: null }),
+    (id) => change(drvRejections, id, { disposition: 'no_objection' }),
+  ],
+  [
+    'rejection_open',
+    'the deadline runs',
+    (id) => rejection(id, { objectionDeadline: '2999-01-01' }),
+    (id) => change(drvRejections, id, { objectionDeadline: '2001-06-01' }),
+  ],
+  refiling('preparing'),
+  refiling('filed'),
+  [
+    'refiling_open',
+    'planned',
+    (id) => rejection(id, { nextAction: 'schedule_resubmission' }),
+    (id) => change(drvRejections, id, { nextAction: 'explain_close' }),
+  ],
+  [
+    'return_open',
+    'returned payment',
+    async (claimId) =>
+      add(payoutReturns, {
+        claimId,
+        releaseId: await release(claimId),
+        leg: 'line',
+        instructionVersion: 1,
+        sentEur: '90.00',
+        source: 'staff',
+        reason: 'Test',
+      }),
+    (id) => change(payoutReturns, id, { closedAt: old }),
+  ],
+  [
+    'return_open',
+    'reported transfer',
+    async (claimId) =>
+      add(payoutTransferReports, {
+        claimId,
+        releaseId: await release(claimId),
+        lineId: randomUUID(),
+        kind: 'transfer',
+        part: 1,
+        parts: 1,
+        amount: '90.00',
+        paidOn: '2001-01-06',
+      }),
+    (id) => change(payoutTransferReports, id, { resolvedAt: old }),
+  ],
+  [
+    'release_hold',
+    '',
+    async (claimId) =>
+      add(payoutReleaseHolds, {
+        claimId,
+        releaseId: await release(claimId),
+        kind: 'other',
+        reason: 'Test',
+      }),
+    (id) => change(payoutReleaseHolds, id, { liftedAt: old }),
+  ],
+  [
+    'correction_hold',
+    '',
+    (claimId) =>
+      add(correctionHolds, {
+        claimId,
+        reason: 'Test',
+        filingState: 'released',
+      }),
+    (id) => change(correctionHolds, id, { endedAt: old, endKind: 'settled' }),
+  ],
+  [
+    'complaint_open',
+    'sent, no answer',
+    (claimId) =>
+      add(officeComplaints, {
+        claimId,
+        decision: 'file',
+        status: 'sent',
+        reason: 'Test',
+        sentOn: '2001-05-02',
+      }),
+    (id) => rejection(id, { decisionDate: '2001-05-20' }),
+  ],
+  [
+    'withdrawal_open',
+    '',
+    async (claimId) => {
+      const [c] = await db
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId));
+      return add(contractWithdrawals, {
+        claimId,
+        userId: c.userId,
+        policyVersion: 'x',
+        declarationText: 'x',
+        receivedAt: old,
+      });
+    },
+    (claimId) =>
+      add(retentionClosures, {
+        claimId,
+        kind: 'withdrawal',
+        closedOn: '2001-06-02',
+        evidence: 'Test',
+      }),
+  ],
+  ...(['open', 'received'] as const).map(
+    (state): Case => [
+      'client_request_open',
+      state,
+      (claimId) =>
+        add(clientRequests, {
+          claimId,
+          kind: 'other',
+          text: 'Test',
+          button: 'Test',
+          state,
+        }),
+      (id) => change(clientRequests, id, { state: 'closed' }),
+    ]
+  ),
+  ...(['claimId', 'sourceId'] as const).map(
+    (by): Case => [
+      'staff_task_open',
+      by,
+      (id) =>
+        add(staffTasks, {
+          type: 'drv_letter',
+          title: 'Test',
+          sourceType: 'claim',
+          sourceId: 'x',
+          [by]: id,
+          dueDate: '2001-06-01',
+        }),
+      (id) =>
+        db
+          .update(staffTasks)
+          .set({ status: 'done' } as never)
+          .where(eq(staffTasks[by], id)),
+    ]
+  ),
+  [
+    'letter_action_open',
+    '',
+    async (claimId) => {
+      const [letter] = await db
+        .insert(lawFirmLetters)
+        .values({
+          claimId,
+          createdAt: old,
+          fileName: 'letter.pdf',
+          s3Key: `test/${tag}/${randomUUID()}.pdf`,
+          fileSize: 1,
+          fileType: 'application/pdf',
+          fileSha256: randomUUID(),
+          status: 'filed',
+          ocrStatus: 'done',
+          matchReason: 'manual',
+        } as never)
+        .returning();
+      return add(letterActions, {
+        claimId,
+        letterId: letter.id,
+        kind: 'other',
+        title: 'Test',
+      });
+    },
+    (id) => change(letterActions, id, { status: 'done' }),
+  ],
+  [
+    'internal_review_open',
+    '',
+    (claimId) =>
+      add(internalReviews, { claimId, state: 'open', question: 'Test' }),
+    (id) => change(internalReviews, id, { state: 'recorded' }),
+  ],
+];
+
+describe('something open protects a claim', () => {
+  it('every entry of the list has a test', () => {
+    expect([...new Set(OPEN_CASES.map((c) => c[0]))].sort()).toEqual(
+      Object.keys(OPEN_MATTERS).sort()
+    );
+  });
+
+  it.each(OPEN_CASES)('%s %s', async (matter, _, open, settle) => {
+    const c = await makeContract();
+    expect((await openMatters(db)).get(c.claimId)).toBeUndefined();
+    // Opened after the approval: the run leaves everything.
+    const batches = await approved([c.claimId]);
+    expect(batches).toHaveLength(2);
+    await setLive(true);
+    await open(c.claimId);
+    const before = await traces([c.claimId]);
+    for (const id of batches) {
+      const { deletion } = (await run(id)).body;
+      expect(deletion).toMatchObject({ deleted: 0, failed: 0 });
+      for (const l of deletion.log) expect(l.reasons).toContain(matter);
+    }
+    expect(await traces([c.claimId])).toEqual(before);
+    // The next trial run leaves it out, with the reason for the screen.
+    for (const cadence of ['quarterly', 'annual'] as const) {
+      const id = await RetentionService.prepare(cadence, manager);
+      const items = await db
+        .select()
+        .from(retentionBatchItems)
+        .where(
+          and(
+            eq(retentionBatchItems.batchId, id!),
+            eq(retentionBatchItems.subjectId, c.claimId)
+          )
+        );
+      expect(items.length).toBeGreaterThan(0);
+      for (const i of items) {
+        expect(i.state).toBe('excluded');
+        expect(i.reasons).toContain(matter);
+      }
+    }
+    await settle(c.claimId);
+    expect((await openMatters(db)).get(c.claimId)).toBeUndefined();
+  });
+});
+
+describe('what another claim still uses', () => {
+  /** A second claim of the same person, not finished. */
+  async function second(c: Awaited<ReturnType<typeof makeContract>>, set = {}) {
+    const [claim] = await db
+      .insert(claimsTable)
+      .values({
+        userId: c.userId,
+        caseType: 'drv_refund',
+        status: 'submitted',
+        firstName: 'Mei',
+        lastName: 'Tanaka',
+        iban: 'TEST-IBAN',
+        ...set,
+      } as never)
+      .returning();
+    claimIds.push(claim.id);
+    return claim.id as string;
+  }
+  type Contract = Awaited<ReturnType<typeof makeContract>>;
+  const SHARED: [
+    string,
+    any,
+    (c: Contract, other: string) => Promise<string>,
+  ][] = [
+    [
+      'a passport file',
+      documents,
+      async (c, claimId) => {
+        await add(claimDocuments, {
+          claimId,
+          documentId: c.passport.id,
+          documentRole: 'passport',
+        });
+        return c.passport.id;
+      },
+    ],
+    [
+      'an earlier version of a file',
+      documents,
+      async (c, claimId) => {
+        await add(claimDocumentVersions, {
+          claimId,
+          documentId: c.other.id,
+          documentRole: 'passport',
+          addedAt: old,
+        });
+        return c.other.id;
+      },
+    ],
+    [
+      'the file of a letter',
+      documents,
+      async (c, claimId) => {
+        await add(claimCorrespondence, {
+          claimId,
+          documentId: c.letter.id,
+          direction: 'firm_to_atlaes',
+          source: 'admin',
+          receivedDate: '2026-05-01',
+        });
+        return c.letter.id;
+      },
+    ],
+    [
+      'a file in the list of a second application',
+      documents,
+      async (c, claimId) => {
+        await add(claimRefilings, {
+          claimId,
+          rejectionId: await rejection(claimId),
+          documentIds: [c.passport.id],
+        });
+        return c.passport.id;
+      },
+    ],
+    [
+      'the application',
+      applications,
+      async (c, claimId) => {
+        await db
+          .update(claimsTable)
+          .set({ applicationId: c.applicationId })
+          .where(eq(claimsTable.id, claimId));
+        return c.applicationId;
+      },
+    ],
+    [
+      'the signature',
+      signatures,
+      async (c, claimId) => {
+        const [s] = await db
+          .insert(signatures)
+          .values({
+            userId: c.userId,
+            signatureData: 'x',
+            s3Key: `test/${tag}/${randomUUID()}.png`,
+          } as never)
+          .returning();
+        await db
+          .update(claimsTable)
+          .set({ signatureId: s.id })
+          .where(inArray(claimsTable.id, [c.claimId, claimId]));
+        return s.id;
+      },
+    ],
+  ];
+
+  it.each(SHARED)('stays: %s', async (_, table, share) => {
+    const c = await makeContract();
+    const other = await second(c);
+    const id = await share(c, other);
+    const before = await db.execute(
+      sql`select x::text as t from claims.claims x where id = ${other}`
+    );
+    const batches = await approved([c.claimId]);
+    await setLive(true);
+    for (const b of batches)
+      expect((await run(b)).body.deletion).toMatchObject({
+        skipped: 0,
+        failed: 0,
+      });
+    expect(await exists(claimsTable, c.claimId)).toBe(false);
+    const [kept] = await db.select().from(table).where(eq(table.id, id));
+    expect(kept).toBeTruthy();
+    expect(eraseFile.mock.calls.flat()).not.toContain(kept.s3Key ?? 'none');
+    // The other claim to the letter, with its bank details.
+    expect(
+      await db.execute(
+        sql`select x::text as t from claims.claims x where id = ${other}`
+      )
+    ).toEqual(before);
+    expect((await logOf(batches)).flatMap((l) => l.reasons)).toContain(
+      'shared_kept'
+    );
+  });
+
+  it('goes with the last claim that used it', async () => {
+    const c = await makeContract();
+    const other = await second(c, {
+      status: 'rejected',
+      submittedAt: old,
+      createdAt: old,
+    });
+    await add(claimDocuments, {
+      claimId: other,
+      documentId: c.passport.id,
+      documentRole: 'passport',
+    });
+    await add(retentionClosures, {
+      claimId: other,
+      kind: 'rejection_final',
+      closedOn: '2001-06-01',
+      evidence: 'Test',
+    });
+    const batches = await approved([c.claimId, other]);
+    await setLive(true);
+    for (const b of batches) await run(b);
+    for (const id of [c.claimId, other])
+      expect(await exists(claimsTable, id)).toBe(false);
+    expect(await exists(documents, c.passport.id)).toBe(false);
+    expect(eraseFile.mock.calls.flat()).toContain(c.passport.s3Key);
+  });
+
+  it('a staff task of another claim that names this one stays', async () => {
+    const c = await makeContract();
+    const other = await second(c);
+    const [task] = await db
+      .insert(staffTasks)
+      .values({
+        type: 'drv_letter',
+        title: 'Other claim',
+        claimId: other,
+        sourceType: 'claim',
+        sourceId: c.claimId,
+        dueDate: '2001-06-01',
+        status: 'done',
+      } as never)
+      .returning();
+    const batches = await approved([c.claimId]);
+    await setLive(true);
+    for (const b of batches) await run(b);
+    expect(await exists(claimsTable, c.claimId)).toBe(false);
+    expect(await exists(staffTasks, task.id)).toBe(true);
+    await db.delete(staffTasks).where(eq(staffTasks.id, task.id));
+  });
+});
+
+describe('each record of a payment has its own years', () => {
+  it('a return closed a year ago stays with its release of 2001', async () => {
+    const c = await makeContract();
+    const releaseId = await release(c.claimId);
+    const recent = new Date(Date.now() - 365 * 86_400_000);
+    const [ret] = await db
+      .insert(payoutReturns)
+      .values({
+        claimId: c.claimId,
+        releaseId,
+        leg: 'line',
+        instructionVersion: 1,
+        sentEur: '90.00',
+        source: 'staff',
+        reason: 'Test',
+        recordedAt: old,
+        closedAt: recent,
+      } as never)
+      .returning();
+    const batches = await approved([c.claimId]);
+    await setLive(true);
+    for (const b of batches) await run(b);
+    expect(await exists(payoutReturns, ret.id)).toBe(true);
+    expect(await exists(payoutReleases, releaseId)).toBe(true);
+    expect(await exists(claimsTable, c.claimId)).toBe(true);
+  });
+
+  it('everything that hangs on a release counts as such a record', async () => {
+    const catalog = await readCatalog(db);
+    const money = moneyTables(catalog);
+    for (const t of [
+      'claims.payout_returns',
+      'claims.payout_transfer_reports',
+      'claims.payout_instructions',
+      'claims.mandate_terms',
+      'claims.payout_release_holds',
+    ])
+      expect(money.has(t)).toBe(true);
+    // A new table on a release: list it with its date in
+    // retention-candidates.ts, or every release with one is kept.
+    const source = readFileSync(
+      join(__dirname, 'retention-candidates.ts'),
+      'utf8'
+    );
+    expect([...money].filter((t) => !source.includes(`'${t}'`))).toEqual([]);
+  });
+});
+
 describe('an approved run', () => {
+  it('deletes each item once when three calls come together', async () => {
+    const c = await makeContract();
+    const [batch] = await approved([c.claimId], ['contract_identity']);
+    await setLive(true);
+    const [item] = await db
+      .select()
+      .from(retentionBatchItems)
+      .where(
+        and(
+          eq(retentionBatchItems.batchId, batch),
+          eq(retentionBatchItems.state, 'approved')
+        )
+      );
+    const all = await Promise.all(
+      [1, 2, 3].map(() => deleteItem(item.id, manager))
+    );
+    expect(all.map((r) => r.state).sort()).toEqual([
+      'already',
+      'already',
+      'deleted',
+    ]);
+    await eraseWaitingFiles('retention');
+  });
+
+  it('a file added after the approval stays', async () => {
+    const c = await makeContract();
+    const batches = await approved([c.claimId]);
+    const added = await makeFile(c.userId);
+    await add(claimDocuments, {
+      claimId: c.claimId,
+      documentId: added.id,
+      documentRole: 'passport',
+    });
+    await setLive(true);
+    for (const b of batches) await run(b);
+    expect(await exists(documents, added.id)).toBe(true);
+    expect(eraseFile.mock.calls.flat()).not.toContain(added.s3Key);
+  });
+
   it('deletes rows and files, once, and logs no personal data', async () => {
     const c = await makeContract();
     const neighbour = await makeContract();
@@ -787,7 +1496,10 @@ describe('failures', () => {
     ]);
     eraseFile.mockReset().mockResolvedValue(undefined);
     const retry = () =>
-      call('POST', '/deletion/files/retry', { confirm: 'DELETE' });
+      call('POST', '/deletion/files/retry', {
+        kind: 'retention',
+        confirm: 'DELETE',
+      });
     expect((await retry()).body).toMatchObject({
       deleted: 1,
       failed: 0,

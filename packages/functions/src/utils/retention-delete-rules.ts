@@ -18,14 +18,20 @@ import type { IsoDate } from '../services/payout-flow/deadlines';
 
 /** Typed by a manager; the server compares it. */
 export const DELETE_PHRASE = 'DELETE';
-export const TURN_ON_PHRASE = 'TURN ON DELETION';
+/** One switch per kind; turning one on leaves the other as it is. */
+export const TURN_ON_PHRASES = {
+  retention: 'TURN ON DELETION',
+  test_data: 'TURN ON TEST DATA DELETION',
+} as const;
 
-/** Why an approved item was not deleted. */
+/** Why an approved item was not deleted, or what stayed. */
 export const DELETION_REASONS: Record<string, string> = {
   ...RECHECK_REASONS,
   period_changed: 'The period changed since the approval',
   records_kept: 'Records that are still kept would go with it',
   reference_kept: 'Another record that is kept still refers to it',
+  other_claim: 'A record of another claim would go with it',
+  shared_kept: 'What another claim still uses was kept',
   notice_missing: 'The client was not told about the deletion yet',
   notice_waiting: 'The date named to the client is not reached yet',
   notice_failed: 'The notice to the client did not arrive: a person decides',
@@ -105,12 +111,14 @@ export function deletionProblems(
 /**
  * True when a row that would go is listed by the rules and is not part of
  * the approved item: it has its own period, was set aside, or is new. An
- * account or a claim nobody approved never goes with something else.
+ * account or a claim nobody approved never goes with something else, and
+ * neither does a record of a payment that the rules do not know yet.
  */
 export function takesKeptRecords(
   rows: Map<string, Set<string>>,
   approved: Records[],
-  candidates: Candidate[]
+  candidates: Candidate[],
+  money: ReadonlySet<string> = new Set()
 ): boolean {
   const own = new Set(keysOf(approved));
   const listed = new Set(candidates.flatMap((c) => keysOf(c.records)));
@@ -120,6 +128,7 @@ export function takesKeptRecords(
       if (own.has(key)) continue;
       if (listed.has(key)) return true;
       if (table === 'shared.users' || table === 'claims.claims') return true;
+      if (money.has(table)) return true;
     }
   return false;
 }

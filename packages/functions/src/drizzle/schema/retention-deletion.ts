@@ -19,30 +19,52 @@ const at = (name: string) => timestamp(name, { withTimezone: true });
 const person = (name: string) =>
   uuid(name).references(() => users.id, { onDelete: 'set null' });
 
-/** One row at most. No row, or `live_deletion` false: nothing is deleted. */
+/** One row at most. No row, or a switch false: nothing of it is deleted. */
 export const retentionSettings = shared.table('retention_settings', {
   id: smallint('id').primaryKey().default(1),
   liveDeletion: boolean('live_deletion').notNull().default(false),
   liveDeletionChangedAt: at('live_deletion_changed_at'),
   liveDeletionChangedBy: person('live_deletion_changed_by'),
   liveDeletionReason: text('live_deletion_reason'),
+  testDataDeletion: boolean('test_data_deletion').notNull().default(false),
+  testDataDeletionChangedAt: at('test_data_deletion_changed_at'),
+  testDataDeletionChangedBy: person('test_data_deletion_changed_by'),
+  testDataDeletionReason: text('test_data_deletion_reason'),
   /** First day for notices to inactive accounts; null: none is sent. */
   noticesStartOn: date('notices_start_on'),
 });
 
 export type DeletionResult = 'deleted' | 'skipped' | 'failed';
+/** Each has a switch of its own. */
+export type DeletionKind = 'retention' | 'test_data';
+
+/** One claim or account that the test-data tool removed. */
+export interface RemovedSubject {
+  type: 'claim' | 'account';
+  id: string;
+  /** The test address of the account; others are never removed. */
+  address: string;
+}
+/** That the client was told before the account went. */
+export interface NoticeProof {
+  /** `informed`: staff told the client another way. */
+  how: 'sent' | 'informed';
+  /** The day the client was told. */
+  toldOn: string | null;
+  /** The day of the deletion that was named. */
+  deleteOn: string | null;
+}
 
 /**
  * What was deleted: counts per table and reason codes, no personal data.
- * One row per approved item, or per removal of test data.
+ * One row per approved item, or per removal of test data; that one also
+ * names the test claims and accounts.
  */
 export const retentionDeletions = shared.table(
   'retention_deletions',
   {
     id: uuid('id').defaultRandom().primaryKey(),
-    kind: varchar('kind', { length: 10 })
-      .$type<'retention' | 'test_data'>()
-      .notNull(),
+    kind: varchar('kind', { length: 10 }).$type<DeletionKind>().notNull(),
     batchId: uuid('batch_id'),
     itemId: uuid('item_id'),
     class: varchar('class', { length: 40 }),
@@ -53,6 +75,10 @@ export const retentionDeletions = shared.table(
       .notNull()
       .default({}),
     files: integer('files').notNull().default(0),
+    /** `test_data` only. */
+    subjects: jsonb('subjects').$type<RemovedSubject[]>().notNull().default([]),
+    /** Accounts only; the notice itself goes with the account. */
+    notice: jsonb('notice').$type<NoticeProof>(),
     attempts: integer('attempts').notNull().default(1),
     actorId: person('actor_id'),
     attemptedAt: at('attempted_at').notNull().defaultNow(),

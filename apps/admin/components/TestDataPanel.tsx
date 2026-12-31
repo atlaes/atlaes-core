@@ -17,12 +17,16 @@ import {
   TEST_DATA_WARNINGS,
   isEmpty,
   removalBlock,
+  subjectText,
   tableName,
   toggled,
   total,
 } from '@/lib/test-data-rules';
 import { PRIVACY_KEY } from '@/lib/privacy-api';
-import { useDeletionSettings } from '@/components/RetentionDeletion';
+import {
+  DeletionSwitch,
+  useDeletionSettings,
+} from '@/components/RetentionDeletion';
 import { nameOf, useRefreshPrivacy } from '@/components/PrivacyRequestsCard';
 import {
   Button,
@@ -64,7 +68,11 @@ export function TestDataPanel() {
         For test claims and test accounts only, after the management agreed.
         Look at the list first; nothing is deleted before you confirm it. Copies
         in Lexware, at the law firm, the letter service and the bank stay there.
+        What could be a real client is always refused: a real e-mail address, a
+        signature, an invoice, a payment, a download by the law firm or a
+        posting date.
       </p>
+      <DeletionSwitch kind="test_data" />
       <form
         className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
@@ -128,12 +136,19 @@ export function TestDataPanel() {
         <section className="space-y-1 text-sm">
           <h2 className="font-semibold text-gray-900">Removed so far</h2>
           {log.data.map((l) => (
-            <p key={l.id}>
-              {formatDate(l.at, true)}, {nameOf(l.by)}: {total(l.counts)}{' '}
-              records, {l.files} files
-              {l.filesWaiting > 0 &&
-                `. ${l.filesWaiting} files still to be deleted: use “Try the remaining files again” under Retention`}
-            </p>
+            <div key={l.id}>
+              <p>
+                {formatDate(l.at, true)}, {nameOf(l.by)}: {total(l.counts)}{' '}
+                records, {l.files} files
+                {l.filesWaiting > 0 &&
+                  `. ${l.filesWaiting} files still to be deleted, see above`}
+              </p>
+              <ul className="list-disc break-all pl-5 text-xs text-gray-600">
+                {l.subjects.map((s) => (
+                  <li key={s.id}>{subjectText(s)}</li>
+                ))}
+              </ul>
+            </div>
           ))}
         </section>
       )}
@@ -221,7 +236,7 @@ function Removal({
       }),
     onSuccess: onDone,
   });
-  const live = settings.data?.live.on ?? false;
+  const live = settings.data?.testData.on ?? false;
   const block = removalBlock(live, p, typed, reason);
   return (
     <section className="space-y-3 rounded-md border border-gray-200 bg-white p-3 text-sm">

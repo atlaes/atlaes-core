@@ -6,10 +6,18 @@
  * Works inside the caller's transaction and decides nothing about periods,
  * holds or approvals: only services/privacy/retention-delete.ts and
  * services/privacy/test-data.ts call it, after their own checks. Both read
- * the global switch first.
+ * their switch first.
+ *
+ * A file, a signature or an application that another claim still uses is
+ * left out of the deletion and stays (`shared`). When a row of another claim
+ * would have to go along, nothing is deleted.
+ *
+ * A new table: see "every reference that may be empty is classified" and
+ * "every list of ids is known" in retention-delete.db.test.ts.
  */
 
 import { sql, type SQL } from 'drizzle-orm';
+import { MONEY_TABLES } from '../../utils/test-data-rules';
 
 /** A Drizzle transaction. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -75,6 +83,23 @@ const NEVER = new Set([
   'claims.paper_original_guides',
 ]);
 
+/** Ids of documents in a list instead of a reference: `table` `column`. */
+const DOCUMENT_LISTS: [string, string][] = [
+  ['claims.claim_refilings', 'document_ids'],
+  ['claims.payout_customer_inputs', 'document_ids'],
+];
+/** Other lists of ids: nothing is deleted because of them. */
+const OTHER_LISTS = [
+  'claims.law_firm_letters.candidate_claim_ids',
+  'claims.office_complaints.contact_ids',
+  'claims.office_complaints.letter_ids',
+  'claims.statement_lines.suggested_claim_ids',
+];
+export const ID_LISTS = [
+  ...DOCUMENT_LISTS.map((l) => l.join('.')),
+  ...OTHER_LISTS,
+].sort();
+
 /** Null: a reference that has to be classified first. */
 export function ruleFor(r: Reference): Rule | null {
   if (r.onDelete === 'cascade' || r.required) return 'with_parent';
@@ -84,6 +109,54 @@ export function ruleFor(r: Reference): Rule | null {
   if (r.parent === 'shared.users')
     return /(^|_)(user|client|customer)_id$/.test(r.column) ? null : 'keep';
   return ABOUT_A_PERSON.has(r.parent) ? null : 'keep';
+}
+
+/** Not the way from a row to its claim: these belong to a person. */
+const NOT_VIA = new Set([
+  'shared.users',
+  'shared.documents',
+  'shared.signatures',
+  'shared.law_firms',
+  'shared.law_firm_members',
+  'gpr.applications',
+  'claims.statement_imports',
+]);
+
+/** The references from a table up to the claim; null: it has no claim. */
+export function wayToClaim(
+  references: Reference[],
+  start: string
+): Reference[] | null {
+  const seen = new Set([start]);
+  let ways: Reference[][] = [[]];
+  while (ways.length) {
+    const next: Reference[][] = [];
+    for (const way of ways) {
+      const at = way.at(-1)?.parent ?? start;
+      if (at === 'claims.claims') return way;
+      const up = references
+        .filter((r) => r.child === at && !NOT_VIA.has(r.parent))
+        // Its own claim before another one it names, then a sure one.
+        .sort(
+          (a, b) =>
+            Number(b.column === 'claim_id') - Number(a.column === 'claim_id') ||
+            Number(b.required) - Number(a.required) ||
+            a.column.localeCompare(b.column)
+        );
+      for (const r of up)
+        if (!seen.has(r.parent)) {
+          seen.add(r.parent);
+          next.push([...way, r]);
+        }
+    }
+    // The claim itself first, if one of them reached it.
+    ways = next.sort(
+      (a, b) =>
+        Number(b.at(-1)!.parent === 'claims.claims') -
+        Number(a.at(-1)!.parent === 'claims.claims')
+    );
+  }
+  return null;
 }
 
 interface Catalog {
@@ -180,6 +253,8 @@ export interface ErasePlan {
   extra: Record<string, number>;
   /** Files of these rows, whether or not another row uses them. */
   fileKeys: Set<string>;
+  /** `table:id` of what stays because another claim uses it. */
+  shared: string[];
   /** Why it cannot be done; `table.column` names, no personal data. */
   refusals: string[];
   catalog: Catalog;
@@ -197,6 +272,14 @@ export const countsOf = (plan: ErasePlan): Record<string, number> =>
       .sort(([a], [b]) => a.localeCompare(b))
   );
 
+interface PlanOptions {
+  lock: boolean;
+  /** The claims this is about; what any other claim uses stays. */
+  claims: string[];
+  /** Also files, signatures and applications that nothing else uses. */
+  unusedParents?: boolean;
+}
+
 /**
  * Everything that goes with these records. `lock`: nobody can change them
  * or add to them until the transaction ends.
@@ -204,13 +287,128 @@ export const countsOf = (plan: ErasePlan): Record<string, number> =>
 export async function planErase(
   tx: Tx,
   roots: { table: string; ids: string[] }[],
-  opts: {
-    lock: boolean;
-    /** Also files, signatures and applications that nothing else uses. */
-    unusedParents?: boolean;
-  }
+  opts: PlanOptions
 ): Promise<ErasePlan> {
   const catalog = await readCatalog(tx);
+  const shared = new Set<string>();
+  for (;;) {
+    const plan = await collect(
+      tx,
+      catalog,
+      roots.map((r) => ({
+        ...r,
+        ids: r.ids.filter((id) => !shared.has(`${r.table}:${id}`)),
+      })),
+      opts
+    );
+    const used = await usedByOthers(tx, catalog, plan.rows, opts.claims);
+    const fresh = used.filter((u) => !shared.has(u));
+    // Tried without it, and it would go all the same (with the account).
+    if (fresh.length < used.length) plan.refusals.push('shared');
+    if (!fresh.length || plan.refusals.includes('shared')) {
+      for (const t of await rowsOfOthers(tx, catalog, plan.rows, opts.claims))
+        plan.refusals.push(`other_claim:${t}`);
+      return { ...plan, shared: [...shared].sort() };
+    }
+    for (const u of fresh) shared.add(u);
+  }
+}
+
+/** The claim of the rows of `t`, as a query part; null: they have none. */
+function ownerOf(catalog: Catalog, t: string) {
+  const way = wayToClaim(catalog.references, t);
+  if (!way) return null;
+  if (!way.length) return { from: sql`${table(t)} t0`, owner: sql`t0.id` };
+  const joins = way.slice(0, -1).map(
+    (r, i) =>
+      sql` left join ${table(r.parent)} ${sql.raw(`t${i + 1}`)}
+        on ${sql.raw(`t${i + 1}`)}.${column(catalog.key.get(r.parent) ?? 'id')} = ${sql.raw(`t${i}`)}.${column(r.column)}`
+  );
+  return {
+    from: sql`${table(t)} t0${sql.join(joins, sql``)}`,
+    owner: sql`${sql.raw(`t${way.length - 1}`)}.${column(way.at(-1)!.column)}`,
+  };
+}
+const foreign = (owner: SQL, claims: string[]) =>
+  claims.length
+    ? sql`(${owner} is null or ${owner}::text not in ${list(claims)})`
+    : sql`true`;
+
+/** Files, signatures and applications in the plan that another claim uses. */
+async function usedByOthers(
+  tx: Tx,
+  catalog: Catalog,
+  rows: RowSet,
+  claims: string[]
+): Promise<string[]> {
+  const used = new Set<string>();
+  for (const parent of UNUSED)
+    for (const part of chunks(rows.get(parent) ?? [])) {
+      const note = (found: unknown) => {
+        for (const { id } of rowsOf<{ id: string }>(found))
+          used.add(`${parent}:${id}`);
+      };
+      for (const r of catalog.references.filter((x) => x.parent === parent)) {
+        const o = ownerOf(catalog, r.child);
+        if (o)
+          note(
+            await tx.execute(
+              sql`select distinct t0.${column(r.column)}::text as id from ${o.from}
+                  where t0.${column(r.column)} in ${list(part)}
+                    and ${foreign(o.owner, claims)}`
+            )
+          );
+      }
+      if (parent !== 'shared.documents') continue;
+      for (const [t, c] of DOCUMENT_LISTS) {
+        const o = ownerOf(catalog, t)!;
+        note(
+          await tx.execute(
+            sql`select distinct v.id from ${o.from}
+                join (values ${sql.join(
+                  part.map((id) => sql`(${id}::text)`),
+                  sql`, `
+                )}) v(id) on t0.${column(c)}::text like '%' || v.id || '%'
+                where ${foreign(o.owner, claims)}`
+          )
+        );
+      }
+    }
+  return [...used].sort();
+}
+
+/** Tables of which a row in the plan belongs to another claim. */
+async function rowsOfOthers(
+  tx: Tx,
+  catalog: Catalog,
+  rows: RowSet,
+  claims: string[]
+): Promise<string[]> {
+  const out: string[] = [];
+  for (const [t, ids] of rows) {
+    const o = ownerOf(catalog, t);
+    if (!o) continue;
+    const pk = column(catalog.key.get(t)!);
+    for (const part of chunks(ids)) {
+      const found = await tx.execute(
+        sql`select 1 from ${o.from} where t0.${pk} in ${list(part)}
+              and ${o.owner} is not null and ${foreign(o.owner, claims)} limit 1`
+      );
+      if (rowsOf(found).length) {
+        out.push(t);
+        break;
+      }
+    }
+  }
+  return out.sort();
+}
+
+async function collect(
+  tx: Tx,
+  catalog: Catalog,
+  roots: { table: string; ids: string[] }[],
+  opts: PlanOptions
+): Promise<Omit<ErasePlan, 'shared'>> {
   const rows: RowSet = new Map();
   const extra: Record<string, number> = {};
   const fileKeys = new Set<string>();
@@ -286,7 +484,13 @@ export async function planErase(
         if (t === 'shared.audit_logs' || !uuids.length) continue;
         await include(
           'shared.staff_tasks',
-          (part) => sql`source_id in ${list(part)}`,
+          (part) =>
+            // A task of another claim that names this one stays.
+            sql`source_id in ${list(part)} and (claim_id is null${
+              opts.claims.length
+                ? sql` or claim_id::text in ${list(opts.claims)}`
+                : sql``
+            })`,
           uuids
         );
         await include(
@@ -303,7 +507,7 @@ export async function planErase(
   await spread();
   if (opts.unusedParents)
     for (;;) {
-      const found = await unusedParents(tx, catalog, rows);
+      const found = await unusedParents(tx, catalog, rows, opts.claims);
       if (!found.length) break;
       for (const f of found) await include(f.table, byId(f.table), f.ids);
       await spread();
@@ -333,10 +537,20 @@ export async function planErase(
   return { rows, extra, fileKeys, refusals: [...refusals].sort(), catalog };
 }
 
-const UNUSED = ['shared.documents', 'shared.signatures', 'gpr.applications'];
+/** Kept with whoever still uses them. */
+export const UNUSED = [
+  'shared.documents',
+  'shared.signatures',
+  'gpr.applications',
+];
 
 /** Files the rows of the plan point at and no other row does. */
-async function unusedParents(tx: Tx, catalog: Catalog, rows: RowSet) {
+async function unusedParents(
+  tx: Tx,
+  catalog: Catalog,
+  rows: RowSet,
+  claims: string[]
+) {
   const out: { table: string; ids: string[] }[] = [];
   for (const parent of UNUSED) {
     const refs = catalog.references.filter((r) => r.parent === parent);
@@ -366,6 +580,14 @@ async function unusedParents(tx: Tx, catalog: Catalog, rows: RowSet) {
           if (!has(rows, r.child, x.row)) found.delete(x.id);
       if (!found.size) break;
     }
+    // Named in a list of another claim.
+    for (const u of await usedByOthers(
+      tx,
+      catalog,
+      new Map([[parent, found]]),
+      claims
+    ))
+      found.delete(u.slice(parent.length + 1));
     if (found.size) out.push({ table: parent, ids: [...found] });
   }
   return out;
@@ -442,4 +664,37 @@ export async function erase(tx: Tx, plan: ErasePlan): Promise<string[]> {
         ))
           files.delete(r.key);
   return [...files].sort();
+}
+
+/**
+ * The content of everything in the plan, as hashes: two plans with the same
+ * ones are the same to the letter. Without the history: opening a claim can
+ * add a line to it.
+ */
+export async function contentOf(tx: Tx, plan: ErasePlan): Promise<string[]> {
+  const out = Object.entries(plan.extra).map(([t, n]) => `${t}:${n}`);
+  for (const [t, ids] of plan.rows) {
+    if (t === 'shared.audit_logs') continue;
+    for (const part of chunks(ids))
+      for (const { h } of rowsOf<{ h: string }>(
+        await tx.execute(
+          sql`select md5(x::text) as h from ${table(t)} x
+              where ${column(plan.catalog.key.get(t)!)} in ${list(part)}`
+        )
+      ))
+        out.push(`${t}:${h}`);
+  }
+  return [...out, ...plan.fileKeys].sort();
+}
+
+/**
+ * Tables with a record of a payment: a release and all that hangs on it, so
+ * that one added later counts too.
+ */
+export function moneyTables({ references }: Catalog): Set<string> {
+  const out = new Set([...MONEY_TABLES, 'claims.invoices']);
+  for (const r of references)
+    if (r.parent === 'claims.payout_releases' && ruleFor(r) === 'with_parent')
+      out.add(r.child);
+  return out;
 }

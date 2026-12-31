@@ -1,0 +1,24 @@
+/**
+ * What is still going on with a claim and therefore protects it from the
+ * retention rules: from the trial run, from the deletion and from the notice
+ * to an inactive client. This is the one list; services/privacy/
+ * open-matters.ts says for each entry how it is found. A new procedure with
+ * an end of its own gets an entry in both and a test.
+ */
+export const OPEN_MATTERS = {
+  objection_open: 'An objection against a rejection is open',
+  rejection_open:
+    'A rejection is not decided yet, or its objection deadline still runs',
+  refiling_open: 'A second application is planned, prepared or not decided yet',
+  return_open: 'A returned payment or a reported transfer is not settled',
+  release_hold: 'A payout is stopped',
+  correction_hold: 'The claim is stopped for a correction',
+  complaint_open: 'A complaint to the pension office is open',
+  withdrawal_open:
+    'The client withdrew from the contract; its end is not recorded yet',
+  client_request_open: 'A request to the client is not finished',
+  staff_task_open: 'A staff task about it is open',
+  letter_action_open: 'Something a letter asks for is not done yet',
+  internal_review_open: 'An internal question is not answered',
+} as const;
+export type OpenMatter = keyof typeof OPEN_MATTERS;

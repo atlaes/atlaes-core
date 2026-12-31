@@ -12,14 +12,18 @@ import {
   resolveNotice,
   setLiveDeletion,
   setNoticesStart,
+  type DeletionKind,
   type DeletionNotice,
+  type DeletionSettings,
   type DeletionView,
 } from '@/lib/privacy-deletion-api';
 import {
   DELETE_PHRASE,
-  TURN_ON_PHRASE,
+  SWITCHES,
+  TURN_ON_PHRASES,
   deletionBlock,
   deletionSummary,
+  filesWaitingText,
   logText,
   noticeText,
 } from '@/lib/privacy-deletion-rules';
@@ -50,8 +54,8 @@ export const useDeletionSettings = () =>
     queryFn: getDeletionSettings,
   });
 
-/** The one switch. Off: no approved run and no test data can be deleted. */
-export function LiveDeletionSwitch() {
+/** The switch of one kind, and the files of it that are left over. */
+export function DeletionSwitch({ kind }: { kind: DeletionKind }) {
   const refresh = useRefreshPrivacy();
   const settings = useDeletionSettings();
   const [open, setOpen] = useState(false);
@@ -59,7 +63,12 @@ export function LiveDeletionSwitch() {
   const [typed, setTyped] = useState('');
   const save = useMutation({
     mutationFn: (on: boolean) =>
-      setLiveDeletion({ on, reason: reason.trim(), confirm: typed.trim() }),
+      setLiveDeletion({
+        kind,
+        on,
+        reason: reason.trim(),
+        confirm: typed.trim(),
+      }),
     onSuccess: () => {
       setOpen(false);
       setReason('');
@@ -76,16 +85,17 @@ export function LiveDeletionSwitch() {
     ) : (
       <Spinner />
     );
-  const { on, changed } = settings.data.live;
+  const { on, changed } =
+    kind === 'retention' ? settings.data.live : settings.data.testData;
+  const phrase = TURN_ON_PHRASES[kind];
+  const words = SWITCHES[kind];
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-gray-900">Live deletion</h2>
+          <h2 className="text-sm font-semibold text-gray-900">{words.title}</h2>
           <StatusDot tone={on ? 'bad' : 'neutral'} wrap>
-            {on
-              ? 'On: a manager can delete approved items for good'
-              : 'Off: nothing can be deleted'}
+            {on ? words.on : words.off}
           </StatusDot>
           {changed && (
             <p className="text-xs text-gray-500">
@@ -106,9 +116,9 @@ export function LiveDeletionSwitch() {
             save.mutate(!on);
           }}
         >
-          <Field label="Why, and who agreed" htmlFor="live-deletion-reason">
+          <Field label="Why, and who agreed" htmlFor={`${kind}-switch-reason`}>
             <input
-              id="live-deletion-reason"
+              id={`${kind}-switch-reason`}
               required
               maxLength={1000}
               className={inputClass}
@@ -118,12 +128,12 @@ export function LiveDeletionSwitch() {
           </Field>
           {!on && (
             <Field
-              label={`Type ${TURN_ON_PHRASE}`}
-              htmlFor="live-deletion-confirm"
+              label={`Type ${phrase}`}
+              htmlFor={`${kind}-switch-confirm`}
               hint="Deleted records and files cannot be brought back."
             >
               <input
-                id="live-deletion-confirm"
+                id={`${kind}-switch-confirm`}
                 required
                 autoComplete="off"
                 className={inputClass}
@@ -138,26 +148,95 @@ export function LiveDeletionSwitch() {
             disabled={
               save.isPending ||
               !reason.trim() ||
-              (!on && typed.trim() !== TURN_ON_PHRASE)
+              (!on && typed.trim() !== phrase)
             }
           >
-            {on ? 'Turn live deletion off' : 'Turn live deletion on'}
+            {on ? 'Turn deletion off' : 'Turn deletion on'}
           </Button>
           {save.isError && (
             <ErrorText error={save.error} fallback="Could not save" />
           )}
         </form>
       )}
-      <NoticesStart
-        key={settings.data.noticesStartOn}
-        startOn={settings.data.noticesStartOn}
-      />
+      <WaitingFiles kind={kind} on={on} n={settings.data.filesWaiting[kind]} />
+      {kind === 'retention' && (
+        <NoticesStart
+          key={settings.data.noticesStartOn}
+          startOn={settings.data.noticesStartOn}
+          lines={settings.data.noticeLines}
+        />
+      )}
     </section>
   );
 }
 
+/** Files whose records are gone: a manager can try them again. */
+function WaitingFiles({
+  kind,
+  on,
+  n,
+}: {
+  kind: DeletionKind;
+  on: boolean;
+  n: number;
+}) {
+  const refresh = useRefreshPrivacy();
+  const [typed, setTyped] = useState('');
+  const retry = useMutation({
+    mutationFn: () => retryFiles(kind, typed.trim()),
+    onSettled: () => {
+      setTyped('');
+      refresh();
+    },
+  });
+  const text = filesWaitingText(n);
+  if (!text) return null;
+  const id = `${kind}-files-confirm`;
+  return (
+    <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+      <p className="text-sm text-amber-900" role="status">
+        {text}.{!on && ' Turn the deletion on to try again.'}
+      </p>
+      {on && (
+        <>
+          <Field label={`Type ${DELETE_PHRASE} to confirm`} htmlFor={id}>
+            <input
+              id={id}
+              autoComplete="off"
+              className={`${inputClass} max-w-xs`}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </Field>
+          <Button
+            size="sm"
+            disabled={typed.trim() !== DELETE_PHRASE || retry.isPending}
+            onClick={() => retry.mutate()}
+          >
+            Try the remaining files again
+          </Button>
+        </>
+      )}
+      {retry.data && retry.data.failed > 0 && (
+        <p className="text-sm text-red-700">
+          {retry.data.failed} could not be deleted again. They stay on the list.
+        </p>
+      )}
+      {retry.isError && (
+        <ErrorText error={retry.error} fallback="Could not delete the files" />
+      )}
+    </div>
+  );
+}
+
 /** One e-mail to each inactive account before it may be deleted. */
-function NoticesStart({ startOn }: { startOn: string | null }) {
+function NoticesStart({
+  startOn,
+  lines,
+}: {
+  startOn: string | null;
+  lines: DeletionSettings['noticeLines'];
+}) {
   const refresh = useRefreshPrivacy();
   const [day, setDay] = useState(startOn ?? '');
   const save = useMutation({
@@ -212,6 +291,30 @@ function NoticesStart({ startOn }: { startOn: string | null }) {
       {save.isError && (
         <ErrorText error={save.error} fallback="Could not save the date" />
       )}
+      <details className="text-sm">
+        <summary className="cursor-pointer text-gray-700">
+          Text of the notice
+          {lines.some((l) => !l.approved) &&
+            ' (contains drafts that are not approved)'}
+        </summary>
+        <ul className="mt-2 space-y-1 border-l border-gray-200 pl-3">
+          {lines.map((l) => (
+            <li key={l.text}>
+              {l.text}
+              {(l.when || !l.approved) && (
+                <span className="block text-xs text-gray-600">
+                  {l.when}
+                  {!l.approved && (
+                    <strong className="text-amber-800">
+                      {l.when ? '. ' : ''}Draft, not approved
+                    </strong>
+                  )}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
     </form>
   );
 }
@@ -236,7 +339,7 @@ export function BatchDeletion({ batch }: { batch: BatchView }) {
     onSettled: done,
   });
   const files = useMutation({
-    mutationFn: () => retryFiles(typed.trim()),
+    mutationFn: () => retryFiles('retention', typed.trim()),
     onSettled: done,
   });
   const d = progress ?? deletion.data;
@@ -336,7 +439,7 @@ export function BatchDeletion({ batch }: { batch: BatchView }) {
                         : 'Skipped'}
                   </StatusDot>
                 </Td>
-                <Td nowrap={false}>{logText(l)}</Td>
+                <Td nowrap={false}>{logText(l, formatDate)}</Td>
                 <Td>
                   {formatDate(l.at, true)}, {nameOf(l.by)}
                 </Td>
