@@ -196,6 +196,13 @@ export interface PlannerCase {
    * decision is matched to the funds, then gets one combined invitation.
    */
   gated: boolean;
+  /** Gated: SummitFX confirms the dispatch in its portal, not staff. */
+  dispatchByPortal?: boolean;
+  /**
+   * Signed payouts SummitFX may not send any more, because the claim is
+   * rejected or withdrawn; only while the portal is on.
+   */
+  portalStopped?: { releaseId: string; causes: EndedCause[] }[];
   timers: PayoutTimers;
   /** Rejected, or finished without a payout here: nothing to chase. */
   closed?: boolean;
@@ -246,6 +253,8 @@ export type PlannedAction =
       detail: string;
       /** Subject of the staff notice; default: task label and client. */
       title?: string;
+      /** Shown on the platform only, no mail of any kind. */
+      inAppOnly?: boolean;
       /** Tell the team lead, once. */
       escalate?: boolean;
     };
@@ -346,7 +355,12 @@ function planSignedPayout(
       else if (delay && delay >= c.today) email('ED', delayKey, r.id);
     } else if (delay && delay >= c.today) email('ED', delayKey, r.id);
 
-    if (r.route === 'B' && r.clientLinePaidOn && !r.hold)
+    if (
+      r.route === 'B' &&
+      r.clientLinePaidOn &&
+      !r.hold &&
+      !c.dispatchByPortal
+    )
       task(
         'transfer_record_incomplete',
         `onward:${r.id}`,
@@ -726,6 +740,18 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       open.id,
       true
     );
+
+  // Signed, but gone from SummitFX's portal for the same reason.
+  for (const { releaseId, causes } of c.portalStopped ?? [])
+    out.push({
+      kind: 'task',
+      task: 'ended_claim_payout',
+      key: `ended_claim_payout:${releaseId}:signed:${causes.join('+')}`,
+      releaseId,
+      urgent: true,
+      inAppOnly: true,
+      detail: `The payout is signed, but ${endedText(causes)}. SummitFX no longer sees it in the payment portal and must not send it. Decide what happens with the money. If the payout is to go on, settle the withdrawal or the rejection on the claim; SummitFX then sees it again.`,
+    });
 
   // 7. Still no signature (GPR: day 21): one personal follow-up. GPR: not
   //    while the client could not sign or must not be contacted.

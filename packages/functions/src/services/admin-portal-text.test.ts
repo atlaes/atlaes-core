@@ -228,9 +228,11 @@ describe('portal errors', () => {
     );
     expect(
       say(
-        'This would bring 2026-12-03 to EUR 51000.00, over the daily limit. Check the date.'
+        'This transfer is over the daily limit for 2026-12-03: EUR 1250.50 left.'
       )
-    ).toContain('Das Tageslimit für den 03.12.2026 reicht nicht aus.');
+    ).toBe(
+      'Das Tageslimit für den 03.12.2026 reicht nicht aus. Es verbleiben 1.250,50 €.'
+    );
     const az = (p: AktenzeichenProblem) =>
       say(`Invalid reference: ${AKTENZEICHEN_PROBLEM_TEXT[p]}`);
     expect(az('blank')).toBe('Bitte geben Sie ein Aktenzeichen ein.');

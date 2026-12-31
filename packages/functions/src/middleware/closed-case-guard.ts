@@ -142,6 +142,8 @@ const FOLLOW_UP: RegExp[] = [
   `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
+  // SummitFX waits for the answer; the payment itself is not changed.
+  `POST /api/admin/summitfx/claims/${ID}/questions/${ID}/answer`,
   `POST /api/admin/letters/${ID}/(assign|dismiss|complete|read|duplicate|outside)`,
   `POST /api/admin/letters/${ID}/outside/(acknowledge|reverse)`,
   // What a late letter says, and that somebody read the German original.

@@ -107,6 +107,7 @@ describe('admin ops settings', () => {
       'payout_signing',
       'payout_signer',
       'summitfx_stall',
+      'summitfx_portal',
       'payout_completion',
       'identity_window',
       'application_reminders',

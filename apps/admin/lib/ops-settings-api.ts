@@ -11,6 +11,7 @@ export type OpsSettingKey =
   | 'payout_signing'
   | 'payout_signer'
   | 'summitfx_stall'
+  | 'summitfx_portal'
   | 'payout_completion'
   | 'identity_window'
   | 'application_reminders'
@@ -78,6 +79,15 @@ export interface PayoutSignerSetting {
 }
 
 /** Funded SummitFX payouts without a dispatch: Needs attention. */
+/** Payment portal of the SummitFX operator (lib/summitfx-portal-api.ts). */
+export interface SummitFxPortalSetting {
+  enabled: boolean;
+  /** How long the operator sees a payment after its dispatch. */
+  historyDays: number;
+  /** Date of birth and home address with the recipient's details. */
+  personalDetails: boolean;
+}
+
 export interface SummitFxStallSetting {
   workingDays: number;
 }
@@ -375,6 +385,10 @@ export async function saveOpsSetting(
   value: SummitFxStallSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'summitfx_portal',
+  value: SummitFxPortalSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'payout_completion',
   value: PayoutCompletionSetting
 ): Promise<OpsSetting>;
@@ -471,6 +485,7 @@ export async function saveOpsSetting(
     | PayoutSigningSetting
     | PayoutSignerSetting
     | SummitFxStallSetting
+    | SummitFxPortalSetting
     | StaffTaskOwnersSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting

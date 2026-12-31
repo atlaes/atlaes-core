@@ -26,6 +26,7 @@
  * - "payout_signer": the names in GPR client e-mails (Johannes, 24 Dec
  *   2026): sender, signature of automated mails (payouts included) and
  *   signature of personal updates. Never the case manager's own name.
+ * - "summitfx_portal": the portal of the SummitFX operator, off by default;
  * - "summitfx_stall": working days after which a funded SummitFX payout
  *   without a dispatch shows under Needs attention (same message).
  * - "payout_completion": from which transfer date on a payout completes by
@@ -330,6 +331,23 @@ export const summitFxStallSettingSchema = z.object({
 export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
 export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
   summitFxStallSettingSchema.parse({});
+
+/**
+ * Payment portal of the SummitFX operator (services/summitfx-portal). Off
+ * until a manager switches it on; the staff dispatch form works until then.
+ */
+export const summitFxPortalSettingSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** Calendar days the operator sees their own payments after the dispatch. */
+  historyDays: z.number().int().min(1).max(365).default(30),
+  /** Date of birth and home address beside the bank details. */
+  personalDetails: z.boolean().default(false),
+});
+export type SummitFxPortalSetting = z.output<
+  typeof summitFxPortalSettingSchema
+>;
+export const DEFAULT_SUMMITFX_PORTAL: SummitFxPortalSetting =
+  summitFxPortalSettingSchema.parse({});
 
 const optionalUrl = (hosts: RegExp, what: string) =>
   z
@@ -935,6 +953,11 @@ const SETTINGS = {
     schema: summitFxStallSettingSchema,
     fallback: DEFAULT_SUMMITFX_STALL as unknown,
   },
+  summitfx_portal: {
+    label: 'SummitFX payment portal',
+    schema: summitFxPortalSettingSchema,
+    fallback: DEFAULT_SUMMITFX_PORTAL as unknown,
+  },
   payout_completion: {
     label: 'Automatic completion of payouts (GPR)',
     schema: payoutCompletionSettingSchema,
@@ -1376,6 +1399,17 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_SUMMITFX_STALL;
     }
+  }
+
+  /**
+   * Fails when the setting cannot be read: "off" would open the staff form
+   * beside the portal. `fresh` for whatever records or shows a payment.
+   */
+  static async summitFxPortal(
+    opts: { fresh?: boolean } = {}
+  ): Promise<SummitFxPortalSetting> {
+    if (opts.fresh) clearOpsSettingsCache();
+    return view('summitfx_portal', await load()).value as SummitFxPortalSetting;
   }
 
   /** Fails when the setting cannot be read: the job then reports it. */

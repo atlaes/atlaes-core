@@ -168,7 +168,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   review_issue: 'Client reported an issue with the decision',
   no_signature: 'Payment instruction still not signed',
   ended_claim_payout:
-    'Payout matched on a rejected/withdrawn claim: decide whether to invite the client',
+    'Payout on a rejected/withdrawn claim: decide whether it goes on',
   invite_payout_customer: 'Payout customer is ready: send the invitation',
   transfer_record_incomplete: 'Record the SummitFX payment to the client',
   payment_not_received: 'Client reports the payment has not arrived',
@@ -188,6 +188,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   award_mismatch: 'Decision and payment do not match',
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
+  transfer_over_limit: 'Transfer refused: over the law firm’s daily limit',
   payment_returned: 'Payment came back: check it before it is sent again',
   confirmation_failed: 'Confirmation document not saved',
   assignment_stopped: 'Payment may belong to another case: payout stopped',
@@ -207,6 +208,7 @@ export function taskCapability(
   returnOpen: boolean
 ): Capability | null {
   if (kind === 'fee_owed_back') return 'money.reassign';
+  if (kind === 'transfer_over_limit') return 'payout_hold.release';
   return kind === 'return_to_sender' && returnOpen
     ? 'payout_hold.release'
     : null;
@@ -218,6 +220,7 @@ const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
   'confirmation_failed',
   'bank_change_hold',
   'transfer_reported',
+  'transfer_over_limit',
   'payment_returned',
 ];
 
@@ -315,7 +318,7 @@ export class PayoutEmailService {
             // Deadline alerts are internal: the task notice goes to the
             // case owner or the ops mailbox, never to the law firm.
             const opened = await this.openTask(snap, a);
-            if (a.task === 'ended_claim_payout') {
+            if (a.task === 'ended_claim_payout' && !a.inAppOnly) {
               // Until staff decide or close the task.
               const [open] = await db
                 .select({ id: payoutTasks.id })
@@ -672,6 +675,16 @@ export class PayoutEmailService {
     // a manager decided so.
     const ended = openRelease ? await endedCauses(claim, openRelease.id) : [];
 
+    const dispatchByPortal =
+      gated && (await OpsSettingsService.summitFxPortal()).enabled;
+    const portalStopped: NonNullable<PlannerCase['portalStopped']> = [];
+    if (dispatchByPortal)
+      for (const r of releases)
+        if (r.status === 'signed' && r.route === 'B' && !r.onwardTransferDate) {
+          const causes = await endedCauses(claim, r.id);
+          if (causes.length) portalStopped.push({ releaseId: r.id, causes });
+        }
+
     const contactPaused = isContactPaused(claim, today);
 
     return {
@@ -716,6 +729,8 @@ export class PayoutEmailService {
         sent: new Set(sentRows.map((r) => r.key)),
         timers,
         gated,
+        dispatchByPortal,
+        portalStopped,
         closed:
           claim.status === 'rejected' ||
           (claim.status === 'completed' &&
@@ -1210,7 +1225,10 @@ export class PayoutEmailService {
       );
       const [task] = await tx.select().from(payoutTasks).where(mine);
       if (!task) return null;
-      if (task.kind === 'fee_owed_back') {
+      if (
+        task.kind === 'fee_owed_back' ||
+        task.kind === 'transfer_over_limit'
+      ) {
         const needs = taskCapability(task.kind, false)!;
         const { PayoutFlowError } = await import('../payout-flow');
         if (!(await StaffRolesService.staffCan(actorId, needs)))
@@ -1221,7 +1239,9 @@ export class PayoutEmailService {
           );
         if (!note?.trim())
           throw new PayoutFlowError(
-            'Enter how the invoice was corrected and how the fee goes back.',
+            task.kind === 'fee_owed_back'
+              ? 'Enter how the invoice was corrected and how the fee goes back.'
+              : 'Enter what the law firm said about the transfer.',
             400,
             'reason_required'
           );

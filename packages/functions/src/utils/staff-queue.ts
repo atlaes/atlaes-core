@@ -124,7 +124,12 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'payments',
     label: 'Payments',
-    types: ['payout_alert', 'possible_duplicate', 'outside_payment'],
+    types: [
+      'payout_alert',
+      'provider_details',
+      'possible_duplicate',
+      'outside_payment',
+    ],
   },
   {
     key: 'internal_reviews',

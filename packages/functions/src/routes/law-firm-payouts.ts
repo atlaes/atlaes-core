@@ -39,6 +39,9 @@ import {
   PayoutOnHoldError,
   PayoutQueueError,
   PayoutQueueService,
+  PayoutRightError,
+  firmQueue,
+  isRealDay,
 } from '../services/payout-queue';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import { PayoutFlowError } from '../services/payout-flow';
@@ -71,7 +74,20 @@ function fail(c: Context, error: unknown, fallback: string) {
       error.status
     );
   if (error instanceof PayoutOnHoldError)
-    return c.json({ success: false, error: error.message }, 409);
+    return c.json(
+      {
+        success: false,
+        error: error.message,
+        code: 'on_hold',
+        reason: error.firmReason,
+      },
+      409
+    );
+  if (error instanceof PayoutRightError)
+    return c.json(
+      { success: false, error: error.message, code: 'firm_right_missing' },
+      403
+    );
   if (error instanceof PayoutQueueError)
     return c.json(
       { success: false, error: error.message, code: error.code },
@@ -126,7 +142,7 @@ function invalid(c: Context, result: z.SafeParseError<unknown>) {
   );
 }
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const isoDate = z.string().refine(isRealDay, 'Invalid date');
 // ---------------------------------------------------------------------------
 // Law firm
 // ---------------------------------------------------------------------------
@@ -151,7 +167,7 @@ lawFirmPayouts.get('/', payouts, async (c) => {
   try {
     const { firm } = c.get('firm');
     const queue = await PayoutQueueService.listQueue(firm.id);
-    return c.json({ success: true, ...queue });
+    return c.json({ success: true, ...firmQueue(queue) });
   } catch (error) {
     return fail(c, error, 'Failed to load payout queue');
   }
@@ -184,14 +200,18 @@ lawFirmPayouts.post(
         c,
         z.object({
           paidOn: isoDate.optional(),
-          confirmOverrun: z.boolean().optional(),
-          // Required: a page opened before the line changed must not
-          // record another amount than the one transferred.
+          // Required: a page opened before the transfer changed must not
+          // record another one than the one that went out.
           seen: z.object({
             amount: z.number().positive(),
             part: z.number().int().positive(),
             parts: z.number().int().positive(),
+            recipient: z.string().max(255),
+            account: z.string().max(100),
+            reference: z.string().max(255),
+            instructionVersion: z.number().int().nonnegative(),
           }),
+          confirmedAccount: z.string().max(100).optional(),
         })
       );
       if (!parsed.success) return invalid(c, parsed);
@@ -200,11 +220,16 @@ lawFirmPayouts.post(
         lineId: c.req.param('id') as string,
         paidOn: parsed.data.paidOn ?? null,
         seen: parsed.data.seen,
-        confirmOverrun: parsed.data.confirmOverrun,
+        confirmedAccount: parsed.data.confirmedAccount,
+        checkRight: true,
         actorId: c.get('user').id,
         ip: portalClientIp(c),
       });
-      return c.json({ success: true, ...result });
+      return c.json({
+        success: true,
+        repeated: result.repeated,
+        paidOn: result.line.paidOn,
+      });
     } catch (error) {
       return fail(c, error, 'Failed to mark line paid');
     }
@@ -241,6 +266,22 @@ lawFirmPayouts.post(
     }
   }
 );
+
+/** Recorded transfers to correct: by day, or by at least 3 characters. */
+lawFirmPayouts.get('/recorded', payouts, async (c) => {
+  try {
+    const { firm } = c.get('firm');
+    const search = z
+      .object({ q: z.string().trim().max(100), day: isoDate })
+      .partial()
+      .safeParse(c.req.query());
+    if (!search.success) return invalid(c, search);
+    const found = await PayoutQueueService.findRecorded(firm.id, search.data);
+    return c.json({ success: true, ...found });
+  } catch (error) {
+    return fail(c, error, 'Failed to find recorded transfers');
+  }
+});
 
 /** Corrects a recorded transfer; paidOn null = not sent or returned. */
 lawFirmPayouts.post(
@@ -280,6 +321,8 @@ lawFirmPayouts.post('/debits', payouts, async (c) => {
     const parsed = await body(
       c,
       z.object({
+        // Made by the page: a repeated save is the same debit.
+        id: z.string().uuid().optional(),
         paidOn: isoDate,
         amount: z.number().positive().max(10_000_000),
         note: z.string().trim().max(200).nullable().optional(),
@@ -287,6 +330,7 @@ lawFirmPayouts.post('/debits', payouts, async (c) => {
     );
     if (!parsed.success) return invalid(c, parsed);
     await PayoutQueueService.addDebit({
+      id: parsed.data.id,
       firmId: firm.id,
       paidOn: parsed.data.paidOn,
       amount: parsed.data.amount,
@@ -333,11 +377,17 @@ lawFirmPayouts.get(
         .optional()
         .safeParse(c.req.query('release'));
       if (!release.success) return invalid(c, release);
+      const mode = z
+        .enum(['view', 'download'])
+        .default('download')
+        .safeParse(c.req.query('mode'));
+      if (!mode.success) return invalid(c, mode);
       const result = await PayoutQueueService.getDownload({
         firmId: firm.id,
         claimId: c.req.param('id') as string,
         releaseId: release.data ?? null,
         kind: c.req.param('kind') as 'ze' | 'bescheid',
+        mode: mode.data,
         actorId: c.get('user').id,
         ip: portalClientIp(c),
       });

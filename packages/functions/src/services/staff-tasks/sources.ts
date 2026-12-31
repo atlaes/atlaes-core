@@ -1048,6 +1048,12 @@ export class StaffTaskSources {
           await closeForSource(tx, { dedupeKeys: [payoutKey(sourceId)] }, by);
         });
       }
+      case 'summitfx_question': {
+        // Loaded on use: that file imports this one's store.
+        const { syncQuestionTask } =
+          await import('../summitfx-portal/questions');
+        return syncQuestionTask(exec, sourceId, by);
+      }
       case 'possible_duplicate': {
         const { syncDuplicateTasks } =
           await import('../statement-import/duplicate-tasks');
@@ -1185,6 +1191,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
+  summitfx_question:
+    'It closes when you answer SummitFX under “Payout” on the claim.',
   payout_task: 'It closes when the alert is done in the payout section.',
   office_action: 'It closes when the call is logged under “DRV calls”.',
   senior_review:
