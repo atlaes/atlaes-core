@@ -1380,7 +1380,21 @@ export class ClientUpdatesService {
       const row = await this.lockCase(tx, claimId);
       this.requireFirmDate(row, date);
       if (!row.submissionDate) await this.requirePapers(row, tx);
-      if (!row.submissionDate || row.submissionDate === date) return;
+      if (!row.submissionDate) return;
+      if (row.submissionDate === date) {
+        // The same day again, after the firm said "not posted": it counts now.
+        const { dateOverruled } =
+          await import('../document-signing/pack-current');
+        if (await dateOverruled(claimId, tx))
+          await tx.insert(auditLogs).values({
+            userId: actor.id,
+            action: 'client_updates_submission_confirmed',
+            resource: 'claim',
+            resourceId: claimId,
+            details: { submissionDate: date, reason: reason || null },
+          });
+        return;
+      }
       if (!reason) {
         throw new Error(
           `Invalid submission date: ${row.submissionDate} is already recorded; give a reason to change it`

@@ -52,6 +52,7 @@ import * as directPack from '../services/drv-pack/direct-pack';
 import {
   packOutOfDate,
   packsOutOfDate,
+  postedByDate,
 } from '../services/document-signing/pack-current';
 import * as signatureTask from '../services/identity-signature-task';
 import { signaturesMissing } from '../services/identity-correction-state';
@@ -882,6 +883,101 @@ describe('a posting that staff recorded, not the law firm', () => {
     expect(ready.resumeBlock).toBeNull();
     await CorrectionHoldsService.resume(id, { holdId }, manager());
     expect((await claimOf(id)).lawFirmStoppedAt).toBeNull();
+  });
+
+  const answerNo = (id: string, holdId: string) =>
+    CorrectionHoldsService.answer(
+      id,
+      { holdId, answer: 'not_posted', copiesSetAside: true, note: 'By phone' },
+      manager()
+    );
+  const firmDownload = (id: string) =>
+    LawFirmService.getDownloadForFirm(firmId, id, who.manager.id, 'package');
+  /** Downloaded, held, dated by staff, "not posted", checked and resumed. */
+  const resumedAfterNo = async (dated: (id: string) => Promise<unknown>) => {
+    const id = await withPack();
+    for (const role of ['passport', 'certified_id_form'])
+      await addClaimFile(id, role);
+    await dateA1002(id, new Date());
+    const holdId = await held(id);
+    await dated(id);
+    await answerNo(id, holdId);
+    await passChecks(id, who.manager.id);
+    await ClaimReviewService.approve(id, who.manager.id);
+    await CorrectionHoldsService.resume(id, { holdId }, manager());
+    return id;
+  };
+
+  it.each([
+    ['saved by staff', record],
+    ['from before the audit log', dateOnly],
+  ])(
+    'after "not posted" and a resume the old date does not count: %s',
+    async (_, dated) => {
+      const id = await resumedAfterNo(dated);
+      expect((await firmDownload(id))!.downloadUrl).toBeTruthy();
+      await move(id);
+      expect(await stateOf(id)).toMatchObject({
+        blocked: null,
+        allowed: { ask: true },
+      });
+      // As for any claim that was not posted.
+      expect((await packsOutOfDate([id])).has(id)).toBe(true);
+      expect(await openTasks(id)).not.toHaveLength(0);
+      await expect(firmDownload(id)).rejects.toThrow(/Invalid download/);
+      const requestId = await asked(id);
+      await endSigningOfPosted();
+      expect((await requestOf(requestId)).state).toBe('open');
+      expect((await sign(requestId)).status).toBe(200);
+    }
+  );
+
+  it.each([
+    ['another day', '2026-06-20'],
+    ['the same day', POSTED],
+  ])(
+    'a date saved after "not posted" counts: %s',
+    async (_, submissionDate) => {
+      const id = await resumedAfterNo(record);
+      await move(id);
+      const requestId = await asked(id);
+      expect((await stateOf(id)).blocked).not.toBe(blocked);
+      const r = await call(
+        'manager',
+        'POST',
+        `/api/admin/client-updates/claims/${id}/submitted`,
+        { submissionDate, reason: 'Posted now' }
+      );
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect((await stateOf(id)).blocked).toBe(blocked);
+      expect((await requestOf(requestId)).state).toBe('closed');
+      expect((await packsOutOfDate([id])).has(id)).toBe(false);
+    }
+  );
+
+  it('the first date saved after "not posted" counts, too', async () => {
+    const id = await resumedAfterNo(async () => {});
+    await record(id);
+    await move(id);
+    expect((await stateOf(id)).blocked).toBe(blocked);
+  });
+
+  it('a new draft of the first e-mail is no new posting date', async () => {
+    const id = await resumedAfterNo(record);
+    await db.insert(auditLogs).values({
+      action: 'client_updates_submitted',
+      resource: 'claim',
+      resourceId: id,
+      details: { submissionDate: POSTED, draftOnly: true },
+    });
+    await move(id);
+    expect((await stateOf(id)).blocked).toBeNull();
+  });
+
+  it('the posting that the firm records itself always counts', async () => {
+    const id = await resumedAfterNo(record);
+    await set(id, { lawFirmSubmittedAt: new Date() });
+    expect(await postedByDate([id])).toEqual(new Set([id]));
   });
 
   it('never released, a detail changes: one reason, not two', async () => {
