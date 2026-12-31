@@ -62,7 +62,7 @@ import {
   updateFacts,
   type Executor,
 } from '../staff-tasks/store';
-import { letterDatesOf, lettersAbout } from './deadline';
+import { deadlineOf, letterDatesOf, lettersAbout } from './deadline';
 import {
   actionTaskKey,
   actionsExist,
@@ -938,9 +938,11 @@ export function refreshActionTask(
     if (!open) await closeForSource(tx, { dedupeKeys: [task.dedupeKey!] }, by);
     // The date of a letter may have been read since.
     else
-      await refreshTask(tx, open, {
-        actorId: null,
-        reason: 'As the letters say now',
-      });
+      await deadlineChanged(
+        tx,
+        open,
+        { actorId: null, reason: 'As the letters say now' },
+        { keepDue: task.hardDeadline === (await deadlineOf(tx, open)) }
+      );
   });
 }

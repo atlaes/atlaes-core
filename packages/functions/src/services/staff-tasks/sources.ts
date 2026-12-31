@@ -1139,7 +1139,7 @@ export const SOURCE_HINTS: Record<string, string> = {
   claim_review:
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   client_request:
-    'It closes when you settle the request under “Requests to the client” on the claim.',
+    'It closes when you settle the request, or put its date right, under “Requests to the client” on the claim.',
   firm_release:
     'It closes when you release the case to the law firm in the ATLAES check.',
   claim_upload:

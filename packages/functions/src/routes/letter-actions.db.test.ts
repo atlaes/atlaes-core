@@ -20,11 +20,15 @@ import {
 } from '../drizzle/schema/letter-actions';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { changeAllowedOnClosedCase } from '../middleware/closed-case-guard';
-import { askForHelp, askForMoreTime } from '../services/client-requests/client';
+import {
+  answerRequest,
+  askForHelp,
+  askForMoreTime,
+} from '../services/client-requests/client';
 import { StaffRequests } from '../services/client-requests/staff';
 import { claimCase } from '../services/client-updates/case-columns';
 import * as state from '../services/letter-actions/state';
-import { helpKey } from '../services/staff-tasks/client-requests';
+import { helpKey, lateDateKey } from '../services/staff-tasks/client-requests';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { reopenLetter } from '../services/payout-flow/decision-check';
@@ -728,6 +732,149 @@ describe('requests to the client', () => {
     expect(
       await one(letterActionLinks, eq(letterActionLinks.actionId, id))
     ).toMatchObject({ deadline: inDays(12) });
+  });
+
+  describe('the client’s date and a deadline that moves', () => {
+    /** Asked for in 15 days, with the office's date in 20. */
+    async function asked() {
+      const c = await newCase();
+      const l = await filed(c);
+      const {
+        requestIds: [requestId],
+      } = await ask(c, l.id, {
+        items: [{ text: 'Please send your P45', accepts: 'text' }],
+        dueDate: inDays(15),
+        officeDeadline: inDays(20),
+      });
+      const { id } = (await api('GET', l.id)).body.actions[0];
+      const { userId } = await one(claimsTable, eq(claimsTable.id, c.id));
+      const moved = async (days: number) => {
+        const r = await api('PATCH', l.id, `/${id}`, {
+          officeDeadline: inDays(days),
+          reason: 'Read again',
+        });
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+      };
+      const late = async () => ({
+        task: await taskOf(lateDateKey(requestId)),
+        shown: (await StaffRequests.list(c.id)).requests.find(
+          (r) => r.id === requestId
+        )!.clientDateTooLate,
+      });
+      return { c, l, id, requestId, userId, moved, late };
+    }
+    /** Drafts to the client, and what was sent or logged. */
+    const mails = async (claimId: string) =>
+      [
+        await db
+          .select()
+          .from(clientUpdateTasks)
+          .where(eq(clientUpdateTasks.claimId, claimId)),
+        await db
+          .select()
+          .from(clientContactLog)
+          .where(eq(clientContactLog.claimId, claimId)),
+      ].map((rows) => rows.length);
+
+    it('earlier than the client’s date: one task, also when it moves twice', async () => {
+      const { c, id, requestId, late, moved } = await asked();
+      expect(await late()).toEqual({ task: undefined, shown: false });
+      const before = await mails(c.id);
+
+      const reminder = await filed(c, dated(c, -2));
+      await api('POST', reminder.id, '/links', {
+        actionId: id,
+        role: 'reminder',
+        deadline: inDays(12),
+      });
+      const first = await late();
+      expect(first).toMatchObject({
+        task: { status: 'open', type: 'client_request' },
+        shown: true,
+      });
+      expect(first.task.hardDeadline).toBe(inDays(12));
+      expect(first.task.dueDate <= inDays(12)).toBe(true);
+
+      await moved(10);
+      const second = await late();
+      expect(second.task).toMatchObject({
+        id: first.task.id,
+        status: 'open',
+        hardDeadline: inDays(10),
+        dueDate: first.task.dueDate,
+      });
+      const opened = await db
+        .select()
+        .from(staffTasks)
+        .where(eq(staffTasks.dedupeKey, lateDateKey(requestId)));
+      expect(opened).toHaveLength(1);
+
+      // The client's date is a person's to move, and to tell.
+      const r = await one(clientRequests, eq(clientRequests.id, requestId));
+      expect(r.dueDate).toBe(inDays(15));
+      expect(await mails(c.id)).toEqual(before);
+    });
+
+    it('later, or to the very day: no task', async () => {
+      const { late, moved } = await asked();
+      await moved(30);
+      expect(await late()).toEqual({ task: undefined, shown: false });
+      await moved(15);
+      expect(await late()).toEqual({ task: undefined, shown: false });
+    });
+
+    it('after the client answered: no task', async () => {
+      const { userId, requestId, late, moved } = await asked();
+      await answerRequest(userId, requestId, 'I have no P45.');
+      await moved(10);
+      expect(await late()).toEqual({ task: undefined, shown: false });
+    });
+
+    it('closes when the date is put right, opens again when it moves again', async () => {
+      const { requestId, late, moved } = await asked();
+      await moved(10);
+      const { task } = await late();
+      const setDate = (days: number) =>
+        StaffRequests.setDates(
+          requestId,
+          { dueDate: inDays(days), reason: 'Told the client by phone' },
+          staff()
+        );
+      await setDate(12);
+      expect((await late()).task.status).toBe('open');
+      await setDate(8);
+      expect(await late()).toMatchObject({
+        task: { status: 'done' },
+        shown: false,
+      });
+      await moved(6);
+      expect((await late()).task).toMatchObject({
+        id: task.id,
+        status: 'open',
+      });
+    });
+
+    it.each(['the client answers', 'staff close the request', 'moves later'])(
+      'closes when %s',
+      async (what) => {
+        const { userId, requestId, late, moved } = await asked();
+        await moved(10);
+        expect((await late()).task.status).toBe('open');
+        if (what === 'the client answers')
+          await answerRequest(userId, requestId, 'I have no P45.');
+        else if (what === 'moves later') await moved(16);
+        else
+          await StaffRequests.close(
+            requestId,
+            { reason: 'Not needed' },
+            staff()
+          );
+        expect(await late()).toMatchObject({
+          task: { status: 'done' },
+          shown: false,
+        });
+      }
+    );
   });
 
   it('a finished letter gets none', async () => {

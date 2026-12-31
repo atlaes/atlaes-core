@@ -296,11 +296,14 @@ export async function deadlineChanged(
   await refreshTask(tx, a, by);
   const deadline = await deadlineOf(tx, a);
   if (deadline && !opts.keepDue) await moveTask(tx, a.id, by, dueBy(deadline));
-  if (!a.clientRequestId || !a.claimId || deadline === before) return;
+  if (!a.clientRequestId || !a.claimId) return;
   const { StaffTaskSources } = await import('../staff-tasks/sources');
-  await StaffTaskSources.requestsChanged(tx, a.claimId, by, {
-    movedDate: a.clientRequestId,
-  });
+  await StaffTaskSources.requestsChanged(
+    tx,
+    a.claimId,
+    by,
+    deadline === before ? {} : { movedDate: a.clientRequestId }
+  );
 }
 
 /**

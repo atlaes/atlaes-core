@@ -6,6 +6,10 @@
  *   client_request     "I need more time"       → due on the client's date,
  *                                                 at the latest on the office's;
  *                                                 sent, settled or done
+ *   client_request     client's date is after   → the date put right, or the
+ *                      the office's deadline      client sent something, or
+ *                                                 request done. Nothing is
+ *                                                 sent or moved by itself
  *
  * One of each per request at most: the same record opens again. GPR claims
  * that have not ended only.
@@ -19,7 +23,11 @@ import {
 } from '../../drizzle/schema/client-requests';
 import { isMissingColumn, isMissingTable } from '../../utils/missing-table';
 import { endedState, type EndedState } from '../claim-ended';
-import { CHECK_TITLES, isActive } from '../client-requests/rules';
+import {
+  CHECK_TITLES,
+  clientDateTooLate,
+  isActive,
+} from '../client-requests/rules';
 import { officeDeadlinesOf } from '../letter-actions/deadline';
 import { closeForSource, openForSource, type Executor } from './store';
 
@@ -28,6 +36,8 @@ export const checkKey = (requestId: string) => `correction_review:${requestId}`;
 export const helpKey = (requestId: string) => `client_help:${requestId}`;
 export const moreTimeKey = (requestId: string) =>
   `client_more_time:${requestId}`;
+export const lateDateKey = (requestId: string) =>
+  `client_date_late:${requestId}`;
 
 /**
  * Whether migration 0075 has run. Without it nobody can tell which checks
@@ -143,6 +153,24 @@ export async function syncRequestTasks(
         reopenReason: 'The client asked for more time again',
       });
     else done.push(moreTimeKey(r.id));
+
+    const officeDeadline = deadlines.get(r.id) ?? null;
+    if (live && clientDateTooLate({ ...r, officeDeadline }))
+      await openForSource(tx, {
+        type: 'client_request',
+        dedupeKey: lateDateKey(r.id),
+        source,
+        claimId,
+        title:
+          'Client’s date is after the office deadline: set a new date and tell the client',
+        detail: about,
+        notAfterDeadline: true,
+        hardDeadline: officeDeadline,
+        receivedAt: new Date(),
+        rule: 'client_date_too_late',
+        reopenReason: 'The client’s date is after the office deadline again',
+      });
+    else done.push(lateDateKey(r.id));
   }
   if (done.length)
     await closeForSource(

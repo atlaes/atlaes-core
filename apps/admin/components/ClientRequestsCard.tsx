@@ -13,6 +13,7 @@ import {
   type RequestAccepts,
 } from '@/lib/client-requests-api';
 import {
+  lateDateText,
   ACCEPTS_LABEL,
   askInput,
   changeOf,
@@ -301,6 +302,14 @@ function RequestRow({
         </p>
       )}
       {dates && <p className="text-xs text-gray-600">{dates}</p>}
+      {r.clientDateTooLate && (
+        <p
+          role="alert"
+          className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900"
+        >
+          {lateDateText(r, formatDate)}
+        </p>
+      )}
       {isActive(r) && r.lateForOffice && (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           The client expects to be later than the office deadline. Nothing was

@@ -50,6 +50,7 @@ import {
   REQUEST_KIND_LABELS,
   isActive,
   isRealDate,
+  clientDateTooLate,
   lateForOffice,
   remindersPaused,
   type RequestAccepts,
@@ -107,6 +108,8 @@ export interface RequestView {
   expectedDate: string | null;
   /** The client's date is after the office's: amber. */
   lateForOffice: boolean;
+  /** The client's date is after the office's deadline that counts now. */
+  clientDateTooLate: boolean;
   remindersPaused: boolean;
   helpAskedAt: string | null;
   state: RequestState;
@@ -388,6 +391,10 @@ export class StaffRequests {
         lateForOffice: lateForOffice({
           officeDeadline: deadlines.get(r.id) ?? null,
           expectedDate: r.expectedDate,
+        }),
+        clientDateTooLate: clientDateTooLate({
+          ...r,
+          officeDeadline: deadlines.get(r.id) ?? null,
         }),
         remindersPaused: remindersPaused(r, today),
         helpAskedAt: r.helpAskedAt?.toISOString() ?? null,

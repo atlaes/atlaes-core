@@ -47,6 +47,8 @@ export interface ClientRequest {
   firstOfficeDeadline: string | null;
   expectedDate: string | null;
   lateForOffice: boolean;
+  /** The office's deadline moved to before the client's date. */
+  clientDateTooLate: boolean;
   remindersPaused: boolean;
   helpAskedAt: string | null;
   state: RequestState;
