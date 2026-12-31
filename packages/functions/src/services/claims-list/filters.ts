@@ -25,6 +25,15 @@ export interface ClaimListFilters {
   search?: string;
 }
 
+/** Filters that can narrow the list alone, see `listOnly` in ./index. */
+export const LIST_ONLY_FILTERS = [
+  'status',
+  'caseType',
+  'handlingRoute',
+  'reviewStatus',
+  'submissionHold',
+] as const satisfies readonly (keyof ClaimListFilters)[];
+
 export function claimListConditions(
   filters: ClaimListFilters
 ): SQL | undefined {

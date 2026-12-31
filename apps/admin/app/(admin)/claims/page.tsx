@@ -25,6 +25,7 @@ import {
   claimsPageUrl,
   claimsQuery,
   filterChips,
+  filtersInUse,
   otherCaseOwner,
   parseClaimsPage,
   sortOf,
@@ -139,6 +140,7 @@ export default function ClaimsPage() {
   const queryClient = useQueryClient();
   // The address is the state, so that Back and links keep the filters.
   const state = parseClaimsPage(params);
+  const shown = filtersInUse(state);
   const [searchInput, setSearchInput] = useState(state.q);
   const [peekId, setPeekId] = useState<string | null>(null);
 
@@ -176,7 +178,7 @@ export default function ClaimsPage() {
       {/* Views */}
       <div className="mb-3 flex flex-wrap gap-1 border-b border-gray-200">
         {CLAIM_TABS.map((t) => {
-          const active = t.key === state.view;
+          const active = t.key === state.view && !state.preset;
           return (
             <button
               key={t.key}
@@ -195,7 +197,7 @@ export default function ClaimsPage() {
         })}
       </div>
 
-      {state.view === 'all' && (
+      {state.view === 'all' && !state.preset && (
         <div className="mb-3 flex flex-wrap items-center gap-1 text-sm">
           {INTAKE_OPTIONS.map(([value, label]) => {
             const active = state.intake === value;
@@ -238,7 +240,7 @@ export default function ClaimsPage() {
           <Options of={owners.map((o) => [o.key, o.label])} />
           <option value={NO_ONE}>Nobody assigned</option>
         </Select>
-        <Select id="claims-hold" label="Holds" value={state.hold} onChange={(hold) => set({ hold })}>
+        <Select id="claims-hold" label="Holds" value={shown.hold} onChange={(hold) => set({ hold })}>
           <Options of={HOLD_OPTIONS} />
           <Options of={Object.entries(SUBMISSION_HOLD_LABELS)} />
         </Select>
@@ -247,13 +249,13 @@ export default function ClaimsPage() {
             <Options of={CLOSED_OPTIONS} />
           </Select>
         )}
-        <Select id="claims-status" label="Status" value={state.status} onChange={(status) => set({ status })}>
+        <Select id="claims-status" label="Status" value={shown.status} onChange={(status) => set({ status })}>
           <Options of={Object.entries(CLAIM_STATUS_LABEL)} />
         </Select>
-        <Select id="claims-product" label="Product" value={state.product} onChange={(product) => set({ product })}>
+        <Select id="claims-product" label="Product" value={shown.product} onChange={(product) => set({ product })}>
           <Options of={[['vbl_refund', 'Public refund'], ['bav_cashout', 'bAV cash-out'], ['drv_refund', 'DRV refund']]} />
         </Select>
-        <Select id="claims-route" label="Handling" value={state.route} onChange={(route) => set({ route })}>
+        <Select id="claims-route" label="Handling" value={shown.route} onChange={(route) => set({ route })}>
           <Options of={[['direct', 'Direct (lettershop)'], ['law_firm', 'Law firm']]} />
         </Select>
       </form>

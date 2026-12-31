@@ -72,10 +72,15 @@ const FILTERS = [
 ] as const;
 type FilterKey = (typeof FILTERS)[number];
 
-export type ClaimsPageState = { view: ClaimTab; page: number } & Record<
-  FilterKey,
-  string
->;
+/**
+ * The filters are those the person chose. The filter behind an old view name
+ * is not among them: `preset` names it, and it ends with a click on a tab.
+ */
+export type ClaimsPageState = {
+  view: ClaimTab;
+  preset: string;
+  page: number;
+} & Record<FilterKey, string>;
 
 const NO_FILTERS = Object.fromEntries(FILTERS.map((k) => [k, ''])) as Record<
   FilterKey,
@@ -83,8 +88,9 @@ const NO_FILTERS = Object.fromEntries(FILTERS.map((k) => [k, ''])) as Record<
 >;
 
 /**
- * The views the page had before. A link to one opens "All claims" with the
- * filter that view stood for, so it finds the same claims as ever.
+ * The views the page had before, each with the one filter it stood for. A
+ * link to one lists the same claims as ever. The filter is for that list
+ * only: the counts on the tabs leave it out, and no tab takes it over.
  */
 export const OLD_VIEWS: Record<string, Partial<Record<FilterKey, string>>> = {
   'needs-ops': { status: 'submitted' },
@@ -103,22 +109,24 @@ export const OLD_VIEWS: Record<string, Partial<Record<FilterKey, string>>> = {
  */
 export const CLAIMS_START_VIEW: string = 'needs-ops';
 
+const isOld = (view: string) =>
+  Object.prototype.hasOwnProperty.call(OLD_VIEWS, view);
+const presetKeys = (preset: string) =>
+  Object.keys(OLD_VIEWS[preset] ?? {}) as FilterKey[];
+
 type Params = { get(name: string): string | null };
 
 export function parseClaimsPage(params: Params): ClaimsPageState {
   const given = params.get('view') ?? '';
-  const known =
-    CLAIM_TABS.some((t) => t.key === given) ||
-    Object.prototype.hasOwnProperty.call(OLD_VIEWS, given);
+  const known = CLAIM_TABS.some((t) => t.key === given) || isOld(given);
   const asked =
     known || FILTERS.some((k) => params.get(k)) ? given : CLAIMS_START_VIEW;
-  const old = Object.prototype.hasOwnProperty.call(OLD_VIEWS, asked)
-    ? OLD_VIEWS[asked]
-    : {};
+  // A value chosen for the same filter takes its place.
+  const preset =
+    isOld(asked) && !presetKeys(asked).some((k) => params.get(k)) ? asked : '';
   const page = Number(params.get('page'));
   return {
     ...NO_FILTERS,
-    ...old,
     ...Object.fromEntries(
       FILTERS.flatMap((k) => {
         const value = params.get(k);
@@ -126,30 +134,52 @@ export function parseClaimsPage(params: Params): ClaimsPageState {
       })
     ),
     view: CLAIM_TABS.find((t) => t.key === asked)?.key ?? 'all',
+    preset,
     page: Number.isInteger(page) && page > 0 ? page : 1,
   };
 }
 
 /** The address of the page for a state; always names the view. */
 export function claimsPageUrl(state: ClaimsPageState): string {
-  const params = new URLSearchParams({ view: state.view });
+  const params = new URLSearchParams({ view: state.preset || state.view });
   for (const k of FILTERS) if (state[k]) params.set(k, state[k]);
   if (state.page > 1) params.set('page', String(state.page));
   return `/claims?${params}`;
 }
 
-/** A change of a filter starts again on page 1. */
+/** The filters the list is under: the chosen ones and that of the preset. */
+export const filtersInUse = (state: ClaimsPageState): ClaimsPageState => ({
+  ...state,
+  ...OLD_VIEWS[state.preset],
+});
+
+/**
+ * A change of a filter starts again on page 1. The filter of the preset, once
+ * changed or removed by hand, is an ordinary one.
+ */
 export const changed = (
   state: ClaimsPageState,
   change: Partial<ClaimsPageState>
-): ClaimsPageState => ({ ...state, page: 1, ...change });
+): ClaimsPageState => ({
+  ...state,
+  page: 1,
+  preset: presetKeys(state.preset).some((k) => k in change) ? '' : state.preset,
+  ...change,
+});
 
-/** Another view: the filters stay, except those of one view only. */
+/** Another view: chosen filters stay, those of one view or a preset go. */
 export const switchTab = (
   state: ClaimsPageState,
   view: ClaimTab
 ): ClaimsPageState =>
-  changed(state, { view, closed: '', intake: '', sort: '', dir: '' });
+  changed(state, {
+    view,
+    preset: '',
+    closed: '',
+    intake: '',
+    sort: '',
+    dir: '',
+  });
 
 /** Work by the date of the next step, the others newest first as before. */
 export function sortOf(state: ClaimsPageState): {
@@ -176,13 +206,25 @@ export function toggleSort(
 
 export const CLAIM_PAGE_SIZE = 25;
 
+/** The names the server has for the filters a preset can stand for. */
+const PRESET_PARAM: Partial<Record<FilterKey, string>> = {
+  status: 'status',
+  product: 'caseType',
+  route: 'handlingRoute',
+  review: 'reviewStatus',
+  hold: 'submissionHold',
+};
+
 /** What the server is asked. */
-export function claimsQuery(state: ClaimsPageState) {
-  const { hold } = state;
+export function claimsQuery(page: ClaimsPageState) {
+  const state = filtersInUse(page);
+  const { hold, preset } = state;
   const ours = hold === 'correction' || hold === 'payout';
   return {
     view: state.view === 'all' ? undefined : state.view,
-    intake: (state.view === 'all' && state.intake) || undefined,
+    // This filter is not counted: the tabs do not take it over.
+    listOnly: preset ? PRESET_PARAM[presetKeys(preset)[0]] : undefined,
+    intake: (state.view === 'all' && !preset && state.intake) || undefined,
     closedAs: (state.view === 'closed' && state.closed) || undefined,
     status: state.status || undefined,
     caseType: state.product || undefined,
@@ -258,7 +300,7 @@ export const otherCaseOwner = (
 
 /** The filters in use, as chips; `clear` is the change that removes one. */
 export function filterChips(
-  state: ClaimsPageState,
+  page: ClaimsPageState,
   labels: {
     status: Record<string, string>;
     product: Record<string, string>;
@@ -267,6 +309,7 @@ export function filterChips(
     owners: ClaimPerson[];
   }
 ): { label: string; clear: Partial<ClaimsPageState> }[] {
+  const state = filtersInUse(page);
   const of = (options: [string, string][], value: string) =>
     options.find(([v]) => v === value)?.[1];
   const named = (list: ClaimPerson[], value: string, none: string) =>

@@ -25,6 +25,7 @@ const asked = (query: string) => {
     limit: _l,
     sort: _s,
     dir: _d,
+    listOnly: _o,
     ...rest
   } = claimsQuery(page(query));
   return Object.fromEntries(Object.entries(rest).filter(([, v]) => v));
@@ -46,6 +47,7 @@ describe('Claims page', () => {
   it('opens on the work list staff always saw first', () => {
     expect(CLAIMS_START_VIEW).toBe('needs-ops');
     expect(page()).toEqual(page('view=needs-ops'));
+    expect(claimsPageUrl(page())).toBe('/claims?view=needs-ops');
     expect(asked('')).toEqual({ status: 'submitted' });
     // An unknown name too, as before; a filter alone is taken as it is.
     expect(asked('view=nonsense')).toEqual({ status: 'submitted' });
@@ -54,7 +56,7 @@ describe('Claims page', () => {
   });
 
   it('"All claims" stays open after a reload', () => {
-    const all = switchTab(changed(page(), { status: '' }), 'all');
+    const all = switchTab(page(), 'all');
     expect(claimsPageUrl(all)).toBe('/claims?view=all');
     expect(asked('view=all')).toEqual({});
   });
@@ -81,6 +83,50 @@ describe('Claims page', () => {
   it('an old filter can be removed again', () => {
     const cleared = changed(page('view=needs-ops'), { status: '' });
     expect(claimsPageUrl(cleared)).toBe('/claims?view=all');
+  });
+
+  it('no tab takes over the filter of the start view or an old link', () => {
+    const states = ['', ...Object.keys(OLD_VIEWS).map((v) => `view=${v}`)];
+    for (const query of states)
+      for (const { key } of CLAIM_TABS) {
+        const url = claimsPageUrl(switchTab(page(query), key));
+        expect(url).toBe(`/claims?view=${key}`);
+        expect(asked(url.split('?')[1])).toEqual(
+          key === 'all' ? {} : { view: key }
+        );
+      }
+  });
+
+  it('names the filter the counts leave out, only on such a list', () => {
+    const left = (query: string) => claimsQuery(page(query)).listOnly;
+    expect(left('')).toBe('status');
+    expect(left('view=to-check')).toBe('reviewStatus');
+    expect(left('view=on-hold')).toBe('submissionHold');
+    expect(left('view=law-firm')).toBe('handlingRoute');
+    expect(left('view=bav')).toBe('caseType');
+    expect(left('view=all&status=submitted')).toBeUndefined();
+    expect(left('view=needs-ops&status=processing')).toBeUndefined();
+  });
+
+  it('filters chosen on the start view stay with it, and go along', () => {
+    const start = changed(page(), { q: 'a', owner: 'x', page: 2 });
+    const again = page(claimsPageUrl(start).split('?')[1]);
+    expect(again).toEqual(start);
+    expect(claimsQuery(again)).toMatchObject({
+      status: 'submitted',
+      listOnly: 'status',
+      search: 'a',
+      owner: 'x',
+      page: 2,
+    });
+    const closed = claimsPageUrl(switchTab(again, 'closed'));
+    expect(closed).toBe('/claims?view=closed&q=a&owner=x');
+  });
+
+  it('a status chosen by hand is an ordinary filter', () => {
+    const chosen = changed(page(), { status: 'processing' });
+    expect(chosen.preset).toBe('');
+    expect(switchTab(chosen, 'closed').status).toBe('processing');
   });
 
   it('keeps its state in the address', () => {

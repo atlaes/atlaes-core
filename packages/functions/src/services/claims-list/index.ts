@@ -61,7 +61,11 @@ import { RefundDocumentsService } from '../payout-flow/refund-documents';
 import { clientTransfer } from '../payout-queue/lines';
 import { StaffRolesService } from '../staff-roles';
 import { loadCover } from '../staff-tasks/cover';
-import { claimListConditions, type ClaimListFilters } from './filters';
+import {
+  claimListConditions,
+  type ClaimListFilters,
+  type LIST_ONLY_FILTERS,
+} from './filters';
 import {
   CLAIM_VIEWS,
   isIntake,
@@ -85,6 +89,11 @@ export interface ClaimsListFilters extends ClaimListFilters {
   view?: ClaimView;
   /** All claims: with or without the applications nobody finished. */
   intake?: 'only' | 'without';
+  /**
+   * One of the filters above that narrows the list and not the counts, for
+   * a start list whose filter the views do not take over.
+   */
+  listOnly?: (typeof LIST_ONLY_FILTERS)[number];
   closedAs?: ClosedKind | 'open_points';
   /** `officeKey` of the pension office, or 'none'. */
   office?: string;
@@ -720,6 +729,14 @@ function compare(sort: Sort, dir: 'asc' | 'desc') {
   };
 }
 
+async function idsOf(filters: ClaimListFilters): Promise<Set<string>> {
+  const rows = await db
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(claimListConditions(filters));
+  return new Set(rows.map((r) => r.id));
+}
+
 export type ViewCounts = Record<ClaimView | 'all', number>;
 
 export class ClaimsListService {
@@ -727,9 +744,12 @@ export class ClaimsListService {
     const today = todayBerlin();
     const page = filters.page ?? 1;
     const limit = filters.limit ?? 20;
-    const [rows, rest] = await Promise.all([
-      loadClaims(filters),
+    const { listOnly } = filters;
+    const alone = listOnly && filters[listOnly];
+    const [rows, rest, listed] = await Promise.all([
+      loadClaims(alone ? { ...filters, [listOnly]: undefined } : filters),
       loadRest(today),
+      alone ? idsOf({ [listOnly]: alone }) : null,
     ]);
     const owner = ownerResolver(rest.staff);
     const all = rows.map((c) => place(c, rest, today, owner));
@@ -763,16 +783,18 @@ export class ClaimsListService {
       counts[p.work.view] += 1;
     }
 
-    const shown = found.filter(({ work }) =>
-      filters.view
-        ? work.view === filters.view &&
-          (filters.view !== 'closed' ||
-            !filters.closedAs ||
-            (filters.closedAs === 'open_points'
-              ? !!work.stillOpen
-              : work.closedAs === filters.closedAs))
-        : !filters.intake ||
-          (work.view === 'intake') === (filters.intake === 'only')
+    const shown = found.filter(({ id, work }) =>
+      listed && !listed.has(id)
+        ? false
+        : filters.view
+          ? work.view === filters.view &&
+            (filters.view !== 'closed' ||
+              !filters.closedAs ||
+              (filters.closedAs === 'open_points'
+                ? !!work.stillOpen
+                : work.closedAs === filters.closedAs))
+          : !filters.intake ||
+            (work.view === 'intake') === (filters.intake === 'only')
     );
     shown.sort(compare(filters.sort ?? 'createdAt', filters.dir ?? 'desc'));
 

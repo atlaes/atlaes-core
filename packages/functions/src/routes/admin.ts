@@ -15,6 +15,7 @@ import { portalClientIp } from '../services/totp/portal-guard';
 import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { CLAIM_HOLDS, ClaimsListService } from '../services/claims-list';
+import { LIST_ONLY_FILTERS } from '../services/claims-list/filters';
 import { CLAIM_VIEWS, CLOSED_KINDS } from '../services/claims-list/rule';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
@@ -155,6 +156,7 @@ admin.get('/claims', async (c) => {
 
     const result = await ClaimsListService.list({
       view: one('view', CLAIM_VIEWS),
+      listOnly: one('listOnly', LIST_ONLY_FILTERS),
       intake: one('intake', ['only', 'without']),
       closedAs: one('closedAs', [...CLOSED_KINDS, 'open_points']),
       hold: one('hold', CLAIM_HOLDS),

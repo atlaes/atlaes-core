@@ -30,6 +30,15 @@ import {
   ClaimsApplicationService,
   LETTERSHOP_SEND_PENDING,
 } from '../claims-application';
+import {
+  CLAIM_TABS,
+  OLD_VIEWS,
+  claimsPageUrl,
+  claimsQuery,
+  parseClaimsPage,
+  switchTab,
+  type ClaimsPageState,
+} from '../../../../../apps/admin/lib/claims-view-rules';
 import { claimCase } from '../client-updates/case-columns';
 import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import { PayoutOverviewService } from '../payout-flow/overview';
@@ -825,6 +834,114 @@ describe('GET /api/admin/claims', () => {
     for (const query of ['', `view=office&search=${tag}`, 'owner=none'])
       expect((await get('caller', query)).status).toBe(403);
   });
+});
+
+describe('the Claims page and the tabs on it', () => {
+  /** What the page shows for an address: its own request, its own answer. */
+  async function open(state: ClaimsPageState) {
+    const query = Object.entries(claimsQuery(state)).flatMap(([k, v]) =>
+      v === undefined ? [] : [[k, String(v)]]
+    );
+    const res = await app.request(
+      `/api/admin/claims?${new URLSearchParams(query)}`,
+      { headers: { Authorization: `Bearer ${tokens.manager}` } }
+    );
+    return (await res.json()) as Awaited<ReturnType<typeof list>>;
+  }
+  const page = (query: string) => parseClaimsPage(new URLSearchParams(query));
+  const click = (state: ClaimsPageState, tab: ClaimView | 'all') =>
+    page(claimsPageUrl(switchTab(state, tab)).split('?')[1]);
+
+  it('14 claims: from the start view every tab shows all of its own', async () => {
+    const word = `fourteen${Math.random().toString(36).slice(2, 8)}`;
+    const done = { ...posted, status: 'completed' };
+    const paid = { decisionReceivedAt: at(inDays(-1)) };
+    const downloaded: Extra = {
+      ...released,
+      status: 'processing',
+      lawFirmDownloadedAt: new Date(),
+      lawFirmCaseState: 'downloaded',
+    };
+    const fourteen: [Extra, CaseExtra?][] = [
+      [{ status: 'draft', submittedAt: null }],
+      [{}],
+      [{ reviewStatus: 'changes_requested' }],
+      [{ fileFrom: inDays(200) }],
+      [downloaded],
+      [downloaded],
+      [{ ...posted, status: 'submitted' }],
+      [posted],
+      [posted],
+      [posted, paid],
+      [posted, paid],
+      [done],
+      [done],
+      [{ status: 'rejected' }],
+    ];
+    const names14 = fourteen.map((_, i) => `F${i}`);
+    try {
+      for (const [i, [extra, more]] of fourteen.entries())
+        await claim(names14[i], { ...extra, lastName: word }, more);
+      const start = { ...page(''), q: word };
+      const first = await open(start);
+      // The list is the one of the base; the counts are those of the tabs.
+      expect(first.total).toBe(4);
+      expect(first.claims.every((c) => c.status === 'submitted')).toBe(true);
+      const really = {
+        all: 14,
+        intake: 1,
+        preparation: 2,
+        eligibility: 1,
+        vividius: 2,
+        office: 3,
+        payout: 2,
+        closed: 3,
+      };
+      expect(first.counts).toEqual(really);
+      for (const { key } of CLAIM_TABS) {
+        const r = await open(click(start, key));
+        expect([key, r.total]).toEqual([key, really[key]]);
+        expect(r.counts).toEqual(really);
+      }
+      // Back at the start view: its list again.
+      expect((await open({ ...page(''), q: word })).total).toBe(4);
+    } finally {
+      const ids14 = names14.flatMap((n) => made[n] ?? []);
+      await db.delete(claimsTable).where(inArray(claimsTable.id, ids14));
+      for (const n of names14) delete made[n];
+    }
+  });
+
+  it('count equals list after a click, for all filters together', async () => {
+    const starts = ['', ...Object.keys(OLD_VIEWS).map((v) => `view=${v}`)];
+    const any = (...values: string[]) => ['', ...values];
+    let n = 0;
+    for (const product of any('drv_refund', 'bav_cashout', 'vbl_refund'))
+      for (const owner of any(ids.manager, NONE))
+        for (const office of any('bund', NONE))
+          for (const hold of any('submission', 'correction', 'payout'))
+            for (const status of any('submitted', 'processing')) {
+              const chosen = { product, owner, office, hold, status };
+              const query = new URLSearchParams(starts[n++ % starts.length]);
+              query.set('q', tag);
+              for (const [k, v] of Object.entries(chosen))
+                if (v) query.set(k, v);
+              // The start view by its name, as the page writes it.
+              if (!query.has('view')) query.set('view', 'needs-ops');
+              const state = parseClaimsPage(query);
+              const { counts } = await open(state);
+              const totals = await Promise.all(
+                CLAIM_TABS.map(async ({ key }) => {
+                  const r = await open(click(state, key));
+                  expect(r.counts, String(query)).toEqual(counts);
+                  return [key, r.total];
+                })
+              );
+              const { intake: _intake, ...tabs } = counts;
+              expect(Object.fromEntries(totals), String(query)).toEqual(tabs);
+            }
+    expect(n).toBe(432);
+  }, 400_000);
 });
 
 describe('a few thousand claims', () => {
