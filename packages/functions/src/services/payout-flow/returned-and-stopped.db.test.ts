@@ -8,7 +8,12 @@ import { and, eq, like } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import * as s3 from '../../utils/s3';
 import { moneyWorld, type MoneyCase } from '../../test/money';
-import { oldProcessPayments } from '../../drizzle/schema/money-corrections';
+import {
+  assignmentCorrections,
+  oldProcessPayments,
+} from '../../drizzle/schema/money-corrections';
+import { payoutReturns } from '../../drizzle/schema/payout-holds';
+import { auditLogs } from '../../drizzle/schema/shared';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
@@ -320,4 +325,299 @@ it('the money that came back is not booked as a new refund', async () => {
   for (const id of lines)
     expect(await w.line(id)).toMatchObject({ status: 'unmatched' });
   expect(await w.releases(c.id)).toHaveLength(1);
+});
+
+describe('the money of a wrong case is back', () => {
+  const REASON = 'The letter names another person';
+  const moneyBack = (
+    who: 'manager' | 'case_manager',
+    c: MoneyCase,
+    releaseId: string,
+    body: object = { reason: REASON, nothingSent: true }
+  ) =>
+    w.call(
+      who,
+      'POST',
+      `/admin/payout/claims/${c.id}/releases/${releaseId}/assignment/money-back`,
+      body
+    );
+  const returns = (releaseId: string) =>
+    db
+      .select()
+      .from(payoutReturns)
+      .where(eq(payoutReturns.releaseId, releaseId));
+  /** Sent, stopped as a wrong case, back with the law firm (less `short`). */
+  const back = async (amount: number, short = 0) => {
+    const x = await sent(amount);
+    await stop(x.c, x.r.id);
+    await comesBack(x.c, x.r.id);
+    const line = await clientLine(x.r.id);
+    await check(x.c, x.r.id, Number(line.amount) - short);
+    return { ...x, line, returnId: (await view(x.c, x.r.id)).open!.id };
+  };
+  const untouched = async (releaseId: string, credit: string) => {
+    expect((await release(releaseId)).status).toBe('signed');
+    expect((await returns(releaseId))[0].closedAt).toBeNull();
+    expect((await w.line(credit)).status).not.toBe('unmatched');
+  };
+
+  it('is taken off the case in one step, and can go to the right one', async () => {
+    const { c, r, credit, line, returnId } = await back(4201);
+    expect(
+      (await WrongAssignmentService.view(c.id, r.id)).moneyBack
+    ).toMatchObject({ problem: null });
+    const res = await moneyBack('manager', c, r.id);
+    expect(res).toMatchObject({ status: 200, body: { undone: true } });
+
+    expect(await release(r.id)).toMatchObject({
+      status: 'cancelled',
+      assignmentStoppedAt: expect.any(Date),
+    });
+    expect(await returns(r.id)).toMatchObject([
+      {
+        outcome: 'cancelled',
+        note: REASON,
+        closedBy: w.ids.manager,
+        closedAt: expect.any(Date),
+      },
+    ]);
+    const open = await db
+      .select({ kind: payoutTasks.kind })
+      .from(payoutTasks)
+      .where(
+        and(eq(payoutTasks.releaseId, r.id), eq(payoutTasks.status, 'open'))
+      );
+    // Only: explain it to the client, who was told about the money.
+    expect(open).toEqual([{ kind: 'wrong_payment_told' }]);
+    const logged = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(eq(auditLogs.resourceId, c.id), eq(auditLogs.userId, w.ids.manager))
+      );
+    for (const action of ['payout_return_closed', 'payout_release_cancelled'])
+      expect(
+        JSON.stringify(
+          logged.find((l: { action: string }) => l.action === action)?.details
+        )
+      ).toContain(REASON);
+
+    // Nothing of it can be sent again.
+    await expect(
+      ReturnedPaymentService.authorise(
+        c.id,
+        r.id,
+        {
+          note: 'Checked',
+          bankDetailsChecked: true,
+          seen: {
+            returnId,
+            instructionVersion: 1,
+            retryEur: Number(line.amount),
+          },
+        },
+        w.actor()
+      )
+    ).rejects.toMatchObject({ code: 'authorise_not_possible' });
+    await expect(resume(c, r.id)).rejects.toMatchObject({
+      code: 'already_undone',
+    });
+    await expect(
+      PayoutQueueService.markLinePaid({
+        firmId: w.firmId(),
+        lineId: line.id,
+        confirmOverrun: true,
+        actorId: w.ids.manager,
+      })
+    ).rejects.toBeTruthy();
+    expect(await PayoutQueueService.onReleased(r.id)).toEqual([]);
+
+    // The credit waits and is booked to the right case.
+    expect(await w.line(credit)).toMatchObject({
+      status: 'unmatched',
+      claimId: null,
+    });
+    const right = await w.newCase();
+    await StatementImportService.assign({
+      lineId: credit,
+      claimId: right.id,
+      adminId: w.ids.manager,
+      note: 'The letter names this client',
+      confirmOtherCase: true,
+      reassignmentReason: REASON,
+    });
+    expect(await w.line(credit)).toMatchObject({
+      status: 'assigned',
+      claimId: right.id,
+    });
+    expect(await w.releases(right.id)).toHaveLength(1);
+  });
+
+  it('only by a manager, with a reason and the word that nothing else left', async () => {
+    const { c, r, credit } = await back(4202);
+    expect((await moneyBack('case_manager', c, r.id)).status).toBe(403);
+    expect(
+      (await moneyBack('manager', c, r.id, { nothingSent: true })).status
+    ).toBe(400);
+    expect(
+      (
+        await moneyBack('manager', c, r.id, {
+          reason: '   ',
+          nothingSent: true,
+        })
+      ).status
+    ).toBe(400);
+    await expect(
+      WrongAssignmentService.moneyBack(
+        c.id,
+        r.id,
+        { reason: REASON },
+        w.actor()
+      )
+    ).rejects.toMatchObject({ code: 'confirm_nothing_sent' });
+    await untouched(r.id, credit);
+  });
+
+  it('not while a part is missing, and it says how much', async () => {
+    const { c, r, credit } = await back(4203, 12);
+    const res = await moneyBack('manager', c, r.id);
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(res.body)).toContain('EUR 12.00');
+    await untouched(r.id, credit);
+    await staysStopped(r.id);
+  });
+
+  it('not when the payout was not stopped as a wrong assignment', async () => {
+    const { c, r, credit } = await sent(4204);
+    await comesBack(c, r.id);
+    await check(c, r.id, Number((await clientLine(r.id)).amount));
+    await expect(
+      WrongAssignmentService.moneyBack(
+        c.id,
+        r.id,
+        { reason: REASON, nothingSent: true },
+        w.actor()
+      )
+    ).rejects.toMatchObject({ code: 'not_stopped' });
+    await untouched(r.id, credit);
+  });
+
+  it('not for money the sender paid twice', async () => {
+    const { c, r, credit } = await back(4205);
+    await paidTwice(c, { releaseId: r.id });
+    await expect(
+      WrongAssignmentService.moneyBack(
+        c.id,
+        r.id,
+        { reason: REASON, nothingSent: true },
+        w.actor()
+      )
+    ).rejects.toMatchObject({ code: 'paid_twice' });
+    await untouched(r.id, credit);
+  });
+
+  it('once, also when two managers do it at the same moment', async () => {
+    const { c, r } = await back(4206);
+    const both = await Promise.all([
+      moneyBack('manager', c, r.id),
+      moneyBack('manager', c, r.id),
+    ]);
+    expect(both.map((x) => x.status)).toEqual([200, 200]);
+    expect(both.map((x) => x.body.undone).sort()).toEqual([false, true]);
+    expect(
+      await db
+        .select()
+        .from(assignmentCorrections)
+        .where(eq(assignmentCorrections.releaseId, r.id))
+    ).toHaveLength(1);
+    expect(await returns(r.id)).toMatchObject([{ outcome: 'cancelled' }]);
+  });
+});
+
+describe('money paid twice that went back to the sender', () => {
+  const taskOf = async (c: MoneyCase, kind: string) =>
+    (
+      await db.select().from(payoutTasks).where(eq(payoutTasks.claimId, c.id))
+    ).filter((t: { kind: string }) => t.kind === kind);
+  const complete = (id: string, note: string | null) =>
+    w.call('manager', 'POST', `/admin/payout/tasks/${id}/resolve`, { note });
+
+  it.each([
+    ['checked', 4301],
+    ['not checked yet', 4302],
+  ])(
+    'ends the return (%s) with the task, and nothing can be paid out',
+    async (state, amount) => {
+      const { c, r, credit } = await sent(amount as number);
+      await paidTwice(c, { releaseId: r.id });
+      await comesBack(c, r.id);
+      if (state === 'checked')
+        await check(c, r.id, Number((await clientLine(r.id)).amount));
+      const [task] = await taskOf(c, 'return_to_sender');
+      const { open } = await view(c, r.id);
+
+      // Without a note neither of them ends.
+      expect((await complete(task.id, null)).status).toBe(400);
+      expect((await taskOf(c, 'return_to_sender'))[0].status).toBe('open');
+      expect((await view(c, r.id)).open).not.toBeNull();
+
+      const note = 'Sent back to the sender on the 30th';
+      expect((await complete(task.id, note)).status).toBe(200);
+      expect(await taskOf(c, 'return_to_sender')).toMatchObject([
+        { status: 'done', resolutionNote: note },
+      ]);
+      const steps = await taskOf(c, 'payment_returned');
+      expect(steps.length).toBeGreaterThan(0);
+      for (const t of steps) expect(t.status).toBe('done');
+      const v = await view(c, r.id);
+      expect(v.open).toBeNull();
+      expect(v.history[0]).toMatchObject({ outcome: 'to_sender', note });
+      expect((await complete(task.id, note)).status).toBe(409);
+
+      await staysStopped(r.id);
+      await expect(
+        ReturnedPaymentService.authorise(
+          c.id,
+          r.id,
+          {
+            note: 'Checked',
+            bankDetailsChecked: true,
+            seen: {
+              returnId: open!.id,
+              instructionVersion: v.instructionVersion,
+              retryEur: open!.sentEur,
+            },
+          },
+          w.actor()
+        )
+      ).rejects.toMatchObject({ code: 'authorise_not_possible' });
+      await expect(resume(c, r.id)).rejects.toMatchObject({
+        code: 'return_to_sender',
+      });
+      await expect(undo(c, r.id, true)).rejects.toMatchObject({
+        code: 'return_to_sender',
+      });
+      expect((await w.line(credit)).status).not.toBe('unmatched');
+
+      // Also when a manager decides differently later: the money is gone.
+      const [entry] = await db
+        .select()
+        .from(oldProcessPayments)
+        .where(eq(oldProcessPayments.reference, `${w.tag} ${c.az}`));
+      const again = await w.call(
+        'manager',
+        'POST',
+        `/admin/funds/old-process/${entry.id}/decide`,
+        {
+          claimId: c.id,
+          reason: 'Two refunds after all',
+          decision: 'separate',
+        }
+      );
+      expect(again.status).toBe(200);
+      await staysStopped(r.id);
+      await expect(pay(r.id)).rejects.toBeTruthy();
+      expect((await clientLine(r.id)).status).toBe('open');
+    }
+  );
 });

@@ -8,6 +8,9 @@
  *    cancelled, a signed instruction is filed as replaced, the credit waits
  *    for a case again and the invoice is corrected once.
  *    `resume`: a manager, when the assignment was right after all.
+ *    `moneyBack`: a manager, when the payout had been sent and all of it is
+ *    back with the law firm: ends the return and takes the assignment back
+ *    in one step. The payout is never opened again for that.
  *
  * A transfer that comes back stops the payout the same way when the sender
  * paid a refund of the case twice (`stopReturned`).
@@ -33,6 +36,7 @@ import {
   payoutInstructions,
   payoutReleaseHolds,
   payoutReturns,
+  type PayoutReturn,
 } from '../../drizzle/schema/payout-holds';
 import {
   fundsReceipts,
@@ -61,8 +65,9 @@ import { lockSettlements } from '../small-refunds';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { lockRelease } from './bank-change';
 import { todayBerlin } from './deadlines';
-import { readinessGated } from './readiness';
+import { isStoppedByAssignment, readinessGated } from './readiness';
 import { executionStage } from './release-holds';
+import { shortfallCents } from './return-rules';
 import { claimantName, PayoutFlowError, PayoutFlowService } from '.';
 
 type Actor = { id: string; email?: string };
@@ -92,6 +97,7 @@ export interface UndoProblem {
     | 'already_undone'
     | 'return_open'
     | 'return_short'
+    | 'return_to_sender'
     | 'transfer_open'
     | 'execution_begun'
     | 'later_payout'
@@ -100,7 +106,7 @@ export interface UndoProblem {
   text: string;
 }
 
-export function undoProblem(s: {
+export interface UndoFacts {
   status: string;
   /** Lines of the release the bank account of the firm already paid. */
   paidLines: number;
@@ -109,23 +115,32 @@ export function undoProblem(s: {
   returnOpen: boolean;
   /** What of it never came back, in euros. */
   returnShortfallEur: string | number | null;
+  /** What came back is with the sender again, who had paid twice. */
+  returnedToSender: boolean;
   /** `doublePaymentRisk`: a report or a replaced transfer is open. */
   risk: string | null;
   laterPayout: boolean;
   invoicePaid: boolean;
   smallRefundSettled: boolean;
-}): UndoProblem | null {
+}
+
+export function undoProblem(s: UndoFacts): UndoProblem | null {
   if (s.status === 'cancelled')
     return {
       code: 'already_undone',
       text: 'This assignment was already taken back.',
+    };
+  if (s.returnedToSender)
+    return {
+      code: 'return_to_sender',
+      text: 'The money of this payout went back to the sender, who had paid twice. There is nothing left to book to another case.',
     };
   if (s.risk) return { code: 'transfer_open', text: s.risk };
   // Its line is open again, so the money that left is not seen below.
   if (s.returnOpen)
     return {
       code: 'return_open',
-      text: 'A payment of this payout came back, and that is not settled yet, so it cannot be taken back now. Everything stays stopped. To settle the returned payment first, a manager has to let this payout go on; stop it again before anything is sent.',
+      text: 'A payment of this payout came back, and that is not settled yet, so it cannot be taken back here now. Everything stays stopped. Record under “Returned payment” how much of it is with the law firm. Once all of it is there, a manager chooses “The money is back: take it off this case”.',
     };
   if (Number(s.returnShortfallEur ?? 0) > 0)
     return {
@@ -153,6 +168,75 @@ export function undoProblem(s: {
       text: 'The invoice of this payout is marked as paid. Correct that in the invoices first.',
     };
   return null;
+}
+
+type MoneyBackReturn = Pick<
+  PayoutReturn,
+  | 'leg'
+  | 'sentEur'
+  | 'location'
+  | 'returnedAmount'
+  | 'atlaesError'
+  | 'checkedAt'
+  | 'closedAt'
+  | 'outcome'
+>;
+
+/** Why "The money is back: take it off this case" is not possible now. */
+export function moneyBackProblem(
+  s: UndoFacts & {
+    /** `isStoppedByAssignment` of the release. */
+    stopped: boolean;
+    /** The case waits for a decision about the old process (its text). */
+    oldProcess: string | null;
+    /** This payout is the second payment of a sender. */
+    paidTwice: boolean;
+    /** The return that is still worked on. */
+    back: MoneyBackReturn | null;
+    /** Everything of this payout that is recorded as paid now. */
+    paidEur: number;
+  }
+): { code: string; text: string } | null {
+  if (s.status === 'cancelled') return undoProblem(s);
+  if (!s.stopped)
+    return {
+      code: 'not_stopped',
+      text: 'This payout is not stopped because of its assignment. Stop it first under “Does the payment belong to this case?”.',
+    };
+  if (s.oldProcess) return { code: 'old_process_open', text: s.oldProcess };
+  if (s.paidTwice)
+    return {
+      code: 'paid_twice',
+      text: 'The sender paid this refund twice, so this money goes back to them and not to another case. Complete the task “Paid twice by the sender: give the money back”.',
+    };
+  if (s.risk) return { code: 'transfer_open', text: s.risk };
+  if (!s.back)
+    return {
+      code: 'no_return',
+      text: 'No returned payment is open on this payout.',
+    };
+  if (!s.back.checkedAt || s.back.location !== 'law_firm')
+    return {
+      code: 'return_unchecked',
+      text:
+        s.back.checkedAt && s.back.location === 'summitfx'
+          ? 'The money is with SummitFX. It has to be back with the law firm first.'
+          : 'Record first under “Returned payment” where the money is and how much came back.',
+    };
+  // ATLAES covering a difference does not bring that money back, and what
+  // is still recorded as paid has not come back either.
+  const cent = (v: string | number | null) => Math.round(Number(v ?? 0) * 100);
+  const missing =
+    cent(s.back.sentEur) -
+    cent(s.back.returnedAmount) +
+    (cent(s.returnShortfallEur) - shortfallCents(s.back)) +
+    cent(s.paidEur);
+  if (missing > 0)
+    return {
+      code: 'return_short',
+      text: `${euro(missing / 100)} of what was sent is still missing at the law firm, so this payout cannot be taken off the case. Everything stays stopped.`,
+    };
+  return undoProblem({ ...s, returnOpen: false, returnShortfallEur: null });
 }
 
 /**
@@ -226,8 +310,8 @@ async function facts(tx: any, s: Locked) {
       )
     )
     .limit(1);
-  const returns: { closedAt: Date | null }[] = await tx
-    .select({ closedAt: payoutReturns.closedAt })
+  const returns: PayoutReturn[] = await tx
+    .select()
     .from(payoutReturns)
     .where(eq(payoutReturns.releaseId, release.id));
   // The settlement belongs to the first small payout of the case.
@@ -254,21 +338,36 @@ async function facts(tx: any, s: Locked) {
         .orderBy(asc(fundsReceipts.valueDate), asc(fundsReceipts.createdAt))
         .limit(1)
     : [];
+  const paid = lines.filter((l) => l.status === 'paid');
+  const back = returns.find((x) => !x.closedAt) ?? null;
+  const known: UndoFacts = {
+    status: release.status,
+    paidLines: paid.length,
+    onwardTransferDate: release.onwardTransferDate,
+    returnOpen: !!back,
+    returnShortfallEur: release.returnShortfallEur,
+    returnedToSender: returns.some((x) => x.outcome === 'to_sender'),
+    risk,
+    laterPayout: !!later,
+    invoicePaid: issued.some((i) => i.status === 'paid'),
+    smallRefundSettled: firstSmall?.releaseId === release.id,
+  };
   return {
     receipts,
     issued,
     returns: returns.length,
-    problem: undoProblem({
-      status: release.status,
-      paidLines: lines.filter((l) => l.status === 'paid').length,
-      onwardTransferDate: release.onwardTransferDate,
-      returnOpen: returns.some((x) => !x.closedAt),
-      returnShortfallEur: release.returnShortfallEur,
-      risk,
-      laterPayout: !!later,
-      invoicePaid: issued.some((i) => i.status === 'paid'),
-      smallRefundSettled: firstSmall?.releaseId === release.id,
-    }),
+    back,
+    problem: undoProblem(known),
+    /** The same for `moneyBack`. */
+    moneyBackProblem: async () =>
+      moneyBackProblem({
+        ...known,
+        stopped: isStoppedByAssignment(release),
+        oldProcess: await oldProcessBlock(tx, release.claimId),
+        paidTwice: await recordedTwice(tx, release.id),
+        back,
+        paidEur: paid.reduce((n, l) => n + Number(l.amount), 0),
+      }),
   };
 }
 
@@ -404,9 +503,38 @@ export interface AssignmentView {
   clientTold: boolean;
   /** Why it cannot be taken back now, else null. */
   problem: UndoProblem | null;
+  /**
+   * "The money is back: take it off this case", while a returned payment is
+   * open on the stopped payout; `problem` says why it is not possible yet.
+   */
+  moneyBack: { problem: string | null } | null;
   /** A manager has to confirm that no transfer is under way. */
   confirmNothingSent: boolean;
   correction: { at: string; by: string | null; reason: string } | null;
+}
+
+interface TakenBack {
+  undone: boolean;
+  clientTold: boolean;
+  invoiceErrors: string[];
+}
+
+/** What came back of this payout is with the sender: it never goes on. */
+export async function returnedToSender(
+  executor: any,
+  releaseId: string
+): Promise<boolean> {
+  const [row] = await executor
+    .select({ id: payoutReturns.id })
+    .from(payoutReturns)
+    .where(
+      and(
+        eq(payoutReturns.releaseId, releaseId),
+        eq(payoutReturns.outcome, 'to_sender')
+      )
+    )
+    .limit(1);
+  return !!row;
 }
 
 export class WrongAssignmentService {
@@ -418,7 +546,8 @@ export class WrongAssignmentService {
     return db.transaction(async (tx: any) => {
       const s = await lockRelease(tx, claimId, releaseId);
       const { release } = s;
-      const { receipts, issued, returns, problem } = await facts(tx, s);
+      const f = await facts(tx, s);
+      const { receipts, issued, returns, problem } = f;
       const [done] = await tx
         .select({ row: assignmentCorrections, by: users.email })
         .from(assignmentCorrections)
@@ -441,6 +570,12 @@ export class WrongAssignmentService {
         started: startedText(now),
         clientTold: now.clientTold,
         problem,
+        moneyBack:
+          f.back &&
+          release.status !== 'cancelled' &&
+          release.assignmentStoppedAt
+            ? { problem: (await f.moneyBackProblem())?.text ?? null }
+            : null,
         confirmNothingSent: mustConfirmNothingSent(
           release,
           s.lines.length,
@@ -590,6 +725,18 @@ export class WrongAssignmentService {
     const reason = required(input.reason, 'Enter why the payout may go on');
     const resumed = await db.transaction(async (tx: any) => {
       const { release } = await lockRelease(tx, claimId, releaseId);
+      if (release.status === 'cancelled')
+        throw new PayoutFlowError(
+          'This payout is cancelled: the payment was taken off this case.',
+          409,
+          'already_undone'
+        );
+      if (await returnedToSender(tx, releaseId))
+        throw new PayoutFlowError(
+          'The money of this payout went back to the sender: it does not go on.',
+          409,
+          'return_to_sender'
+        );
       const listed =
         release.assignmentStoppedAt && (await oldProcessBlock(tx, claimId));
       if (listed) throw new PayoutFlowError(listed, 409, 'old_process_open');
@@ -702,22 +849,44 @@ export class WrongAssignmentService {
       nothingSent?: boolean;
     },
     actor: Actor
-  ): Promise<{
-    undone: boolean;
-    clientTold: boolean;
-    invoiceErrors: string[];
-  }> {
+  ): Promise<TakenBack> {
+    return this.takeBack(claimId, releaseId, input, false, actor);
+  }
+
+  /**
+   * The payout had been sent, and all of it is back with the law firm: the
+   * open return ends and the assignment is taken back, both or neither. The
+   * payout stays stopped throughout. Repeating it changes nothing.
+   */
+  static async moneyBack(
+    claimId: string,
+    releaseId: string,
+    input: { reason: string; nothingSent?: boolean },
+    actor: Actor
+  ): Promise<TakenBack> {
+    return this.takeBack(claimId, releaseId, input, true, actor);
+  }
+
+  private static async takeBack(
+    claimId: string,
+    releaseId: string,
+    input: { reason: string; evidence?: string | null; nothingSent?: boolean },
+    moneyBack: boolean,
+    actor: Actor
+  ): Promise<TakenBack> {
+    const { ReturnedPaymentService } = await import('./returned-payments');
     const reason = required(
       input.reason,
       'Give the reason for taking this payment back'
     );
-    const evidence = blankBankDetails(input.evidence?.trim() ?? '') || null;
     const done = await db.transaction(async (tx: any) => {
       // Before the release: marking small refunds as settled takes it first.
       await lockSettlements(tx);
       const s = await lockRelease(tx, claimId, releaseId);
       const { release, claim, lines } = s;
-      const { receipts, issued, returns, problem } = await facts(tx, s);
+      const f = await facts(tx, s);
+      const { receipts, issued, returns } = f;
+      const problem = moneyBack ? await f.moneyBackProblem() : f.problem;
       if (problem?.code === 'already_undone') return null;
       if (problem) throw new PayoutFlowError(problem.text, 409, problem.code);
       if (
@@ -725,12 +894,25 @@ export class WrongAssignmentService {
         !input.nothingSent
       )
         throw new PayoutFlowError(
-          'The client has signed, so the law firm may already be sending this payout. Check with the firm (and with SummitFX, if they convert it) and confirm that nothing was sent. Until then everything stays stopped.',
+          moneyBack
+            ? 'Check with the law firm (and with SummitFX, if they convert it) that nothing else of this payout was sent, and confirm it. Until then everything stays stopped.'
+            : 'The client has signed, so the law firm may already be sending this payout. Check with the firm (and with SummitFX, if they convert it) and confirm that nothing was sent. Until then everything stays stopped.',
           409,
           'confirm_nothing_sent'
         );
+      const back = moneyBack ? f.back : null;
+      const evidence =
+        blankBankDetails((back?.evidence ?? input.evidence)?.trim() ?? '') ||
+        null;
       const snapshot = await snapshotOf(tx, s, receipts, issued);
       const now = new Date();
+      if (back)
+        await ReturnedPaymentService.endFor(
+          tx,
+          back,
+          { outcome: 'cancelled', note: reason },
+          actor
+        );
       if (release.signedAt)
         await tx.insert(payoutInstructions).values({
           claimId,
@@ -844,9 +1026,10 @@ export class WrongAssignmentService {
             detail: `The client was told about ${euro(release.amountReceivedEur)} that was taken back from this case. Explain it to them. ${startedText(snapshot).slice(1).join(' ')}`,
           })
         : null;
-      return { task, clientTold: snapshot.clientTold };
+      return { task, clientTold: snapshot.clientTold, returnId: back?.id };
     });
     if (done) await showTask(done.task);
+    if (done?.returnId) await ReturnedPaymentService.settle(done.returnId);
     const invoiceErrors = await this.correctInvoices(
       claimId,
       releaseId,

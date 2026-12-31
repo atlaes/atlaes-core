@@ -5,12 +5,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   assignmentKey,
   getAssignment,
+  moneyBackAssignment,
   resumeAssignment,
   stopAssignment,
   undoAssignment,
 } from '@/lib/assignment-api';
 import {
   assignmentStep,
+  moneyBackMissing,
   undoMissing,
   type AssignmentView,
 } from '@/lib/assignment-rules';
@@ -84,7 +86,12 @@ export function AssignmentPanel({
         </ul>
       )}
       {step === 'blocked' && (
-        <p className="text-xs text-gray-900">{v.problem?.text}</p>
+        <p className="text-xs text-gray-900">
+          {v.moneyBack
+            ? (v.moneyBack.problem ??
+              'It was sent and all of it is back with the law firm. A manager can take it off this case; nothing is sent again.')
+            : v.problem?.text}
+        </p>
       )}
       {step === 'old_process' && (
         <p className="text-xs text-gray-900">
@@ -110,6 +117,9 @@ export function AssignmentPanel({
             busy={act.isPending}
             onUndo={(input) =>
               run(() => undoAssignment(claimId, releaseId, input))
+            }
+            onMoneyBack={(input) =>
+              run(() => moneyBackAssignment(claimId, releaseId, input))
             }
             onResume={(reason) =>
               run(() => resumeAssignment(claimId, releaseId, reason))
@@ -184,6 +194,7 @@ function DecideForm({
   v,
   busy,
   onUndo,
+  onMoneyBack,
   onResume,
 }: {
   v: AssignmentView;
@@ -193,6 +204,7 @@ function DecideForm({
     evidence: string;
     nothingSent: boolean;
   }) => void;
+  onMoneyBack: (input: { reason: string; nothingSent: boolean }) => void;
   onResume: (reason: string) => void;
 }) {
   const [reason, setReason] = useState('');
@@ -203,7 +215,9 @@ function DecideForm({
     evidence: evidence.trim(),
     nothingSent,
   };
-  const missing = undoMissing(v, form);
+  // Sent and all of it back: the return ends and the payment is taken back.
+  const back = !!v.moneyBack && !v.moneyBack.problem;
+  const missing = back ? moneyBackMissing(form) : undoMissing(v, form);
   return (
     <div className="space-y-3">
       <Field label="Reason" htmlFor="wa-why">
@@ -230,7 +244,7 @@ function DecideForm({
           />
         </Field>
       )}
-      {!v.problem && v.confirmNothingSent && (
+      {(back || (!v.problem && v.confirmNothingSent)) && (
         <label className="flex items-start gap-2 text-xs text-gray-700">
           <input
             type="checkbox"
@@ -238,10 +252,26 @@ function DecideForm({
             onChange={(e) => setNothingSent(e.target.checked)}
           />
           I checked with the law firm, and with SummitFX where they convert it:
-          nothing was sent.
+          nothing {back ? 'else ' : ''}was sent.
         </label>
       )}
       <div className="flex flex-wrap items-center gap-2">
+        {back && (
+          <Button
+            variant="primary"
+            disabled={busy || !!missing}
+            onClick={() => {
+              if (
+                window.confirm(
+                  'Take it off this case? The payout is cancelled and never sent again, an issued invoice is corrected and the payment waits for a case under Funds received.'
+                )
+              )
+                onMoneyBack({ reason: form.reason, nothingSent });
+            }}
+          >
+            The money is back: take it off this case
+          </Button>
+        )}
         {!v.problem && (
           <Button
             variant="primary"
@@ -264,7 +294,7 @@ function DecideForm({
         >
           It belongs here, go on
         </Button>
-        {!v.problem && missing && (
+        {(back || !v.problem) && missing && (
           <span className="text-xs text-gray-500">{missing}</span>
         )}
       </div>

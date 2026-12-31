@@ -28,6 +28,8 @@
  *   POST  …/assignment/stop        { reason, uncertain? } — wrong case?
  *   POST  …/assignment/undo        { reason, evidence, nothingSent? } — managers
  *   POST  …/assignment/resume      { reason } — managers
+ *   POST  …/assignment/money-back  { reason, nothingSent? } — managers: all
+ *                          of it came back, take it off this case
  */
 
 import { Hono, type Context } from 'hono';
@@ -484,6 +486,29 @@ router.post(
       return c.json({ success: true, ...result });
     } catch (error) {
       return payoutFail(c, error, 'Admin assignment resume');
+    }
+  }
+);
+
+router.post(
+  `${RELEASE}/assignment/money-back`,
+  ids,
+  requireCapability('money.reassign'),
+  async (c) => {
+    const parsed = z
+      .object({ reason: note, nothingSent: z.boolean().optional() })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const result = await WrongAssignmentService.moneyBack(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin assignment money back');
     }
   }
 );

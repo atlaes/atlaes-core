@@ -38,6 +38,7 @@ import {
   openStaffTask,
   showTask,
   WrongAssignmentService,
+  returnedToSender,
 } from '../payout-flow/wrong-assignment';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
 import { blankBankDetails, withoutBankDetails } from './bank-details';
@@ -618,7 +619,10 @@ export class OldProcessService {
         // other refusal (a transfer nobody is sure about, the client's
         // signature) stands.
         const code = error instanceof PayoutFlowError ? error.code : null;
-        cameBack = code === 'return_open' || code === 'return_short';
+        cameBack =
+          code === 'return_open' ||
+          code === 'return_short' ||
+          code === 'return_to_sender';
         if (!cameBack && code !== 'execution_begun') throw error;
         sent = true;
       }
@@ -793,7 +797,8 @@ export class OldProcessService {
     for (const { release } of await liveReleases([claim.id]))
       if (
         release.assignmentStopKind === 'old_process' &&
-        !(await recordedTwice(db, release.id))
+        !(await recordedTwice(db, release.id)) &&
+        !(await returnedToSender(db, release.id))
       )
         await WrongAssignmentService.resume(
           claim.id,

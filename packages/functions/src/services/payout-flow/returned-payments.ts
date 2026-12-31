@@ -11,6 +11,9 @@
  *              SummitFX; a person sends it. The platform never does.
  *   close      manager only: it never left, it had not come back, or the law
  *              firm had already sent it again.
+ *   endFor     within another action, and nothing is sent again: the payout
+ *              is taken off the case (wrong-assignment.ts `moneyBack`), or a
+ *              sender who paid twice has the money back (`toSender`).
  *
  * What came back is sent again, not more: charges are the client's, unless
  * ATLAES caused the return. Then the client gets the full amount, once
@@ -476,6 +479,16 @@ export class ReturnedPaymentService {
     const result = await db.transaction(async (tx: any) => {
       const s = await lockRelease(tx, claimId, releaseId);
       const row = await this.byId(tx, releaseId, input.seen.returnId);
+      if (s.release.status === 'cancelled')
+        throw refuse(
+          'This payout is cancelled. Nothing of it is sent again.',
+          'authorise_not_possible'
+        );
+      if (row.outcome === 'to_sender')
+        throw refuse(
+          'This money went back to the sender. Nothing of it is sent again.',
+          'authorise_not_possible'
+        );
       if (row.closedAt)
         return { row, authorised: false, retry: cents(row.retryEur) };
       if (s.release.instructionVersion !== input.seen.instructionVersion)
@@ -634,6 +647,81 @@ export class ReturnedPaymentService {
     await this.settle(result.row.id);
     if (result.closed) await PayoutEmailService.run(claimId);
     return { closed: result.closed };
+  }
+
+  /**
+   * Ends an open return for good, with its tasks, in the transaction of the
+   * action it belongs to. The payout stays stopped by its assignment. The
+   * caller runs `settle` afterwards.
+   */
+  static async endFor(
+    tx: any,
+    row: PayoutReturn,
+    x: { outcome: 'cancelled' | 'to_sender'; note: string },
+    actor: Actor
+  ): Promise<void> {
+    const { claimId, releaseId } = row;
+    await this.end(tx, row, { ...x, actor });
+    await clearHeldAt(tx, releaseId);
+    await this.saveShortfall(tx, releaseId);
+    for (const step of ['check', 'authorise'] as const)
+      await this.endTask(claimId, row.id, step, actor.id, x.note, tx);
+    await PayoutFlowService.audit(
+      actor,
+      'payout_return_closed',
+      claimId,
+      { releaseId, returnId: row.id, ...x },
+      tx
+    );
+    await this.owe(
+      tx,
+      row.id,
+      'ended',
+      `${
+        x.outcome === 'cancelled'
+          ? 'All of it came back; the payout was taken off this case.'
+          : 'The money went back to the sender, who had paid twice.'
+      } — ${x.note}`,
+      actor.id
+    );
+  }
+
+  /**
+   * The task "Paid twice by the sender" is done: the money that came back is
+   * with the sender. Takes the locks of the release first; the caller then
+   * closes the task in the same transaction and runs `settle` with the id.
+   */
+  static async toSender(
+    tx: any,
+    claimId: string,
+    releaseId: string,
+    note: string | null,
+    actor: Actor
+  ): Promise<string | null> {
+    const { release } = await lockRelease(tx, claimId, releaseId);
+    const row = await openReturn(tx, releaseId);
+    if (!row || release.status === 'cancelled') return null;
+    if (!note?.trim())
+      throw new PayoutFlowError(
+        'Enter how and when the money went back to the sender.',
+        400,
+        'reason_required'
+      );
+    // It is stopped already; ending the return must never open it.
+    await WrongAssignmentService.stopIn(
+      tx,
+      claimId,
+      releaseId,
+      { kind: 'old_process', reason: 'Paid twice by the sender.' },
+      actor
+    );
+    await this.endFor(
+      tx,
+      row,
+      { outcome: 'to_sender', note: note.trim() },
+      actor
+    );
+    return row.id;
   }
 
   /** For staff: one entry per signed or reopened release of the claim. */
@@ -904,13 +992,15 @@ export class ReturnedPaymentService {
         );
       }
       if (!owed.length) return;
+      const last = row.outcome === 'cancelled' || row.outcome === 'to_sender';
       for (const x of owed)
         await PayoutMissingService.noted(
           claimId,
           releaseId,
           x.text,
           x.actorId,
-          x.at
+          x.at,
+          last && x.step === 'ended'
         );
       // Not when another action has added a step meanwhile: it runs next.
       await db
@@ -1000,9 +1090,10 @@ export class ReturnedPaymentService {
     returnId: string,
     step: 'check' | 'authorise',
     actorId: string | null,
-    note: string
+    note: string,
+    executor: any = db
   ): Promise<void> {
-    await db
+    await executor
       .update(payoutTasks)
       .set({
         status: 'done',
@@ -1016,7 +1107,7 @@ export class ReturnedPaymentService {
           eq(payoutTasks.status, 'open')
         )
       );
-    await StaffTaskSources.payoutAlertsChanged(db, claimId);
+    await StaffTaskSources.payoutAlertsChanged(executor, claimId);
   }
 }
 

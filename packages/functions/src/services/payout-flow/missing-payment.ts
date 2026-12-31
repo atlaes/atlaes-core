@@ -190,7 +190,9 @@ export class PayoutMissingService {
     action: string,
     actorId: string | null,
     /** Repeated after a crash: an entry from then on is not made again. */
-    since?: string
+    since?: string,
+    /** Nothing is left to follow up: no next date. */
+    last = false
   ): Promise<void> {
     const prev = await this.latest(claimId, releaseId);
     const values = {
@@ -198,7 +200,7 @@ export class PayoutMissingService {
       itemKey: followUpKey(releaseId),
       action: action.slice(0, 1000),
       owner: prev?.owner ?? (await this.defaultOwner(claimId)),
-      nextFollowUpOn: await this.nextCheck(),
+      nextFollowUpOn: last ? null : await this.nextCheck(),
       createdBy: actorId,
     };
     await db.transaction(async (tx: any) => {

@@ -11,6 +11,8 @@ export interface AssignmentView {
   started: string[];
   clientTold: boolean;
   problem: { code: string; text: string } | null;
+  /** A returned payment is open; `problem`: why it is not all back yet. */
+  moneyBack: { problem: string | null } | null;
   confirmNothingSent: boolean;
   correction: { at: string; by: string | null; reason: string } | null;
 }
@@ -35,6 +37,16 @@ export function assignmentStep(v: AssignmentView): AssignmentStep {
   if (!v.stopped) return 'stop';
   if (v.stopped.kind === 'old_process') return 'old_process';
   return v.problem ? 'blocked' : 'decide';
+}
+
+/** What is still missing before "The money is back" can be saved. */
+export function moneyBackMissing(f: {
+  reason: string;
+  nothingSent: boolean;
+}): string | null {
+  if (f.reason.trim().length < 5) return 'Enter the reason.';
+  if (!f.nothingSent) return 'Confirm that nothing else was sent.';
+  return null;
 }
 
 /** What is still missing before the assignment can be taken back. */

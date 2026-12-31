@@ -217,6 +217,10 @@ export const RETURN_OUTCOMES = [
   'mistake',
   /** The law firm had already sent it again. */
   'sent_again',
+  /** All of it came back, and the payout was taken off this case. */
+  'cancelled',
+  /** The sender had paid twice and has the money back. */
+  'to_sender',
 ] as const;
 export type ReturnOutcome = (typeof RETURN_OUTCOMES)[number];
 

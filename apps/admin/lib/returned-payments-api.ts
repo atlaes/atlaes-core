@@ -4,7 +4,13 @@ import apiClient from './api';
 // payment that came back (launch handover ch. 09).
 
 export type ReturnLocation = 'law_firm' | 'summitfx' | 'unknown';
-export type ReturnOutcome = 'retry' | 'not_sent' | 'mistake' | 'sent_again';
+export type ReturnOutcome =
+  | 'retry'
+  | 'not_sent'
+  | 'mistake'
+  | 'sent_again'
+  | 'cancelled'
+  | 'to_sender';
 
 export interface PaymentReturn {
   id: string;

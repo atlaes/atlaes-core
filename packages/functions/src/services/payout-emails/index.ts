@@ -1138,17 +1138,50 @@ export class PayoutEmailService {
     actorId: string,
     note: string | null
   ): Promise<boolean> {
-    const [row] = await db
-      .update(payoutTasks)
-      .set({
-        status: 'done',
-        resolvedAt: new Date(),
-        resolvedBy: actorId,
-        resolutionNote: note,
-      })
-      .where(and(eq(payoutTasks.id, taskId), eq(payoutTasks.status, 'open')))
-      .returning({ claimId: payoutTasks.claimId });
-    if (row) await StaffTaskSources.payoutAlertsChanged(db, row.claimId);
-    return !!row;
+    const { ReturnedPaymentService } =
+      await import('../payout-flow/returned-payments');
+    const done = await db.transaction(async (tx: any) => {
+      const mine = and(
+        eq(payoutTasks.id, taskId),
+        eq(payoutTasks.status, 'open')
+      );
+      const [task] = await tx.select().from(payoutTasks).where(mine);
+      if (!task) return null;
+      // The sender has the money back: a return that is open on this payout
+      // ends with the task. Its locks come before the task's row.
+      const returnId =
+        task.kind === 'return_to_sender' && task.releaseId
+          ? await ReturnedPaymentService.toSender(
+              tx,
+              task.claimId,
+              task.releaseId,
+              note,
+              { id: actorId }
+            )
+          : null;
+      const [row] = await tx
+        .update(payoutTasks)
+        .set({
+          status: 'done',
+          resolvedAt: new Date(),
+          resolvedBy: actorId,
+          resolutionNote: note,
+        })
+        .where(mine)
+        .returning({ claimId: payoutTasks.claimId });
+      if (!row) {
+        // Closed meanwhile, perhaps because a manager decided differently.
+        if (returnId) {
+          const { PayoutFlowError } = await import('../payout-flow');
+          throw new PayoutFlowError('Task not open', 409);
+        }
+        return null;
+      }
+      return { claimId: row.claimId as string, returnId };
+    });
+    if (!done) return false;
+    await StaffTaskSources.payoutAlertsChanged(db, done.claimId);
+    if (done.returnId) await ReturnedPaymentService.settle(done.returnId);
+    return true;
   }
 }

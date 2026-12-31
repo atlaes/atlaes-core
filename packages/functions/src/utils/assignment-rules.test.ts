@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   assignmentStep,
+  moneyBackMissing,
   undoMissing,
   type AssignmentView,
 } from '../../../../apps/admin/lib/assignment-rules';
@@ -10,6 +11,7 @@ const view: AssignmentView = {
   started: [],
   clientTold: false,
   problem: null,
+  moneyBack: null,
   confirmNothingSent: false,
   correction: null,
 };
@@ -58,5 +60,12 @@ describe('payment on the wrong case', () => {
     const signed = { ...view, confirmNothingSent: true };
     expect(undoMissing(signed, f)).toMatch(/nothing was sent/);
     expect(undoMissing(signed, { ...f, nothingSent: true })).toBeNull();
+  });
+
+  it('asks for a reason and the same word when the money is back', () => {
+    const f = { reason: 'Wrong name', nothingSent: true };
+    expect(moneyBackMissing({ ...f, reason: ' no ' })).toMatch(/reason/);
+    expect(moneyBackMissing({ ...f, nothingSent: false })).toMatch(/nothing/);
+    expect(moneyBackMissing(f)).toBeNull();
   });
 });

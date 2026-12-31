@@ -90,4 +90,6 @@ export const RETURN_OUTCOME_TEXT: Record<
   not_sent: 'it had never left',
   mistake: 'it had not come back',
   sent_again: 'the law firm had already sent it again',
+  cancelled: 'the payout was taken off this case',
+  to_sender: 'the money went back to the sender, who had paid twice',
 };

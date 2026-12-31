@@ -37,6 +37,15 @@ export async function resumeAssignment(
   await apiClient.post(`${base(claimId, releaseId)}/resume`, { reason });
 }
 
+/** All of a payout that was sent came back: take it off the case. */
+export async function moneyBackAssignment(
+  claimId: string,
+  releaseId: string,
+  input: { reason: string; nothingSent: boolean }
+) {
+  await apiClient.post(`${base(claimId, releaseId)}/money-back`, input);
+}
+
 export async function undoAssignment(
   claimId: string,
   releaseId: string,
