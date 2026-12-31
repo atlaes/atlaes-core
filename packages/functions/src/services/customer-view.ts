@@ -24,6 +24,7 @@ import {
   adminCaseUrl,
   ClientUpdatesService,
 } from './client-updates';
+import { uninvitedCases } from './payout-flow/client-cases';
 import { StaffRolesService } from './staff-roles';
 
 /** How long one view lasts. It cannot be extended, only started again. */
@@ -110,11 +111,16 @@ async function check(row: ViewRow | undefined): Promise<CheckedView> {
   };
 }
 
-/** The client of a GPR claim. An account of staff or the firm is none. */
+/**
+ * The client of a GPR claim. An account of staff or the firm is none. The
+ * case of a payout customer is not shown before the client is invited to it.
+ */
 async function clientOf(claimId: string) {
   const [row] = await db
     .select({
       claim: {
+        id: claimsTable.id,
+        payoutOnly: claimsTable.payoutOnly,
         status: claimsTable.status,
         caseType: claimsTable.caseType,
         pensionType: claimsTable.pensionType,
@@ -137,6 +143,11 @@ async function clientOf(claimId: string) {
     resolveCaseType(row.claim) !== 'drv_refund'
   )
     return null;
+  if ((await uninvitedCases([row.claim])).has(claimId))
+    throw new CustomerViewError(
+      'The client has not been invited to this case yet, so there is nothing to show.',
+      409
+    );
   return {
     id: row.id,
     email: row.email,

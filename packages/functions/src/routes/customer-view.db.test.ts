@@ -20,6 +20,7 @@ import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
+import { PDFDocument } from 'pdf-lib';
 import { withCustomerView } from '../utils/customer-view-context';
 import { currentFileAudience, fileLinkUrl } from '../utils/file-link';
 import * as s3 from '../utils/s3';
@@ -30,7 +31,12 @@ import {
   signatures,
   users,
 } from '../drizzle/schema/shared';
+import { accountFiles } from '../drizzle/schema/account-files';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
+import { clientRequests } from '../drizzle/schema/client-requests';
+import { documentAuthorisations } from '../drizzle/schema/document-authorisations';
+import { opsSettings } from '../drizzle/schema/ops-settings';
+import { paperOriginalGuides } from '../drizzle/schema/paper-originals';
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
 import { customerViews } from '../drizzle/schema/customer-views';
 import { payoutAccounts } from '../drizzle/schema/payout-accounts';
@@ -44,6 +50,7 @@ import { payoutEmailLog } from '../drizzle/schema/payout-emails';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { maskAccounts } from '../services/closed-cases';
 import { CustomerViewService } from '../services/customer-view';
+import { clearOpsSettingsCache } from '../services/ops-settings';
 import {
   clearPayoutAccountCache,
   PayoutAccountsService,
@@ -167,12 +174,15 @@ const reads = () => [
   `/api/claims/${claimId}/documents`,
   `/api/claims/${claimId}/steps`,
   `/api/claims/${claimId}/validate`,
+  `/api/claims/${claimId}/intake-checks`,
+  `/api/claims/${claimId}/prefill`,
   `/api/claims/${claimId}/forms/a1002`,
   `/api/signatures/${signatureId}`,
   '/api/account/case',
   '/api/account/updates',
   '/api/account/documents',
   '/api/account/payout',
+  `/api/account/originals/${claimId}`,
   `/api/account/payout/decision/${decisionId}/document`,
   `/api/account/payout/release/${releaseId}/options`,
   `/api/account/payout/release/${releaseId}/ze`,
@@ -679,6 +689,8 @@ describe('what it reads', () => {
         '/documents',
         '/steps',
         '/validate',
+        '/intake-checks',
+        '/prefill',
         '/forms/a1002',
       ])
         expect(
@@ -920,6 +932,273 @@ describe('the bank’s document about the transfer', () => {
 
   it('there is none: not found, not refused', async () => {
     expect((await get(await view(), '?part=2')).status).toBe(404);
+  });
+});
+
+describe('the screens of wave 8', () => {
+  const extra: string[] = [];
+  const claimFor = async (set: Partial<typeof claimsTable.$inferInsert>) => {
+    const [c] = await db
+      .insert(claimsTable)
+      .values({
+        userId: ids.other,
+        caseType: 'drv_refund',
+        status: 'processing',
+        firstName: 'Asha',
+        lastName: 'Specimen',
+        ...set,
+      } as typeof claimsTable.$inferInsert)
+      .returning();
+    extra.push(c.id);
+    return c.id as string;
+  };
+  afterEach(async () => {
+    vi.mocked(s3.downloadFile).mockRestore?.();
+    if (extra.length)
+      await db.delete(claimsTable).where(inArray(claimsTable.id, extra));
+    extra.length = 0;
+    await db.delete(opsSettings).where(eq(opsSettings.key, 'paper_originals'));
+    await db
+      .delete(paperOriginalGuides)
+      .where(eq(paperOriginalGuides.approval, tag));
+    clearOpsSettingsCache();
+  });
+
+  it('prints the paper originals without a trace, and not of another claim', async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage();
+    const bytes = Buffer.from(await pdf.save());
+    vi.spyOn(s3, 'downloadFile').mockResolvedValue(bytes);
+    await db.insert(opsSettings).values({
+      key: 'paper_originals',
+      value: {
+        firmAddress: ['Example Law Firm', 'Example Street 1', '00000 Town'],
+        startsOn: todayBerlin(),
+      },
+    });
+    await db.insert(paperOriginalGuides).values({
+      s3Key: `test/${tag}/guide.pdf`,
+      fileName: 'Guide.pdf',
+      approval: tag,
+    });
+    clearOpsSettingsCache();
+    // An office that wants originals, and everything the forms need.
+    const id = await claimFor({
+      dateOfBirth: '1990-03-12',
+      nationality: 'AU',
+      passportNumber: 'X0000000',
+      placeOfBirth: 'Perth',
+      currentAddressLine1: '1 Example Road',
+      currentCity: 'Perth',
+      currentPostalCode: '6000',
+      currentCountry: 'AU',
+      germanStreet: 'Musterstraße 1',
+      germanPostalCode: '10115',
+      germanCity: 'Berlin',
+      moveOutDate: '2023-01-31',
+      vsnr: '28120390S512',
+      sex: 'female',
+      germanContributionMonths: 38,
+      handlingRoute: 'law_firm',
+      reviewStatus: 'approved',
+      lawFirmReleasedAt: new Date(),
+      submittedAt: new Date(),
+    });
+    const path = `/api/account/originals/${id}`;
+    const token = await view('case_manager', id);
+    const before = await everything();
+    const shown = await json(await request(token, 'GET', path));
+    expect(shown.originals).toMatchObject({
+      papers: ['poa', 'payment'],
+      formsReady: true,
+    });
+    for (const file of ['forms', 'guide']) {
+      const res = await request(token, 'GET', `${path}/${file}`);
+      expect(res.status, file).toBe(200);
+      expect(res.headers.get('content-type')).toBe('application/pdf');
+      expect((await res.text()).startsWith('%PDF')).toBe(true);
+    }
+    expect(await everything()).toEqual(before);
+
+    const elsewhere = await view();
+    for (const rest of ['', '/forms', '/guide'])
+      expect((await request(elsewhere, 'GET', path + rest)).status, rest).toBe(
+        403
+      );
+    // Closed: an application document, as the A1002.
+    await setClaim({ status: 'completed' }, id);
+    const closed = await request(token, 'GET', `${path}/forms`);
+    expect((await json(closed)).code).toBe('staff_view_closed');
+  });
+
+  it('shows what was signed again, but no form with the account number', async () => {
+    const id = await claimFor({ submittedAt: new Date(), iban: IBAN });
+    const [ask] = await db
+      .insert(clientRequests)
+      .values({
+        claimId: id,
+        kind: 'correction',
+        text: 'Please sign again.',
+        accepts: 'signature',
+        button: 'Sign',
+      })
+      .returning();
+    await db.insert(documentAuthorisations).values(
+      (['a1310', 'direct_forms'] as const).map((paper) => ({
+        claimId: id,
+        paper,
+        version: 1,
+        state: 'authorised' as const,
+        source: 'online' as const,
+        authorisedAt: new Date(),
+        confirmationText: 'I confirm.',
+        signatureId: otherSignature,
+        signerId: ids.other,
+        details: {} as never,
+        requestId: ask.id,
+        shownS3Key: `test/${tag}/${paper}-shown.pdf`,
+        signedS3Key: `test/${tag}/${paper}.pdf`,
+      }))
+    );
+    const path = `/api/account/signing/${ask.id}`;
+    const token = await view('manager', id);
+    const before = await everything();
+    const { signing } = await json(await request(token, 'GET', path));
+    expect(await everything()).toEqual(before);
+    expect(signing.documents).toHaveLength(2);
+    const open = signing.documents.filter((d: any) => d.url);
+    expect(open).toHaveLength(1);
+    expect(open[0].url).toContain('/api/files/');
+    // The client reads both.
+    const own = await json(await request(sessions.other, 'GET', path));
+    expect(own.signing.documents.every((d: any) => d.url)).toBe(true);
+    // From another claim, also of the same client, it is not found.
+    const second = await view('manager', strangerClaim);
+    expect((await request(second, 'GET', path)).status).toBe(404);
+  });
+
+  it('opens a file staff put into the account as staff, not as the client', async () => {
+    const [doc] = await db
+      .insert(documents)
+      .values({
+        userId: ids.client,
+        fileName: 'copy.pdf',
+        fileType: 'application/pdf',
+        fileSize: 4,
+        s3Key: `test/${tag}/copy.pdf`,
+      })
+      .returning();
+    await db
+      .insert(claimDocuments)
+      .values({ claimId, documentId: doc.id, documentRole: 'account_file' });
+    await db.insert(accountFiles).values({
+      claimId,
+      documentId: doc.id,
+      title: 'Copy of your letter',
+      requestKey: GONE,
+      sha256: '0'.repeat(64),
+      publishedTo: 'client@example.com',
+    } as typeof accountFiles.$inferInsert);
+    const opened = () =>
+      db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.action, 'account_file_opened'),
+            eq(auditLogs.resourceId, claimId)
+          )
+        );
+    const openAs = async (token: string) => {
+      const list = await json(
+        await request(token, 'GET', '/api/account/documents')
+      );
+      const file = list.documents.find((d: any) => d.role === 'account_file');
+      expect(file.title).toBe('Copy of your letter');
+      const { pathname, search } = new URL(file.url);
+      expect((await app.request(pathname + search)).status).toBe(200);
+    };
+    await openAs(await view());
+    expect(await opened()).toHaveLength(0);
+    // The client's own list is of the other claim, touched last.
+    await setClaim({ status: 'completed' }, secondClaim);
+    await openAs(sessions.client);
+    expect(await opened()).toHaveLength(1);
+    await setClaim({ status: 'submitted' }, secondClaim);
+    await db
+      .delete(claimDocuments)
+      .where(eq(claimDocuments.documentId, doc.id));
+    await db.delete(documents).where(eq(documents.id, doc.id));
+  });
+
+  it('an account with two cases: each view shows its own, and a payout only once the client is invited', async () => {
+    const application = await claimFor({ submittedAt: new Date() });
+    const payout = await claimFor({ payoutOnly: true });
+    const [release] = await db
+      .insert(payoutReleases)
+      .values({
+        claimId: payout,
+        status: 'open',
+        amountReceivedEur: '5000.00',
+        valueDate: todayBerlin(),
+        feeEur: '500.00',
+        lawFirmFeeEur: '100.00',
+        atlaesShareEur: '400.00',
+        clientAmountEur: '4500.00',
+        matchedAt: new Date(),
+      } as typeof payoutReleases.$inferInsert)
+      .returning();
+    const invited = (invitedAt: Date | null) =>
+      db
+        .update(payoutReleases)
+        .set({ invitedAt })
+        .where(eq(payoutReleases.id, release.id));
+    const PAGES = [
+      '/api/account/case',
+      '/api/account/updates',
+      '/api/account/documents',
+      '/api/account/payout',
+    ];
+    /** What every page of the account says, and that nothing else is in it. */
+    const shows = async (token: string, own: string, other: string) => {
+      for (const page of PAGES)
+        // Asking for the other case does not lead there either.
+        for (const query of ['', `?claim=${other}`]) {
+          const res = await request(token, 'GET', page + query);
+          if (query && res.status === 404) continue;
+          expect(res.status, page + query).toBe(200);
+          const text = await res.text();
+          expect(text, page + query).not.toContain(other);
+          const body = JSON.parse(text);
+          if ('claimId' in body) expect(body.claimId).toBe(own);
+          expect(body.cases ?? [], page + query).toEqual([]);
+        }
+    };
+
+    // Not invited: the client does not see that case, so nobody does here.
+    const early = await start('manager', payout);
+    expect(early.status).toBe(409);
+    expect((await json(early)).error).toContain('not been invited');
+    const first = await view('manager', application);
+    await shows(first, application, payout);
+
+    await invited(new Date());
+    await shows(first, application, payout);
+    const second = await view('manager', payout);
+    await shows(second, payout, application);
+    // The client has both to choose from.
+    const own = await json(
+      await request(
+        sessions.other,
+        'GET',
+        `/api/account/case?claim=${application}`
+      )
+    );
+    expect(JSON.stringify(own.cases)).toContain(payout);
+
+    // The invitation was taken back: the open view ends.
+    await invited(null);
+    expect((await request(second, 'GET', PAGES[0])).status).toBe(401);
   });
 });
 

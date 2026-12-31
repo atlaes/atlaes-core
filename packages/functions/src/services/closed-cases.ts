@@ -27,6 +27,7 @@ import {
   clientTaskDocuments,
 } from '../drizzle/schema/client-updates';
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
+import { documentAuthorisations } from '../drizzle/schema/document-authorisations';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
   payoutConfirmations,
@@ -459,10 +460,11 @@ export async function redactClaims(
 
 /**
  * The files of a claim that can show the client's full account number: the
- * signed payment instructions and the bank's documents about the transfer.
+ * signed payment instructions, the bank's documents about the transfer and
+ * the application forms of the direct route (V0901) in "sign again".
  */
 async function fullAccountFiles(claimId: string): Promise<Set<string>> {
-  const [signed, receipts, bank] = await Promise.all([
+  const [signed, receipts, bank, forms] = await Promise.all([
     db
       .select({ key: payoutReleases.zeS3Key })
       .from(payoutReleases)
@@ -484,10 +486,28 @@ async function fullAccountFiles(claimId: string): Promise<Set<string>> {
       )
       .innerJoin(documents, eq(documents.id, payoutConfirmations.documentId))
       .where(eq(payoutReleases.claimId, claimId)),
+    whenTableExists(
+      () =>
+        db
+          .select({
+            shown: documentAuthorisations.shownS3Key,
+            signed: documentAuthorisations.signedS3Key,
+          })
+          .from(documentAuthorisations)
+          .where(
+            and(
+              eq(documentAuthorisations.claimId, claimId),
+              eq(documentAuthorisations.paper, 'direct_forms')
+            )
+          ),
+      []
+    ),
   ]);
-  return new Set(
-    [...signed, ...receipts, ...bank].flatMap(({ key }) => (key ? [key] : []))
-  );
+  const keys = [
+    ...[...signed, ...receipts, ...bank].map((r) => r.key),
+    ...forms.flatMap((f) => [f.shown, f.signed]),
+  ];
+  return new Set(keys.filter((key): key is string => !!key));
 }
 
 /**

@@ -8,6 +8,7 @@
 import { randomUUID } from 'crypto';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { onlyViewedClaim } from '../../utils/customer-view-context';
 import { whenTableExists } from '../../utils/missing-table';
 import { getPresignedUrl, uploadFile } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -67,7 +68,11 @@ export async function ownRequest(
         .from(clientRequests)
         .innerJoin(claimsTable, eq(claimsTable.id, clientRequests.claimId))
         .where(
-          and(eq(clientRequests.id, requestId), eq(claimsTable.userId, userId))
+          and(
+            eq(clientRequests.id, requestId),
+            eq(claimsTable.userId, userId),
+            onlyViewedClaim(claimsTable.id)
+          )
         )
         .limit(1),
     null

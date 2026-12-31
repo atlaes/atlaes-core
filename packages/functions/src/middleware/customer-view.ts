@@ -50,8 +50,12 @@ const re = (path: string) => new RegExp(`^${path}$`);
 const READS: RegExp[] = [
   `/api/auth/me`,
   `/api/claims`,
-  `/api/claims/(${ID})(?:/documents|/steps|/validate|/forms/a1002)?`,
+  `/api/claims/(${ID})(?:/documents|/steps|/validate|/intake-checks|/prefill|/forms/a1002)?`,
   `/api/account/(?:case|updates|documents)`,
+  // "Sign again"; its service finds requests of the viewed claim only.
+  `/api/account/signing/${ID}`,
+  // The forms and the guide are PDFs, see APPLICATION_PDF.
+  `/api/account/originals/(${ID})(?:/forms|/guide)?`,
   `/api/account/payout`,
   `/api/account/payout/decision/${ID}/document`,
   `${RELEASE}/(?:options|ze|transfer-receipt|documents)`,
@@ -59,8 +63,14 @@ const READS: RegExp[] = [
 ].map(re);
 
 const SIGNATURE = re(`/api/signatures/(${ID})`);
-/** An application document; the only read above that is not JSON. */
-const A1002 = re(`/api/claims/${ID}/forms/a1002`);
+/** Application documents of the client: closed with the case. */
+const APPLICATION_PDF = re(
+  `/api/(?:claims/${ID}/forms/a1002|account/originals/${ID}/forms)`
+);
+/** The guide is the same for every client. */
+const GUIDE = re(`/api/account/originals/${ID}/guide`);
+/** The only reads above that are not JSON. */
+const isPdf = (path: string) => APPLICATION_PDF.test(path) || GUIDE.test(path);
 
 /** Files with the client's full account number: "Show bank details" only. */
 const WITH_ACCOUNT = re(
@@ -133,7 +143,8 @@ async function serve(
   const restricted =
     !can(viewer.role, 'closed_cases.manage') &&
     (await restrictedClaims([claimId])).size > 0;
-  if (restricted && A1002.test(c.req.path)) return refuse(c, 'closed');
+  if (restricted && APPLICATION_PDF.test(c.req.path))
+    return refuse(c, 'closed');
 
   c.set('customerView', { claimId });
   c.set('user', { ...view.client, role: 'user' });
@@ -153,7 +164,7 @@ async function serve(
     c.res = new Response(body, { status, headers });
   };
   if (!before.get('content-type')?.includes('application/json')) {
-    if (status === 200 && A1002.test(c.req.path)) return replace(c.res.body);
+    if (status === 200 && isPdf(c.req.path)) return replace(c.res.body);
     c.res = undefined;
     c.res =
       status >= 400

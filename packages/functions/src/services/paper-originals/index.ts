@@ -25,6 +25,7 @@ import {
 } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
+import { currentCustomerView } from '../../utils/customer-view-context';
 import { logger, toErrorMeta } from '../../utils/logger';
 import {
   PAPERS,
@@ -1002,6 +1003,8 @@ export async function clientForms(
       'We are still preparing your forms. Please try again later.'
     );
   const bytes = await printSet(client, papers, originalsReference(claimId));
+  // Staff looked at them: the client still has none.
+  if (currentCustomerView()) return bytes;
   await db.transaction(async (tx: any) => {
     await lockedClaim(tx, claimId);
     await ensureRow(tx, claimId, view!);
