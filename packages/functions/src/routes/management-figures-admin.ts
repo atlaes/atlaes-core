@@ -7,8 +7,14 @@
  *   GET /leads         new leads per week, month and quarter, and by source
  *   GET /leads/list    the leads behind them (`source`, `detail`,
  *                      `affiliates`, `eligibility`)
+ *   GET /revenue       net invoiced revenue, by invoice date
+ *   GET /revenue/list  the invoices and corrections behind it (`kind`)
+ *   GET /pipeline      expected from the open orders, as of now
+ *   GET /pipeline/list the orders (`group`, `estimate=with|without`)
+ *   GET /pipeline/:claimId/estimates  the staff values of an order
+ *   PUT /pipeline/:claimId/estimate { amountEur|null, reason }
  *
- * All take `period=week|month|quarter` and `day=YYYY-MM-DD`, any day of the
+ * All but the pipeline take `period=week|month|quarter` and `day=YYYY-MM-DD`, any day of the
  * period; without them this month. Lists take `page`.
  */
 
@@ -16,6 +22,14 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { requireCapability, requireRole } from '../middleware/roles';
+import { blankTypedText } from '../middleware/typed-text';
+import { isUuid } from '../middleware/validate-uuid';
+import {
+  EstimateError,
+  estimateHistory,
+  estimateSchema,
+  setEstimate,
+} from '../services/management-figures/estimates';
 import {
   ELIGIBILITIES,
   affiliateTotals,
@@ -34,8 +48,17 @@ import {
   loadCredits,
   refundFigures,
 } from '../services/management-figures/refunds';
+import { pageOf } from '../services/management-figures/paging';
+import { loadPipeline } from '../services/management-figures/pipeline';
+import { pipelineFigures } from '../services/management-figures/pipeline-rules';
+import {
+  loadInvoices,
+  revenueFigures,
+  revenuePage,
+} from '../services/management-figures/revenue';
 import { isIsoDate, todayBerlin } from '../services/payout-flow/deadlines';
 import { logger, toErrorMeta } from '../utils/logger';
+import { getPresignedUrl } from '../utils/s3';
 
 const router = new Hono();
 router.use(
@@ -63,6 +86,15 @@ const leadListQuery = periodQuery.extend({
   detail: z.string().max(1000).optional(),
   affiliates: z.enum(['true']).optional(),
   eligibility: z.enum(ELIGIBILITIES).optional(),
+  page,
+});
+const revenueListQuery = periodQuery.extend({
+  kind: z.enum(['invoice', 'cancellation']).optional(),
+  page,
+});
+const pipelineListQuery = z.object({
+  group: z.enum(['active', 'future']).optional(),
+  estimate: z.enum(['with', 'without']).optional(),
   page,
 });
 
@@ -150,5 +182,85 @@ router.get(
     };
   })
 );
+
+router.get(
+  '/revenue',
+  figures(periodQuery, 'the revenue figures', async (q, now) => ({
+    figures: revenueFigures(await loadInvoices(), periodOf(q, now)),
+  }))
+);
+
+router.get(
+  '/revenue/list',
+  figures(revenueListQuery, 'the invoices', async (q, now) => {
+    const period = periodOf(q, now);
+    const found = revenuePage(
+      await loadInvoices(),
+      period,
+      q.kind ?? null,
+      q.page
+    );
+    return {
+      period,
+      ...found,
+      rows: await Promise.all(
+        found.rows.map(async ({ pdfKey, ...row }) => ({
+          ...row,
+          pdfUrl: pdfKey ? await getPresignedUrl(pdfKey, 900) : null,
+        }))
+      ),
+    };
+  })
+);
+
+router.get(
+  '/pipeline',
+  figures(z.object({}), 'the pipeline', async (_, now) => {
+    const { orders, invoicedInFull } = await loadPipeline(now);
+    return { figures: pipelineFigures(orders), invoicedInFull };
+  })
+);
+
+router.get(
+  '/pipeline/list',
+  figures(pipelineListQuery, 'the orders', async (q, now) => {
+    const { orders } = await loadPipeline(now);
+    return pageOf(
+      orders.filter(
+        (o) =>
+          (!q.group || o.group === q.group) &&
+          (!q.estimate || (q.estimate === 'with') === !!o.estimate)
+      ),
+      q.page
+    );
+  })
+);
+
+router.get('/pipeline/:claimId/estimates', async (c) => {
+  const claimId = c.req.param('claimId');
+  if (!isUuid(claimId))
+    return c.json({ success: false, error: 'Not found' }, 404);
+  return figures(z.object({}), 'the entries', async () => ({
+    entries: await estimateHistory(claimId),
+  }))(c);
+});
+
+router.put('/pipeline/:claimId/estimate', blankTypedText, async (c) => {
+  const claimId = c.req.param('claimId') ?? '';
+  if (!isUuid(claimId))
+    return c.json({ success: false, error: 'Not found' }, 404);
+  const body = estimateSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success)
+    return c.json({ success: false, error: body.error.issues[0].message }, 400);
+  try {
+    await setEstimate(claimId, body.data, c.get('user').id);
+    return c.json({ success: true });
+  } catch (error) {
+    if (error instanceof EstimateError)
+      return c.json({ success: false, error: error.message }, 409);
+    logger.error('Saving a refund estimate failed', toErrorMeta(error));
+    return c.json({ success: false, error: 'Could not save the value' }, 500);
+  }
+});
 
 export default router;

@@ -1,6 +1,8 @@
 /** Words of the management figures; apps/admin has no test runner. */
 import { describe, expect, it } from 'vitest';
 import {
+  ESTIMATE_LABELS,
+  amountOf,
   changeText,
   comparisonText,
   euros,
@@ -8,6 +10,7 @@ import {
   windowText,
   type Period,
 } from '../../../../apps/admin/lib/management-figures-rules';
+import { ESTIMATE_BASES } from '../services/management-figures/pipeline-rules';
 
 const period: Period = {
   kind: 'month',
@@ -67,5 +70,17 @@ describe('management figures', () => {
         page: 2,
       })
     ).toEqual({ period: 'month', source: 'partner:creet', page: '2' });
+  });
+
+  it('reads an amount as typed, and no other text', () => {
+    expect(amountOf('12,345.60')).toBe(12345.6);
+    expect(amountOf(' €500 ')).toBe(500);
+    // A German comma would turn 500 into 50000.
+    for (const t of ['', '0', '-5', '500,00', '1.234,56', '1.234', '5e3'])
+      expect(amountOf(t)).toBeNull();
+  });
+
+  it('names every source the server knows', () => {
+    expect(Object.keys(ESTIMATE_LABELS)).toEqual([...ESTIMATE_BASES]);
   });
 });

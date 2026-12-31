@@ -3,6 +3,7 @@ import {
   queryOf,
   type Change,
   type Eligibility,
+  type EstimateBasis,
   type Period,
   type PeriodKind,
 } from './management-figures-rules';
@@ -117,3 +118,110 @@ export const getLeadFigures = (q: PeriodQuery) =>
   read<Observed & LeadFigures>('/leads', q);
 export const getLeads = (q: PeriodQuery & LeadFilter & { page: number }) =>
   read<Page<Lead>>('/leads/list', q);
+
+export interface RevenueFigures {
+  period: Period;
+  netCents: number;
+  grossCents: number;
+  previousNetCents: number | null;
+  change: Change;
+  invoices: { count: number; netCents: number };
+  corrections: { count: number; netCents: number };
+  breakdown: {
+    refundCents: number;
+    feeCents: number;
+    firmCents: number;
+    atlaesCents: number;
+    atlaesNetCents: number;
+    withoutRefund: number;
+  };
+  unconfirmed: number;
+  correctionsOpen: number;
+}
+export type DocumentKind = 'invoice' | 'cancellation';
+/** Amounts of a correction are negative. */
+export interface RevenueLine {
+  id: string;
+  kind: DocumentKind;
+  number: string | null;
+  corrects: string | null;
+  date: string;
+  claimId: string;
+  claimant: string;
+  caseRef: string | null;
+  netCents: number;
+  grossCents: number;
+  refundCents: number | null;
+  feeCents: number | null;
+  firmCents: number | null;
+  pdfUrl: string | null;
+}
+
+export interface PipelineTotal {
+  orders: number;
+  withEstimate: number;
+  withoutEstimate: number;
+  refundCents: number;
+  revenueCents: number;
+}
+export interface PipelineFigures {
+  active: PipelineTotal;
+  future: PipelineTotal;
+  combined: PipelineTotal;
+  bases: { basis: EstimateBasis; orders: number; refundCents: number }[];
+}
+export interface PipelineFilter {
+  group?: 'active' | 'future';
+  estimate?: 'with' | 'without';
+}
+export interface PipelineOrder {
+  claimId: string;
+  claimant: string;
+  caseRef: string | null;
+  orderedOn: string | null;
+  fileFrom: string | null;
+  group: 'active' | 'future';
+  estimate: {
+    basis: EstimateBasis;
+    totalCents: number;
+    on: string | null;
+  } | null;
+  staff: { amountEur: string; on: string; reason: string } | null;
+  receivedCents: number;
+  invoicedCents: number;
+  remainingRefundCents: number | null;
+  remainingRevenueCents: number | null;
+}
+export interface EstimateEntry {
+  id: string;
+  /** null: the staff value was taken back. */
+  amountCents: number | null;
+  reason: string;
+  by: string | null;
+  at: string;
+}
+
+export const getRevenueFigures = (q: PeriodQuery) =>
+  read<Observed & { figures: RevenueFigures }>('/revenue', q);
+export const getRevenueLines = (
+  q: PeriodQuery & { kind?: DocumentKind; page: number }
+) => read<Page<RevenueLine>>('/revenue/list', q);
+export const getPipelineFigures = () =>
+  read<Observed & { figures: PipelineFigures; invoicedInFull: number }>(
+    '/pipeline',
+    {}
+  );
+export const getPipelineOrders = (q: PipelineFilter & { page: number }) =>
+  read<Page<PipelineOrder>>('/pipeline/list', q);
+export const getEstimates = (claimId: string) =>
+  read<{ entries: EstimateEntry[] }>(`/pipeline/${claimId}/estimates`, {});
+export async function setEstimate(
+  claimId: string,
+  body: { amountEur: number | null; reason: string }
+): Promise<{ accountNumberRemoved?: boolean }> {
+  const { data } = await apiClient.put(
+    `/admin/management-figures/pipeline/${claimId}/estimate`,
+    body
+  );
+  return data;
+}

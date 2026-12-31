@@ -123,3 +123,21 @@ export function queryOf(
       out[key] = String(value);
   return out;
 }
+
+/** Where the expected refund of an order comes from, the first that is there. */
+export const ESTIMATE_LABELS = {
+  staff: 'Entered by staff',
+  decision: 'Decision of the pension office',
+  received: 'Money received',
+  check: 'Client’s eligibility check',
+  calculator: 'Old calculator',
+} as const;
+export type EstimateBasis = keyof typeof ESTIMATE_LABELS;
+
+/** `12,345.6` or `12345.60` → 12345.6; null when it is no amount above 0. */
+export function amountOf(text: string): number | null {
+  const plain = text.trim().replace(/^€\s*/, '');
+  if (!/^(\d+|\d{1,3}(,\d{3})+)(\.\d{1,2})?$/.test(plain)) return null;
+  const value = Number(plain.replace(/,/g, ''));
+  return value > 0 ? value : null;
+}
