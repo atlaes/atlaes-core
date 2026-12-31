@@ -41,6 +41,8 @@ export interface AbmeldungOcrResult {
   error?: string;
   /** The refused file is the certificate of the move in (Anmeldung). */
   registration?: boolean;
+  /** Refused, but the text speaks of a move out: staff may still add it. */
+  unsure?: boolean;
 }
 
 const DEFAULT_OCR_MODEL = 'mistral-ocr-latest';
@@ -51,15 +53,18 @@ const NOT_CERTIFICATE_ERROR =
 const REGISTRATION_ERROR =
   'This is a registration certificate (Anmeldung), the paper for moving in. Please upload the deregistration certificate (Abmeldebestätigung), or choose “I deregistered but don’t have the certificate”.';
 
+/** Any word of a move out, "Ab- und Anmeldung" included. */
+const speaksOfMoveOut = (text: string): boolean =>
+  /ab(?:zu)?meld|abgemeldet|(?<![a-zäöüß])ab\s?-|aus(?:zu)?(?:zug|zieh)|ausgezogen|(?:fort|weg)(?:zu)?(?:zug|zieh|gezogen)|verzieh|verzogen/i.test(
+    text
+  );
+
 /** Speaks of a move in and nowhere of a move out. */
 export function isRegistrationText(text: string): boolean {
   return (
     /anmelde?(?:best[äa]e?tigung|bescheinigung)|\banmeldung\b|\beinzug|tag des einzugs|\beingezogen/i.test(
       text
-    ) &&
-    !/abmeld|abgemeldet|auszug|ausgezogen|wegzug|weggezogen|verzogen/i.test(
-      text
-    )
+    ) && !speaksOfMoveOut(text)
   );
 }
 
@@ -99,10 +104,12 @@ export async function extractAbmeldungData(
       logger.warn('Uploaded file is not a deregistration certificate', {
         fileName,
       });
+      const unsure = speaksOfMoveOut(rawText);
       return {
         success: false,
         reason: 'not_deregistration_certificate',
-        ...(answer === 'registration'
+        ...(unsure ? { unsure } : {}),
+        ...(answer === 'registration' && !unsure
           ? { error: REGISTRATION_ERROR, registration: true }
           : { error: NOT_CERTIFICATE_ERROR }),
       };

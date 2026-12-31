@@ -6,6 +6,7 @@ import {
   identityDocumentType,
   intakeFindings,
   LOCAL_PENSION_COUNTRIES,
+  passportScan,
   staffNotes,
   v0901FromLocalPension,
   type IntakeFacts,
@@ -14,7 +15,7 @@ import { countryIso } from './law-firm-pack';
 import { DEFAULT_INTAKE_CHECKS } from './ops-settings';
 
 const clean: IntakeFacts = {
-  nationalId: false,
+  scan: { nationalId: false, expiry: null, unreadAfter: null },
   passportExpiryDate: '2027-01-10',
   addressLine1: '1 Specimen Street',
   addressLine2: null,
@@ -31,8 +32,52 @@ describe('what the scan is', () => {
       'national_id'
     );
     expect(identityDocumentType('National ID', '')).toBe('national_id');
+    for (const type of [
+      'id_card',
+      'identity_card',
+      'ID card',
+      'National ID card',
+    ])
+      expect(identityDocumentType(type, '')).toBe('national_id');
+    expect(identityDocumentType('other', '')).toBeNull();
     expect(identityDocumentType('passport', undefined)).toBe('passport');
     expect(identityDocumentType('residence permit', '')).toBeNull();
+  });
+});
+
+describe('the passport files', () => {
+  const file = (documentType: string | null, more = {}) => ({
+    passportExpiryDate: '2030-01-01',
+    ...(documentType ? { documentType } : {}),
+    ...more,
+  });
+  it('a date is certain only from the machine-readable line', () => {
+    // The specimen of ICAO 9303.
+    const mrz2 = 'L898902C36UTO7408122F1204159ZE184226B<<<<<10';
+    const scan = (more: object) =>
+      passportScan([file('passport', more)], []).expiry;
+    expect(scan({ mrz2, passportExpiryDate: '2012-04-15' })?.certain).toBe(
+      true
+    );
+    expect(scan({ mrz2, passportExpiryDate: '2030-01-01' })?.certain).toBe(
+      false
+    );
+    expect(scan({ passportExpiryDate: 'soon' })).toBeNull();
+  });
+  it('a passport beside the card counts', () => {
+    expect(
+      passportScan([file('national_id'), file('passport')], []).nationalId
+    ).toBe(false);
+  });
+  it('an unread file after the order is named, not one before it', () => {
+    expect(passportScan([null], []).unreadAfter).toBeNull();
+    expect(passportScan([null], [file('national_id')]).unreadAfter).toBe(
+      'national_id'
+    );
+    expect(passportScan([null], [file('passport')]).unreadAfter).toBe('other');
+    expect(
+      passportScan([file('passport')], [file('national_id')]).unreadAfter
+    ).toBeNull();
   });
 });
 
@@ -57,6 +102,16 @@ describe('PO box', () => {
     'PMB 40',
     'Posta Kutusu 6',
     'P.K. 15',
+    'GPO Box 1234',
+    'G.P.O. Box 12',
+    'P.O.B. 45',
+    'PK 34',
+    'P.K 34',
+    'Поштански фах 12',
+    'Поштенски фах 3',
+    'П. фах 7',
+    'Postboks 55',
+    'Mail Bag 3',
   ])('finds %s', (line) => {
     expect(hasPoBox('Flat 2', line)).toBe(true);
   });
@@ -69,6 +124,16 @@ describe('PO box', () => {
     'Casillas Street 4',
     'BPI Building 3',
     'Port Road 1',
+    'Postfachstraße 2',
+    'Postfachgasse 4',
+    'Boxhagener Straße 12',
+    'P.O. Boxhagen GmbH',
+    'P.O. Trading Ltd',
+    'Post Office Road 3',
+    'BP Road 3',
+    'Block PK, House 3',
+    'Lahore, PK 54000',
+    'Bagatelle Mail 3',
     '',
   ])('leaves %s alone', (line) => {
     expect(hasPoBox(line, null)).toBe(false);
@@ -84,7 +149,7 @@ describe('findings', () => {
     const found = intakeFindings(
       {
         ...clean,
-        nationalId: true,
+        scan: { ...clean.scan, nationalId: true },
         passportExpiryDate: '2027-01-09',
         addressLine2: 'PO Box 1',
         localPension: { country: 'TR', answer: 'yes-currently' },
@@ -102,12 +167,53 @@ describe('findings', () => {
 
   it('says so when the client cannot go on', () => {
     const [f] = intakeFindings(
-      { ...clean, nationalId: true },
+      { ...clean, scan: { ...clean.scan, nationalId: true } },
       { ...DEFAULT_INTAKE_CHECKS, national_id: 'refuse' }
     );
     expect(f.mode).toBe('refuse');
     expect(f.text).toContain('cannot continue');
     expect(f.text).not.toContain('You can continue');
+  });
+
+  const REFUSE = {
+    national_id: 'refuse',
+    expired_passport: 'refuse',
+    po_box: 'refuse',
+    paying_abroad: 'refuse',
+  } as const;
+  const expired = (certain: boolean, typed: string | null): IntakeFacts => ({
+    ...clean,
+    passportExpiryDate: typed,
+    scan: { ...clean.scan, expiry: { date: '2020-01-01', certain } },
+  });
+
+  it('goes by the expiry date of the scan, typed or not', () => {
+    for (const typed of [null, '', '2020-01-01'])
+      expect(intakeFindings(expired(false, typed), REFUSE)).toMatchObject([
+        { key: 'expired_passport', mode: 'refuse' },
+      ]);
+    // The machine-readable line is not outvoted by a typed date.
+    expect(intakeFindings(expired(true, '2040-01-01'), REFUSE)).toMatchObject([
+      { mode: 'refuse' },
+    ]);
+    // The printed text may be misread: on, with both dates for staff.
+    const facts = expired(false, '2040-01-01');
+    const found = intakeFindings(facts, REFUSE);
+    expect(found).toMatchObject([{ key: 'expired_passport', mode: 'warn' }]);
+    expect(staffNotes(facts, found).map((n) => n.key)).toEqual([
+      'expired_passport',
+      'expiry_differs',
+    ]);
+    expect(staffNotes(facts, found)[1].text).toMatch(/2020-01-01.*2040-01-01/);
+  });
+
+  it('tells staff about two different dates, both in the future', () => {
+    const facts: IntakeFacts = {
+      ...clean,
+      scan: { ...clean.scan, expiry: { date: '2030-01-01', certain: true } },
+    };
+    expect(intakeFindings(facts, REFUSE)).toEqual([]);
+    expect(staffNotes(facts, [])).toMatchObject([{ key: 'expiry_differs' }]);
   });
 
   it('tells staff about contributions that ended, not the client', () => {

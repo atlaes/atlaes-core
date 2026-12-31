@@ -1612,7 +1612,12 @@ export class ClaimsApplicationService {
         }
       }
       if (!claim.nationality) errors.push('Nationality is required');
-      if (!claim.placeOfBirth?.trim())
+      // Spaces only: missing for GPR; the other services stay as they were.
+      if (
+        !(claim.caseType === 'drv_refund'
+          ? claim.placeOfBirth?.trim()
+          : claim.placeOfBirth)
+      )
         errors.push('Place of birth is required');
       if (!claim.passportNumber) errors.push('Passport number is required');
       if (!claim.currentAddressLine1)

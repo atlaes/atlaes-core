@@ -137,10 +137,13 @@ export async function checksOf(
   const saved = await latestAnswers(row.id, exec);
   const ticks = row.reviewChecklist as Record<string, unknown> | null;
   // A passport that expires after the approval does not reopen the list.
-  const intake =
-    row.reviewStatus === 'approved' && !saved.has(INTAKE_ITEM)
-      ? []
-      : await intakeNotes(row, exec);
+  const answeredFor = saved.get(INTAKE_ITEM)?.documentVersion ?? '';
+  const intake = (await intakeNotes(row, exec)).filter(
+    (n) =>
+      row.reviewStatus !== 'approved' ||
+      n.key !== 'expired_passport' ||
+      answeredFor.includes(n.key)
+  );
   const states = checkStates({
     intake,
     survivor: isSurvivorClaim(row),

@@ -10,6 +10,7 @@
  */
 
 import type { ClaimStepName } from '../drizzle/schema/claims';
+import { readMrz } from './passport-mrz';
 
 export const INTAKE_CHECK_KEYS = [
   'national_id',
@@ -59,21 +60,77 @@ export function identityDocumentType(
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
   if (type === 'passport') return 'passport';
-  if (type === 'national_id') return 'national_id';
+  if (
+    /^(?:(?:national_)?(?:id|identity)(?:_card)?|national_identity(?:_card)?)$/.test(
+      type
+    )
+  )
+    return 'national_id';
   return null;
 }
 
-/** documents.ocr_data of the passport upload. */
-export const isNationalIdScan = (ocrData: unknown): boolean =>
-  (ocrData as { documentType?: unknown } | null)?.documentType ===
-  'national_id';
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const dayOf = (value: unknown): string | null => {
+  const day = typeof value === 'string' ? value.slice(0, 10) : '';
+  return DAY.test(day) ? day : null;
+};
+
+export interface PassportScan {
+  nationalId: boolean;
+  /** `certain`: from the machine-readable line, its check digits right. */
+  expiry: { date: string; certain: boolean } | null;
+  /**
+   * The passport was replaced after the order and none of the new files is
+   * known to be a passport: what the one before it was. Null otherwise.
+   */
+  unreadAfter: 'national_id' | 'other' | null;
+}
+
+const typeOf = (ocrData: unknown) =>
+  (ocrData as { documentType?: unknown } | null)?.documentType;
+
+/**
+ * What the claim's passport files say. `current`: documents.ocr_data of the
+ * files on the claim, the newest first; `earlier`: of the replaced ones.
+ */
+export function passportScan(
+  current: readonly unknown[],
+  earlier: readonly unknown[]
+): PassportScan {
+  const ofType = (type: IdentityDocumentType) =>
+    current.find((d) => typeOf(d) === type);
+  const passport = ofType('passport');
+  const card = passport ? undefined : ofType('national_id');
+  const scan = (passport ?? card ?? current.find((d) => !!d) ?? {}) as {
+    passportExpiryDate?: unknown;
+    mrz2?: unknown;
+  };
+  const date = dayOf(scan.passportExpiryDate);
+  return {
+    nationalId: !!card,
+    expiry: date
+      ? {
+          date,
+          certain:
+            typeof scan.mrz2 === 'string' &&
+            readMrz(scan.mrz2)?.expiryDate === date,
+        }
+      : null,
+    unreadAfter:
+      passport || card || !current.length || !earlier.length
+        ? null
+        : earlier.some((d) => typeOf(d) === 'national_id')
+          ? 'national_id'
+          : 'other',
+  };
+}
 
 // -------------------------------------------------------------- the address
 
 const NUMBER = String.raw`\s*(?:n[o°º]\.?|nr\.?|#|:)?\s*\d`;
 /** Clear on their own. */
 const PO_BOX_WORDS = [
-  String.raw`p\.?\s*o\.?\s*[-.]?\s*box`,
+  String.raw`(?:g\.?\s*)?p\.?\s*o\.?\s*[-.]?\s*box`,
   String.raw`post(?:al)?\s*(?:office)?\s*box`,
   'postfach',
   'postbus',
@@ -89,18 +146,25 @@ const PO_BOX_WORDS = [
   'private\\s+(?:mail\\s*)?bag',
   'а/я',
   'абонентский\\s+ящик',
+  'поштански\\s+(?:фах|преградак)',
+  'поштенски\\s+фах',
 ];
 /** Only with a number behind them: short, or words of their own. */
 const PO_BOX_NUMBERED = [
-  'pob',
+  String.raw`p\.?\s?o\.?\s?b\.?`,
   'pmb',
   'b\\.?\\s?p\\.?',
   'apartado',
   'casilla',
-  'p\\.\\s?k\\.',
+  'postboks',
+  'mail\\s*bag',
+  'п\\.\\s?фах',
+  'p\\.\\s?k\\.?',
 ];
+/** Without dots up to four digits: "PK 75500" is a Pakistani postcode. */
+const PO_BOX_PK = String.raw`pk\s*\d{1,4}(?!\d)`;
 const PO_BOX = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:(?:${PO_BOX_WORDS.join('|')})(?![\\p{L}])|(?:${PO_BOX_NUMBERED.join('|')})${NUMBER})`,
+  `(?<![\\p{L}\\p{N}])(?:(?:${PO_BOX_WORDS.join('|')})(?![\\p{L}])|(?:${PO_BOX_NUMBERED.join('|')})${NUMBER}|${PO_BOX_PK})`,
   'iu'
 );
 
@@ -111,8 +175,8 @@ export const hasPoBox = (...lines: (string | null | undefined)[]): boolean =>
 // ------------------------------------------------------------- the findings
 
 export interface IntakeFacts {
-  /** The scan on the claim is a national ID card. */
-  nationalId: boolean;
+  scan: PassportScan;
+  /** As typed in the application, or corrected by staff. */
   passportExpiryDate: string | null;
   addressLine1: string | null;
   addressLine2: string | null;
@@ -147,18 +211,19 @@ export function intakeFindings(
     title: string,
     ask: string,
     warn = 'You can continue. Our team will check this before your application is filed.',
-    refuse = 'You cannot continue with it.'
+    refuse = 'You cannot continue with it.',
+    mode = modes[key]
   ) =>
     out.push({
       key,
       step,
-      mode: modes[key],
+      mode,
       title,
-      text: `${ask} ${modes[key] === 'refuse' ? refuse : warn}`,
+      text: `${ask} ${mode === 'refuse' ? refuse : warn}`,
       staff,
     });
 
-  if (f.nationalId)
+  if (f.scan.nationalId)
     add(
       'national_id',
       'passportUpload',
@@ -166,14 +231,35 @@ export function intakeFindings(
       'This looks like a national ID card, not a passport',
       'Please upload the photo page of your passport if you have one.'
     );
-  const expiry = f.passportExpiryDate?.slice(0, 10) ?? '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(expiry) && expiry < f.today)
+  const typed = dayOf(f.passportExpiryDate);
+  const scanned = f.scan.expiry;
+  if (scanned && scanned.date < f.today) {
+    const corrected = !!typed && typed >= f.today;
     add(
       'expired_passport',
       'passportUpload',
-      `the passport expired on ${expiry}`,
+      `the passport expired on ${scanned.date}`,
       'This passport has expired',
-      `The expiry date is ${expiry}. If the date is wrong, please correct it. If you have a newer passport, please upload that one.`
+      `${
+        corrected
+          ? `The upload shows the expiry date ${scanned.date}, and you entered ${typed}.`
+          : `The expiry date is ${scanned.date}.`
+      } If the date is wrong, please ${
+        scanned.certain ? 'upload a clearer photo' : 'correct it'
+      }. If you have a newer passport, please upload that one.`,
+      undefined,
+      undefined,
+      // Read from the printed text only, the date may be misread: the
+      // client's correction lets them go on, and staff decide.
+      corrected && !scanned.certain ? 'warn' : undefined
+    );
+  } else if (typed && typed < f.today)
+    add(
+      'expired_passport',
+      'passportUpload',
+      `the passport expired on ${typed}`,
+      'This passport has expired',
+      `The expiry date is ${typed}. If the date is wrong, please correct it. If you have a newer passport, please upload that one.`
     );
   if (hasPoBox(f.addressLine1, f.addressLine2))
     add(
@@ -197,9 +283,46 @@ export function intakeFindings(
   return out;
 }
 
+export interface StaffNote {
+  key: string;
+  text: string;
+  /** What the note is about, where the text does not say it. */
+  about?: string;
+}
+
 /** What staff have to know besides the client's warnings. */
-export function staffNotes(f: IntakeFacts, findings: IntakeFinding[]) {
-  const notes = findings.map((x) => ({ key: x.key as string, text: x.staff }));
+export function staffNotes(
+  f: IntakeFacts,
+  findings: IntakeFinding[]
+): StaffNote[] {
+  const notes: StaffNote[] = findings.map((x) => ({
+    key: x.key,
+    text: x.staff,
+    ...(x.key === 'po_box'
+      ? { about: `${f.addressLine1 ?? ''}\n${f.addressLine2 ?? ''}` }
+      : {}),
+  }));
+  const typed = dayOf(f.passportExpiryDate);
+  const scanned = f.scan.expiry?.date;
+  if (typed && scanned && typed !== scanned)
+    notes.push({
+      key: 'expiry_differs',
+      text: `the passport scan says it expires on ${scanned}, the application says ${typed}`,
+    });
+  if (f.scan.unreadAfter)
+    notes.push({
+      key: 'passport_unread',
+      text: `the passport was replaced${
+        f.scan.unreadAfter === 'national_id'
+          ? ' (the file before looked like a national ID card)'
+          : ''
+      } and the new file was not recognised automatically: check that it is a passport and has not expired`,
+    });
+  if (f.localPension && !f.localPension.answer)
+    notes.push({
+      key: 'local_pension_missing',
+      text: `the client was not asked about the state pension system of ${countryName(f.localPension.country)}: find out if they pay into it`,
+    });
   if (f.localPension?.answer === 'not-any-more')
     notes.push({
       key: 'paid_abroad',

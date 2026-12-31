@@ -34,7 +34,9 @@ export function IntakeChecksCard() {
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
         Warn: the client sees a warning and can continue; the ATLAES check gets
         one more point to decide. Refuse: the client cannot continue. Only for
-        applications started after these checks went live.
+        applications started after these checks went live. If only the printed
+        text of the scan shows an expired passport and the client enters a later
+        date, they can continue and the ATLAES check shows both dates.
       </p>
       {settings.isLoading ? (
         <Spinner />

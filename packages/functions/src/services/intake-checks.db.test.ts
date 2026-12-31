@@ -23,6 +23,8 @@ import { INTAKE_ITEM } from './claim-check-rules';
 import { answerCheck } from './claim-checks';
 import { ClaimReviewService } from './claim-review';
 import { ClaimsApplicationService } from './claims-application';
+import { openRequest } from './client-requests';
+import { uploadForRequest } from './client-requests/client';
 import * as clientA1002 from './drv-pack/a1002-form';
 import { buildClientA1002 } from './drv-pack/client-a1002';
 import * as mail from './email';
@@ -32,6 +34,8 @@ import {
   startIntakeChecks,
 } from './intake-checks';
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
+import * as passportOcr from './passport-ocr';
+import * as s3 from '../utils/s3';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const userIds: string[] = [];
@@ -266,8 +270,150 @@ it('warns by default: the client orders, and staff must decide', async () => {
   });
 });
 
+it('an expired scan never passes unseen, whatever the client types', async () => {
+  // Checked at the step and at the order, "refuse" switched on in between.
+  const typed = await ready({ passportExpiryDate: '2040-01-01' }, EXPIRED);
+  const empty = await ready({}, EXPIRED);
+  await setting({ expired_passport: 'refuse' });
+  await expect(order(empty)).rejects.toThrow(/2020-01-01.*cannot continue/);
+  expect((await order(typed)).status).toBe('submitted');
+  expect((await intakePoint(typed.claimId))!.label).toMatch(
+    /expired on 2020-01-01.*scan says.*2020-01-01.*application says 2040-01-01/
+  );
+});
+
+it('a corrected date opens an accepted point again', async () => {
+  const c = await ready(
+    { passportExpiryDate: '2020-12-30' },
+    {
+      passportExpiryDate: '',
+    }
+  );
+  await order(c);
+  const accept = async () =>
+    answerCheck(c.claimId, c.user.id, {
+      item: INTAKE_ITEM,
+      answer: 'ok',
+      seen: (await intakePoint(c.claimId))!.version,
+    });
+  await accept();
+  const change = (data: object) =>
+    db.update(claimsTable).set(data).where(eq(claimsTable.id, c.claimId));
+  await change({ passportExpiryDate: '2020-01-01' });
+  expect(await intakePoint(c.claimId)).toMatchObject({
+    answer: null,
+    outdated: true,
+  });
+  // Another PO box is another address to decide on.
+  await change(PO_BOX);
+  await accept();
+  await change({ currentAddressLine1: 'P.O. Box 99' });
+  expect((await intakePoint(c.claimId))!.outdated).toBe(true);
+});
+
+it('staff move the client to a listed country: the question is open', async () => {
+  const c = await ready();
+  await order(c);
+  expect(await intakePoint(c.claimId)).toBeUndefined();
+  await db
+    .update(claimsTable)
+    .set({ currentCountry: 'RS' })
+    .where(eq(claimsTable.id, c.claimId));
+  expect((await intakePoint(c.claimId))!.label).toMatch(
+    /not asked about the state pension system of Serbia/
+  );
+});
+
+it('a passport replaced after the order is read, or staff are told', async () => {
+  vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
+  const read = vi.spyOn(passportOcr, 'extractPassportData');
+  const pdf = () =>
+    new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' });
+  const c = await ready({}, { documentType: 'national_id' });
+  await order(c);
+  const send = async () => {
+    const { request } = await db.transaction((tx: any) =>
+      openRequest(
+        tx,
+        {
+          claimId: c.claimId,
+          kind: 'correction',
+          text: 'Please upload your passport',
+          documentRole: 'passport',
+        },
+        { actorId: c.user.id }
+      )
+    );
+    await uploadForRequest(c.user.id, request.id, pdf());
+  };
+  const label = async () => (await intakePoint(c.claimId))?.label;
+
+  // Not read: the flag stays as a note.
+  read.mockResolvedValue({ success: false, reason: 'unavailable' });
+  await send();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(await label()).toMatch(
+    /replaced \(the file before looked like a national ID card\)/
+  );
+
+  // Staff replace it; read as a card again.
+  const answer = (more: object) =>
+    read.mockResolvedValue({
+      success: true,
+      data: { ...PASSPORT_READ, ...more },
+    } as never);
+  answer({ documentType: 'national_id' });
+  await ClaimReviewService.replaceDocument(
+    c.claimId,
+    c.user.id,
+    pdf(),
+    'passport'
+  );
+  await vi.waitFor(async () =>
+    expect(await label()).toMatch(/upload looks like a national ID card/)
+  );
+
+  // A passport at last, but an expired one.
+  answer({ documentType: 'passport', ...EXPIRED });
+  await ClaimReviewService.replaceDocument(
+    c.claimId,
+    c.user.id,
+    pdf(),
+    'passport'
+  );
+  await vi.waitFor(async () =>
+    expect(await label()).toMatch(/: the passport expired on 2020-01-01$/)
+  );
+
+  // A valid one settles it.
+  answer({ documentType: 'passport' });
+  await ClaimReviewService.replaceDocument(
+    c.claimId,
+    c.user.id,
+    pdf(),
+    'passport'
+  );
+  await vi.waitFor(async () => expect(await label()).toBeUndefined());
+});
+
+it('a claim from before is not read again', async () => {
+  vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
+  const read = vi.spyOn(passportOcr, 'extractPassportData');
+  const c = await ready({}, {}, startedBefore);
+  await order(c);
+  await ClaimReviewService.replaceDocument(
+    c.claimId,
+    c.user.id,
+    new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }),
+    'passport'
+  );
+  await new Promise((r) => setTimeout(r, 200));
+  expect(read).not.toHaveBeenCalled();
+  expect(await intakePoint(c.claimId)).toBeUndefined();
+});
+
 it('a clean application gets no extra point', async () => {
-  const c = await ready({ passportExpiryDate: '2040-01-01' });
+  const c = await ready({ passportExpiryDate: '2030-01-01' });
   await order(c);
   expect(await intakePoint(c.claimId)).toBeUndefined();
   await expect(
@@ -424,6 +570,30 @@ it('a place of birth of spaces is missing', async () => {
   await expect(order(c)).rejects.toThrow(/Place of birth is required/);
 });
 
+it.each(['vbl_refund', 'bav_cashout'] as const)(
+  'spaces as the place of birth pass for %s as before',
+  async (caseType) => {
+    const user = await newUser();
+    const { id } = await ClaimsApplicationService.createClaim(
+      user.id,
+      undefined,
+      caseType
+    );
+    const error = async (placeOfBirth: string | null) => {
+      await db
+        .update(claimsTable)
+        .set({ placeOfBirth })
+        .where(eq(claimsTable.id, id));
+      return ClaimsApplicationService.submitClaim(id, user.id, TERMS).then(
+        () => '',
+        (e: Error) => e.message
+      );
+    };
+    expect(await error(null)).toContain('Place of birth is required');
+    expect(await error('   ')).not.toContain('Place of birth is required');
+  }
+);
+
 it('the A1002 does not call an ID card a passport', async () => {
   const build = vi.spyOn(clientA1002, 'buildA1002');
   for (const [type, number] of [
@@ -457,5 +627,5 @@ it('between a deploy and its migration nothing is checked or broken', async () =
       throw new Error('undo');
     })
     .catch((e: Error) => expect(e.message).toBe('undo'));
-  expect(await intakeNotes(claim)).toHaveLength(1);
+  expect((await intakeNotes(claim))[0].key).toBe('expired_passport');
 });

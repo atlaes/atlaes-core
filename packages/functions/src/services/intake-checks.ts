@@ -8,7 +8,7 @@
  * corrected date or a new file settles a warning by itself.
  */
 
-import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { isMissingTable } from '../utils/missing-table';
 import {
@@ -19,23 +19,28 @@ import {
 } from '../drizzle/schema/claims';
 import { intakeChecks } from '../drizzle/schema/intake-checks';
 import { leads } from '../drizzle/schema/leads';
+import { claimDocumentVersions } from '../drizzle/schema/client-requests';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
+import { logger } from '../utils/logger';
 import { todayIso } from './client-updates/schedule';
 import {
   intakeFindings,
-  isNationalIdScan,
   LOCAL_PENSION_ANSWERS,
   LOCAL_PENSION_COUNTRIES,
   localPensionMissingText,
+  passportScan,
   staffNotes,
   v0901FromLocalPension,
   type IntakeFacts,
   type IntakeFinding,
   type LocalPensionAnswer,
+  type PassportScan,
+  type StaffNote,
 } from './intake-check-rules';
 import { countryIso } from './law-firm-pack';
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { OpsSettingsService } from './ops-settings';
+import { extractPassportData } from './passport-ocr';
 import type { Executor } from './staff-tasks/store';
 import { isSurvivorClaim } from './survivor-claim';
 
@@ -100,12 +105,11 @@ async function rowOf(
   return rows?.[0] ?? null;
 }
 
-/** The scan put on the claim as the client's passport is a national ID. */
-export async function passportIsNationalId(
+async function passportScanOf(
   claimId: string,
-  exec: Executor = db
-): Promise<boolean> {
-  const [doc] = await exec
+  exec: Executor
+): Promise<PassportScan> {
+  const current: { ocrData: unknown }[] = await exec
     .select({ ocrData: documents.ocrData })
     .from(claimDocuments)
     .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
@@ -115,9 +119,55 @@ export async function passportIsNationalId(
         eq(claimDocuments.documentRole, 'passport')
       )
     )
-    .orderBy(desc(claimDocuments.createdAt))
-    .limit(1);
-  return isNationalIdScan(doc?.ocrData);
+    .orderBy(desc(claimDocuments.createdAt));
+  const earlier = await whenMigrated<{ ocrData: unknown }[]>(exec, (tx) =>
+    tx
+      .select({ ocrData: documents.ocrData })
+      .from(claimDocumentVersions)
+      .innerJoin(documents, eq(documents.id, claimDocumentVersions.documentId))
+      .where(
+        and(
+          eq(claimDocumentVersions.claimId, claimId),
+          eq(claimDocumentVersions.documentRole, 'passport')
+        )
+      )
+  );
+  return passportScan(
+    current.map((d) => d.ocrData),
+    (earlier ?? []).map((d) => d.ocrData)
+  );
+}
+
+/** The scan put on the claim as the client's passport is a national ID. */
+export const passportIsNationalId = async (
+  claimId: string,
+  exec: Executor = db
+): Promise<boolean> => (await passportScanOf(claimId, exec)).nationalId;
+
+/**
+ * Reads a passport that replaced the one of the order, as the upload in the
+ * application does. After the file is saved, and never in its way: until it
+ * is read, or when it cannot be, staff have a note (passport_unread).
+ */
+export async function readReplacedPassport(
+  claimId: string,
+  documentId: string,
+  file: { buffer: Buffer; name: string; type: string }
+): Promise<void> {
+  try {
+    if (!(await rowOf(claimId, db))) return;
+    const ocr = await extractPassportData(file.buffer, file.name, file.type);
+    if (!ocr.success || !ocr.data) return;
+    await db
+      .update(documents)
+      .set({ ocrData: ocr.data })
+      .where(and(eq(documents.id, documentId), isNull(documents.ocrData)));
+  } catch (error) {
+    logger.error('Replaced passport not read:', {
+      claimId,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** The question for the country the claim names now. */
@@ -154,7 +204,7 @@ export async function intakeOf(
   const row = await rowOf(claim.id, exec);
   if (!row) return null;
   const facts: IntakeFacts = {
-    nationalId: await passportIsNationalId(claim.id, exec),
+    scan: await passportScanOf(claim.id, exec),
     passportExpiryDate: claim.passportExpiryDate,
     addressLine1: claim.currentAddressLine1,
     addressLine2: claim.currentAddressLine2,
@@ -187,7 +237,7 @@ export async function intakeStops(
 export async function intakeNotes(
   claim: IntakeClaim,
   exec: Executor = db
-): Promise<{ key: string; text: string }[]> {
+): Promise<StaffNote[]> {
   const intake = await intakeOf(claim, exec);
   return intake ? staffNotes(intake.facts, intake.findings) : [];
 }

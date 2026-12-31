@@ -233,10 +233,24 @@ export async function uploadForRequest(
     throw new ClientRequestError('Please answer this request in writing.');
   const ext = file.name.split('.').pop() || 'bin';
   const s3Key = `claims/${claim.id}/tasks/${request.id}/${randomUUID()}.${ext}`;
-  await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+  const buffer = Buffer.from(await file.arrayBuffer());
+  await uploadFile(s3Key, buffer, file.type);
   const documentId = await answered(userId, request, claim, {
     file: { name: file.name, type: file.type, size: file.size, s3Key },
   });
+  if (
+    request.kind === 'correction' &&
+    request.documentRole === 'passport' &&
+    !request.part
+  ) {
+    // Loaded on use, as the check above; the client does not wait for it.
+    const { readReplacedPassport } = await import('../intake-checks');
+    void readReplacedPassport(claim.id, documentId!, {
+      buffer,
+      name: file.name,
+      type: file.type,
+    });
+  }
   return { documentId: documentId!, taskId: request.id };
 }
 

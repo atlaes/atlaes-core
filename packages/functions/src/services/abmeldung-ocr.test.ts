@@ -129,7 +129,31 @@ describe('Abmeldung OCR service', () => {
     expect(isRegistrationText('Einzug 01.02.2015, Auszug 30.06.2025')).toBe(
       false
     );
+    for (const text of [
+      'Meldebescheinigung\nEinzug: 01.01.2019\nFortzug ins Ausland: 31.03.2024',
+      'Einzug 01.01.2019, fortgezogen am 31.03.2024',
+      'Ab- und Anmeldung',
+    ])
+      expect(isRegistrationText(text)).toBe(false);
     expect(isRegistrationText('Anmeldung, Einzug 01.02.2015')).toBe(true);
+  });
+
+  it('is unsure about a refused paper that speaks of a move out', async () => {
+    vi.stubEnv('MISTRAL_API_KEY', 'test-mistral-key');
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        json({ pages: [{ markdown: 'Einzug 2019, Fortzug 31.03.2024' }] })
+      )
+      .mockResolvedValueOnce(
+        chat({ isDeregistration: false, documentType: 'registration' })
+      );
+    const result = await extractAbmeldungData(Buffer.from('x'), 'a.pdf');
+    expect(result).toMatchObject({
+      reason: 'not_deregistration_certificate',
+      unsure: true,
+    });
+    expect(result.registration).toBeUndefined();
   });
 
   it('reports OCR as unavailable without a key, saying nothing about the file', async () => {
