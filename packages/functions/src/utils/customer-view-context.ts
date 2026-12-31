@@ -15,6 +15,13 @@ export interface CustomerViewContext {
   viewerId: string;
 }
 
+/** The answer for a file with the full account number (see the gate). */
+export const BANK_DETAILS_ONLY = {
+  error:
+    'This file shows the full account number. Open it from the payout in the admin app with "Show bank details".',
+  code: 'staff_view_bank_details',
+} as const;
+
 const storage = new AsyncLocalStorage<CustomerViewContext>();
 
 export const withCustomerView = <T>(

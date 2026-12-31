@@ -35,7 +35,12 @@ import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
 import { customerViews } from '../drizzle/schema/customer-views';
 import { payoutAccounts } from '../drizzle/schema/payout-accounts';
 import { payoutLines } from '../drizzle/schema/payout-queue';
-import { payoutReleases } from '../drizzle/schema/payout';
+import {
+  payoutConfirmations,
+  payoutReleases,
+  payoutSummaries,
+} from '../drizzle/schema/payout';
+import { payoutEmailLog } from '../drizzle/schema/payout-emails';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { maskAccounts } from '../services/closed-cases';
 import { CustomerViewService } from '../services/customer-view';
@@ -44,6 +49,7 @@ import {
   PayoutAccountsService,
 } from '../services/payout-accounts';
 import { PayoutFlowService } from '../services/payout-flow';
+import { PayoutEscrowService } from '../services/payout-flow/escrow';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import * as ecb from '../services/payout-flow/ecb';
 
@@ -742,7 +748,6 @@ describe('what it reads', () => {
       'ze-draft.pdf',
       'documents.zip',
       'documents/instruction',
-      'transfer-receipt?kind=proof',
     ]) {
       const res = await request(
         token,
@@ -752,6 +757,169 @@ describe('what it reads', () => {
       expect(res.status, file).toBe(403);
       expect((await json(res)).code).toBe('staff_view_bank_details');
     }
+  });
+});
+
+describe('the bank’s document about the transfer', () => {
+  const QUERIES = [
+    '',
+    '?part=1',
+    '?part=2',
+    '?part=0',
+    '?part=x',
+    '?kind=proof',
+    '?kind=proof&part=2',
+    '?kind=summary',
+    '?kind=summary&part=2',
+    '?kind=summary&kind=proof&part=2',
+    '?kind=PROOF&part=2',
+    '?kind=anything',
+    '?kind=anything&part=2',
+    '?kind=&part=2',
+  ];
+  const get = (token: string, query: string) =>
+    request(
+      token,
+      'GET',
+      `/api/account/payout/release/${releaseId}/transfer-receipt${query}`
+    );
+  const file = async (name: string) => {
+    const s3Key = `test/${tag}/${name}.pdf`;
+    const [d] = await db
+      .insert(documents)
+      .values({
+        userId: ids.client,
+        fileName: `${name}.pdf`,
+        fileType: 'application/pdf',
+        fileSize: 4,
+        s3Key,
+        documentType: 'other',
+      })
+      .returning();
+    return { id: d.id, s3Key };
+  };
+  const confirmation = async (part: number, proof: boolean) => {
+    const doc = await file(`bank-${part}`);
+    await db.insert(payoutConfirmations).values({
+      releaseId,
+      part,
+      documentId: doc.id,
+      sha256: `${part}`.repeat(64),
+      amount: '100.00',
+      currency: 'EUR',
+      reference: `REF-${part}`,
+      transferDate: todayBerlin(),
+      publishedAt: new Date(),
+      proof,
+    });
+    return doc;
+  };
+  const summary = async () => {
+    const doc = await file('summary');
+    await db.insert(payoutSummaries).values({
+      releaseId,
+      version: 1,
+      kind: 'payment',
+      dispatchedOn: todayBerlin(),
+      documentId: doc.id,
+      fileName: 'summary.pdf',
+      status: 'ready',
+    });
+    return doc;
+  };
+  const refused = async (res: Response, what: string) => {
+    expect(res.status, what).toBe(403);
+    const body = await json(res);
+    expect(body.code, what).toBe('staff_view_bank_details');
+    expect(body.error, what).toContain('Show bank details');
+    expect(body, what).not.toHaveProperty('url');
+  };
+
+  afterEach(async () => {
+    await db
+      .update(payoutReleases)
+      .set({ onwardReceiptDocumentId: null })
+      .where(eq(payoutReleases.id, releaseId));
+    await db
+      .delete(payoutConfirmations)
+      .where(eq(payoutConfirmations.releaseId, releaseId));
+    await db
+      .delete(payoutSummaries)
+      .where(eq(payoutSummaries.releaseId, releaseId));
+    await db.delete(payoutEmailLog).where(eq(payoutEmailLog.claimId, claimId));
+  });
+
+  it('is refused without a summary, whatever the query says', async () => {
+    await confirmation(1, true);
+    await confirmation(2, true);
+    for (const who of ['case_manager', 'manager'] as const) {
+      const token = await view(who);
+      for (const q of QUERIES)
+        await refused(await get(token, q), `${who} ${q}`);
+    }
+    // The client still gets it.
+    expect((await get(sessions.client, '?part=2')).status).toBe(200);
+  });
+
+  it('is refused next to a summary, which stays open', async () => {
+    await confirmation(1, false);
+    await confirmation(2, false);
+    await summary();
+    const token = await view('case_manager');
+    for (const q of ['', '?part=1', '?kind=summary', '?kind=anything']) {
+      const res = await get(token, q);
+      expect(res.status, q).toBe(200);
+      expect((await json(res)).url, q).toBeTruthy();
+    }
+    // The reviewer's cases.
+    for (const q of QUERIES.filter((x) => x.includes('part=2')))
+      if (!q.startsWith('?kind=proof')) await refused(await get(token, q), q);
+    // Not published as proof: nobody gets it by asking for the proof.
+    for (const q of ['?kind=proof', '?kind=proof&part=2'])
+      expect((await get(token, q)).status, q).toBe(404);
+  });
+
+  it('is refused for a receipt of the earlier flow', async () => {
+    const doc = await file('receipt');
+    await db
+      .update(payoutReleases)
+      .set({ onwardReceiptDocumentId: doc.id })
+      .where(eq(payoutReleases.id, releaseId));
+    await db.insert(payoutEmailLog).values({
+      claimId,
+      releaseId,
+      template: 'E4B',
+      eventKey: `${tag}-e4b`,
+      templateVersion: 'test',
+      recipient: 'client@example.com',
+      status: 'sent',
+    });
+    const token = await view();
+    for (const q of QUERIES) await refused(await get(token, q), q);
+    expect((await get(sessions.client, '')).status).toBe(200);
+  });
+
+  it('is refused on a closed case too', async () => {
+    await confirmation(1, false);
+    await setClaim({ status: 'completed' });
+    for (const who of ['case_manager', 'manager'] as const)
+      await refused(await get(await view(who), ''), who);
+  });
+
+  it('is stopped by the gate if a service gives its link after all', async () => {
+    const bank = await confirmation(2, false);
+    const own = await summary();
+    const token = await view();
+    const give = vi.spyOn(PayoutEscrowService, 'clientReceiptUrl');
+    give.mockImplementation(() => s3.getPresignedUrl(bank.s3Key, 900));
+    await refused(await get(token, ''), 'bank document');
+    give.mockImplementation(() => s3.getPresignedUrl(own.s3Key, 900));
+    expect((await get(token, '')).status).toBe(200);
+    give.mockRestore();
+  });
+
+  it('there is none: not found, not refused', async () => {
+    expect((await get(await view(), '?part=2')).status).toBe(404);
   });
 });
 

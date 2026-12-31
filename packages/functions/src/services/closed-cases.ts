@@ -29,6 +29,7 @@ import {
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
+  payoutConfirmations,
   payoutDecisions,
   payoutReleases,
   payoutSummaries,
@@ -457,21 +458,50 @@ export async function redactClaims(
 }
 
 /**
- * Account numbers to their ending and no signed payment instruction, which
- * shows them in full; everything else as it is.
+ * The files of a claim that can show the client's full account number: the
+ * signed payment instructions and the bank's documents about the transfer.
+ */
+async function fullAccountFiles(claimId: string): Promise<Set<string>> {
+  const [signed, receipts, bank] = await Promise.all([
+    db
+      .select({ key: payoutReleases.zeS3Key })
+      .from(payoutReleases)
+      .where(eq(payoutReleases.claimId, claimId)),
+    db
+      .select({ key: documents.s3Key })
+      .from(payoutReleases)
+      .innerJoin(
+        documents,
+        eq(documents.id, payoutReleases.onwardReceiptDocumentId)
+      )
+      .where(eq(payoutReleases.claimId, claimId)),
+    db
+      .select({ key: documents.s3Key })
+      .from(payoutConfirmations)
+      .innerJoin(
+        payoutReleases,
+        eq(payoutReleases.id, payoutConfirmations.releaseId)
+      )
+      .innerJoin(documents, eq(documents.id, payoutConfirmations.documentId))
+      .where(eq(payoutReleases.claimId, claimId)),
+  ]);
+  return new Set(
+    [...signed, ...receipts, ...bank].flatMap(({ key }) => (key ? [key] : []))
+  );
+}
+
+/**
+ * Account numbers to their ending and none of the files that show them in
+ * full (`fullAccountFiles`); everything else as it is.
  */
 export async function maskAccounts(
   body: JsonValue,
   claimId: string
 ): Promise<JsonValue> {
-  const signed = await db
-    .select({ key: payoutReleases.zeS3Key })
-    .from(payoutReleases)
-    .where(eq(payoutReleases.claimId, claimId));
   return redact(
     body,
     await accountMasks([claimId]),
-    new Set(signed.flatMap(({ key }) => (key ? [key] : [])))
+    await fullAccountFiles(claimId)
   );
 }
 

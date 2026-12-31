@@ -16,7 +16,10 @@
 
 import type { Context, Next } from 'hono';
 import { can } from '../utils/staff-roles';
-import { withCustomerView } from '../utils/customer-view-context';
+import {
+  BANK_DETAILS_ONLY,
+  withCustomerView,
+} from '../utils/customer-view-context';
 import { withFileAudience } from '../utils/file-link';
 import { logger, toErrorMeta } from '../utils/logger';
 import {
@@ -64,14 +67,18 @@ const WITH_ACCOUNT = re(
   `${RELEASE}/(?:ze\\.pdf|ze-draft\\.pdf|documents\\.zip|documents/instruction)`
 );
 
+/**
+ * The payment summary, or the bank's own document, which can show the full
+ * number. Which one depends on what is on file, not on the query, so it is
+ * decided by the file: in `clientReceiptUrl`, and again in `serve`.
+ */
 const RECEIPT = re(`${RELEASE}/transfer-receipt`);
 
 const TEXTS = {
   read_only:
     'You are looking at this account as staff. Nothing can be changed or sent from here.',
   not_shown: 'This is not part of the staff view.',
-  bank_details:
-    'This file shows the full account number. Open it from the payout in the admin app with "Show bank details".',
+  bank_details: BANK_DETAILS_ONLY.error,
   closed: 'This case is closed, so this file is restricted.',
 } as const;
 
@@ -85,12 +92,7 @@ async function refusal(
 ): Promise<keyof typeof TEXTS | null> {
   const { method, path } = c.req;
   if (method !== 'GET') return 'read_only';
-  if (
-    WITH_ACCOUNT.test(path) ||
-    // The bank's own proof of the transfer names the account.
-    (RECEIPT.test(path) && c.req.query('kind') === 'proof')
-  )
-    return 'bank_details';
+  if (WITH_ACCOUNT.test(path)) return 'bank_details';
   const signature = SIGNATURE.exec(path)?.[1];
   if (signature)
     return (await CustomerViewService.isClaimSignature(view.claimId, signature))
@@ -172,13 +174,20 @@ async function serve(
     c.res = refuse(c, 'not_shown');
     return;
   }
-  replace(
-    JSON.stringify(
-      restricted
-        ? await redactClaims(body, [claimId])
-        : await maskAccounts(body, claimId)
-    )
-  );
+  const shown = restricted
+    ? await redactClaims(body, [claimId])
+    : await maskAccounts(body, claimId);
+  // Its link was taken out: a bank document got past clientReceiptUrl.
+  if (
+    status === 200 &&
+    RECEIPT.test(c.req.path) &&
+    !(shown as { url?: unknown }).url
+  ) {
+    c.res = undefined;
+    c.res = refuse(c, 'bank_details');
+    return;
+  }
+  replace(JSON.stringify(shown));
 }
 
 export const customerViewGate = async (c: Context, next: Next) => {
