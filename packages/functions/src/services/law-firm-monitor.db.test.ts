@@ -13,7 +13,10 @@ import {
   users,
 } from '../drizzle/schema/shared';
 import { staffRoles } from '../drizzle/schema/staff-roles';
+import { claimFilings } from '../drizzle/schema/claim-filings';
+import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimCorrespondence, claimsTable } from '../drizzle/schema/claims';
+import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
   statementImports,
@@ -247,6 +250,68 @@ describe('applications at the law firm', () => {
   });
 });
 
+describe('second applications', () => {
+  it('count like the first one until they are posted', async () => {
+    const before = (await overview()).counts;
+    const own: string[] = [];
+    const refiling = async (over: object) => {
+      // Posted once, long ago.
+      await claims(1, at('2026-02-02'), {
+        lawFirmSubmittedAt: at('2026-02-10', '12:00'),
+      });
+      const claimId = claimIds.at(-1)!;
+      own.push(claimId);
+      const [r] = await db
+        .insert(drvRejections)
+        .values({ claimId, state: 'recorded' })
+        .returning();
+      await db
+        .insert(claimRefilings)
+        .values({ claimId, rejectionId: r.id, ...over });
+      return claimId;
+    };
+    await refiling({ state: 'preparing' });
+    expect((await overview()).counts).toEqual(before);
+    const late = await refiling({
+      state: 'released',
+      releasedAt: at('2026-12-14'),
+      downloadedAt: at('2026-12-15'),
+    });
+    await refiling({ state: 'released', releasedAt: at('2026-12-15') });
+    expect((await overview()).counts).toEqual({
+      released: before.released + 2,
+      submitted: before.submitted,
+      awaiting: before.awaiting + 2,
+      overdue: before.overdue + 1,
+    });
+    const { cases } = await LawFirmMonitorService.records('overdue', now);
+    expect(cases.find((c) => c.claimId === late)).toMatchObject({
+      secondApplication: true,
+      releasedOn: '2026-12-14',
+      downloadedOn: '2026-12-15',
+      postedOn: null,
+      days: 7,
+    });
+
+    const [f] = await db
+      .insert(claimFilings)
+      .values({ claimId: late, number: 2, filedOn: '2026-12-20' })
+      .returning();
+    await db
+      .update(claimRefilings)
+      .set({ state: 'filed', filingId: f.id })
+      .where(eq(claimRefilings.claimId, late));
+    expect((await overview()).counts).toEqual({
+      released: before.released + 2,
+      submitted: before.submitted + 1,
+      awaiting: before.awaiting + 1,
+      overdue: before.overdue,
+    });
+    await db.delete(claimsTable).where(inArray(claimsTable.id, own));
+    expect((await overview()).counts).toEqual(before);
+  });
+});
+
 describe('uploads of the law firm', () => {
   it('has no age before the first upload, and that is no warning', async () => {
     const o = await overview();
@@ -295,9 +360,9 @@ describe('uploads of the law firm', () => {
     expect((await overview()).letters.lastOn).toBe('2026-12-14');
 
     // The case page takes no DRV letters any more; the old ones are kept.
-    await expect(
-      upload(gpr, 'bescheid.pdf', at('2026-12-19'))
-    ).rejects.toThrow('Posteingang');
+    await expect(upload(gpr, 'bescheid.pdf', at('2026-12-19'))).rejects.toThrow(
+      'Posteingang'
+    );
     const id = await upload(bav, 'bescheid.pdf', at('2026-12-19'));
     await db
       .update(claimCorrespondence)

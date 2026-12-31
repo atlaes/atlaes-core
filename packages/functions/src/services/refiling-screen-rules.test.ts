@@ -1,4 +1,6 @@
 /** Texts and rules of the refiling card in the staff admin. */
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 import {
   filingTitle,
@@ -14,12 +16,15 @@ const second = { number: 2, filedOn: '2026-12-01' };
 
 describe('refiling card', () => {
   it('stays away from a claim with one application and no plan', () => {
-    expect(showRefilingCard({ filings: [], refiling: null })).toBe(false);
-    expect(showRefilingCard({ filings: [first], refiling: null })).toBe(false);
-    expect(showRefilingCard({ filings: [first], refiling: {} })).toBe(true);
-    expect(showRefilingCard({ filings: [first, second], refiling: null })).toBe(
-      true
-    );
+    const show = (filings: object[], refiling: object | null, on = true) =>
+      showRefilingCard({ filings, refiling, releaseEnabled: on });
+    expect(show([], null)).toBe(false);
+    expect(show([first], null)).toBe(false);
+    expect(show([first], {})).toBe(true);
+    expect(show([first, second], null)).toBe(true);
+    // Switched off: nothing of it is shown.
+    expect(show([first], {}, false)).toBe(false);
+    expect(show([first, second], null, false)).toBe(false);
   });
 
   it('says from which application the time counts', () => {
@@ -51,4 +56,16 @@ describe('refiling card', () => {
       true
     );
   });
+});
+
+/** `/api/law-firm` would answer for every path below it that it catches. */
+it('the refilings of the firm are mounted before /api/law-firm', () => {
+  const lines = readFileSync(join(__dirname, '../index.ts'), 'utf8').split(
+    '\n'
+  );
+  const mountOf = (path: string) =>
+    lines.findIndex((l) => l.trim().startsWith(`app.route('${path}',`));
+  const own = mountOf('/api/law-firm/refilings');
+  expect(own).toBeGreaterThan(-1);
+  expect(own).toBeLessThan(mountOf('/api/law-firm'));
 });

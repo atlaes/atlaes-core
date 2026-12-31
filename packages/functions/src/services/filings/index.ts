@@ -22,7 +22,7 @@ import {
   claimFilings,
   type ClaimFilingRow,
 } from '../../drizzle/schema/claim-filings';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { users } from '../../drizzle/schema/shared';
 import { claimCase } from '../client-updates/case-columns';
@@ -145,10 +145,11 @@ export async function laterFiling(
 
 /** Rejections after which the application was filed again. */
 export async function answeredRejections(
-  claimIds: string[]
+  claimIds: string[],
+  exec: any = db
 ): Promise<Set<string>> {
   if (!claimIds.length) return new Set();
-  const rows = await rowsOf(claimIds, db);
+  const rows = await rowsOf(claimIds, exec);
   return new Set(rows.flatMap((r) => r.answeredRejections));
 }
 
@@ -163,13 +164,17 @@ export async function answeredLetters(claimId: string): Promise<Set<string>> {
   return new Set(rows.flatMap((r) => r.letterId ?? []));
 }
 
-/** Row 1 brought in line with the claim, which must have one filing only. */
+/**
+ * Row 1 brought in line with the claim, which must have one filing only.
+ * GPR only: the other services have no filing record.
+ */
 export async function saveFirstFiling(
   claimId: string,
   exec: any = db
 ): Promise<void> {
   const row = await claimWithDate(claimId, exec);
-  const first = row && firstFilingOf(row.claim, row.submissionDate);
+  if (!row || resolveCaseType(row.claim) !== 'drv_refund') return;
+  const first = firstFilingOf(row.claim, row.submissionDate);
   if (!first) return;
   const {
     number,

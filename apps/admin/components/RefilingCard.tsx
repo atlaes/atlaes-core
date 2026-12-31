@@ -408,17 +408,22 @@ function Preview({ view }: { view: RefilingView }) {
   );
 }
 
+function Problems({ r }: Pick<StepParts, 'r'>) {
+  if (!r.problems.length) return null;
+  return (
+    <ul className="list-disc space-y-1 pl-5 text-amber-800">
+      {r.problems.map((p) => (
+        <li key={p}>{p}</li>
+      ))}
+    </ul>
+  );
+}
+
 function Release({ view, r, busy, send }: StepParts) {
   return (
     <div className="space-y-2">
       <Heading>4. Release to the law firm</Heading>
-      {r.problems.length > 0 && (
-        <ul className="list-disc space-y-1 pl-5 text-amber-800">
-          {r.problems.map((p) => (
-            <li key={p}>{p}</li>
-          ))}
-        </ul>
-      )}
+      <Problems r={r} />
       <p className="text-xs text-gray-500">
         The firm finds the file in its portal; no e-mail is sent. The processing
         time starts again only when the posting date is recorded.
@@ -460,6 +465,15 @@ function WithFirm({ view, r, busy, send }: StepParts) {
           ? `Downloaded on ${formatDate(r.downloadedAt)}.`
           : 'Not downloaded yet.'}
       </p>
+      {r.problems.length > 0 && (
+        <>
+          <p className="font-medium text-amber-800">
+            Stopped: the law firm can neither download nor record it. Settle
+            this first, or take the file back.
+          </p>
+          <Problems r={r} />
+        </>
+      )}
       {r.contents && (
         <p className="text-gray-500">Enclosures: {r.contents.join(', ')}</p>
       )}
@@ -488,7 +502,9 @@ function WithFirm({ view, r, busy, send }: StepParts) {
             </Field>
             <Button
               size="sm"
-              disabled={busy || !filedOn || !evidence.trim()}
+              disabled={
+                busy || r.problems.length > 0 || !filedOn || !evidence.trim()
+              }
               onClick={() =>
                 send(() =>
                   sendRefilingStep(view.claimId, 'posted', {

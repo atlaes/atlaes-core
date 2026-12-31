@@ -10,14 +10,16 @@
  * the day it posted it. Only that last step is a filing and starts the clock
  * (services/filings/later.ts).
  *
- * The release is off until a manager enables it (setting `refiling`, which
- * also holds the approved letter text; empty by default). Nobody is written
+ * All of it is off until a manager enables it (setting `refiling`, which
+ * also holds the approved letter text; empty by default): then every write
+ * is refused and the claim card is hidden. What keeps an application from
+ * going out is in one place, ./blocked.ts. Nobody is written
  * to from here, least of all the law firm. There is no e-mail route.
  * The first pack and its dates on the claim are never touched.
  */
 
 import { randomUUID } from 'crypto';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { deleteFile, downloadFile, uploadFile } from '../../utils/s3';
 import { logger, toErrorMeta } from '../../utils/logger';
@@ -29,37 +31,41 @@ import {
   type ClaimRefilingRow,
   type RefilingChange,
 } from '../../drizzle/schema/claim-refilings';
-import {
-  claimDocuments,
-  claimsTable,
-  resolveCaseType,
-} from '../../drizzle/schema/claims';
-import { clientTaskDocuments } from '../../drizzle/schema/client-updates';
+import { claimsTable } from '../../drizzle/schema/claims';
 import {
   drvRejections,
   type DrvRejectionRow,
 } from '../../drizzle/schema/drv-rejections';
-import { auditLogs, documents } from '../../drizzle/schema/shared';
+import { auditLogs } from '../../drizzle/schema/shared';
 import { recheckA1002 } from '../a1002-watch';
-import { checksOf } from '../claim-checks';
-import { endedState, type EndedState } from '../claim-ended';
-import { claimCase } from '../client-updates/case-columns';
-import { activeRequests } from '../client-requests/store';
 import { mustBeAble } from '../drv-rejections';
-import { answeredRejections, filingsOf, type Filing } from '../filings';
+import { filingsOf, type Filing } from '../filings';
 import {
   correctLaterFiling,
   prepareLaterFiling,
   saveLaterFiling,
 } from '../filings/later';
+import { LawFirmService } from '../law-firm';
 import { submissionPackFileName } from '../law-firm-rules';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
-import { buildRefilingPack, canPrint, writeLetter } from './letter';
+import {
+  SWITCHED_OFF,
+  blockedReasons,
+  enclosuresOf,
+  load,
+  refilingBlockedBy,
+  refilingIsOn,
+  type ClaimRow,
+  type EnclosureFile,
+  type EnclosureView,
+  type Loaded,
+} from './blocked';
+import { buildRefilingPack, writeLetter, type PackFile } from './letter';
 import type { LetterFacts } from './placeholders';
 
-type ClaimRow = typeof claimsTable.$inferSelect;
+export { refilingBlockedBy };
 
 export const CONTACT_CHANNELS = ['phone', 'email', 'whatsapp', 'other'];
 /** E-mail stays closed until the law firm confirmed the channel. */
@@ -71,15 +77,6 @@ const conflict = (message: string, code?: string) =>
   new StaffTaskError(message, 409, code);
 const text = (v: string | null | undefined) => v?.trim() || null;
 const german = (d: IsoDate | null) => d?.split('-').reverse().join('.') ?? null;
-
-export interface EnclosureView {
-  id: string;
-  name: string;
-  role: string;
-  addedOn: IsoDate | null;
-  /** Why it cannot go into the file; null: it can. */
-  problem: string | null;
-}
 
 export interface RefilingView {
   claimId: string;
@@ -108,7 +105,7 @@ export interface RefilingView {
     contents: string[] | null;
     released: { at: string; by: TaskPerson | null } | null;
     downloadedAt: string | null;
-    /** Why it cannot be released now. */
+    /** Why it cannot be released, or posted once the firm has it. */
     problems: string[];
   } | null;
   enclosures: EnclosureView[];
@@ -116,213 +113,31 @@ export interface RefilingView {
   allowed: { contact: boolean; prepare: boolean; decide: boolean };
 }
 
-interface Loaded {
-  claim: ClaimRow;
-  ended: EndedState | null;
-  submissionDate: IsoDate | null;
-  pensionOffice: string | null;
-  /** The recorded rejection whose next step is to file again. */
-  rejection: DrvRejectionRow | null;
-  row: ClaimRefilingRow | null;
-}
-
-async function load(claimId: string): Promise<Loaded> {
-  const [found] = await db
-    .select({ claim: claimsTable, ended: endedState })
-    .from(claimsTable)
-    .where(eq(claimsTable.id, claimId));
-  if (!found) throw new StaffTaskError('Claim not found', 404);
-  if (resolveCaseType(found.claim) !== 'drv_refund')
-    throw invalid('Only a GPR claim can be filed again', 'not_gpr');
-  const [dates] = await db
-    .select({ submissionDate: claimCase.submissionDate })
-    .from(claimCase)
-    .where(eq(claimCase.id, claimId));
-  const over = await answeredRejections([claimId]);
-  const rejections: DrvRejectionRow[] = await whenTableExists(
-    () =>
-      db
-        .select()
-        .from(drvRejections)
-        .where(
-          and(
-            eq(drvRejections.claimId, claimId),
-            eq(drvRejections.state, 'recorded'),
-            eq(drvRejections.nextAction, 'schedule_resubmission')
-          )
-        )
-        .orderBy(desc(drvRejections.recordedAt)),
-    []
-  );
-  const rows: ClaimRefilingRow[] = await whenTableExists(
-    () =>
-      db
-        .select()
-        .from(claimRefilings)
-        .where(eq(claimRefilings.claimId, claimId)),
-    []
-  );
-  // What the firm has comes first, whatever happened to the record since.
-  const released = rows.find((r) => r.state === 'released') ?? null;
-  const rejection =
-    rejections.find((r) =>
-      released ? r.id === released.rejectionId : !over.has(r.id)
-    ) ?? null;
-  return {
-    claim: found.claim,
-    ended: found.ended as EndedState | null,
-    submissionDate: dates?.submissionDate ?? null,
-    pensionOffice: found.claim.drvOffice ?? null,
-    rejection,
-    row: released ?? rows.find((r) => r.rejectionId === rejection?.id) ?? null,
-  };
-}
-
-interface EnclosureFile extends EnclosureView {
-  type: string;
-  s3Key: string;
-}
-
-/** The client's files on the claim that can go along. */
-async function enclosuresOf(claimId: string): Promise<EnclosureFile[]> {
-  const columns = {
-    id: documents.id,
-    name: documents.fileName,
-    type: documents.fileType,
-    s3Key: documents.s3Key,
-    status: documents.status,
-    unchecked: documents.uncheckedReason,
-    checkedAt: documents.checkedAt,
-    createdAt: documents.createdAt,
-  };
-  const own = await db
-    .select({ ...columns, role: claimDocuments.documentRole })
-    .from(claimDocuments)
-    .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
-    .where(eq(claimDocuments.claimId, claimId));
-  const requested = await db
-    .select({ ...columns, reviewedAt: clientTaskDocuments.reviewedAt })
-    .from(clientTaskDocuments)
-    .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
-    .where(
-      and(
-        eq(clientTaskDocuments.claimId, claimId),
-        isNull(clientTaskDocuments.removedAt)
-      )
-    );
-  const seen = new Set<string>();
-  return [
-    ...own.map((d: (typeof own)[number]) => ({ ...d, open: false })),
-    ...requested.map((d: (typeof requested)[number]) => ({
-      ...d,
-      role: 'requested',
-      open: !d.reviewedAt,
-    })),
-  ]
-    .filter((d) => !seen.has(d.id) && seen.add(d.id))
-    .map((d) => ({
-      id: d.id,
-      name: d.name,
-      role: d.role,
-      type: d.type,
-      s3Key: d.s3Key,
-      addedOn: d.createdAt ? todayBerlin(d.createdAt) : null,
-      problem: !canPrint(d.type)
-        ? 'Only PDF, JPG and PNG files can go into the file for the firm'
-        : (d.unchecked && !d.checkedAt) || d.open
-          ? 'Nobody has checked this file yet'
-          : null,
-    }));
-}
-
-const settingOf = () => OpsSettingsService.refiling();
-
-/** Everything that stands in the way of the release. */
-async function releaseProblems(
-  l: Loaded,
-  files: EnclosureFile[]
-): Promise<string[]> {
-  const { claim, rejection: r, row, ended } = l;
-  const today = todayBerlin();
-  const setting = await settingOf();
-  const out: string[] = [];
-  if (!setting.releaseEnabled || !setting.letterText.trim())
-    out.push(
-      'Sending a second application to the law firm is switched off (Settings)'
-    );
-  if (ended) out.push(`The claim is ${ended}`);
-  if (claim.submissionHold) out.push('The claim is on hold');
-  if (claim.handlingRoute !== 'law_firm' || !claim.lawFirmId)
-    out.push('The claim is not with the law firm');
-  if (!l.submissionDate) out.push('No first application was posted');
-  if (!r) return [...out, 'No rejection with a planned refiling is recorded'];
-  if (!r.resubmitFrom)
-    out.push('Enter in the rejection when the waiting period ends');
-  else if (r.resubmitFrom > today)
-    out.push(`The waiting period ends on ${r.resubmitFrom}`);
-  if (!row?.contactedOn) out.push('Contact the client and record the answers');
-  else if (r.nextDate && row.contactedOn < r.nextDate)
-    out.push(
-      `The client was contacted before the follow-up date (${r.nextDate}): ask again`
-    );
-  if (!row?.reviewedAt)
-    out.push('A manager has to check the changed circumstances');
-  if ((await activeRequests(claim.id)).length)
-    out.push('A request to the client is still open or not checked');
-  const chosen = row?.documentIds ?? [];
-  for (const id of chosen) {
-    const f = files.find((x) => x.id === id);
-    if (!f) out.push('A chosen file is no longer on the claim: choose again');
-    else if (f.problem) out.push(`${f.name}: ${f.problem}`);
-  }
-  if (!chosen.length && !row?.fullPackReason) out.push('Choose the enclosures');
-  if (row?.fullPackReason && !claim.submissionPackS3Key)
-    out.push('The first pack is not stored');
-  // Compared with the day it goes out; again when the posting is recorded.
-  const a1002Goes =
-    !!row?.fullPackReason ||
-    files.some((f) => chosen.includes(f.id) && f.role === 'certified_id_form');
-  if (a1002Goes) {
-    const { a1002 } = await checksOf(claim);
-    if (!a1002.basis)
-      out.push('Record the certification date of the A1002 first');
-    else if (a1002.tooOld)
-      out.push(
-        `The A1002 could be filed until ${a1002.validUntil}: a new one is needed`
-      );
-  }
-  return out;
-}
-
 /** The letter and the list of what is really in the file. */
 async function buildPack(
   l: Loaded,
-  files: EnclosureFile[]
+  files: EnclosureFile[],
+  userId: string
 ): Promise<{ bytes: Buffer; letter: string; contents: string[] }> {
   const { claim, rejection: r, row } = l;
-  const { letterText } = await settingOf();
+  const { letterText } = await OpsSettingsService.refiling();
   if (!letterText.trim())
     throw conflict('The letter text is not set (Settings)', 'no_text');
   const chosen = (row?.documentIds ?? []).map((id) => {
     const f = files.find((x) => x.id === id);
     if (!f || f.problem)
       throw conflict('A chosen file cannot be used: choose again', 'file');
-    return { name: f.name, type: f.type, key: f.s3Key };
+    return f;
   });
-  if (row?.fullPackReason) {
-    if (!claim.submissionPackS3Key)
-      throw conflict('The first pack is not stored', 'file');
-    chosen.push({
-      name: submissionPackFileName(
-        claim.lawFirmRef ?? '',
-        claim.lastName,
-        claim.firstName
-      ),
-      type: 'application/pdf',
-      key: claim.submissionPackS3Key,
-    });
-  }
-  const contents = chosen.map((f) => f.name);
+  const fullName = submissionPackFileName(
+    claim.lawFirmRef ?? '',
+    claim.lastName,
+    claim.firstName
+  );
+  const contents = [
+    ...chosen.map((f) => f.name),
+    ...(row?.fullPackReason ? [fullName] : []),
+  ];
   const facts: LetterFacts = {
     client: [claim.firstName, claim.lastName].filter(Boolean).join(' '),
     dateOfBirth: german(claim.dateOfBirth),
@@ -342,13 +157,48 @@ async function buildPack(
       `The letter needs data the case does not have: ${letter.missing.join(', ')}`,
       'missing_data'
     );
-  const bytes = await buildRefilingPack(
-    letter.text,
-    await Promise.all(
-      chosen.map(async (f) => ({ ...f, bytes: await downloadFile(f.key) }))
-    )
+  const parts: PackFile[] = await Promise.all(
+    chosen.map(async ({ name, type, s3Key }) => ({
+      name,
+      type,
+      bytes: await downloadFile(s3Key),
+    }))
   );
+  if (row?.fullPackReason)
+    parts.push({
+      name: fullName,
+      type: 'application/pdf',
+      bytes: await fullApplication(claim, userId),
+    });
+  const bytes = await buildRefilingPack(letter.text, parts);
   return { bytes: Buffer.from(bytes), letter: letter.text, contents };
+}
+
+/**
+ * The whole application anew, from the data of today: never the first pack,
+ * which has the data and signatures of then. `preview`: nothing on the claim
+ * changes. A signature that is out of date is not stamped.
+ */
+async function fullApplication(
+  claim: ClaimRow,
+  userId: string
+): Promise<Uint8Array> {
+  try {
+    const pack = await LawFirmService.buildPack(claim, userId, {
+      aktenzeichen: claim.lawFirmRef ?? '',
+      date: new Date(),
+      preview: true,
+    });
+    if (pack) return pack.bytes;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Invalid download'))
+      throw conflict(
+        error.message.replace('Invalid download: ', 'The full application: '),
+        'file'
+      );
+    throw error;
+  }
+  throw conflict('The full application cannot be built', 'file');
 }
 
 const lockClaimRow = (tx: any, claimId: string): Promise<ClaimRow[]> =>
@@ -376,6 +226,11 @@ const audit = (
 const changed = () =>
   conflict('The case changed at the same moment. Reload the page.', 'changed');
 
+/** Every write of the flow. The stored steps stay for when it is on again. */
+async function mustBeOn(): Promise<void> {
+  if (!(await refilingIsOn())) throw conflict(SWITCHED_OFF, 'off');
+}
+
 export class RefilingsService {
   static async ofClaim(
     claimId: string,
@@ -383,10 +238,10 @@ export class RefilingsService {
   ): Promise<RefilingView> {
     const l = await load(claimId);
     const { rejection: r, row } = l;
-    const [filings, files, setting] = await Promise.all([
+    const [filings, files, on] = await Promise.all([
       filingsOf(claimId),
       r || row ? enclosuresOf(claimId) : [],
-      settingOf(),
+      refilingIsOn(),
     ]);
     const who = await people(
       [
@@ -454,14 +309,11 @@ export class RefilingsService {
                   }
                 : null,
               downloadedAt: row?.downloadedAt?.toISOString() ?? null,
-              problems:
-                row?.state === 'released'
-                  ? []
-                  : await releaseProblems(l, files),
+              problems: await blockedReasons(l, files),
             }
           : null,
       enclosures: files.map(({ type: _t, s3Key: _k, ...f }) => f),
-      releaseEnabled: setting.releaseEnabled,
+      releaseEnabled: on,
       allowed: {
         contact: can(viewer.role, 'customer.contact'),
         prepare: can(viewer.role, 'cases.work'),
@@ -484,6 +336,7 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'customer.contact');
+    await mustBeOn();
     if (!isIsoDate(input.contactedOn) || input.contactedOn > todayBerlin())
       throw invalid('Enter the day the client was contacted');
     return this.save(claimId, input.version, actor, 'contact', {
@@ -506,6 +359,7 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
+    await mustBeOn();
     const { row } = await load(claimId);
     if (!row?.contactedOn)
       throw conflict('Record the contact with the client first', 'no_contact');
@@ -530,6 +384,7 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'cases.work');
+    await mustBeOn();
     const files = await enclosuresOf(claimId);
     const ids = [...new Set(input.documentIds)];
     for (const id of ids) {
@@ -593,7 +448,7 @@ export class RefilingsService {
       return downloadFile(l.row.packS3Key);
     if (!l.rejection)
       throw conflict('No refiling is planned on this claim', 'not_planned');
-    return (await buildPack(l, await enclosuresOf(claimId))).bytes;
+    return (await buildPack(l, await enclosuresOf(claimId), viewer.id)).bytes;
   }
 
   /** The second release to the firm. Not a filing: no date moves. */
@@ -603,14 +458,19 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
+    await mustBeOn();
     const l = await load(claimId);
+    if (!l.rejection)
+      throw conflict('No refiling is planned on this claim', 'not_planned');
     if (!l.row || l.row.version !== input.version) throw changed();
     if (l.row.state !== 'preparing')
       throw conflict('It is already with the law firm', 'released');
-    const files = await enclosuresOf(claimId);
-    const problems = await releaseProblems(l, files);
-    if (problems.length) throw conflict(problems.join('. '), 'not_ready');
-    const pack = await buildPack(l, files);
+    const mustBeReady = async (exec?: any) => {
+      const reasons = await refilingBlockedBy(claimId, exec);
+      if (reasons.length) throw conflict(reasons.join('. '), 'not_ready');
+    };
+    await mustBeReady();
+    const pack = await buildPack(l, await enclosuresOf(claimId), actor.id);
     const key = `claims/${claimId}/refilings/${randomUUID()}.pdf`;
     await uploadFile(key, pack.bytes, 'application/pdf');
     try {
@@ -628,6 +488,7 @@ export class RefilingsService {
           .from(drvRejections)
           .where(eq(drvRejections.id, l.rejection!.id));
         if (rejection?.version !== l.rejection!.version) throw changed();
+        await mustBeReady(tx);
         const saved = await tx
           .update(claimRefilings)
           .set({
@@ -674,6 +535,7 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
+    await mustBeOn();
     await db.transaction(async (tx: any) => {
       await lockClaimRow(tx, claimId);
       const row = await this.releasedRow(tx, claimId);
@@ -732,18 +594,33 @@ export class RefilingsService {
     input: { filedOn: IsoDate; evidenceNote: string },
     by: { actorId: string; triggeredBy: 'admin' | 'law_firm' }
   ): Promise<void> {
-    const prepared = await prepareLaterFiling(claimId, input.filedOn);
+    const { rejectionId } = await this.releasedRow(db, claimId);
+    const prepared = await prepareLaterFiling(
+      claimId,
+      input.filedOn,
+      rejectionId
+    );
     await db.transaction(async (tx: any) => {
       const [claim] = await lockClaimRow(tx, claimId);
       const row = await this.releasedRow(tx, claimId);
+      if (row.rejectionId !== rejectionId) throw changed();
       if (input.filedOn < todayBerlin(row.releasedAt!))
         throw invalid(
           `The file was released on ${todayBerlin(row.releasedAt!)}: it was posted later`
+        );
+      const reasons = await refilingBlockedBy(claimId, tx, input.filedOn);
+      if (reasons.length)
+        throw conflict(
+          by.triggeredBy === 'law_firm'
+            ? 'ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
+            : `It cannot be recorded now: ${reasons.join('. ')}`,
+          'stopped'
         );
       const filing = await saveLaterFiling(
         tx,
         prepared,
         {
+          rejectionId,
           filedOn: input.filedOn,
           route: 'law_firm',
           channel: DISPATCH_CHANNEL,
@@ -777,6 +654,7 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
+    await mustBeOn();
     const { row } = await load(claimId);
     if (row?.version !== input.version) throw changed();
     await this.posted(claimId, input, {
@@ -792,6 +670,7 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
+    await mustBeOn();
     await load(claimId);
     await correctLaterFiling(claimId, input, actor.id);
     await recheckA1002(claimId, input.filedOn);
@@ -802,7 +681,10 @@ export class RefilingsService {
   // Law firm portal: released files of its own claims, nothing else
   // -------------------------------------------------------------------------
 
-  static async forFirm(firmId: string): Promise<
+  static async forFirm(
+    firmId: string,
+    claimId?: string
+  ): Promise<
     {
       claimId: string;
       name: string;
@@ -814,40 +696,39 @@ export class RefilingsService {
       blocked: boolean;
     }[]
   > {
-    const { releaseEnabled } = await settingOf();
-    const rows = await whenTableExists(
-      () =>
-        db
-          .select({ r: claimRefilings, claim: claimsTable, ended: endedState })
-          .from(claimRefilings)
-          .innerJoin(claimsTable, eq(claimsTable.id, claimRefilings.claimId))
-          .where(
-            and(
-              eq(claimRefilings.state, 'released'),
-              eq(claimsTable.handlingRoute, 'law_firm'),
-              eq(claimsTable.lawFirmId, firmId)
+    const rows: { r: ClaimRefilingRow; claim: ClaimRow }[] =
+      await whenTableExists(
+        () =>
+          db
+            .select({ r: claimRefilings, claim: claimsTable })
+            .from(claimRefilings)
+            .innerJoin(claimsTable, eq(claimsTable.id, claimRefilings.claimId))
+            .where(
+              and(
+                eq(claimRefilings.state, 'released'),
+                eq(claimsTable.handlingRoute, 'law_firm'),
+                eq(claimsTable.lawFirmId, firmId),
+                claimId ? eq(claimsTable.id, claimId) : undefined
+              )
             )
-          )
-          .orderBy(claimRefilings.releasedAt),
-      []
-    );
-    return rows.map(
-      (x: { r: ClaimRefilingRow; claim: ClaimRow; ended: unknown }) => ({
-        claimId: x.claim.id,
-        name: [x.claim.firstName, x.claim.lastName].filter(Boolean).join(' '),
-        lawFirmRef: x.claim.lawFirmRef,
-        releasedOn: todayBerlin(x.r.releasedAt!),
-        downloadedAt: x.r.downloadedAt,
-        contents: x.r.contents ?? [],
-        blocked: !releaseEnabled || !!x.ended || !!x.claim.submissionHold,
-      })
+            .orderBy(claimRefilings.releasedAt),
+        []
+      );
+    return Promise.all(
+      rows.map(async ({ r, claim }) => ({
+        claimId: claim.id,
+        name: [claim.firstName, claim.lastName].filter(Boolean).join(' '),
+        lawFirmRef: claim.lawFirmRef,
+        releasedOn: todayBerlin(r.releasedAt!),
+        downloadedAt: r.downloadedAt,
+        contents: r.contents ?? [],
+        blocked: (await refilingBlockedBy(claim.id)).length > 0,
+      }))
     );
   }
 
   private static async firmEntry(firmId: string, claimId: string) {
-    const entry = (await this.forFirm(firmId)).find(
-      (x) => x.claimId === claimId
-    );
+    const [entry] = await this.forFirm(firmId, claimId);
     if (!entry) throw new StaffTaskError('Claim not found', 404);
     return entry;
   }
@@ -875,6 +756,8 @@ export class RefilingsService {
       await lockClaimRow(tx, claimId);
       const row = await this.releasedRow(tx, claimId);
       if (row.packS3Key !== key) throw changed();
+      // Stopped while it was read.
+      if ((await refilingBlockedBy(claimId, tx)).length) throw stopped();
       await tx
         .update(claimRefilings)
         .set({
@@ -884,12 +767,10 @@ export class RefilingsService {
         .where(eq(claimRefilings.id, row.id));
       await audit(tx, claimId, 'downloaded', userId, { firmId, s3Key: key });
     });
-    // Held or closed while it was read.
-    if ((await this.firmEntry(firmId, claimId)).blocked) throw stopped();
     return bytes;
   }
 
-  /** A posting is a fact: recorded also when the case was stopped since. */
+  /** Refused while something stops it: ATLAES settles that first. */
   static async postedByFirm(
     firm: { id: string; name: string },
     claimId: string,

@@ -2,6 +2,10 @@
 -- pension office. What was posted before becomes the first filing of its
 -- claim. The claims themselves are only read: no date, owner or state
 -- changes. Safe to run twice: a claim that has a first filing keeps it.
+-- GPR claims only, as resolveCaseType: rows without a case type of their own
+-- are GPR when they have an application and are not a private pension. The
+-- DELETE removes first filings an earlier version of this file may have
+-- written for the other services; nothing ever read them.
 CREATE TABLE IF NOT EXISTS "claims"."claim_filings" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
   "claim_id" uuid NOT NULL REFERENCES "claims"."claims"("id") ON DELETE CASCADE,
@@ -23,6 +27,12 @@ CREATE TABLE IF NOT EXISTS "claims"."claim_filings" (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "claim_filings_claim_number_uq" ON "claims"."claim_filings" ("claim_id", "number");
+--> statement-breakpoint
+DELETE FROM "claims"."claim_filings" f
+USING "claims"."claims" c
+WHERE c."id" = f."claim_id"
+  AND f."number" = 1
+  AND (c."case_type" = 'drv_refund' OR (c."case_type" IS NULL AND c."pension_type" IS DISTINCT FROM 'private' AND c."application_id" IS NOT NULL)) IS NOT TRUE;
 --> statement-breakpoint
 INSERT INTO "claims"."claim_filings" (
   "claim_id", "number", "filed_on", "route", "channel", "reference",
@@ -51,7 +61,10 @@ SELECT
   (SELECT u."id" FROM "shared"."users" u WHERE u."id" = c."submission_dispatch_recorded_by"),
   coalesce(c."law_firm_submission_saved_at", c."submission_dispatch_recorded_at", c."law_firm_submitted_at", now())
 FROM "claims"."claims" c
-WHERE c."submission_date" IS NOT NULL
-   OR c."law_firm_submitted_at" IS NOT NULL
-   OR c."submission_dispatched_at" IS NOT NULL
+WHERE (c."case_type" = 'drv_refund' OR (c."case_type" IS NULL AND c."pension_type" IS DISTINCT FROM 'private' AND c."application_id" IS NOT NULL))
+  AND (
+    c."submission_date" IS NOT NULL
+    OR c."law_firm_submitted_at" IS NOT NULL
+    OR c."submission_dispatched_at" IS NOT NULL
+  )
 ON CONFLICT ("claim_id", "number") DO NOTHING;

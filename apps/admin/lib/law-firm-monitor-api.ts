@@ -43,6 +43,8 @@ export interface MonitorCase {
   onHold: boolean;
   ended: 'withdrawn' | 'rejected' | 'completed' | null;
   overdue: boolean;
+  /** Filed again after a rejection: the claim can be in a list twice. */
+  secondApplication: boolean;
 }
 
 export interface MonitorUpload {

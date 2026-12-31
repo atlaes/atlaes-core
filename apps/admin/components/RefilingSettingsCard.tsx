@@ -23,8 +23,10 @@ export function RefilingSettingsCard() {
       </h2>
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
         Off until the German letter is approved and the law firm confirmed how
-        it is sent and signed. Staff can prepare a second application before
-        that; releasing it to the law firm needs this switch.
+        it is sent and signed. While it is off, nothing can be prepared,
+        released or recorded, and claims do not show it. If the law firm has a
+        file at that moment, its download is closed; to take the file back,
+        switch this on again.
       </p>
       {settings.isLoading ? (
         <Spinner />
@@ -83,7 +85,9 @@ function Form({ value }: { value: RefilingSetting }) {
             setForm({ ...form, releaseEnabled: e.target.checked })
           }
         />
-        <span>A second application can be released to the law firm</span>
+        <span>
+          Second applications can be prepared and released to the law firm
+        </span>
       </label>
       <Button
         type="submit"

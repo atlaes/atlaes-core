@@ -34,14 +34,20 @@ import * as email from '../services/email';
 import * as s3 from '../utils/s3';
 import { db } from '../utils/db';
 import { letterWorld } from '../test/letters';
+import { dateA1002 } from '../test/review-checks';
+import { correctionHolds } from '../drizzle/schema/correction-holds';
 import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
+import { identityCorrections } from '../drizzle/schema/identity-corrections';
 import { opsSettings } from '../drizzle/schema/ops-settings';
+import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
+import { fundsReceipts } from '../drizzle/schema/payout-queue';
 import { documents } from '../drizzle/schema/shared';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClientUpdatesService } from '../services/client-updates';
 import { addDays } from '../services/client-updates/schedule';
+import { hasRecordedRejection } from '../services/drv-rejections/lookup';
 import { filingsOf } from '../services/filings';
 import { LawFirmService } from '../services/law-firm';
 import { OpsSettingsService } from '../services/ops-settings';
@@ -205,10 +211,31 @@ describe('before the release', () => {
     await expect(setting({ letterText: '{{nonsense}}' })).rejects.toThrow(
       /Unknown placeholder: nonsense/
     );
-    const c = await ready();
-    const r = await release(c.id);
-    expect(r.status).toBe(409);
-    expect(r.body.error).toMatch(/switched off/);
+    const c = await rejected();
+    // Nothing can be prepared either, and nothing is stored.
+    const off = async (what: string, body: object, method = 'POST') => {
+      const r = await w.call('manager', method, path(c.id, what), body);
+      expect(r.status, what).toBe(409);
+      expect(r.body.error, what).toMatch(/switched off/);
+    };
+    await off('contact', contact());
+    await off('review', { version: 0, note: 'x' });
+    await off(
+      'enclosures',
+      { version: 0, documentIds: [c.documentId], fullPackReason: null },
+      'PUT'
+    );
+    await off('release', { version: 0 });
+    await off('take-back', { version: 0, reason: 'x', firmDidNotPost: true });
+    await off('posted', { version: 0, filedOn: today, evidenceNote: 'x' });
+    await off('filing-date', { filedOn: today, reason: 'x' });
+    expect(
+      await db
+        .select()
+        .from(claimRefilings)
+        .where(eq(claimRefilings.claimId, c.id))
+    ).toEqual([]);
+    expect((await view(c.id)).releaseEnabled).toBe(false);
     expect([...stored.keys()].filter((k) => k.includes('/refilings/'))).toEqual(
       []
     );
@@ -229,6 +256,13 @@ describe('before the release', () => {
         'Choose the enclosures',
       ],
     });
+  });
+
+  it('is for GPR claims only', async () => {
+    const c = await w.newCase({ caseType: 'bav_cashout' });
+    const r = await w.call('manager', 'GET', path(c.id));
+    expect(r.status).toBe(400);
+    expect(r.body.code).toBe('not_gpr');
   });
 
   it('a new answer has to be reviewed again; a change needs a reason', async () => {
@@ -451,5 +485,293 @@ describe('release and posting', () => {
     });
     expect(r.body.filings[1].filedOn).toBe(addDays(today, -1));
     expect(await clockOf(c.id)).toBe(addDays(today, -1));
+  });
+});
+
+/** What must not go out now, on a claim that is ready but for this. */
+const BLOCKS: [string, RegExp, (c: { id: string }) => Promise<unknown>][] = [
+  [
+    // At the merge with the objections lane this row stays as it is: its
+    // `hasPendingObjection` reads the same disposition.
+    'a pending objection',
+    /objection/,
+    (c) =>
+      db
+        .update(drvRejections)
+        .set({ disposition: 'objection_submitted' })
+        .where(eq(drvRejections.claimId, c.id)),
+  ],
+  [
+    'a later end of the waiting period',
+    /waiting period ends on/,
+    (c) =>
+      db
+        .update(drvRejections)
+        .set({ resubmitFrom: addDays(today, 365) })
+        .where(eq(drvRejections.claimId, c.id)),
+  ],
+  [
+    'another next step in the rejection',
+    /planned/,
+    (c) =>
+      db
+        .update(drvRejections)
+        .set({ nextAction: 'refer' })
+        .where(eq(drvRejections.claimId, c.id)),
+  ],
+  [
+    'an open correction hold',
+    /correction/,
+    (c) =>
+      db.insert(correctionHolds).values({
+        claimId: c.id,
+        reason: 'Wrong name',
+        filingState: 'posted',
+      }),
+  ],
+  [
+    'a published decision',
+    /decision/,
+    (c) =>
+      db.insert(payoutDecisions).values({
+        claimId: c.id,
+        receivedAt: today,
+        clientReviewBy: today,
+        publishedAt: new Date(),
+      }),
+  ],
+  [
+    'a payout',
+    /payout/,
+    (c) =>
+      db.insert(payoutReleases).values({
+        claimId: c.id,
+        amountReceivedEur: '100',
+        valueDate: today,
+        feeEur: '10',
+        lawFirmFeeEur: '1',
+        atlaesShareEur: '9',
+        clientAmountEur: '90',
+      }),
+  ],
+  [
+    'money received',
+    /payout/,
+    (c) =>
+      db.insert(fundsReceipts).values({
+        claimId: c.id,
+        amountReceived: '100',
+        valueDate: today,
+        fee: '10',
+        lawFirmFee: '1',
+        atlaesShare: '9',
+        clientAmount: '90',
+        feeConfig: {},
+      }),
+  ],
+];
+
+describe('what must wait', () => {
+  afterAll(() =>
+    db.delete(fundsReceipts).where(eq(fundsReceipts.amountReceived, '100.00'))
+  );
+
+  it.each(BLOCKS)('%s stops the release', async (_, reason, block) => {
+    const c = await ready();
+    await block(c);
+    const r = await release(c.id);
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(reason);
+    // Staff read it before they try. Without a plan there is no refiling.
+    expect(
+      (await view(c.id)).refiling?.problems.join('. ') ?? 'not planned'
+    ).toMatch(reason);
+  });
+
+  it.each(BLOCKS)(
+    '%s after the release stops the download and the posting',
+    async (_, reason, block) => {
+      const c = await ready();
+      await release(c.id);
+      await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+      await block(c);
+      const list = await w.call('firm', 'GET', '/law-firm/refilings');
+      expect(
+        list.body.refilings.find((x: any) => x.claimId === c.id).blocked
+      ).toBe(true);
+      await expect(
+        RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm)
+      ).rejects.toThrow(/do not send/);
+      const firm = await w.call(
+        'firm',
+        'POST',
+        `/law-firm/refilings/${c.id}/posted`,
+        { date: today }
+      );
+      expect(firm.status).toBe(409);
+      expect(firm.body.error).toMatch(/put this case on hold/);
+      // Staff read why.
+      expect((await view(c.id)).refiling.problems.join('. ')).toMatch(reason);
+      const staff = await w.call('manager', 'POST', path(c.id, 'posted'), {
+        version: 4,
+        filedOn: today,
+        evidenceNote: 'Receipt 1',
+      });
+      expect(staff.status).toBe(409);
+      expect(staff.body.error).toMatch(reason);
+      expect(await filingsOf(c.id)).toHaveLength(1);
+      expect(await clockOf(c.id)).toBe(FIRST);
+      // It can still be taken back.
+      expect(
+        (
+          await w.call('manager', 'POST', path(c.id, 'take-back'), {
+            version: 4,
+            reason: 'Has to wait',
+            firmDidNotPost: true,
+          })
+        ).status
+      ).toBe(200);
+    }
+  );
+
+  it('a posting answers its own rejection only', async () => {
+    const c = await ready();
+    const [own] = await db
+      .select()
+      .from(drvRejections)
+      .where(eq(drvRejections.claimId, c.id));
+    const { id: _id, letterId: _letter, ...copy } = own;
+    const [other] = await db
+      .insert(drvRejections)
+      .values({
+        ...copy,
+        nextAction: 'refer',
+        resubmitFrom: null,
+        disposition: 'under_review',
+      })
+      .returning();
+    await release(c.id);
+    await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+    expect(
+      (
+        await w.call('firm', 'POST', `/law-firm/refilings/${c.id}/posted`, {
+          date: today,
+        })
+      ).status
+    ).toBe(200);
+    expect((await filingsOf(c.id))[1].answeredRejections).toEqual([own.id]);
+    expect(other.id).not.toBe(own.id);
+    expect(await hasRecordedRejection(c.id)).toBe(true);
+    // The new date counts; updates wait for the other rejection.
+    expect(await ClientUpdatesService.getCase(c.id)).toMatchObject({
+      submissionDate: today,
+      clientUpdateStopReason: 'office_rejection',
+    });
+  });
+
+  it('a corrected date is after the rejection and the release', async () => {
+    const c = await ready();
+    await release(c.id);
+    await w.call('manager', 'POST', path(c.id, 'posted'), {
+      version: 4,
+      filedOn: today,
+      evidenceNote: 'Receipt 1',
+    });
+    const fix = (filedOn: string) =>
+      w.call('manager', 'POST', path(c.id, 'filing-date'), {
+        filedOn,
+        reason: 'x',
+      });
+    // The decision was 100 days ago, the release is from today.
+    expect((await fix(addDays(today, -200))).body.error).toMatch(/rejection/);
+    expect((await fix(addDays(today, -1))).body.error).toMatch(/released on/);
+    expect((await fix(addDays(today, 1))).status).toBe(400);
+    expect(await clockOf(c.id)).toBe(today);
+  });
+});
+
+describe('the full application', () => {
+  const DATA = {
+    dateOfBirth: '1990-03-12',
+    nationality: 'IN',
+    passportNumber: 'X0000000',
+    placeOfBirth: 'Pune',
+    currentAddressLine1: '1 Example Road',
+    currentCity: 'Pune',
+    currentPostalCode: '411001',
+    currentCountry: 'IN',
+    germanStreet: 'Musterstrasse 1',
+    germanPostalCode: '10115',
+    germanCity: 'Berlin',
+    moveOutDate: '2023-01-31',
+    vsnr: '65120390S512',
+    sex: 'female',
+    germanContributionMonths: 38,
+  };
+  async function full(data: object = DATA) {
+    const c = await ready();
+    await db.update(claimsTable).set(data).where(eq(claimsTable.id, c.id));
+    await dateA1002(c.id, at(today));
+    const r = await w.call('case_manager', 'PUT', path(c.id, 'enclosures'), {
+      version: 3,
+      documentIds: [],
+      fullPackReason: 'The DRV asked for it',
+    });
+    expect(r.status).toBe(200);
+    return c;
+  }
+
+  it('is built from the data of today, not from the first pack', async () => {
+    const c = await full();
+    const build = vi.spyOn(LawFirmService, 'buildPack');
+    vi.mocked(s3.downloadFile).mockClear();
+    const r = await release(c.id, 4);
+    expect(r.body.error).toBeUndefined();
+    expect(vi.mocked(s3.downloadFile).mock.calls.flat()).not.toContain(
+      'packs/first.pdf'
+    );
+    expect(build.mock.calls[0][0]).toMatchObject({
+      id: c.id,
+      currentCity: 'Pune',
+    });
+    expect(build.mock.calls[0][2]).toMatchObject({ preview: true });
+    const pack = (await build.mock.results[0].value)!;
+    const pages = async (b: Uint8Array) =>
+      (await PDFDocument.load(b)).getPageCount();
+    const file = await RefilingsService.fileForFirm(
+      w.firmId(),
+      c.id,
+      w.ids.firm
+    );
+    expect(await pages(file)).toBe((await pages(pack.bytes)) + 1);
+    // The first pack on the claim is as it was.
+    expect(
+      (await w.one(claimsTable, eq(claimsTable.id, c.id))).submissionPackS3Key
+    ).toBe('packs/first.pdf');
+    build.mockRestore();
+  });
+
+  it('says what it needs, and waits for a new signature', async () => {
+    const poor = await full({ ...DATA, placeOfBirth: null });
+    expect((await release(poor.id, 4)).body.error).toMatch(/place of birth/);
+    const c = await full();
+    await db.insert(identityCorrections).values({
+      claimId: c.id,
+      person: 'applicant',
+      changes: [{ field: 'lastName', before: 'Old', after: 'New' }],
+      reason: 'Passport',
+      stage: 'posted',
+      affectedDocuments: ['a1002'],
+      signedDocuments: [
+        {
+          key: 'a1002',
+          settledAt: null,
+          settledBy: null,
+          evidenceDocumentId: null,
+          note: null,
+        },
+      ],
+    });
+    expect((await release(c.id, 4)).body.error).toMatch(/sign again/);
   });
 });

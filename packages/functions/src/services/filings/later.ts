@@ -26,7 +26,10 @@ import {
   clientUpdateTasks,
   type NextOfficeAction,
 } from '../../drizzle/schema/client-updates';
-import { drvRejections } from '../../drizzle/schema/drv-rejections';
+import {
+  drvRejections,
+  type DrvRejectionRow,
+} from '../../drizzle/schema/drv-rejections';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { ClientUpdatesService } from '../client-updates';
 import {
@@ -47,7 +50,7 @@ import { syncCallTasks } from '../office-calls/link';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError } from '../staff-tasks';
 import { closeForSource } from '../staff-tasks/store';
-import { laterFiling, saveFirstFiling } from './index';
+import { answeredRejections, laterFiling, saveFirstFiling } from './index';
 
 const invalid = (message: string, code?: string) =>
   new StaffTaskError(message, 400, code);
@@ -55,6 +58,8 @@ const conflict = (message: string, code?: string) =>
   new StaffTaskError(message, 409, code);
 
 export interface LaterFilingInput {
+  /** The one rejection it answers. Others on the claim stay open. */
+  rejectionId: string;
   /** The day it was really posted or sent. */
   filedOn: IsoDate;
   route: 'law_firm' | 'direct';
@@ -86,13 +91,32 @@ const loadCase = async (claimId: string): Promise<ClaimCaseRow> => {
   return row;
 };
 
+/** Recorded rejections that no filing answered yet. */
+async function openRejections(
+  claimId: string,
+  exec: any
+): Promise<DrvRejectionRow[]> {
+  const over = await answeredRejections([claimId], exec);
+  const rows: DrvRejectionRow[] = await exec
+    .select()
+    .from(drvRejections)
+    .where(
+      and(
+        eq(drvRejections.claimId, claimId),
+        eq(drvRejections.state, 'recorded')
+      )
+    );
+  return rows.filter((r) => !over.has(r.id));
+}
+
 /**
  * What the filing does to the schedule. Before the transaction, which must
  * not wait for a second connection (as ClientUpdatesService.onSubmitted).
  */
 export async function prepareLaterFiling(
   claimId: string,
-  filedOn: IsoDate
+  filedOn: IsoDate,
+  rejectionId: string
 ): Promise<PreparedFiling> {
   if (!isIsoDate(filedOn))
     throw invalid('Enter the day the application was sent');
@@ -100,8 +124,12 @@ export async function prepareLaterFiling(
     throw invalid('The day the application was sent cannot be in the future');
   const row = await loadCase(claimId);
   // Ended, paid or stopped by the client: the filing is a fact, but nobody
-  // is written to because of it.
+  // is written to because of it. The same while another rejection is open.
+  const others = (await openRejections(claimId, db)).some(
+    (r) => r.id !== rejectionId
+  );
   const starts =
+    !others &&
     !updatesOff(row) &&
     (!row.clientUpdateStoppedAt ||
       row.clientUpdateStopReason === OFFICE_REJECTION_STOP);
@@ -201,31 +229,17 @@ export async function saveLaterFiling(
     .limit(1);
   if (!last)
     throw conflict('No first application was posted on this claim', 'no_first');
-  const before: string[] = (
-    await tx
-      .select({ ids: claimFilings.answeredRejections })
-      .from(claimFilings)
-      .where(eq(claimFilings.claimId, claimId))
-  ).flatMap((r: { ids: string[] }) => r.ids);
-  const recorded: (typeof drvRejections.$inferSelect)[] = await tx
-    .select()
-    .from(drvRejections)
-    .where(
-      and(
-        eq(drvRejections.claimId, claimId),
-        eq(drvRejections.state, 'recorded')
-      )
-    );
-  const answers = recorded.filter((r) => !before.includes(r.id));
-  if (!answers.length)
+  const { rejectionId, ...facts } = input;
+  const open = await openRejections(claimId, tx);
+  const answered = open.find((r) => r.id === rejectionId);
+  if (!answered)
     throw conflict(
       'No rejection is recorded on this claim, so it cannot be filed again',
       'no_rejection'
     );
-  const decided = answers
-    .map((r) => r.decisionDate!)
-    .sort()
-    .at(-1)!;
+  if (p.starts && open.length > 1)
+    throw conflict('Another rejection was just recorded.', 'changed');
+  const decided = answered.decisionDate!;
   if (input.filedOn <= last.filedOn || input.filedOn < decided)
     throw invalid(
       'The new application was sent after the last one and after its rejection: check the date'
@@ -234,11 +248,11 @@ export async function saveLaterFiling(
   const [saved]: ClaimFilingRow[] = await tx
     .insert(claimFilings)
     .values({
-      ...input,
+      ...facts,
       evidenceNote: input.evidenceNote?.trim() || null,
       claimId,
       number: last.number + 1,
-      answeredRejections: answers.map((r) => r.id),
+      answeredRejections: [rejectionId],
       recordedBy: by.actorId,
     })
     .onConflictDoNothing()
@@ -283,7 +297,7 @@ export async function saveLaterFiling(
     });
   await closeForSource(
     tx,
-    { dedupeKeys: answers.map((r) => `rejection_next:${r.id}`) },
+    { dedupeKeys: [`rejection_next:${rejectionId}`] },
     { actorId: by.actorId, reason: `Filed again on ${input.filedOn}` }
   );
   const details = {
@@ -353,6 +367,24 @@ export async function correctLaterFiling(
     if (filedOn <= before.filedOn)
       throw invalid(
         `The filing before it was on ${before.filedOn}; this one was later`
+      );
+    const answered: { on: IsoDate | null }[] = last.answeredRejections.length
+      ? await tx
+          .select({ on: drvRejections.decisionDate })
+          .from(drvRejections)
+          .where(inArray(drvRejections.id, last.answeredRejections))
+      : [];
+    const decided = answered
+      .map((r) => r.on ?? '')
+      .sort()
+      .at(-1);
+    if (decided && filedOn < decided)
+      throw invalid(
+        `The rejection it answers is from ${decided}; this filing was later`
+      );
+    if (last.releasedAt && filedOn < todayBerlin(last.releasedAt))
+      throw invalid(
+        `The file was released on ${todayBerlin(last.releasedAt)}: it was posted later`
       );
     await tx
       .update(claimFilings)

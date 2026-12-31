@@ -105,7 +105,9 @@ async function rejected(day = FIRST) {
   return { ...c, rejectionId: row.id as string, letterId: letter.id };
 }
 
-const input = (over: Partial<LaterFilingInput> = {}): LaterFilingInput => ({
+const input = (
+  over: Partial<LaterFilingInput> = {}
+): Omit<LaterFilingInput, 'rejectionId'> => ({
   filedOn: SECOND,
   route: 'law_firm',
   channel: 'post',
@@ -118,8 +120,12 @@ const input = (over: Partial<LaterFilingInput> = {}): LaterFilingInput => ({
   ...over,
 });
 async function fileAgain(id: string, over: Partial<LaterFilingInput> = {}) {
-  const i = input(over);
-  const p = await prepareLaterFiling(id, i.filedOn);
+  const [r] = await db
+    .select({ id: drvRejections.id })
+    .from(drvRejections)
+    .where(eq(drvRejections.claimId, id));
+  const i = { ...input(over), rejectionId: r?.id ?? id };
+  const p = await prepareLaterFiling(id, i.filedOn, i.rejectionId);
   return db.transaction((tx: any) =>
     saveLaterFiling(tx, p, i, {
       actorId: w.ids.manager,
@@ -185,6 +191,40 @@ describe('the migration', () => {
     await run();
     expect(await Promise.all(ids.map(rows))).toEqual(once);
     expect(await claimsAsStored(ids)).toEqual(before);
+  });
+
+  it('leaves claims of the other services alone, also after an earlier run', async () => {
+    const day = { lawFirmSubmittedAt: at(FIRST) };
+    const others = [
+      await w.newCase({ caseType: 'bav_cashout', ...day }),
+      await w.newCase({
+        caseType: 'bav_cashout',
+        handlingRoute: 'direct',
+        submissionDispatchedAt: at(FIRST),
+      }),
+      await w.newCase({ caseType: 'vbl_refund', ...day }),
+      await w.newCase({ caseType: null, pensionType: 'private', ...day }),
+      await w.newCase({ caseType: null, ...day }),
+    ];
+    const gpr = await posted();
+    const ids = others.map((c) => c.id);
+    // What an earlier run of this file may have written.
+    await db
+      .insert(claimFilings)
+      .values(ids.map((claimId) => ({ claimId, number: 1, filedOn: FIRST })));
+    const before = await claimsAsStored(ids);
+    const own = await rows(gpr.id);
+    for (let i = 0; i < 2; i++) {
+      await run();
+      for (const id of ids) expect(await rows(id)).toEqual([]);
+      expect(await rows(gpr.id)).toEqual(own);
+    }
+    expect(await claimsAsStored(ids)).toEqual(before);
+    // Nor does the platform write one for a new posting.
+    for (const id of ids) {
+      await keepFirstFiling(id);
+      expect(await rows(id)).toEqual([]);
+    }
   });
 
   it('writes the same row as the platform does for a new posting', async () => {

@@ -1197,8 +1197,10 @@ export class OpsSettingsService {
   }
 
   /** Never from the cache; off when it cannot be read. */
-  static async refiling(): Promise<RefilingSetting> {
-    const [row] = await db
+  static async refiling(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<RefilingSetting> {
+    const [row] = await executor
       .select({ value: opsSettings.value })
       .from(opsSettings)
       .where(eq(opsSettings.key, 'refiling'));
