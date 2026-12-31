@@ -1,0 +1,120 @@
+/** The rules of the card "Forwarded to the pension office" (apps/admin). */
+import { describe, expect, it } from 'vitest';
+import {
+  candidateNote,
+  dispatchInput,
+  mailLine,
+  mayForward,
+  newForm,
+  toggle,
+  type DispatchForm,
+} from '../../../../apps/admin/lib/document-dispatch-rules';
+import type { DispatchCandidate } from '../../../../apps/admin/lib/document-dispatches-api';
+
+const thing = (over: Partial<DispatchCandidate>): DispatchCandidate => ({
+  source: 'client_file',
+  id: 'f1',
+  documentId: 'd1',
+  requestId: 'r1',
+  requestText: 'Birth certificates',
+  fileName: 'a.pdf',
+  fileType: 'application/pdf',
+  answer: null,
+  label: 'birth certificate',
+  receivedOn: '2027-01-02',
+  sentOn: [],
+  ...over,
+});
+const sent = thing({ id: 'f2', sentOn: ['2027-01-03'] });
+const page = {
+  candidates: [thing({}), sent, thing({ id: 'f3', requestId: 'r2' })],
+  pensionOffice: 'DRV Nord',
+  people: [{ id: 'u1', name: 'A' }],
+  officeAction: { id: 'a1', label: 'Send it', dueDate: '2027-01-09' },
+};
+const today = '2027-01-05';
+const filled = (over: Partial<DispatchForm> = {}): DispatchForm => ({
+  ...newForm('k1', page, { requestId: 'r1', userId: 'u1' }),
+  forwardedOn: '2027-01-04',
+  channel: 'portal',
+  proofs: [{ documentId: 'p1', fileName: 'S8003.pdf' }],
+  ...over,
+});
+
+describe('the form', () => {
+  it('starts with what the request returned and was not sent', () => {
+    expect(filled().chosen).toEqual({ 'client_file:f1': 'birth certificate' });
+    expect(newForm('k', page).chosen).toEqual({});
+    // Nothing is guessed: the day and the way are asked for.
+    expect(newForm('k', page)).toMatchObject({
+      forwardedOn: '',
+      channel: '',
+      submittedBy: '',
+      officeActionDone: false,
+    });
+  });
+
+  it('keeps its key, so that a retry is the same dispatch', () => {
+    const first = dispatchInput(filled(), page, today);
+    expect(first).toMatchObject({
+      input: {
+        key: 'k1',
+        items: [
+          { source: 'client_file', id: 'f1', label: 'birth certificate' },
+        ],
+        proofIds: ['p1'],
+        officeActionId: null,
+      },
+    });
+    expect(dispatchInput(filled(), page, today)).toEqual(first);
+    expect(
+      dispatchInput(filled({ officeActionDone: true }), page, today)
+    ).toMatchObject({ input: { officeActionId: 'a1' } });
+  });
+
+  it('says what is missing', () => {
+    for (const over of [
+      { proofs: [] },
+      { chosen: {} },
+      { chosen: { 'client_file:f1': ' ' } },
+      { chosen: { 'client_file:f1': '[x]' } },
+      { forwardedOn: '' },
+      { forwardedOn: '2027-01-06' },
+      { channel: '' as const },
+      { pensionOffice: ' ' },
+      { submittedBy: '' },
+    ])
+      expect(
+        dispatchInput(filled(over), page, today),
+        JSON.stringify(over)
+      ).toHaveProperty('missing');
+  });
+
+  it('asks before something is sent a second time', () => {
+    const form = toggle(filled(), sent);
+    expect(dispatchInput(form, page, today)).toHaveProperty('missing');
+    expect(
+      dispatchInput({ ...form, sentAgain: true }, page, today)
+    ).toMatchObject({ input: { sentAgain: true } });
+    expect(toggle(form, sent).chosen).toEqual(filled().chosen);
+  });
+});
+
+it('says where each thing stands', () => {
+  expect(candidateNote(sent, (v) => v ?? '')).toBe(
+    'Birth certificates · from the client 2027-01-02 · forwarded 2027-01-03'
+  );
+  const text = (draftStatus: string | null) =>
+    mailLine({ draftStatus, voidedAt: null }).text;
+  expect(text('open')).toContain('draft');
+  expect(text('sent')).toBe('Client told');
+  expect(text('cancelled')).toBe('No e-mail to the client');
+  expect(text(null)).toBe('No e-mail to the client');
+});
+
+it('offers it where something came back for an office', () => {
+  const files = [{ removed: false }] as any;
+  expect(mayForward({ kind: 'drv_request', files, history: [] })).toBe(true);
+  expect(mayForward({ kind: 'correction', files, history: [] })).toBe(false);
+  expect(mayForward({ kind: 'evidence', files: [], history: [] })).toBe(false);
+});

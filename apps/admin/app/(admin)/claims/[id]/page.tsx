@@ -51,6 +51,7 @@ import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
+import { DocumentDispatchCard } from '@/components/DocumentDispatchCard';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
 import {
   Button,
@@ -698,6 +699,7 @@ export default function ClaimDetailPage() {
             )}
 
             {isDrv && <ClientRequestsCard claimId={claim.id} wrap={(body, action) => <div id="client-requests" className="scroll-mt-6"><Section title="Requests to the client" action={action}>{body}</Section></div>} />}
+            {isDrv && <DocumentDispatchCard claimId={claim.id} wrap={(body, action) => <div id="forwarded" className="scroll-mt-6"><Section title="Forwarded to the pension office" action={action}>{body}</Section></div>} />}
             <OrderCard claimId={claim.id} claimName={name} wrap={(body) => <Section id="order" title="Order and uploads">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />
             {isDrv && claim.status !== 'draft' && <IdentityStepCard claimId={claim.id} wrap={(body) => <Section id="identity" title="Identity step">{body}</Section>} onChanged={invalidate} />}
             <ClaimReviewCard

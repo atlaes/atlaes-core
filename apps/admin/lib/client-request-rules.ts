@@ -111,6 +111,7 @@ const EVENT: Record<RequestEvent['action'], string> = {
   file_removed: 'Took out a file',
   answered: 'Answered',
   accepted: 'Accepted',
+  forwarded: 'Forwarded to the pension office',
   closed: 'Closed',
   reopened: 'Asked again',
   dates_changed: 'Dates changed',
