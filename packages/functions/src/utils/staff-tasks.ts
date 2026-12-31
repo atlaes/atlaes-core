@@ -102,6 +102,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'partners.manage',
     targetWorkingDays: 5,
   },
+  // The client owes something and has not answered for 24 months
+  // (services/inactive-orders). No target in the handover: five days.
+  inactive_order: {
+    label: 'Review inactive order',
+    capability: 'inactive_orders.decide',
+    targetWorkingDays: 5,
+  },
   // Something already went wrong: due the day it is found.
   payout_alert: {
     label: 'Payment check',
@@ -217,6 +224,7 @@ export const MANAGER_POOL_TYPES: StaffTaskType[] = [
   'complaint_decision',
   'friend_reward',
   'partner_conflict',
+  'inactive_order',
 ];
 
 export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
@@ -250,7 +258,8 @@ export type StaffTaskSource =
   | 'outside_handoff'
   | 'service_check'
   | 'friend_reward'
-  | 'partner_hold';
+  | 'partner_hold'
+  | 'inactive_order';
 
 export type StaffTaskAction =
   | 'created'

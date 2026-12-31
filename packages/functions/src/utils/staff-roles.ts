@@ -75,6 +75,8 @@ export const CAPABILITIES = {
   'complaints.decide': 'decide on a complaint to the pension office',
   /** Rewards, corrections, bank details (services/friend-referrals). */
   'friend_rewards.decide': 'decide on friend referrals and their rewards',
+  /** GPR: orders without an answer for 24 months (services/inactive-orders). */
+  'inactive_orders.decide': 'decide on an order the client left unanswered',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */

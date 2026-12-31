@@ -31,7 +31,7 @@ describe('menu per role', () => {
         'Partners',
         'Friend referrals',
       ],
-      ['Administration', 'Privacy requests', 'Settings'],
+      ['Administration', 'Privacy requests', 'Inactive orders', 'Settings'],
     ]);
   });
 

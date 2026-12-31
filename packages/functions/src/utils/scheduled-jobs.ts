@@ -32,6 +32,10 @@ export const SCHEDULED_JOBS = {
     label: 'Reminders for missing documents and their follow-up (GPR)',
     dailyAtUtc: '07:30',
   },
+  inactive_orders: {
+    label: 'Orders without an answer for a long time (GPR)',
+    dailyAtUtc: '07:45',
+  },
 } as const satisfies Record<
   string,
   { label: string } & ({ dailyAtUtc: string } | { hourlyAtMinute: number })
