@@ -546,7 +546,20 @@ describe('without the official PDFs', () => {
     await db
       .insert(claimDocuments)
       .values({ claimId: id, documentId: d.id, documentRole: 'other' } as any);
+    const activity = async (at?: Date) => {
+      const where = eq(claimsTable.id, id);
+      if (at)
+        await db
+          .update(claimsTable)
+          .set({ lastCustomerActivityAt: at })
+          .where(where);
+      const [c] = await db.select().from(claimsTable).where(where);
+      return c.lastCustomerActivityAt!.getTime();
+    };
+    // Every saved answer counts for the review of inactive orders.
+    const before = await activity(new Date('2020-01-01'));
     await save(requestId, { addChild: true });
+    expect(await activity()).toBeGreaterThan(before);
     await save(requestId, { addChild: true });
     const [a, b] = (await look(requestId)).children.map((c: any) => c.key);
     const link = (documentId: string) =>

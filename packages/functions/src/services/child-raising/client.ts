@@ -93,6 +93,11 @@ async function edit(
     if (revision !== null && l.q.revision !== revision)
       throw changedMeanwhile();
     await run(tx, l);
+    // Not a client who has gone quiet (services/inactive-orders).
+    await tx
+      .update(claimsTable)
+      .set({ lastCustomerActivityAt: new Date() })
+      .where(eq(claimsTable.id, l.claim.id));
   });
   return view(userId, requestId);
 }

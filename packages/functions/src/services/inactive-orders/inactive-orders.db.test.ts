@@ -3,7 +3,7 @@
  * PostgreSQL. The days are played with `now`; mails are stubbed.
  */
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { claimsTable, claimWorkflowStates } from '../../drizzle/schema/claims';
 import {
   clientRequestEvents,
@@ -38,6 +38,10 @@ import { db } from '../../utils/db';
 import { runDocumentReminders } from '../client-reminders';
 import { askFormHelp } from '../client-reminders/client';
 import { subjectOf } from '../client-reminders/evidence';
+import {
+  REMIND_OF_CHILD_RAISING,
+  REMIND_OF_CLARIFICATION,
+} from '../client-reminders/request-kinds';
 import { openRequest } from '../client-requests/store';
 import * as mail from '../email';
 import {
@@ -257,6 +261,70 @@ it('counts a request of staff without reminders too', async () => {
     countedFrom: '2027-02-20',
     owed: [expect.stringContaining('Passport page')],
   });
+});
+
+it('questions and the V0800 questionnaire are owed, but no e-mail asks for them', async () => {
+  expect([REMIND_OF_CLARIFICATION, REMIND_OF_CHILD_RAISING]).toEqual([
+    false,
+    false,
+  ]);
+  const c = await ordered();
+  await g.upload(c.user.id, c.claimId, 'certified_id_form');
+  await change(c, { lastCustomerActivityAt: at('2027-02-20') });
+  const ASKED = {
+    questions: 'Your insurance record',
+    children: 'Raising children',
+    files: 'Payslip',
+  } as const;
+  const requests: Record<string, string> = {};
+  for (const [accepts, title] of Object.entries(ASKED)) {
+    const { request } = await db.transaction((tx: any) =>
+      openRequest(
+        tx,
+        {
+          claimId: c.claimId,
+          kind: 'evidence',
+          title,
+          text: 'Please answer.',
+          accepts: accepts as keyof typeof ASKED,
+        },
+        { actorId: null }
+      )
+    );
+    requests[accepts] = request.id;
+  }
+  await db
+    .update(clientRequestEvents)
+    .set({ createdAt: at('2027-03-01') })
+    .where(inArray(clientRequestEvents.requestId, Object.values(requests)));
+
+  const item = await listed(c, '2030-06-01');
+  expect(item?.owed).toHaveLength(3);
+  for (const title of Object.values(ASKED))
+    expect(item?.owed).toContainEqual(expect.stringContaining(title));
+
+  for (let day = '2027-03-02'; day < '2027-08-01'; day = addDaysIso(day, 1))
+    await runDocumentReminders(at(day), [c.claimId]);
+  const mailed = await db
+    .select({ key: clientReminderItems.subjectKey })
+    .from(clientReminderMessageItems)
+    .innerJoin(
+      clientReminderItems,
+      eq(clientReminderItems.id, clientReminderMessageItems.itemId)
+    )
+    .innerJoin(
+      clientReminderMessages,
+      eq(clientReminderMessages.id, clientReminderMessageItems.messageId)
+    )
+    .where(eq(clientReminderMessages.claimId, c.claimId));
+  const has = (id: string) =>
+    mailed.some((m: { key: string }) => m.key.includes(id));
+  // The engine did run: the ordinary request was in an e-mail.
+  expect([
+    has(requests.files),
+    has(requests.questions),
+    has(requests.children),
+  ]).toEqual([true, false, false]);
 });
 
 it('holds and pauses are not counted', async () => {
