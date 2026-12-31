@@ -1065,6 +1065,16 @@ export class StaffTaskSources {
           await import('../summitfx-portal/questions');
         return syncQuestionTask(exec, sourceId, by);
       }
+      case 'friend_reward': {
+        // Loaded on use: that file imports this folder.
+        const { syncRewardTask } = await import('../friend-referrals/rewards');
+        return syncRewardTask(exec, sourceId);
+      }
+      case 'partner_hold': {
+        // Loaded on use: that file imports this one's store.
+        const { syncPartnerConflictTask } = await import('../partner-holds');
+        return syncPartnerConflictTask(exec, sourceId);
+      }
       case 'possible_duplicate': {
         const { syncDuplicateTasks } =
           await import('../statement-import/duplicate-tasks');
@@ -1221,6 +1231,10 @@ export const SOURCE_HINTS: Record<string, string> = {
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
   privacy_request: 'It closes when a manager completes the privacy request.',
+  friend_reward:
+    'It closes when a manager declines the reward or records its transfer under Friend referrals.',
+  partner_hold:
+    'It closes when a manager decides on the conflict under “Partner” on the claim.',
   retention_batch:
     'It closes when a manager approves the trial run or marks it as not used.',
 };

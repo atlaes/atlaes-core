@@ -134,6 +134,7 @@ describe('admin ops settings', () => {
       'intake_checks',
       'refiling',
       'other_refunds',
+      'friend_referrals',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

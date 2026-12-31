@@ -49,6 +49,8 @@ import directSubmissionAdmin from './routes/direct-submission-admin';
 import claimReviewAdmin from './routes/claim-review-admin';
 import blog, { adminBlog } from './routes/blog';
 import partnersAdmin from './routes/partners-admin';
+import partnerRegisterAdmin from './routes/partner-register-admin';
+import { withPartnerRegister } from './services/partner-register-store';
 import staffAdmin from './routes/staff-admin';
 import staffTasksAdmin from './routes/staff-tasks-admin';
 import lawFirmMonitorAdmin from './routes/law-firm-monitor-admin';
@@ -104,6 +106,11 @@ import e2e from './routes/e2e';
 import files from './routes/files';
 import reviewOptOut from './routes/review-opt-out';
 import contactHistoryAdmin from './routes/contact-history-admin';
+import {
+  accountFriends,
+  adminFriends,
+  publicFriends,
+} from './routes/friend-referrals';
 import { customerViewGate } from './middleware/customer-view';
 import { accountSiteGate, claimSiteGate } from './middleware/service-site';
 import customerView, { customerViewsAdmin } from './routes/customer-view';
@@ -159,11 +166,16 @@ app.route('/api/admin/payout-customers', payoutCustomersAdmin);
 app.route('/api/admin/letters', adminLetters);
 app.route('/api/migrations', migrations);
 app.route('/api/payments', payments);
+// A visit is matched with the partner register (services/partners.ts).
+for (const path of ['/api/leads', '/api/eligibility-leads', '/api/claims'])
+  app.use(path, withPartnerRegister);
 app.route('/api/leads', leads);
 app.route('/api/eligibility-leads', eligibilityLeads);
 app.route('/api/eligibility-exclusions', eligibilityExclusions);
 app.route('/api/account/originals', accountOriginals);
 app.route('/api/account/other-refunds', accountOtherRefunds);
+app.route('/api/friend-referrals', publicFriends);
+app.route('/api/account/friend-referral', accountFriends);
 app.route('/api/account', account);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/account/payout', payout);
@@ -174,6 +186,7 @@ app.route('/api/admin/review', claimReviewAdmin);
 app.route('/api/admin/blog', adminBlog);
 app.route('/api/admin/eligibility-leads', adminEligibilityLeads);
 app.route('/api/admin/eligibility-exclusions', adminEligibilityExclusions);
+app.route('/api/admin/partners', partnerRegisterAdmin);
 app.route('/api/admin/partners', partnersAdmin);
 app.route('/api/admin/staff', staffAdmin);
 app.route('/api/admin/staff-tasks', staffTasksAdmin);
@@ -220,6 +233,7 @@ app.route('/api/employers', employersRoute);
 app.route('/api/files', files);
 app.route('/api/review-opt-out', reviewOptOut);
 app.route('/api/admin/contact-history', contactHistoryAdmin);
+app.route('/api/admin/friend-referrals', adminFriends);
 app.route('/api/customer-view', customerView);
 app.route('/api/admin/customer-views', customerViewsAdmin);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).

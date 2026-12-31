@@ -182,6 +182,7 @@ const reads = () => [
   '/api/account/case',
   '/api/account/updates',
   '/api/account/documents',
+  '/api/account/friend-referral',
   '/api/account/payout',
   `/api/account/originals/${claimId}`,
   `/api/account/payout/decision/${decisionId}/document`,

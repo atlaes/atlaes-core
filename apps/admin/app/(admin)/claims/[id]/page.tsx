@@ -92,6 +92,7 @@ import { closedCaseBlock } from '@/lib/closed-case-controls';
 import { useCan } from '@/contexts/AuthContext';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
 import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
+import { FriendReferralCard } from '@/components/FriendReferralCard';
 
 const STAGE_REASON_LABELS: Record<string, string> = {
   contract_ended: 'Contract ended / not renewed',
@@ -693,8 +694,9 @@ export default function ClaimDetailPage() {
 
             <PartnerAttributionCard
               claimId={claim.id}
-              wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
+              wrap={(body, action) => <Section id="partner" title="Partner" action={action}>{body}</Section>}
             />
+            {isDrv && <FriendReferralCard claimId={claim.id} wrap={(body) => <Section id="friend-referral" title="Friend referral">{body}</Section>} />}
 
             {isDrv && (
               <PrivacyRequestsCard

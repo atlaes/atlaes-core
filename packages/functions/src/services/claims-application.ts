@@ -78,6 +78,8 @@ import {
 } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
 import { adoptUserPartner, creditFor, normalizePartner } from './partners';
+import { refreshPartnerRegister } from './partner-register-store';
+import { startRefundIntroduction } from './refund-introductions';
 import { abmeldungFields } from './abmeldung-ocr';
 import {
   isSurvivorClaim,
@@ -829,7 +831,10 @@ export class ClaimsApplicationService {
       // (first introduction) wins; else this claim's visits, which the
       // account then adopts. A different partner on this claim's visits is
       // noted for review, never credited.
+      await refreshPartnerRegister();
       const visit = creditFor(attribution);
+      // First, so that a tagged visit also replaces a website-only credit.
+      await adoptUserPartner(userId, visit);
       const [account] = await db
         .select({ partner: users.partner, placement: users.placement })
         .from(users)
@@ -845,7 +850,6 @@ export class ClaimsApplicationService {
           `Account came through ${accountPartner}; this claim's visits name ${visit.partner}`
         );
       }
-      await adoptUserPartner(userId, visit);
       const storedAttribution = attribution
         ? { ...attribution, resolution: visit.attribution.resolution }
         : null;
@@ -914,6 +918,7 @@ export class ClaimsApplicationService {
         return newClaim;
       });
 
+      await startRefundIntroduction(result.id, userId);
       logger.info(`Claim created for user: ${userId}, claim: ${result.id}`);
       return mapRowToClaim(result);
     } catch (error) {

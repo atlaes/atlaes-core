@@ -105,6 +105,8 @@ const REVIEW_TYPES = [
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'friend_reward',
+  'partner_conflict',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -216,6 +218,12 @@ export function taskTarget(
       hash: 'outside',
       label: 'Open payment',
     };
+  if (t.source?.type === 'friend_reward')
+    return {
+      path: '/friend-referrals',
+      hash: '',
+      label: 'Open friend referrals',
+    };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review' || t.source?.type === 'firm_release')
@@ -224,6 +232,8 @@ export function taskTarget(
     return { path, hash: 'order', label: 'Open upload' };
   if (t.source?.type === 'claim_identity')
     return { path, hash: 'identity', label: 'Open identity step' };
+  if (t.source?.type === 'partner_hold')
+    return { path, hash: 'partner', label: 'Open partner conflict' };
   if (t.source?.type === 'drv_objection')
     return { path, hash: 'rejection', label: 'Open objection' };
   if (t.source?.type === 'client_request')

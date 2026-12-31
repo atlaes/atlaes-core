@@ -20,6 +20,7 @@ import {
   listEligibilityLeads,
   listEligibilityLeadSources,
 } from '../services/leads/eligibility-list';
+import { introduceByCode } from '../services/friend-referrals/introductions';
 import { normalizeLeadBody } from './leads';
 
 /**
@@ -93,6 +94,12 @@ eligibilityLeads.post('/', async (c) => {
       p.kind === 'reminder'
         ? await createEligibilityReminder(p, meta)
         : await createEligibilityReview(p, meta);
+    // A friend's code never holds up the request.
+    await introduceByCode({
+      code: body.friendCode,
+      email: p.email,
+      entry: p.kind,
+    });
     return c.json({ success: true, id: lead.id }, 201);
   } catch (error) {
     logger.error('Eligibility lead create error:', toErrorMeta(error));

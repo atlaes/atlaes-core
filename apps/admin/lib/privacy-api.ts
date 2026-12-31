@@ -78,7 +78,23 @@ export interface LinkedRecords {
     product: string;
   }[];
   enquiries: { id: string; type: string; createdAt: string }[];
-  counts: { documents: number; correspondence: number; invoices: number };
+  counts: {
+    documents: number;
+    correspondence: number;
+    invoices: number;
+    friendReferrals: number;
+  };
+  friendReferrals: {
+    id: string;
+    role: 'referrer' | 'friend';
+    introducedAt: string;
+    reward: {
+      status: string;
+      amountCents: number;
+      paidOn: string | null;
+    } | null;
+  }[];
+  friendCode: string | null;
   processors: { name: string; why: string }[];
 }
 

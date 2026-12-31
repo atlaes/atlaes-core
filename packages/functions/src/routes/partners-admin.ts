@@ -9,14 +9,17 @@ import { can } from '../utils/staff-roles';
 import { logger, toErrorMeta } from '../utils/logger';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import {
-  claimAttribution,
   currentQuarter,
   parseQuarter,
-  partnerQuarterReport,
+  partnerReport,
+} from '../services/partner-report';
+import { partnerRegister } from '../services/partner-register';
+import { withPartnerRegister } from '../services/partner-register-store';
+import {
+  claimAttribution,
   setPartnerByStaff,
   staffAttributionSchema,
 } from '../services/partners';
-import { PARTNER_REGISTER } from '../services/partner-attribution';
 import { z } from 'zod';
 import {
   LEGACY_SHEETS,
@@ -30,14 +33,15 @@ import {
  * Referral-partner figures (GPR_Creet_Page_NewPlatform_Brief 2026-12-02
  * § 3.5), mounted at /api/admin/partners:
  *
- *   GET /report?quarter=2026-Q4 → one row per partner in the register:
- *   referred persons, signed agreements, pending cases, completed refunds
- *   and the service fee on them. Defaults to the current quarter.
- *   GET /register → the partners staff can credit.
+ *   GET /report?quarter=2026-Q4 → one row per partner in the register, with
+ *   its placements and terms (services/partner-report.ts). Defaults to the
+ *   current quarter.
+ *   GET /register → the partners staff can credit. Editing them:
+ *   routes/partner-register-admin.ts.
  *   GET /claims/:id/attribution → partner, placement and the evidence.
  *   PUT /claims/:id/attribution { partner|null, placement?, reason,
  *     evidence?, introducedOn? } → staff record or correction for the
- *     person behind the claim (account + all their claims), audited.
+ *     refund (the person's own GPR claims), audited.
  *   GET /introductions?email=&partner= → introductions by e-mail
  *     (services/partner-introductions.ts).
  *   POST /introductions { email, partner, placement?, channel,
@@ -47,7 +51,12 @@ import {
  *     Wix-era sheet export; dry run first. Sends no e-mails.
  */
 const partnersAdmin = new Hono();
-partnersAdmin.use('*', authMiddleware, requireRole('admin'));
+partnersAdmin.use(
+  '*',
+  authMiddleware,
+  requireRole('admin'),
+  withPartnerRegister
+);
 // Managers only. Case managers still see a claim's referral, below.
 partnersAdmin.use('/report', requireCapability('partners.manage'));
 partnersAdmin.use('/introductions/*', requireCapability('partners.manage'));
@@ -61,8 +70,8 @@ partnersAdmin.get('/report', async (c) => {
     );
   }
   try {
-    const rows = await partnerQuarterReport(range);
-    return c.json({ success: true, quarter: range.quarter, rows });
+    const report = await partnerReport(range);
+    return c.json({ success: true, ...range, ...report });
   } catch (error) {
     logger.error('Partner report error:', toErrorMeta(error));
     return c.json({ success: false, error: 'Failed to build the report' }, 500);
@@ -75,8 +84,8 @@ partnersAdmin.get('/register', async (c) => {
   return c.json({
     success: true,
     partners: full
-      ? PARTNER_REGISTER
-      : PARTNER_REGISTER.map(({ id, label }) => ({ id, label })),
+      ? partnerRegister().partners
+      : partnerRegister().partners.map(({ id, label }) => ({ id, label })),
   });
 });
 
@@ -87,7 +96,19 @@ partnersAdmin.get(
     try {
       const view = await claimAttribution(c.req.param('id') as string);
       if (!view) return c.json({ success: false, error: 'Not found' }, 404);
-      return c.json({ success: true, attribution: view });
+      const full = can(await staffRoleOf(c), 'partners.manage');
+      return c.json({
+        success: true,
+        attribution: full
+          ? view
+          : {
+              ...view,
+              conflicts: view.conflicts.map((h) => ({
+                ...h,
+                resolution: null,
+              })),
+            },
+      });
     } catch (error) {
       logger.error('Claim attribution error:', toErrorMeta(error));
       return c.json({ success: false, error: 'Failed to load' }, 500);

@@ -15,6 +15,7 @@ import { claimsApi, Claim, claimNumber } from '@/lib/claims-api';
 import { newClaimPath, signInPath } from '@/lib/claim-entry';
 import { claimStatusLabel } from '@/lib/claim-status';
 import { OTHER_SITE_COPY, type OtherSite } from '@/lib/other-site';
+import { FriendCodeForm } from '@/components/claims/FriendCodeForm';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
 
 export default function ClaimsPage() {
@@ -116,6 +117,12 @@ export default function ClaimsPage() {
             {OTHER_SITE_COPY.text(otherSite.name)}{' '}
             <a href={otherSite.url}>{OTHER_SITE_COPY.link(otherSite.name)}</a>
           </p>
+        )}
+
+        {error ? null : (
+          <FriendCodeForm
+            mayAdd={claims.every((claim) => claim.status === 'draft')}
+          />
         )}
 
         {claims.length === 0 ? (

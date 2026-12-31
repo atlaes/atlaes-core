@@ -176,6 +176,11 @@ const FOLLOW_UP: RegExp[] = [
   // A privacy request is recorded beside the claim, whatever its state.
   `POST /api/admin/privacy/requests`,
   `POST /api/admin/privacy/requests/${ID}/notes`,
+  // A conflict about who introduced the client; it holds the friend's reward
+  // only, which first appears when the claim is complete.
+  `POST /api/admin/friend-referrals/claims/${ID}/conflict`,
+  // The same for a partner. Deciding on it is another route, for managers.
+  `POST /api/admin/partners/claims/${ID}/conflict`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** Follow-up on a letter, but this one records a decision on the claim. */

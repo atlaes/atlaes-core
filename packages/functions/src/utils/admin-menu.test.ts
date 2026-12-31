@@ -29,6 +29,7 @@ describe('menu per role', () => {
         'Eligibility leads',
         'Additional services',
         'Partners',
+        'Friend referrals',
       ],
       ['Administration', 'Privacy requests', 'Settings'],
     ]);

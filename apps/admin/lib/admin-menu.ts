@@ -119,6 +119,12 @@ const GPR: MenuGroup[] = [
         href: '/partners',
         needs: 'partners.manage',
       },
+      {
+        key: 'friend-referrals',
+        label: 'Friend referrals',
+        href: '/friend-referrals',
+        needs: 'friend_rewards.decide',
+      },
     ],
   },
   {
