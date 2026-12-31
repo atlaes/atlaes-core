@@ -10,13 +10,14 @@
 
 import type { NextAction, RejectionReason } from '../../utils/rejections';
 
-export const TEXT_VERSION = 'rejection-texts-2026-12-31b';
+export const TEXT_VERSION = 'rejection-texts-2026-12-31c';
 
 export const MESSAGE_KINDS = [
   'waiting_period',
   'assessment',
   'evidence_needed',
   'objection_submitted',
+  'objection_pending',
   'pension_entitlement',
   'previous_refund',
   'no_contributions',
@@ -167,7 +168,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
     label: 'The objection was submitted',
     status: 'objection',
     subject: 'Your objection has been submitted',
-    // W1. The updates while it is pending (W2) are another task.
+    // W1.
     email: [
       "Our partner law firm has formally submitted an objection (Widerspruch) against the German pension office's decision on your behalf.",
       'The pension office will now review its decision and consider the reasons we have provided.',
@@ -180,6 +181,27 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
     account: [
       "Our partner law firm submitted an objection (Widerspruch) against the pension office's decision on your behalf on {objectionFiledOn}.",
       'The pension office will now review its decision. This can take several months.',
+    ],
+    accountSource: 'own',
+    promise: true,
+  },
+  objection_pending: {
+    label: 'The objection is still pending',
+    status: 'objection',
+    subject: 'An update on your German pension refund',
+    // W2, every four weeks (services/objections).
+    email: [
+      'We wanted to let you know that your objection is still pending with the German pension office.',
+      "We haven't received a decision yet. As these proceedings can take several months, there is no reason for concern at this stage.",
+      "We'll be in touch as soon as we receive any news, or by {promisedDate} at the latest.",
+      'Thank you for your continued patience.',
+      '{button}',
+    ],
+    emailSource: 'handover',
+    heading: 'Your objection is still pending',
+    account: [
+      "Our partner law firm submitted an objection (Widerspruch) against the pension office's decision on your behalf on {objectionFiledOn}.",
+      "We haven't received a decision yet. This can take several months.",
     ],
     accountSource: 'own',
     promise: true,
@@ -313,6 +335,11 @@ export function messageKind(r: RecordedFacts): MessageKind {
     ? r.reason
     : 'closed_other';
 }
+
+/** W2 fits the same record as W1: the objection was filed. */
+export const kindFits = (kind: string, fitting: MessageKind): boolean =>
+  kind === fitting ||
+  (kind === 'objection_pending' && fitting === 'objection_submitted');
 
 export interface MessageFacts {
   firstName: string | null;

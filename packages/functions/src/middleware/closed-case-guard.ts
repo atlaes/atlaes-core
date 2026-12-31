@@ -50,6 +50,7 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/rejections\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/rejections\/([^/]+)/, drvRejections],
+  [/^\/api\/admin\/objections\/([^/]+)/, drvRejections],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
   [/^\/api\/admin\/privacy\/requests\/([^/]+)/, privacyRequests],

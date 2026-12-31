@@ -181,6 +181,7 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'letter_text'
   | 'drv_rejection'
+  | 'drv_objection'
   | 'lead'
   | 'payout_task'
   | 'possible_duplicate'

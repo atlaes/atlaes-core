@@ -40,6 +40,8 @@ import { EligibilityDecisionsService } from '../eligibility-decisions';
 import { clientReplyTo } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { isPending, objectionOf, objectionProblem } from '../objections/state';
+import { refreshObjection } from '../objections/tasks';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError } from '../staff-tasks';
 import {
@@ -56,6 +58,7 @@ import {
   BUTTON_LABEL,
   MESSAGE_TEXTS,
   TEXT_VERSION,
+  kindFits,
   messageKind,
   saysNothingToDo,
   writeMessage,
@@ -159,7 +162,7 @@ async function problemsOf(
     out.push(
       'The record of the rejection changed since this was written: check the text and save it again'
     );
-  if (kind !== kindOf(row))
+  if (!kindFits(kind, kindOf(row)))
     out.push('The next step is another one now: write the message again');
   if (!m.documentId || m.documentId !== row.documentId)
     out.push('The file with the decision is missing or was replaced');
@@ -207,7 +210,34 @@ async function problemsOf(
     out.push("The link to the client's account is missing");
   for (const link of invalidLinks(m.body, accountUrl()))
     out.push(`Invalid link: ${link}`);
+  const objection = await objectionProblem(row, kind);
+  if (objection) out.push(objection);
   return [...new Set(out)];
+}
+
+/** Once W1 is out, an objection that goes on is told with W2. */
+async function nextKind(row: DrvRejectionRow): Promise<MessageKind> {
+  const fitting = kindOf(row);
+  if (fitting !== 'objection_submitted') return fitting;
+  const o = await objectionOf(row.id);
+  if (o?.state === 'resolved')
+    throw conflict(
+      'The outcome of the objection is recorded: record the new decision from its letter and write from there.',
+      'objection_resolved'
+    );
+  if (!isPending(o, row)) return fitting;
+  const [sent] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.rejectionId, row.id),
+        eq(messages.kind, fitting),
+        eq(messages.status, 'sent')
+      )
+    )
+    .limit(1);
+  return sent ? 'objection_pending' : fitting;
 }
 
 /** The manager who approved the closing; the closing is theirs. */
@@ -234,15 +264,41 @@ export class RejectionMessagesService {
     actor: TaskViewer
   ): Promise<RejectionView> {
     mustBeAble(actor, 'customer.contact');
+    const kind = await nextKind(await recorded(id));
+    await this.draft(id, { ...input, kind }, actor.id, true);
+    return this.view(id);
+  }
+
+  /**
+   * The platform writes the draft that is due for an objection
+   * (services/objections); one that is there already stays.
+   */
+  static prepare(
+    id: string,
+    input: { kind: MessageKind; promisedDate: IsoDate },
+    actorId: string | null
+  ): Promise<boolean> {
+    return this.draft(id, input, actorId, false);
+  }
+
+  private static async draft(
+    id: string,
+    input: { kind: MessageKind; promisedDate: IsoDate | null },
+    actorId: string | null,
+    replace: boolean
+  ): Promise<boolean> {
     const shown = await recorded(id);
     const { claim } = await claimOf(shown.claimId!);
     const { caseTeamName } = await OpsSettingsService.payoutSigner();
     const somethingToDo = await clientHasSomethingToDo(claim.id);
-    await db.transaction(async (tx: any) => {
+    const { kind } = input;
+    const stored = await db.transaction(async (tx: any) => {
       const row = await lockRejection(tx, { id });
       if (!row || row.version !== shown.version || row.state !== 'recorded')
         throw conflict('The record changed. Reload the page.', 'changed');
       const open = await current(id, tx);
+      if (!replace && (open || !isPending(await objectionOf(id, tx), row)))
+        return false;
       if (open?.status === 'sending')
         throw conflict('The message is being sent.', 'being_sent');
       if (open)
@@ -250,7 +306,6 @@ export class RejectionMessagesService {
           .update(messages)
           .set({ status: 'replaced', updatedAt: new Date() })
           .where(eq(messages.id, open.id));
-      const kind = kindOf(row);
       await tx.insert(messages).values({
         rejectionId: id,
         claimId: claim.id,
@@ -271,11 +326,17 @@ export class RejectionMessagesService {
         promisedDate: input.promisedDate,
         documentId: row.documentId,
         closesClaim: MESSAGE_TEXTS[kind].status === 'closed',
-        createdBy: actor.id,
+        createdBy: actorId,
       });
-      await logEvent(tx, id, 'message_written', actor.id, { kind });
+      await logEvent(tx, id, 'message_written', actorId, { kind });
+      return true;
     });
-    return this.view(id);
+    await refreshObjection(
+      db,
+      { rejectionId: id },
+      { actorId, reason: 'The draft was written' }
+    );
+    return stored;
   }
 
   static async edit(
@@ -525,6 +586,11 @@ export class RejectionMessagesService {
         details: { rejectionId: row.id, ...details },
       });
     });
+    await refreshObjection(
+      db,
+      { rejectionId: row.id },
+      { actorId: actor.id, reason: 'The client was told' }
+    );
     if (m.closesClaim) {
       const problem = await this.close(row);
       if (problem) problems.push(problem);
