@@ -13,8 +13,8 @@ import type {
 export type PeriodChoice = '12' | '24' | 'all';
 
 export const PERIOD_CHOICES: { value: PeriodChoice; label: string }[] = [
-  { value: '12', label: 'Posted in the last 12 months' },
-  { value: '24', label: 'Posted in the last 24 months' },
+  { value: '12', label: 'Posted in 12 months' },
+  { value: '24', label: 'Posted in 24 months' },
   { value: 'all', label: 'All claims' },
 ];
 
@@ -22,10 +22,9 @@ export const PERIOD_CHOICES: { value: PeriodChoice; label: string }[] = [
 export const berlinMonth = (now: Date) =>
   now.toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' }).slice(0, 7);
 
-/** The last 12 months are this month and the eleven before it. */
-export function periodOf(choice: PeriodChoice, now: Date): OfficePeriod {
+/** Twelve months are the last month, "YYYY-MM", and the eleven before it. */
+export function periodOf(choice: PeriodChoice, to: string): OfficePeriod {
   if (choice === 'all') return { from: null, to: null };
-  const to = berlinMonth(now);
   const [year, month] = to.split('-').map(Number);
   const first = new Date(Date.UTC(year, month - Number(choice), 1));
   return { from: first.toISOString().slice(0, 7), to };

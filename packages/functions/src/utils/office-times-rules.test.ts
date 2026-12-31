@@ -21,9 +21,15 @@ describe('pension office figures on the screen', () => {
   it('takes the month from Berlin and counts this month in', () => {
     const newYear = new Date('2026-12-31T23:30:00Z');
     expect(berlinMonth(newYear)).toBe('2027-01');
-    expect(periodOf('12', newYear)).toEqual({ from: '2026-02', to: '2027-01' });
-    expect(periodOf('24', newYear)).toEqual({ from: '2025-02', to: '2027-01' });
-    expect(periodOf('all', newYear)).toEqual(all);
+    expect(periodOf('12', '2027-01')).toEqual({
+      from: '2026-02',
+      to: '2027-01',
+    });
+    expect(periodOf('24', '2026-12')).toEqual({
+      from: '2025-01',
+      to: '2026-12',
+    });
+    expect(periodOf('all', '2027-01')).toEqual(all);
   });
 
   it('shows both numbers of a share, and none without claims', () => {

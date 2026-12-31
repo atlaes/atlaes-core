@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useCan } from '@/contexts/AuthContext';
@@ -17,6 +17,7 @@ import {
   GAP_LABEL,
   PERIOD_CHOICES,
   STATE_LABEL,
+  berlinMonth,
   daysText,
   monthLabel,
   officeLabel,
@@ -301,15 +302,21 @@ function ClaimList({
 
 /**
  * Pension office times and complaints, complete in itself: loads its own
- * figures and opens the claims behind each one below them. With `period` the
- * page around it chooses the months; without, the block has its own choice.
- * Shows nothing to staff who may not see it.
+ * figures and opens the claims behind each one. With `month`, "YYYY-MM", the
+ * page around it writes the title and the period ends with that month; without,
+ * with the current one. Shows nothing to staff who may not see it.
  */
-export function OfficeTimesBlock({ period }: { period?: OfficePeriod }) {
+export function OfficeTimesBlock({
+  month,
+}: {
+  /** Pension refunds only; accepted so that it fits the dashboard's slots. */
+  service?: string;
+  month?: string;
+}) {
   const allowed = useCan()('team.view');
   const [choice, setChoice] = useState<PeriodChoice>('12');
-  const own = useMemo(() => periodOf(choice, new Date()), [choice]);
-  const { from, to } = period ?? own;
+  const last = month ?? berlinMonth(new Date());
+  const { from, to } = periodOf(choice, last);
   const [opened, setOpened] = useState<{
     selection: OfficeSelection;
     title: string;
@@ -366,29 +373,32 @@ export function OfficeTimesBlock({ period }: { period?: OfficePeriod }) {
     <section className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-gray-900">
-            Pension office times and complaints
-          </h2>
+          {!month && (
+            <h2 className="text-base font-semibold text-gray-900">
+              Pension offices and complaints
+            </h2>
+          )}
           <p className="text-sm text-gray-500">
             German pension refunds only, by the month the application was first
             posted. Days are calendar days.
+            {from &&
+              to &&
+              ` ${monthLabel(from)} to ${monthLabel(to)}.`}
             {o && ` As of ${berlinTime(o.observedAt)} (Berlin).`}
           </p>
         </div>
-        {!period && (
-          <select
-            aria-label="Period"
-            className={`${inputClass} sm:w-64`}
-            value={choice}
-            onChange={(e) => setChoice(e.target.value as PeriodChoice)}
-          >
-            {PERIOD_CHOICES.map((c) => (
-              <option key={c.value} value={c.value}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-        )}
+        <select
+          aria-label="Period"
+          className={`${inputClass} sm:w-64`}
+          value={choice}
+          onChange={(e) => setChoice(e.target.value as PeriodChoice)}
+        >
+          {PERIOD_CHOICES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+        </select>
       </div>
 
       {q.isLoading ? (
