@@ -13,10 +13,26 @@
  */
 
 import { createHash } from 'crypto';
-import { and, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  ne,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { claimFilings } from '../../drizzle/schema/claim-filings';
+import { claimRefilings } from '../../drizzle/schema/claim-refilings';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
+import { whenTableExists } from '../../utils/missing-table';
+import { claimCase } from '../client-updates/case-columns';
 import { heldAsPosted, openCorrectionHold } from '../correction-hold-state';
 import { claimsMissingSignatures } from '../identity-correction-state';
 import { DEFAULT_POSTAL_AGENT } from '../ops-settings';
@@ -74,12 +90,71 @@ const fits = (built: Content | undefined, now: Content): boolean =>
     ([field, key]) => !(field in now) || now[field] === key
   );
 
-/** Posted or sent: recorded, or the firm said so. */
+/**
+ * Of these claims, those with a recorded posting date, whoever recorded it:
+ * staff can do it without the law firm's portal, and then only the date
+ * says so. Not while a full second application is being prepared after a
+ * rejection: that one needs signatures that are right today.
+ */
+export function postedByDate(
+  claimIds: string[],
+  exec: any = db
+): Promise<Set<string>> {
+  if (!claimIds.length) return Promise.resolve(new Set());
+  return whenTableExists(
+    () =>
+      exec.transaction(async (tx: any) => {
+        const fullRefiling = tx
+          .select({ id: claimRefilings.id })
+          .from(claimRefilings)
+          .innerJoin(
+            drvRejections,
+            eq(drvRejections.id, claimRefilings.rejectionId)
+          )
+          .where(
+            and(
+              eq(claimRefilings.claimId, claimCase.id),
+              ne(claimRefilings.state, 'filed'),
+              isNotNull(claimRefilings.fullPackReason),
+              eq(drvRejections.state, 'recorded'),
+              eq(drvRejections.nextAction, 'schedule_resubmission'),
+              // A leftover: the application was filed again since.
+              notExists(
+                tx
+                  .select({ id: claimFilings.id })
+                  .from(claimFilings)
+                  .where(
+                    and(
+                      eq(claimFilings.claimId, claimRefilings.claimId),
+                      sql`${claimRefilings.rejectionId} = any(${claimFilings.answeredRejections})`
+                    )
+                  )
+              )
+            )
+          );
+        const rows: { id: string }[] = await tx
+          .select({ id: claimCase.id })
+          .from(claimCase)
+          .where(
+            and(
+              inArray(claimCase.id, claimIds),
+              isNotNull(claimCase.submissionDate),
+              notExists(fullRefiling)
+            )
+          );
+        return new Set(rows.map((r) => r.id));
+      }),
+    new Set<string>()
+  );
+}
+
+/** Posted or sent: recorded by the firm or by staff, or the firm said so. */
 export const isPosted = async (
   claim: Pick<ClaimRow, 'id' | 'lawFirmSubmittedAt' | 'submissionDispatchedAt'>,
   exec: any = db
 ): Promise<boolean> =>
   !!(claim.lawFirmSubmittedAt || claim.submissionDispatchedAt) ||
+  (await postedByDate([claim.id], exec)).has(claim.id) ||
   (await openCorrectionHold(claim.id, exec))?.firmAnswer === 'posted';
 
 export const packOutOfDate = async (
@@ -99,12 +174,14 @@ export async function packsOutOfDate(
     .from(claimsTable)
     .where(inArray(claimsTable.id, claimIds));
   const heldPosted = await heldAsPosted(claimIds, exec);
+  const dated = await postedByDate(claimIds, exec);
   // Not posted or sent, as `isPosted`.
   const claims = rows.filter(
     (c) =>
       resolveCaseType(c) === 'drv_refund' &&
       !c.lawFirmSubmittedAt &&
       !c.submissionDispatchedAt &&
+      !dated.has(c.id) &&
       !heldPosted.has(c.id)
   );
   if (!claims.length) return out;

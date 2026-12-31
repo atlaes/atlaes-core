@@ -15,6 +15,7 @@ import { logger, toErrorMeta } from '../../utils/logger';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../../utils/staff-tasks';
+import { postedByDate } from '../document-signing/pack-current';
 import {
   claimsMissingSignatures,
   papersMissing,
@@ -49,6 +50,7 @@ export async function formsUnsigned(
   exec: any = db
 ): Promise<boolean> {
   if (claim.lawFirmSubmittedAt) return false;
+  if ((await postedByDate([claim.id], exec)).has(claim.id)) return false;
   return (await papersMissing(claim.id, exec)).some(([k]) => FORMS.includes(k));
 }
 
@@ -162,7 +164,11 @@ export async function openSignatureTasks(): Promise<number> {
         isNull(claimsTable.lawFirmSubmittedAt)
       )
     );
-  const unsigned = await claimsMissingSignatures(claims.map((c) => c.id));
+  const ids = claims.map((c) => c.id);
+  const posted = await postedByDate(ids);
+  const unsigned = await claimsMissingSignatures(
+    ids.filter((id) => !posted.has(id))
+  );
   let opened = 0;
   for (const claim of claims) {
     if (!unsigned.has(claim.id)) continue;

@@ -14,6 +14,7 @@ import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import { ClientRequestError } from '../client-requests/store';
 import { paperLabel } from '../identity-correction-rules';
+import { postedByDate } from './pack-current';
 import { sameContent, type PaperDetails } from './rules';
 
 const CHECKED = 'signed_details_checked';
@@ -55,6 +56,7 @@ export async function changedAfterSigning(): Promise<ChangedClaim[]> {
     []
   );
   if (!rows.length) return [];
+  const posted = await postedByDate([...new Set(rows.map((r) => r.v.claimId))]);
   const entries = await db
     .select({
       claimId: auditLogs.resourceId,
@@ -80,6 +82,7 @@ export async function changedAfterSigning(): Promise<ChangedClaim[]> {
     .orderBy(asc(auditLogs.createdAt));
   const out = new Map<string, ChangedClaim>();
   for (const { v, ...claim } of rows) {
+    if (posted.has(v.claimId)) continue;
     const own = entries.filter((e) => e.claimId === v.claimId);
     if (own.some((e) => e.action === CHECKED)) continue;
     const changes = own.filter(

@@ -74,7 +74,7 @@ import { syncSignatureTask } from '../identity-signature-task';
 import { requestMail } from './copy';
 import { CHECK_KEY, openCheckTask } from './exits';
 import { mailStuck, sendReceiptMail } from './receipt-mail';
-import { packOutOfDate } from '../document-signing/pack-current';
+import { isPosted, packOutOfDate } from '../document-signing/pack-current';
 import {
   ORIGINALS_MARK,
   correctedOn,
@@ -253,6 +253,8 @@ export async function resetStalePacks(): Promise<number> {
     );
   let reset = 0;
   for (const { claim } of rows) {
+    // What was posted stays, also when staff recorded the posting.
+    if (await isPosted(claim)) continue;
     if ((await packStillFits(claim)) || (await packOutOfDate(claim.id)))
       continue;
     const { LawFirmService } = await import('../law-firm');
