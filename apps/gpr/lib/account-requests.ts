@@ -8,6 +8,7 @@ export function answerProblem(
   answer: string
 ): string | null {
   if (accepts === 'signature') return 'Please sign the documents instead.';
+  if (accepts === 'children') return 'Please answer the questions instead.';
   const written = !!answer.trim();
   if (accepts === 'text') return written ? null : 'Please write your answer.';
   if (accepts === 'files')

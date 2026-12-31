@@ -2,6 +2,7 @@
 
 import type { AccountCase, AccountOpenTask } from '@/lib/account-api';
 import { signHref } from '@/lib/account-signing';
+import { childRaisingHref } from '@/lib/account-child-raising';
 import { t } from '@/content/tokens';
 import { SmartLink } from '@/components/marketing/ui/SmartLink';
 import { formatLongDate, formatShortDate } from './format';
@@ -86,6 +87,7 @@ export const HOME_COPY = {
     uploadDocuments: 'Upload requested documents',
     answer: 'Answer',
     sign: 'Review and sign',
+    questions: 'Answer the questions',
     uploadLetter: 'Upload a letter',
     contact: 'Contact us',
     allClaims: 'See your claims',
@@ -109,6 +111,12 @@ export function taskButton(task: AccountOpenTask) {
     return {
       href: signHref(task.id),
       label: HOME_COPY.buttons.sign,
+    };
+  }
+  if (task.button === 'questions') {
+    return {
+      href: childRaisingHref(task.id),
+      label: HOME_COPY.buttons.questions,
     };
   }
   if (task.button === 'upload_letter') {
@@ -196,7 +204,7 @@ function RequestCard({ task }: { task: AccountOpenTask }) {
         <p className="acc-card-muted">
           {HOME_COPY.anythingToDo.yourRequest}: {task.text}
         </p>
-        {button && task.accepts !== 'text' && task.accepts !== 'signature' ? (
+        {button && !['text', 'signature', 'children'].includes(task.accepts) ? (
           <div className="acc-actions">
             <TextLink href={button.href}>
               {HOME_COPY.anythingToDo.addAnother}
