@@ -68,7 +68,25 @@ export interface ClientMessageActor {
 
 export type SendClientMessageResult =
   | { sent: true; to: string; replyTo: string; recordedAt: string }
-  | { sent: false; problems: string[] };
+  /** Nothing new went out; `recordedAt` is when the first one did. */
+  | {
+      sent: false;
+      repeated: true;
+      to: string;
+      replyTo: string;
+      recordedAt: string;
+    }
+  | { sent: false; repeated?: undefined; problems: string[] };
+
+type Sent = Extract<SendClientMessageResult, { sent: true }>;
+
+const repeatOf = (first: Omit<Sent, 'sent'>): SendClientMessageResult => ({
+  sent: false,
+  repeated: true,
+  to: first.to,
+  replyTo: first.replyTo,
+  recordedAt: first.recordedAt,
+});
 
 // claimCase is the same physical table as claimsTable: the self-join
 // needs an alias, or Postgres refuses it ("table name "claims" specified
@@ -136,11 +154,11 @@ function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
 /** Messages being sent by this process. */
 const underWay = new Map<string, Promise<SendClientMessageResult>>();
 
-/** This message, if it went out a moment ago. */
+/** This free message, if it went to this address a moment ago. */
 async function sentJustNow(
   tx: any,
   claimId: string,
-  m: { subject: string; body: string; promised: string | null }
+  m: { to: string; subject: string; body: string; promised: string | null }
 ): Promise<SendClientMessageResult | null> {
   const rows = await tx
     .select({ metadata: claimWorkflowStates.metadata })
@@ -153,6 +171,8 @@ async function sentJustNow(
           new Date(Date.now() - REPEAT_WINDOW_MS)
         ),
         sql`${claimWorkflowStates.metadata}->>'type' = 'client_message'`,
+        sql`${claimWorkflowStates.metadata}->>'freeMessage' = 'true'`,
+        sql`${claimWorkflowStates.metadata}->>'to' = ${m.to}`,
         sql`${claimWorkflowStates.metadata}->>'subject' = ${m.subject}`,
         sql`${claimWorkflowStates.metadata}->>'body' = ${m.body}`,
         sql`coalesce(${claimWorkflowStates.metadata}->>'promisedUpdateDate', '') = ${m.promised ?? ''}`
@@ -161,14 +181,7 @@ async function sentJustNow(
     .orderBy(desc(claimWorkflowStates.createdAt))
     .limit(1);
   const first = rows[0]?.metadata;
-  return first
-    ? {
-        sent: true,
-        to: first.to,
-        replyTo: first.replyTo,
-        recordedAt: first.recordedAt,
-      }
-    : null;
+  return first ? repeatOf(first) : null;
 }
 
 export class ClientMessagesService {
@@ -266,6 +279,8 @@ export class ClientMessagesService {
           triggeredBy: 'admin',
           metadata: {
             type: 'client_message',
+            // A request to the client is never the first of a repeat.
+            ...(options.ownRepeatCheck ? {} : { freeMessage: true }),
             subject,
             body,
             to: context.to,
@@ -302,20 +317,24 @@ export class ClientMessagesService {
       return deliver((write) => db.transaction(write));
 
     // One at a time for the same message: a second click or a repeated
-    // request gets the first one's result. Requests to this process share
-    // one promise, so they do not each hold a connection; the lock is for
+    // request is told when the first one went out. Requests to this process
+    // share one promise, so they do not each hold a connection; the lock is for
     // the other processes.
     const promised = promise.date;
-    const key = JSON.stringify([claimId, subject, body, promised]);
+    const to = context.to!;
+    const key = JSON.stringify([claimId, to, subject, body, promised]);
     const running = underWay.get(key);
-    if (running) return running;
+    if (running) {
+      const result = await running;
+      return result.sent ? repeatOf(result) : result;
+    }
     const first = db
       .transaction(async (tx: any): Promise<SendClientMessageResult> => {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtextextended(${`client-message:${key}`}, 0))`
         );
         return (
-          (await sentJustNow(tx, claimId, { subject, body, promised })) ??
+          (await sentJustNow(tx, claimId, { to, subject, body, promised })) ??
           deliver((write) => write(tx))
         );
       })

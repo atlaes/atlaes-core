@@ -31,6 +31,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { sentNote, type MessageOutcome } from '@/lib/client-message-rules';
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
@@ -40,7 +41,7 @@ import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { needsEvidenceCheck } from '@/lib/client-update-rules';
 
 function Problems({ outcome }: { outcome: SendOutcome | undefined }) {
-  if (!outcome || outcome.sent) return null;
+  if (!outcome || outcome.sent || outcome.repeated) return null;
   return (
     <div className="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
       <p className="font-medium">Not sent:</p>
@@ -75,7 +76,7 @@ function Composer({
   firstName: string | null;
   context: ClientMessageContext;
   onClose: () => void;
-  onSent: () => void;
+  onSent: (outcome: MessageOutcome) => void;
 }) {
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState(
@@ -91,7 +92,7 @@ function Composer({
         ...(next ? promiseView(promise, { subject, body }, next, todayBerlin()).answer : {}),
       }),
     onSuccess: (outcome) => {
-      if (outcome.sent) onSent();
+      if (outcome.sent || outcome.repeated) onSent({ ...outcome, to: outcome.to ?? context.to ?? undefined });
     },
   });
   // Free text may contain [brackets]; only {{tokens}} are refused.
@@ -346,7 +347,7 @@ export function ClientEmailsCard({
 }) {
   const queryClient = useQueryClient();
   const [composing, setComposing] = useState(false);
-  const [lastSent, setLastSent] = useState<string | null>(null);
+  const [lastSent, setLastSent] = useState<ReturnType<typeof sentNote> | null>(null);
   const contextQuery = useQuery({ queryKey: ['admin-client-message-context', claimId], queryFn: () => getMessageContext(claimId) });
   const caseKey = ['admin-client-update-case', claimId];
   const caseQuery = useQuery({ queryKey: caseKey, queryFn: () => getClientUpdateCase(claimId) });
@@ -381,15 +382,15 @@ export function ClientEmailsCard({
           firstName={firstName}
           context={contextQuery.data}
           onClose={() => setComposing(false)}
-          onSent={() => {
+          onSent={(outcome) => {
             setComposing(false);
-            setLastSent(contextQuery.data?.to ?? 'the client');
+            setLastSent(sentNote(outcome));
             onSent();
           }}
         />
       )}
       {lastSent && (
-        <p className="text-sm text-emerald-700">E-mail sent to {lastSent}. It is in the history.</p>
+        <p className={`text-sm ${lastSent.tone === 'success' ? 'text-emerald-700' : 'text-gray-700'}`} role="status">{lastSent.text}</p>
       )}
 
       {caseQuery.isError ? (

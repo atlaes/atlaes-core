@@ -771,8 +771,15 @@ describe('the promised date', () => {
     expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
     expect(sendClientMessageEmail).toHaveBeenCalledTimes(1);
     expect(all[0].body.recordedAt).toBeTruthy();
-    expect(all[1].body).toEqual(all[0].body);
-    expect(all[2].body).toEqual(all[0].body);
+    // One is told that it was sent, the others when that was.
+    const [first, ...others] = [...all].sort(
+      (a, b) => Number(b.body.sent) - Number(a.body.sent)
+    );
+    const { sent: _sent, ...rest } = first.body;
+    const repeat = { ...rest, sent: false, repeated: true };
+    expect(first.body.sent).toBe(true);
+    expect(first.body.repeated).toBeUndefined();
+    expect(others.map((r) => r.body)).toEqual([repeat, repeat]);
     const entries = async () =>
       (
         await db
@@ -782,7 +789,9 @@ describe('the promised date', () => {
       ).filter((e) => (e.metadata as any)?.type === 'client_message');
     expect(await entries()).toHaveLength(1);
     // Repeated after the first one was done.
-    expect((await writeTo(claimId, text, answer)).body).toEqual(all[0].body);
+    const late = await writeTo(claimId, text, answer);
+    expect(late.status).toBe(200);
+    expect(late.body).toEqual(repeat);
     expect(sendClientMessageEmail).toHaveBeenCalledTimes(1);
     // Another text is another message, and so is the same one later.
     await writeTo(claimId, 'Thank you.');
@@ -796,10 +805,14 @@ describe('the promised date', () => {
   });
 
   it('waits for the same message from another server process', async () => {
-    const { claimId } = await running(day(8));
+    const { claimId, userId } = await running(day(8));
+    const [{ email }] = await db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, userId));
     const subject = 'Your application';
     const body = 'Dear Mei,\n\nThank you.';
-    const key = JSON.stringify([claimId, subject, body, null]);
+    const key = JSON.stringify([claimId, email, subject, body, null]);
     const recordedAt = new Date().toISOString();
     let mine: ReturnType<typeof writeTo> | undefined;
     await db.transaction(async (tx: any) => {
@@ -816,17 +829,57 @@ describe('the promised date', () => {
           type: 'client_message',
           subject,
           body,
-          to: 'first@example.com',
+          freeMessage: true,
+          to: email,
           replyTo: 'reply@example.com',
           recordedAt,
         },
       });
     });
     expect((await mine)?.body).toMatchObject({
-      to: 'first@example.com',
+      sent: false,
+      repeated: true,
+      to: email,
       recordedAt,
     });
     expect(sendClientMessageEmail).not.toHaveBeenCalled();
+  });
+
+  it('a corrected address gets the message, inside the window too', async () => {
+    const { claimId, userId } = await running(day(8));
+    expect((await writeTo(claimId, 'Thank you.')).body.sent).toBe(true);
+    const email = `right-${randomUUID()}@example.com`;
+    await db.update(users).set({ email }).where(eq(users.id, userId));
+    expect((await writeTo(claimId, 'Thank you.')).body).toMatchObject({
+      sent: true,
+      to: email,
+    });
+    expect(
+      vi.mocked(sendClientMessageEmail).mock.calls.map((c) => c[0])[1]
+    ).toBe(email);
+    expect((await writeTo(claimId, 'Thank you.')).body.repeated).toBe(true);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
+  });
+
+  it('the words of a request just sent are no repeat', async () => {
+    const { claimId } = await running(day(8));
+    const { emailed } = await StaffRequests.ask(
+      claimId,
+      {
+        items: [{ text: 'Your passport', accepts: 'files' }],
+        message: {
+          subject: 'Your application',
+          body: 'Dear Mei,\n\nThank you.',
+        },
+      },
+      { id: ids.case_manager, email: 'cm@example.com' }
+    );
+    expect(emailed).toBe(true);
+    expect((await writeTo(claimId, 'Thank you.')).body.sent).toBe(true);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
+    // The free one can be repeated by accident.
+    expect((await writeTo(claimId, 'Thank you.')).body.repeated).toBe(true);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
   });
 
   it('a failed delivery can be sent again at once', async () => {

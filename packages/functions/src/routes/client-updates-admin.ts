@@ -599,6 +599,8 @@ const messageSchema = z.object({
  * otherDates? } — e-mails the client and
  * records the message on the claim timeline. 409 with `problems` when it
  * was not sent (empty text, placeholder left, no address, SES failure).
+ * 200 with `sent: false, repeated: true` when the same message had just gone
+ * out: nothing new was sent, `recordedAt` is the time of the first one.
  */
 router.post(
   '/claims/:id/messages',
@@ -613,7 +615,7 @@ router.post(
         actorOf(c),
         parsed.data
       );
-      if (!result.sent) {
+      if (!result.sent && !result.repeated) {
         return c.json({ success: false, ...result }, 409);
       }
       return c.json({ success: true, ...result });
