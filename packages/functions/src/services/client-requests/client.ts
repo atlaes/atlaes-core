@@ -8,6 +8,7 @@
 import { randomUUID } from 'crypto';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { clientDateOf } from '../../utils/client-due-date-rules';
 import { whenTableExists } from '../../utils/missing-table';
 import { getPresignedUrl, uploadFile } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -482,7 +483,8 @@ export async function accountRequests(
         reopenReason: r.reopenReason,
         part: r.part,
         accepts: r.accepts,
-        dueDate: r.dueDate,
+        // Never later than the office's own deadline.
+        dueDate: clientDateOf(r),
         button: r.button,
         contactLogId: r.contactLogId,
         createdAt: r.createdAt.toISOString(),

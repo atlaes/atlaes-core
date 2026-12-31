@@ -6,6 +6,8 @@
  *   client_request     "I need more time"       → due on the client's date,
  *                                                 at the latest on the office's;
  *                                                 sent, settled or done
+ *   client_request     no answer in time        → services/client-reminders/
+ *                                                 office-requests.ts
  *
  * One of each per request at most: the same record opens again. GPR claims
  * that have not ended only.
@@ -20,6 +22,7 @@ import {
 import { isMissingColumn, isMissingTable } from '../../utils/missing-table';
 import { endedState, type EndedState } from '../claim-ended';
 import { CHECK_TITLES, isActive } from '../client-requests/rules';
+import { guarded } from './guarded';
 import { closeForSource, openForSource, type Executor } from './store';
 
 /** As before migration 0075, so tasks already there are found. */
@@ -148,4 +151,11 @@ export async function syncRequestTasks(
       by,
       claim?.ended === 'withdrawn' ? 'cancelled' : 'done'
     );
+  // Loaded on use: that folder imports this one. Its trouble (a table not
+  // migrated yet) must not undo the tasks above.
+  await guarded(tx, 'requests with a date', { claimId }, async (inner) => {
+    const { officeRequestsChanged } =
+      await import('../client-reminders/office-request-changed');
+    await officeRequestsChanged(inner, claimId, by);
+  });
 }

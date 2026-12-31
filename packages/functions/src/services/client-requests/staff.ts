@@ -7,6 +7,10 @@
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import {
+  defaultClientDate,
+  needsStaffFirst,
+} from '../../utils/client-due-date-rules';
 import { whenTableExists } from '../../utils/missing-table';
 import { uploadFile } from '../../utils/s3';
 import {
@@ -40,6 +44,7 @@ import {
   isReplaceableRole,
   replaceableRolesFor,
 } from '../claim-review-rules';
+import { OpsSettingsService } from '../ops-settings';
 import { markOrderPaperStep, startCheckIfComplete } from '../order-papers';
 import { todayBerlin } from '../payout-flow/deadlines';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -179,6 +184,16 @@ const realDate = (value: string | null | undefined, what: string) => {
     throw new ClientRequestError(`${what}: use YYYY-MM-DD`);
   return v;
 };
+
+/** The client is never given more time than the office gives. */
+function checkOfficeDate(dueDate: string | null, office: string | null) {
+  if (dueDate && office && dueDate > office)
+    throw new ClientRequestError(
+      `The client’s date is after the office deadline (${office}). Choose an earlier date, or correct the deadline.`,
+      400,
+      'after_office_deadline'
+    );
+}
 
 const audit = (
   tx: any,
@@ -468,6 +483,7 @@ export class StaffRequests {
     const survivor = isSurvivorClaim(claim);
     const dueDate = realDate(input.dueDate, 'Date for the client');
     const officeDeadline = realDate(input.officeDeadline, 'Office deadline');
+    checkOfficeDate(dueDate, officeDeadline);
     for (const i of input.items)
       if (i.documentRole && !isReplaceableRole(i.documentRole, survivor))
         throw new ClientRequestError('Unknown document type');
@@ -822,6 +838,10 @@ export class StaffRequests {
       input.officeDeadline === undefined
         ? undefined
         : realDate(input.officeDeadline, 'Office deadline');
+    checkOfficeDate(
+      dueDate,
+      officeDeadline === undefined ? request.officeDeadline : officeDeadline
+    );
     await checkDates(request.claimId, input.message);
     await db.transaction(async (tx: any) => {
       const r = await reopenRequest(
@@ -841,6 +861,25 @@ export class StaffRequests {
       });
     });
     return send(request.claimId, actor, [id], input.message);
+  }
+
+  /**
+   * The usual date for the client of a request made today. Null: it would
+   * be today or earlier, so staff look at it before anything is sent.
+   */
+  static async suggestedDate(
+    claimId: string,
+    officeDeadline: string | null
+  ): Promise<{ suggestedDate: string | null; staffFirst: boolean }> {
+    await claimOf(claimId);
+    const today = todayBerlin();
+    const date = defaultClientDate(
+      today,
+      realDate(officeDeadline, 'Office deadline'),
+      await OpsSettingsService.dueDateReminders(db)
+    );
+    const staffFirst = needsStaffFirst(date, today);
+    return { suggestedDate: staffFirst ? null : date, staffFirst };
   }
 
   /** Move the client's date, or correct the office's. */
@@ -871,6 +910,8 @@ export class StaffRequests {
           409,
           'wrong_state'
         );
+      const after = { ...before, ...dates };
+      checkOfficeDate(after.dueDate, after.officeDeadline);
       const r = await patchRequest(tx, id, dates);
       await addEvent(
         tx,

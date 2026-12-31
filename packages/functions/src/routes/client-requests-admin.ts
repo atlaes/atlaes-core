@@ -7,6 +7,8 @@
  *
  *   GET  /claims/:claimId        { applicable, requests, versions,
  *                                  documentRoles }
+ *   GET  /claims/:claimId/suggested-date?officeDeadline=
+ *                                { suggestedDate, staffFirst }
  *   POST /claims/:claimId        ask: { items: [{ title?, text, accepts,
  *                                  documentRole?, part? }], dueDate?,
  *                                  officeDeadline?, letterId?,
@@ -144,6 +146,19 @@ const settleSchema = z.object({
 
 router.get('/claims/:claimId', validateUuidParams('claimId'), (c) =>
   answer(c, () => StaffRequests.list(param(c, 'claimId')))
+);
+
+router.get(
+  '/claims/:claimId/suggested-date',
+  validateUuidParams('claimId'),
+  mayContact,
+  (c) =>
+    answer(c, () =>
+      StaffRequests.suggestedDate(
+        param(c, 'claimId'),
+        c.req.query('officeDeadline') || null
+      )
+    )
 );
 
 router.post(

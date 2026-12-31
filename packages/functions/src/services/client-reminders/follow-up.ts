@@ -144,6 +144,9 @@ export function syncReminderTasks(
   by: TaskChange
 ): Promise<void> {
   return guarded(exec, 'document reminders', { claimId }, async (tx) => {
-    for (const kind of REMINDER_KINDS) await syncKind(tx, kind, claimId, by);
+    for (const kind of REMINDER_KINDS)
+      await (kind.syncTasks
+        ? kind.syncTasks(tx, claimId, by)
+        : syncKind(tx, kind, claimId, by));
   });
 }

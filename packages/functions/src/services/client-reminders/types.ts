@@ -3,6 +3,7 @@ import type { ReminderPlan } from '../../utils/client-reminder-rules';
 import type { GprMail } from '../client-mails/gpr-mail';
 import type { IsoDate } from '../payout-flow/deadlines';
 import type { Executor } from '../staff-tasks/store';
+import type { TaskChange } from './follow-up';
 
 export type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -61,5 +62,7 @@ export interface ReminderKind {
    * the staff task at once. May name more than `collect`, never less.
    */
   owed: (exec: Executor, claimId: string) => Promise<string[]>;
+  /** Instead of one task per claim: opens and closes its own tasks. */
+  syncTasks?: (tx: Executor, claimId: string, by: TaskChange) => Promise<void>;
   mail: (ctx: MailContext) => Promise<{ variant: string; mail: GprMail }>;
 }

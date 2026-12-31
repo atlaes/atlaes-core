@@ -7,8 +7,9 @@
  * check, what the pension office wants (a letter or an office deadline
  * behind it) and anything asked for once the claim is filed.
  */
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, notExists, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { OFFICE_REQUEST_KIND } from '../../utils/client-due-date-rules';
 import { planAfterDays } from '../../utils/client-reminder-rules';
 import { berlinDay } from '../../utils/identity-window-rules';
 import { whenTableExists } from '../../utils/missing-table';
@@ -18,6 +19,7 @@ import {
   clientRequests,
   type ClientRequestRow,
 } from '../../drizzle/schema/client-requests';
+import { clientReminderItems } from '../../drizzle/schema/document-reminders';
 import { endedState } from '../claim-ended';
 import { DOCUMENT_ROLE_LABELS } from '../claim-review-rules';
 import { pageUrl } from '../client-mails/gpr-mail';
@@ -28,7 +30,7 @@ import { documentsMail, DOCUMENT_REMINDER_COPY_VERSION } from './copy';
 import type { ReminderKind } from './types';
 
 /** A request opened again is a new one for the reminders: staff asked. */
-const subjectOf = (r: Pick<ClientRequestRow, 'id' | 'round'>) =>
+export const subjectOf = (r: Pick<ClientRequestRow, 'id' | 'round'>) =>
   `request:${r.id}:${r.round}`;
 
 const LABEL_MAX = 120;
@@ -44,7 +46,8 @@ export function labelOf(
     : label;
 }
 
-const requests = (
+/** Requests of this sequence; the others are in ./office-requests.ts. */
+export const evidenceRequests = (
   exec: Pick<Executor, 'select'>,
   claimId?: string
 ): Promise<ClientRequestRow[]> =>
@@ -65,7 +68,19 @@ const requests = (
         sql`${endedState} is null`,
         // Not filed yet.
         isNull(claimsTable.lawFirmSubmittedAt),
-        sql`${claimsTable}.submission_date is null`
+        sql`${claimsTable}.submission_date is null`,
+        // Never in two sequences: with an office deadline once, it stays there.
+        notExists(
+          exec
+            .select({ id: clientReminderItems.id })
+            .from(clientReminderItems)
+            .where(
+              and(
+                eq(clientReminderItems.requestId, clientRequests.id),
+                eq(clientReminderItems.kind, OFFICE_REQUEST_KIND)
+              )
+            )
+        )
       )
     )
     .orderBy(clientRequests.createdAt)
@@ -90,7 +105,7 @@ export const evidenceKind: ReminderKind = {
   },
 
   async collect(_now, claimId) {
-    const rows = await whenTableExists(() => requests(db, claimId), []);
+    const rows = await whenTableExists(() => evidenceRequests(db, claimId), []);
     if (!rows.length) return [];
     const asked: { requestId: string; round: number; at: Date }[] = await db
       .select({
@@ -126,7 +141,8 @@ export const evidenceKind: ReminderKind = {
     }));
   },
 
-  owed: async (exec, claimId) => (await requests(exec, claimId)).map(subjectOf),
+  owed: async (exec, claimId) =>
+    (await evidenceRequests(exec, claimId)).map(subjectOf),
 
   async mail({ claim, stepKey, items }) {
     return {

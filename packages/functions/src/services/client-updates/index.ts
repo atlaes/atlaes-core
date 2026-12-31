@@ -1741,6 +1741,16 @@ export class ClientUpdatesService {
     if (input.type === 'transfer' && !input.newOffice?.trim()) {
       throw new Error('A transfer needs the new office');
     }
+    const office = input.details?.officeDeadline;
+    if (
+      input.customerActionDue &&
+      office &&
+      isIsoDate(office) &&
+      input.customerActionDue > office
+    )
+      throw new Error(
+        'Invalid date: the client’s date is after the office deadline'
+      );
 
     // A letter filed late never replaces the office of a newer transfer.
     const outdated =

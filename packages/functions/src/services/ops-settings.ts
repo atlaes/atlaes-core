@@ -60,7 +60,7 @@
  *
  * - "document_reminders": the days of the reminders for the A1002 and for
  *   other documents, and from when on they are sent (GPR; default off;
- *   services/client-reminders).
+ *   services/client-reminders). `officeRequests`: requests with a date.
  *
  * - "application_reminders": when the two reminders for an unfinished
  *   application go out, and from when on (GPR; default 24 hours and 7 days,
@@ -518,9 +518,39 @@ const reminderSequence = (
     )
     .default({});
 };
+/** Requests with a date (utils/client-due-date-rules.ts). */
+const dueDateReminders = z
+  .object({
+    /** Calendar days the client gets … */
+    windowDays: z.number().int().min(1).max(90).default(14),
+    /** … or working days before the office's deadline, if that is earlier. */
+    officeWorkingDays: z.number().int().min(1).max(30).default(5),
+    /** First e-mail: days after the request. */
+    firstAfterDays: z.number().int().min(1).max(90).default(7),
+    /** Second e-mail: days before the client's date. */
+    lastBeforeDays: z.number().int().min(1).max(30).default(2),
+    /** Fewer days between the two: only the second. */
+    minSpacingDays: z.number().int().min(1).max(30).default(3),
+    /** Fewer days than this for the client: a person at once, no e-mail. */
+    shortWindowDays: z.number().int().min(1).max(30).default(5),
+    /** Staff task: days after the client's date. */
+    followUpAfterDays: z.number().int().min(1).max(30).default(1),
+    /** Sends what falls due on or after this day; null = off. */
+    startsOn: realDate.nullable().default(null),
+  })
+  .refine((v) => v.lastBeforeDays < v.shortWindowDays, {
+    path: ['lastBeforeDays'],
+    message: 'The second e-mail has to fall inside the shortest time given',
+  })
+  .refine((v) => v.shortWindowDays <= v.windowDays, {
+    path: ['shortWindowDays'],
+    message: 'The shortest time cannot be longer than the usual one',
+  })
+  .default({});
 export const documentRemindersSettingSchema = z.object({
   a1002: reminderSequence([7, 14, 28], 35),
   evidence: reminderSequence([3, 7, 14], 21),
+  officeRequests: dueDateReminders,
 });
 export type DocumentRemindersSetting = z.output<
   typeof documentRemindersSettingSchema
@@ -1172,6 +1202,27 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_DOCUMENT_REMINDERS;
+    }
+  }
+
+  /**
+   * The part for requests with a date, read through the caller's
+   * transaction. When it cannot be read: off.
+   */
+  static async dueDateReminders(
+    executor: Pick<typeof db, 'select'>
+  ): Promise<DocumentRemindersSetting['officeRequests']> {
+    try {
+      const [row]: { value: unknown }[] = await executor
+        .select({ value: opsSettings.value })
+        .from(opsSettings)
+        .where(eq(opsSettings.key, 'document_reminders'));
+      const saved = documentRemindersSettingSchema.safeParse(row?.value);
+      return (saved.success ? saved.data : DEFAULT_DOCUMENT_REMINDERS)
+        .officeRequests;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_DOCUMENT_REMINDERS.officeRequests;
     }
   }
 

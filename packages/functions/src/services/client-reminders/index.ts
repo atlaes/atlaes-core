@@ -146,10 +146,13 @@ async function remind(
         ),
       };
     });
-  // One text per day: that of the item furthest along.
+  // One text per day: that of the item furthest along; a plan without its
+  // first step still counts by the step's key.
   const lead = listed
     .filter((i) => i.step)
-    .sort((a, b) => b.place - a.place)[0];
+    .sort(
+      (a, b) => b.place - a.place || b.step!.key.localeCompare(a.step!.key)
+    )[0];
   if (!lead) return 'none';
   const to = await invitationAddress(claim.id);
   if (!to) return 'none';

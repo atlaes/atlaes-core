@@ -461,8 +461,11 @@ export async function resolveIdentityChange(
 // ------------------------------------------------------- the invitation
 
 /** An open request to a manager whether the claim is eligible at all. */
-async function eligibilityAsked(claimId: string): Promise<boolean> {
-  const [last] = await db
+async function eligibilityAsked(
+  claimId: string,
+  exec: Pick<typeof db, 'select'>
+): Promise<boolean> {
+  const [last] = await exec
     .select({ kind: eligibilityDecisions.kind })
     .from(eligibilityDecisions)
     .where(eq(eligibilityDecisions.claimId, claimId))
@@ -474,12 +477,13 @@ async function eligibilityAsked(claimId: string): Promise<boolean> {
 /** Not while the claim is held or staff paused contact: a later run asks again. */
 export async function onHold(
   claim: ClaimRow,
-  today: IsoDate
+  today: IsoDate,
+  exec: Pick<typeof db, 'select'> = db
 ): Promise<boolean> {
   return (
     !!claim.submissionHold ||
     isContactPaused(claim, today) ||
-    (await eligibilityAsked(claim.id))
+    (await eligibilityAsked(claim.id, exec))
   );
 }
 
