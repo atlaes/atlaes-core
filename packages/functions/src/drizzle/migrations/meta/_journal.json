@@ -729,6 +729,13 @@
       "when": 1799005400000,
       "tag": "0112_after_payout",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1799007100000,
+      "tag": "0129_payout_customers",
+      "breakpoints": true
     }
   ]
 }

@@ -24,7 +24,6 @@ import {
 } from '../../drizzle/schema/payout-emails';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { maskNumber } from '../closed-cases';
-import { payoutFeeConfig } from '../payout-queue/config';
 import { PAYOUT_TASK_LABELS } from '../payout-emails';
 import { BankChangeService } from './bank-change';
 import { clientDueEur } from './due';
@@ -35,7 +34,12 @@ import { readinessGated } from './readiness';
 import { buildRefundBreakdown } from './refund-breakdown';
 import { ReturnedPaymentService } from './returned-payments';
 import { PayoutSummaryService, countryName, maskedAccount } from './summary';
-import { PayoutFlowError, PayoutFlowService, releaseFigures } from '.';
+import {
+  feeConfigOf,
+  PayoutFlowError,
+  PayoutFlowService,
+  releaseFigures,
+} from '.';
 
 type Actor = { id: string; email?: string };
 
@@ -271,7 +275,7 @@ export class PayoutReleaseDetailService {
         grossEur: Number(r.amountReceivedEur),
         netEur: clientDueEur(r),
         receivedOn: r.valueDate,
-        breakdown: buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
+        breakdown: buildRefundBreakdown(releaseFigures(r), feeConfigOf(r)),
         invoiceNumber: r.invoiceNumber ?? null,
       },
       transfers: lines.map((l) => ({

@@ -80,6 +80,7 @@ import {
 } from './columns';
 import { MATCH_REASON_TEXT, type MatchReason } from './match';
 import { matchGprCredit, type GprMatch } from './gpr-match';
+import type { TermsForBooking } from '../payout-customers/terms';
 import { matchCandidates } from './gpr-candidates';
 import type { DirectionQuestion } from './direction';
 import { checkFile, type FileSummary } from './confirm';
@@ -1519,6 +1520,8 @@ export class StatementImportService {
     separateReason?: string | null;
     /** What shows that a possible duplicate is a payment of its own. */
     duplicateEvidence?: string | null;
+    /** Saved and fixed in the same booking (services/payout-customers). */
+    terms?: TermsForBooking | null;
   }): Promise<void> {
     const reason = input.reassignmentReason?.trim() || null;
     const separate = input.separateReason?.trim() || null;
@@ -1644,8 +1647,10 @@ export class StatementImportService {
         confirmSeparatePayment: !!separate,
         statementReference: line.reference,
         actorId: input.adminId,
+        terms: input.terms?.booking,
         beforeBooking: check,
         onBooked: async (tx, toReleaseId) => {
+          await input.terms?.save(tx, toReleaseId);
           for (const f of from)
             await auditReassignment(tx, {
               from: f,

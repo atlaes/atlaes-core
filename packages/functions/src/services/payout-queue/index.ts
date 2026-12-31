@@ -338,13 +338,13 @@ export class PayoutQueueService {
         // Less after a payment that came back short (due.ts).
         clientAmount: clientDueEur(release),
         deregistrationSurcharge: n(release.deregistrationSurchargeEur),
-        additional: !!release.previousReleaseId,
+        additional: !!release.previousReleaseId || !!release.priorFees,
         invoiceNumber,
         route,
         account: release.account ?? null,
       },
       atlaes: await atlaesAccount(),
-      feeCapEur: payoutFeeConfig().capEur,
+      feeCapEur: release.feeConfig?.capEur ?? payoutFeeConfig().capEur,
       // Route B pays into the SummitFX (TransferMate) collection account.
       collectionAccount:
         route === 'B' ? await collectionAccount('summitfx_collection') : null,

@@ -119,6 +119,7 @@ import { dailyTransferLimitEur } from '../payout-queue/config';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { accountUrl, adminCaseUrl } from '../client-updates';
 import { payoutFeeConfig, ROUTE_DISCLOSURE_VERSION } from './config';
+import { addPrior, type BookingTerms } from '../payout-customers/terms';
 import {
   capReviewDate,
   formalDeadline,
@@ -597,11 +598,18 @@ export function releaseFigures(r: ReleaseRow): ReleaseFigures {
     clientAmount: Number(r.clientAmountEur),
     capped: r.feeCapped,
     smallRefund: r.smallRefund,
-    additional: !!r.previousReleaseId,
+    // Without an earlier release: paid out before the platform (0129).
+    additional: !!r.previousReleaseId || !!r.priorFees,
     prior: r.priorFees ?? null,
     notReturned: Number(r.returnShortfallEur ?? 0),
   };
 }
+
+/** Rate and cap this release was booked with, else the standard terms. */
+export const feeConfigOf = (r: Pick<ReleaseRow, 'feeConfig'>) => ({
+  ...payoutFeeConfig(),
+  ...r.feeConfig,
+});
 
 /**
  * Fee split of newly received funds. GPR, after an earlier payout of the
@@ -612,10 +620,14 @@ export function splitReceivedFunds(
   claim: Pick<ClaimRow, 'deregistrationSurcharge'> &
     Parameters<typeof readinessGated>[0],
   releases: ReleaseRow[],
-  amountEur: number
+  amountEur: number,
+  /** Checked terms of a mandate from before the platform. */
+  terms: BookingTerms | null = null
 ): { split: FeeSplit; prior: PriorFees | null; previousId: string | null } {
-  const cfg = payoutFeeConfig();
-  const prior = readinessGated(claim) ? priorFeesOf(releases) : null;
+  const cfg = { ...payoutFeeConfig(), ...terms?.config };
+  const prior = readinessGated(claim)
+    ? addPrior(priorFeesOf(releases), terms?.prior ?? null)
+    : null;
   const previous = prior
     ? releases
         .filter(wasInstructed)
@@ -626,7 +638,7 @@ export function splitReceivedFunds(
   return {
     split: computeFeeSplit(amountEur, cfg, {
       deregistrationSurchargeEur: deregistrationSurchargeFor(
-        claim.deregistrationSurcharge,
+        terms ? terms.deregistration : claim.deregistrationSurcharge,
         cfg
       ),
       prior,
@@ -663,7 +675,7 @@ export async function releaseFigureProblems(r: ReleaseRow): Promise<string[]> {
     : [];
   return figureProblems(
     figures,
-    payoutFeeConfig(),
+    feeConfigOf(r),
     invoice
       ? {
           gross: Number(invoice.gross),
@@ -805,7 +817,7 @@ async function releaseView(
     additional: !!r.previousReleaseId,
     breakdown: blockers.includes('figures_check')
       ? null
-      : buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
+      : buildRefundBreakdown(releaseFigures(r), feeConfigOf(r)),
     sepaReady: sepaReady(c, r),
     account: (r.account as PayoutAccount | null) ?? null,
     prefill: intakeAccount(c),
@@ -1349,6 +1361,7 @@ export class PayoutFlowService {
       confirmSeparatePayment?: boolean;
       /** A credit of an account statement, not typed in by hand. */
       fromStatement?: boolean;
+      terms?: BookingTerms | null;
       /** Written with the release or not at all (funds receipt, line). */
       beforeBooking?: (tx: any) => Promise<void>;
       onBooked?: (tx: any, releaseId: string) => Promise<void>;
@@ -1430,6 +1443,7 @@ export class PayoutFlowService {
       confirmAdditionalPayment?: boolean;
       confirmSeparatePayment?: boolean;
       fromStatement?: boolean;
+      terms?: BookingTerms | null;
     }
   ): Promise<{
     release: ReleaseRow;
@@ -1474,7 +1488,8 @@ export class PayoutFlowService {
     const { split, prior, previousId } = splitReceivedFunds(
       claim,
       existing,
-      input.amountEur
+      input.amountEur,
+      input.terms
     );
     const [release] = await tx
       .insert(payoutReleases)
@@ -1492,6 +1507,7 @@ export class PayoutFlowService {
         deregistrationSurchargeEur: split.deregistrationSurcharge.toFixed(2),
         previousReleaseId: previousId,
         priorFees: prior,
+        feeConfig: input.terms?.config ?? null,
       })
       .returning();
     // The annual settlement still covers an earlier small refund.
@@ -3952,11 +3968,11 @@ export class PayoutFlowService {
       // often the client is credited, so the document does not mention them.
       twoTransfers: route !== 'B' && sent > limit && sent <= 2 * limit,
       signature,
-      feeConfig: payoutFeeConfig(),
+      feeConfig: feeConfigOf(release),
       deregistrationSurchargeEur: Number(
         release.deregistrationSurchargeEur ?? 0
       ),
-      priorFees: release.previousReleaseId ? release.priorFees : null,
+      priorFees: release.priorFees ?? null,
       notReturnedEur: Number(release.returnShortfallEur ?? 0),
     };
   }

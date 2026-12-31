@@ -55,6 +55,8 @@ export const claimCase = claimsSchema.table('claims', {
   reviewStatus: varchar('review_status', { length: 20 }),
   orderFlow: varchar('order_flow', { length: 20 }),
   fileFrom: date('file_from'),
+  // Migration 0129: created for a payout only (services/payout-customers).
+  payoutOnly: boolean('payout_only').notNull().default(false),
 
   // Migration 0017
   pensionOffice: varchar('pension_office', { length: 255 }),
@@ -102,11 +104,16 @@ export function isClosedCase(row: Pick<ClaimCaseRow, 'status'>): boolean {
 }
 
 /**
- * No routine updates for this case: another service, or closed. Checked on
- * every read too, so rows written before this rule stay out of the lists.
+ * No routine updates for this case: another service, closed, or only a
+ * payout. Checked on every read too, so rows written before this rule stay
+ * out of the lists.
  */
-export function updatesOff(row: CaseKind & Pick<ClaimCaseRow, 'status'>) {
-  return !isClientUpdateCase(row) || isClosedCase(row);
+export function updatesOff(
+  row: CaseKind &
+    Pick<ClaimCaseRow, 'status'> &
+    Partial<Pick<ClaimCaseRow, 'payoutOnly'>>
+) {
+  return !isClientUpdateCase(row) || isClosedCase(row) || !!row.payoutOnly;
 }
 
 /**
@@ -128,6 +135,7 @@ export const heldAtFirm = (
  */
 export function noNextUpdate(
   row: CaseKind &
+    Partial<Pick<ClaimCaseRow, 'payoutOnly'>> &
     Pick<
       ClaimCaseRow,
       | 'status'
@@ -189,7 +197,9 @@ export const SEND_RESPONSE_LABEL =
  * withdrew. An action staff entered never ends this way.
  */
 export function officeActionEnded(
-  row: CaseKind & Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>,
+  row: CaseKind &
+    Partial<Pick<ClaimCaseRow, 'payoutOnly'>> &
+    Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>,
   action: Pick<NextOfficeAction, 'type' | 'label'>
 ): boolean {
   if (
