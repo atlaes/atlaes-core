@@ -13,7 +13,10 @@ claimPrefillRoutes.get(
   validateUuidParams('id'),
   async (c) => {
     try {
-      const prefill = await claimPrefill(c.req.param('id'), c.get('user').id);
+      const prefill = await claimPrefill(
+        c.req.param('id') as string,
+        c.get('user').id
+      );
       if (!prefill)
         return c.json({ success: false, error: 'Claim not found' }, 404);
       return c.json({ success: true, prefill });

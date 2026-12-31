@@ -224,26 +224,27 @@ async function reachedAt(
     (r) => !out.has(r.id) && r.round === 1 && r.contactLogId
   );
   if (!drafts.length) return out;
-  const sends: { contactLogId: string; sentAt: Date }[] = await exec
-    .select({
-      contactLogId: clientUpdateTasks.contactLogId,
-      sentAt: clientUpdateTasks.sentAt,
-    })
-    .from(clientUpdateTasks)
-    .where(
-      and(
-        inArray(
-          clientUpdateTasks.contactLogId,
-          drafts.map((r) => r.contactLogId!)
-        ),
-        eq(clientUpdateTasks.status, 'sent'),
-        isNotNull(clientUpdateTasks.sentAt)
+  const sends: { contactLogId: string | null; sentAt: Date | null }[] =
+    await exec
+      .select({
+        contactLogId: clientUpdateTasks.contactLogId,
+        sentAt: clientUpdateTasks.sentAt,
+      })
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          inArray(
+            clientUpdateTasks.contactLogId,
+            drafts.map((r) => r.contactLogId!)
+          ),
+          eq(clientUpdateTasks.status, 'sent'),
+          isNotNull(clientUpdateTasks.sentAt)
+        )
       )
-    )
-    .orderBy(asc(clientUpdateTasks.sentAt));
+      .orderBy(asc(clientUpdateTasks.sentAt));
   for (const r of drafts) {
     const send = sends.find((s) => s.contactLogId === r.contactLogId);
-    if (send) out.set(r.id, send.sentAt);
+    if (send?.sentAt) out.set(r.id, send.sentAt);
   }
   return out;
 }

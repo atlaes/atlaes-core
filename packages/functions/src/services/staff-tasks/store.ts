@@ -29,7 +29,7 @@ import { StaffRolesService } from '../staff-roles';
 /** `db` or a transaction. */
 export type Executor = Pick<
   typeof db,
-  'select' | 'insert' | 'update' | 'transaction'
+  'select' | 'selectDistinct' | 'insert' | 'update' | 'delete' | 'transaction'
 >;
 
 export interface TaskEvent {

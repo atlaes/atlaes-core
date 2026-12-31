@@ -139,17 +139,17 @@ async function recordAnswer(
   // Loaded on use: the check imports this folder.
   const { ClaimReviewService } = await import('../claim-review');
   let documentId: string | null = null;
-  if ('file' in what && 'documentId' in what.file)
-    documentId = what.file.documentId;
-  else if ('file' in what) {
+  const file = 'file' in what ? what.file : null;
+  if (file && 'documentId' in file) documentId = file.documentId;
+  else if (file) {
     const [doc] = await tx
       .insert(documents)
       .values({
         userId,
-        fileName: what.file.name,
-        fileType: what.file.type,
-        fileSize: what.file.size,
-        s3Key: what.file.s3Key,
+        fileName: file.name,
+        fileType: file.type,
+        fileSize: file.size,
+        s3Key: file.s3Key,
         documentType: 'task_document',
         status: 'completed',
       })
