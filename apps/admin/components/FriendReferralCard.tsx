@@ -34,6 +34,11 @@ export function IntroductionLine({ i }: { i: Introduction }) {
         {personText(i.referrer)}, {formatDate(i.introducedAt, !i.dayOnly)}{' '}
         {ENTRY_TEXT[i.entry] ?? i.entry}
       </p>
+      {!i.confirmed && !i.voided && (
+        <p className="text-xs text-amber-800">
+          Not confirmed by the person, so it does not count
+        </p>
+      )}
       {i.note && <p className="text-xs text-gray-500">{i.note}</p>}
       {i.voided && (
         <p className="text-xs text-gray-500">Withdrawn: {i.voided.reason}</p>

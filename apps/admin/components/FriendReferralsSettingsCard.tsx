@@ -10,7 +10,7 @@ import { ErrorText, Spinner } from '@/components/ui';
 
 const QUERY_KEY = ['admin-ops-settings'];
 
-/** Settings → the referral card in the client's account. */
+/** Settings → the referral card and the field for a friend's code. */
 export function FriendReferralsSettingsCard() {
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
@@ -45,10 +45,12 @@ export function FriendReferralsSettingsCard() {
             onChange={(e) => save.mutate(e.target.checked)}
           />
           <span>
-            Show the referral card to clients whose refund is complete
+            Show the referral card to clients whose refund is complete, and the
+            field for a friend’s code on the public forms
             <span className="mt-0.5 block text-xs text-gray-500">
               Turn it on once the terms of the reward are approved. Turned off,
-              links that were sent before still count.
+              no code is taken, also not from links sent before. Introductions
+              and rewards on record stay.
             </span>
           </span>
         </label>

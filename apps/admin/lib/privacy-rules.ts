@@ -101,6 +101,37 @@ export const labelOf = (labels: Record<string, string>, key: string): string =>
 export const periodText = (amount: number, unit: string) =>
   `${amount} ${amount === 1 ? unit.replace(/s$/, '') : unit}`;
 
+const REWARD_TEXT: Record<string, string> = {
+  review: 'reward to be decided',
+  held: 'reward held',
+  approved: 'reward approved',
+  declined: 'no reward',
+};
+/** One friend referral, without the other person: that is their data. */
+export const friendReferralText = (
+  r: {
+    role: 'referrer' | 'friend';
+    reward: {
+      status: string;
+      amountCents: number;
+      paidOn: string | null;
+    } | null;
+  },
+  day: string
+): string => {
+  const reward = r.reward
+    ? r.reward.paidOn
+      ? `reward of €${r.reward.amountCents / 100} paid on ${r.reward.paidOn}`
+      : labelOf(REWARD_TEXT, r.reward.status)
+    : null;
+  return [
+    `${day}: ${r.role === 'referrer' ? 'introduced a friend' : 'was introduced by a client'}`,
+    reward,
+  ]
+    .filter(Boolean)
+    .join(', ');
+};
+
 export type RequestTone = 'neutral' | 'info' | 'wait' | 'good' | 'bad';
 
 export function requestState(

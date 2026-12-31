@@ -15,6 +15,7 @@ import {
   BANK_TEXT,
   HOLD_TEXT,
   eur,
+  actionLabel,
   missingFor,
   rewardActions,
   rewardState,
@@ -35,12 +36,6 @@ import {
   inputClass,
 } from '@/components/ui';
 
-const LABEL: Record<RewardAction, string> = {
-  approve: 'Approve',
-  decline: 'Decline',
-  settle: 'Record as paid',
-  reopen: 'Open again',
-};
 const EMPTY = { note: '', partnerNotPaid: false, day: '' };
 
 export function FriendRewardRow({ r }: { r: Reward }) {
@@ -244,7 +239,7 @@ export function FriendRewardRow({ r }: { r: Reward }) {
               disabled={!!missing || run.isPending}
               onClick={() => run.mutate(action)}
             >
-              {LABEL[action]}
+              {actionLabel(action, r.status)}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setAction(null)}>
               Cancel
@@ -267,7 +262,7 @@ export function FriendRewardRow({ r }: { r: Reward }) {
                 setAction(x);
               }}
             >
-              {LABEL[x]}
+              {actionLabel(x, r.status)}
             </Button>
           ))}
         </div>

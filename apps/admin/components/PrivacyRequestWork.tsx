@@ -21,6 +21,7 @@ import {
   REQUEST_KINDS,
   REQUEST_OUTCOMES,
   REQUEST_STATUSES,
+  friendReferralText,
   requestState,
   workForm,
   workPatch,
@@ -309,6 +310,20 @@ function Records({ id }: { id: string }) {
         value={String(d.counts.correspondence)}
       />
       <Fact label="Invoices" value={String(d.counts.invoices)} />
+      <Fact
+        label={`Friend referrals (${d.counts.friendReferrals})`}
+        value={
+          [
+            d.friendCode && `personal code ${d.friendCode}`,
+            ...d.friendReferrals.map((r) =>
+              friendReferralText(r, formatDate(r.introducedAt))
+            ),
+          ]
+            .filter(Boolean)
+            .join('; ') || 'None'
+        }
+        wide
+      />
       <Fact
         label="Other companies with data"
         value={

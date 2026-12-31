@@ -16,6 +16,7 @@ export interface Introduction {
   entry: string;
   introducedAt: string;
   dayOnly: boolean;
+  confirmed: boolean;
   note: string | null;
   conflict: { note: string | null; at: string; by: string | null } | null;
   voided: { at: string; reason: string | null } | null;
@@ -81,6 +82,7 @@ export async function reportReferralConflict(
 
 export async function getRewards(filter: 'todo' | 'all'): Promise<{
   rewards: Reward[];
+  total: number;
   terms: { amountCents: number; minRefundCents: number };
 }> {
   return (await apiClient.get(`${BASE}/rewards`, { params: { filter } })).data;

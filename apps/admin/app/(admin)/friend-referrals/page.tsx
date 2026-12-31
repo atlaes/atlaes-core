@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FRIENDS_KEY, getRewards } from '@/lib/friend-referrals-api';
-import { eur } from '@/lib/friend-referral-rules';
+import { cutText, eur } from '@/lib/friend-referral-rules';
 import { FriendIntroductions } from '@/components/FriendIntroductions';
 import { FriendRewardRow } from '@/components/FriendRewardRow';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
@@ -75,13 +75,15 @@ function Rewards({ filter }: { filter: 'todo' | 'all' }) {
     ) : (
       <Spinner full />
     );
-  const { rewards, terms } = list.data;
+  const { rewards, terms, total } = list.data;
+  const cut = cutText(rewards.length, total);
   return (
     <>
       <p className="mb-3 text-sm text-gray-600">
         {eur(terms.amountCents)} for each new client whose completed refund is{' '}
         {eur(terms.minRefundCents)} or more. New rewards appear once a day.
       </p>
+      {cut && <p className="mb-3 text-sm text-amber-800">{cut}</p>}
       {rewards.length ? (
         rewards.map((r) => <FriendRewardRow key={r.id} r={r} />)
       ) : (

@@ -8,14 +8,25 @@ export type RewardStatus = 'review' | 'held' | 'approved' | 'declined';
 export type HoldReason =
   | 'partner'
   | 'same_person'
+  | 'same_account'
+  | 'two_referrers'
   | 'order_unclear'
-  | 'conflict';
+  | 'order_day'
+  | 'conflict'
+  | 'refund_gone';
 
 export const HOLD_TEXT: Record<HoldReason, string> = {
   partner: 'A partner is in the records of this client',
   same_person: 'Referrer and friend could be the same person',
+  same_account: 'Referrer and friend use the same bank account',
+  two_referrers:
+    'More than one client introduced this person. Ask them who it was',
   order_unclear: 'It is not clear who introduced the client first',
+  order_day:
+    'The introduction is from the day of the order, without a time. Check that it came first',
   conflict: 'Somebody of the team reported a conflict',
+  refund_gone:
+    'The refund was cancelled, withdrawn or paid back, or it is below the minimum. The reward cannot be approved like this',
 };
 
 export const ENTRY_TEXT: Record<string, string> = {
@@ -68,8 +79,28 @@ export function rewardActions(r: Facts): RewardAction[] {
   if (r.status === 'review' || r.status === 'held')
     return ['approve', 'decline'];
   if (r.status === 'declined') return ['reopen'];
-  return r.settled ? [] : ['settle'];
+  return r.settled ? [] : ['settle', 'decline'];
 }
+
+/** Declining an approved reward takes the approval back. */
+export const actionLabel = (
+  action: RewardAction,
+  status: RewardStatus
+): string =>
+  action === 'decline' && status === 'approved'
+    ? 'Take the approval back'
+    : {
+        approve: 'Approve',
+        decline: 'Decline',
+        settle: 'Record as paid',
+        reopen: 'Open again',
+      }[action];
+
+/** Null: the list is complete. */
+export const cutText = (shown: number, total: number): string | null =>
+  total > shown
+    ? `Only the newest ${shown} of ${total} rewards are shown here.`
+    : null;
 
 /** Null: the form can be sent. */
 export function missingFor(
