@@ -20,15 +20,19 @@ export const wantsPrefill = (claim: PrefillClaim | undefined): boolean =>
   claim?.status === 'draft' && claim.claimType === 'own_refund';
 
 /**
- * `form` with `suggestion` in `field`, unless the client or the claim has a
- * value there already. The same object when nothing changes.
+ * `form` with `suggestion` in `field`, unless the claim has a value there or
+ * the client has edited the field (also when they emptied it, or when a
+ * reloaded claim emptied it). The same object when nothing changes.
  */
 export function suggest<T extends object, K extends keyof T>(
   form: T,
   field: K,
-  suggestion: T[K] | undefined
+  suggestion: T[K] | undefined,
+  edited: boolean
 ): T {
-  return suggestion && !form[field] ? { ...form, [field]: suggestion } : form;
+  return suggestion && !edited && !form[field]
+    ? { ...form, [field]: suggestion }
+    : form;
 }
 
 /** Undefined while loading, when nothing is known, or on an error. */

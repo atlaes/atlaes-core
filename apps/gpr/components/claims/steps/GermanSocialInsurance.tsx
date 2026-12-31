@@ -47,18 +47,25 @@ export default function GermanSocialInsurance({
     }
   }, [claim?.germanSocialInsuranceNumber]);
 
-  // Else the months from the eligibility check, before anything is typed.
-  const prefill = useClaimPrefill(claim);
-  const suggestedMonths = prefill?.germanContributionMonths;
-  const typed = useRef(false);
-  useEffect(() => {
-    const saved = claim?.germanContributionMonths;
-    const total = saved || (typed.current ? undefined : suggestedMonths);
+  const showTotal = (total: number | null | undefined) => {
     if (typeof total === 'number' && total > 0) {
       setYears(String(Math.floor(total / 12)));
       setMonths(String(total % 12));
     }
-  }, [claim?.germanContributionMonths, suggestedMonths]);
+  };
+  useEffect(() => {
+    showTotal(claim?.germanContributionMonths);
+  }, [claim?.germanContributionMonths]);
+
+  // Months from the eligibility check: only while nothing is saved or typed.
+  const suggestedMonths = useClaimPrefill(claim)?.germanContributionMonths;
+  const typed = useRef(false);
+  useEffect(() => {
+    if (!claim?.germanContributionMonths && !typed.current)
+      showTotal(suggestedMonths);
+    // Runs for a new suggestion only; the saved months have their own effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [suggestedMonths]);
 
   const yearsNum = years === '' ? 0 : Number(years);
   const monthsNum = months === '' ? 0 : Number(months);

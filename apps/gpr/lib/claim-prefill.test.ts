@@ -4,13 +4,15 @@ import { suggest, wantsPrefill } from './claim-prefill';
 describe('suggestions in the claim form', () => {
   it('fill an empty field and nothing else', () => {
     const form = { country: '', city: 'Manila' };
-    expect(suggest(form, 'country', 'PH')).toEqual({
+    expect(suggest(form, 'country', 'PH', false)).toEqual({
       country: 'PH',
       city: 'Manila',
     });
     const saved = { country: 'US', city: '' };
-    expect(suggest(saved, 'country', 'PH')).toBe(saved);
-    expect(suggest(form, 'country', undefined)).toBe(form);
+    expect(suggest(saved, 'country', 'PH', false)).toBe(saved);
+    expect(suggest(form, 'country', undefined, false)).toBe(form);
+    // The client emptied it, or a reloaded claim did: theirs to fill.
+    expect(suggest(form, 'country', 'PH', true)).toBe(form);
   });
 
   it('are for a draft refund of the client’s own contributions', () => {

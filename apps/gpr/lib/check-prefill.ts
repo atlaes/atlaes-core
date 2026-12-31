@@ -5,29 +5,27 @@
  *
  *   citizenship         ISO code or English country name
  *   residence           ISO code or English country name
- *   second_citizenship  ISO code or name, or `none`
+ *   second_citizenship  ISO code or name; anything else (`none`) = left out
  *   last_month          YYYY-MM, last month of German contributions
  *   german_months       lt60 | 60plus | a whole number of months
  *   local_pension       no | yes-currently | not-any-more
  *   local_pension_end   YYYY-MM
  * Calculator mode only:
  *   first_month         YYYY-MM, first month of German contributions
- *   region              west | east
+ *   region              west | east; asked when left out
  *   income              last monthly gross salary, digits (1234 or 1234.50)
  *
  * A value that is unknown, malformed or in the future is dropped, and its
- * question is asked as usual. A link only fills in the form: the visitor can
- * change every answer, and the rules decide on the form.
+ * question is asked as usual. A link only fills in the form: the visitor sees
+ * the answers, can change them, and the rules decide on the form.
  */
 import type { EligibilityFormData } from '@/hooks/useEligibilityCheck';
+import { monthsBucket } from '@/lib/check-answers';
 import { countryByCode, resolveCountry } from '@/lib/country-search';
 import {
-  blockReasonOf,
   countryBlock,
   currentMonth,
-  isComplete,
   monthIndex,
-  visibleQuestions,
   type EligibilityAnswers,
   type GermanMonthsAnswer,
   type LocalPensionAnswer,
@@ -35,8 +33,6 @@ import {
 } from '@/lib/eligibility-rules';
 import { FIRST_TABLE_YEAR } from '@/lib/refund-estimate';
 
-/** `second_citizenship=none`: asked and answered, there is no second one. */
-export const NO_SECOND_CITIZENSHIP = 'none';
 /** First year of the check's year lists. */
 const FIRST_YEAR = 1950;
 /** The claim form's limit (50 years). */
@@ -49,11 +45,8 @@ const LOCAL_PENSION: LocalPensionAnswer[] = [
   'not-any-more',
 ];
 
-export interface CheckPrefill {
-  form: Partial<EligibilityFormData>;
-  /** The link says whether there is a second citizenship. */
-  secondCitizenshipKnown: boolean;
-}
+/** The form values a link carries; empty when it carries none. */
+export type CheckPrefill = Partial<EligibilityFormData>;
 
 /** ISO code or country name/alias → ISO code of a listed country. */
 function country(v: string): string | null {
@@ -75,9 +68,6 @@ export function wholeMonths(v: string): number | null {
   return n >= 1 && n <= MAX_CONTRIBUTION_MONTHS ? n : null;
 }
 
-export const monthsBucket = (months: number): GermanMonthsAnswer =>
-  months >= 60 ? '60plus' : 'lt60';
-
 /** The form values a link's query string carries. */
 export function parseCheckPrefill(
   search: string,
@@ -85,15 +75,14 @@ export function parseCheckPrefill(
 ): CheckPrefill {
   const params = new URLSearchParams(search);
   const get = (key: string) => (params.get(key) || '').trim();
-  const form: Partial<EligibilityFormData> = {};
+  const form: CheckPrefill = {};
 
   const citizenship = country(get('citizenship'));
   if (citizenship) form.citizenship = citizenship;
   const residence = country(get('residence'));
   if (residence) form.residence = residence;
 
-  const secondRaw = get('second_citizenship');
-  const second = country(secondRaw);
+  const second = country(get('second_citizenship'));
   if (second && second !== citizenship) {
     form.secondCitizenship = second;
     form.showSecondCitizenship = true;
@@ -138,72 +127,32 @@ export function parseCheckPrefill(
   )
     form.salary = income;
 
-  return {
-    form,
-    secondCitizenshipKnown:
-      !!second || secondRaw.toLowerCase() === NO_SECOND_CITIZENSHIP,
-  };
+  // West is preselected for a visitor who types; a link that does not say
+  // leaves the question open.
+  if (Object.keys(form).length && !form.region) form.region = '';
+  return form;
 }
-
-const ym = (month?: string, year?: string): YearMonth | null =>
-  month && year ? { month: Number(month), year: Number(year) } : null;
-
-/** The rule engine's answers; those to questions not shown do not count. */
-function answersOf(form: Partial<EligibilityFormData>): EligibilityAnswers {
-  const a: EligibilityAnswers = {
-    citizenship: form.citizenship || '',
-    secondCitizenship: form.secondCitizenship || null,
-    residence: form.residence || '',
-    lastContribution: ym(form.lastContributionMonth, form.lastContributionYear),
-    localPension: form.localPension || null,
-    localPensionEnd: ym(form.localPensionEndMonth, form.localPensionEndYear),
-    germanMonths: form.germanMonths || null,
-  };
-  const v = visibleQuestions(a);
-  if (!v.localPension) a.localPension = null;
-  if (!v.localPensionEnd) a.localPensionEnd = null;
-  if (!v.germanMonths) a.germanMonths = null;
-  return a;
-}
-
-export type OpeningStep =
-  | { step: 'countries' | 'work' | 'estimate' }
-  | {
-      step: 'result';
-      answers: EligibilityAnswers;
-      /** The screen "Back" leads to. */
-      from: 'countries' | 'work' | 'estimate';
-    };
 
 /**
- * The first screen with a question the link leaves open; the result when it
- * leaves none. A second citizenship can change the result, so without an
- * answer to it (`none` counts) the work screen, which asks for it, is shown.
- * `estimateValid`: the calculator's estimate screen is complete; null outside
- * calculator mode.
+ * The screen a link with both countries opens on; `now` is what the form says
+ * by then. A link fills answers in but does not confirm them, so everything beyond
+ * the two countries is shown once, filled in, on the work screen (and the
+ * estimate screen after it), and the visitor's Next decides. Only countries
+ * that are refused on their own go to the result, as typed ones do. A country
+ * the visitor changed since keeps them where they are.
  */
 export function openingStep(
-  prefill: CheckPrefill,
-  estimateValid: boolean | null
-): OpeningStep {
-  const { form } = prefill;
-  if (!form.citizenship || !form.residence) return { step: 'countries' };
-  const answers = answersOf(form);
-  if (blockReasonOf(answers))
-    return {
-      step: 'result',
-      answers,
-      from: countryBlock(answers) ? 'countries' : 'work',
-    };
-  const calc = estimateValid !== null;
-  // Calculator mode asks the months on its estimate screen.
-  const workAnswers = calc
-    ? { ...answers, germanMonths: 'lt60' as const }
-    : answers;
-  if (!prefill.secondCitizenshipKnown || !isComplete(workAnswers))
-    return { step: 'work' };
-  if (estimateValid === false) return { step: 'estimate' };
-  return { step: 'result', answers, from: calc ? 'estimate' : 'work' };
+  link: CheckPrefill,
+  now: EligibilityAnswers
+): 'countries' | 'work' | 'result' {
+  const { citizenship, residence } = now;
+  if (!citizenship || !residence) return 'countries';
+  if (citizenship !== link.citizenship || residence !== link.residence)
+    return 'countries';
+  // With a second citizenship the same countries can be fine (India).
+  return countryBlock({ citizenship, residence }) && countryBlock(now)
+    ? 'result'
+    : 'work';
 }
 
 /**

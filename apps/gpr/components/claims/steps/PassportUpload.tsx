@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Calendar, ChevronDown, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import UploadZone from '../UploadZone';
@@ -156,8 +156,12 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
 
   // Citizenship from the eligibility check, while the field is empty.
   const prefill = useClaimPrefill(claim);
+  const nationalityEdited = useRef(false);
   useEffect(() => {
-    setFormData((prev) => suggest(prev, 'nationality', prefill?.nationality));
+    const edited = nationalityEdited.current;
+    setFormData((prev) =>
+      suggest(prev, 'nationality', prefill?.nationality, edited)
+    );
   }, [claim, prefill]);
 
   // Surviving spouse: this is the client's own passport, after the late
@@ -199,6 +203,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
         passportExpiryDate: normalizeDateToISO(result.ocr.passportExpiryDate),
         passportNumber: result.ocr.passportNumber || '',
       };
+      if (normalizedData.nationality) nationalityEdited.current = true;
       setFormData(normalizedData);
       setOcrNotice(null);
     } else {
@@ -214,6 +219,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
   };
 
   const handleInputChange = (field: string, value: string) => {
+    if (field === 'nationality') nationalityEdited.current = true;
     setFormData((prev) => ({ ...prev, [field]: value }));
   };
 

@@ -1,18 +1,55 @@
 import { describe, expect, it } from 'vitest';
+import { checkAnswers, estimateFieldsOf, toYearMonth } from './check-answers';
 import {
   confirmedMonths,
   openingStep,
   parseCheckPrefill,
+  type CheckPrefill,
 } from './check-prefill';
 import { decide } from './eligibility-rules';
 import { touchFor } from './attribution';
 
 const NOW = new Date(2026, 11, 31);
 const parse = (q: string) => parseCheckPrefill(q, NOW);
-const open = (q: string, estimate: boolean | null = null) =>
-  openingStep(parse(q), estimate);
-const at = (q: string, estimate: boolean | null = null) =>
-  open(q, estimate).step;
+
+/** The page's form with what the link or the visitor put in. */
+const formOf = (filled: CheckPrefill) => ({
+  citizenship: '',
+  secondCitizenship: '',
+  showSecondCitizenship: false,
+  residence: '',
+  lastContributionMonth: '',
+  lastContributionYear: '',
+  localPension: '' as const,
+  localPensionEndMonth: '',
+  localPensionEndYear: '',
+  germanMonths: '' as const,
+  firstContributionMonth: '',
+  firstContributionYear: '',
+  contributionMonths: '',
+  monthsEdited: false,
+  region: 'west' as const,
+  salary: '',
+  ...filled,
+});
+/** The page's answers; `calc` = with the estimate screen. */
+const page = (filled: CheckPrefill, calc = false) => {
+  const form = formOf(filled);
+  const last = toYearMonth(
+    form.lastContributionMonth,
+    form.lastContributionYear
+  );
+  const estimate = estimateFieldsOf(form, last);
+  return {
+    estimate,
+    answers: checkAnswers(
+      form,
+      last,
+      calc ? { months: estimate.months } : null
+    ),
+  };
+};
+const at = (q: string) => openingStep(parse(q), page(parse(q)).answers);
 
 describe('answers in the link', () => {
   it('reads every answer a widget can pass', () => {
@@ -23,23 +60,20 @@ describe('answers in the link', () => {
           '&local_pension_end=2024-01&first_month=2020-03&region=east&income=4200.50'
       )
     ).toEqual({
-      secondCitizenshipKnown: true,
-      form: {
-        citizenship: 'IN',
-        residence: 'US',
-        lastContributionMonth: '4',
-        lastContributionYear: '2023',
-        germanMonths: 'lt60',
-        contributionMonths: '38',
-        monthsEdited: true,
-        localPension: 'not-any-more',
-        localPensionEndMonth: '1',
-        localPensionEndYear: '2024',
-        firstContributionMonth: '3',
-        firstContributionYear: '2020',
-        region: 'east',
-        salary: '4200.50',
-      },
+      citizenship: 'IN',
+      residence: 'US',
+      lastContributionMonth: '4',
+      lastContributionYear: '2023',
+      germanMonths: 'lt60',
+      contributionMonths: '38',
+      monthsEdited: true,
+      localPension: 'not-any-more',
+      localPensionEndMonth: '1',
+      localPensionEndYear: '2024',
+      firstContributionMonth: '3',
+      firstContributionYear: '2020',
+      region: 'east',
+      salary: '4200.50',
     });
   });
 
@@ -47,16 +81,14 @@ describe('answers in the link', () => {
     expect(
       parse('citizenship=IN&second_citizenship=usa&german_months=60plus')
     ).toEqual({
-      secondCitizenshipKnown: true,
-      form: {
-        citizenship: 'IN',
-        secondCitizenship: 'US',
-        showSecondCitizenship: true,
-        germanMonths: '60plus',
-      },
+      citizenship: 'IN',
+      secondCitizenship: 'US',
+      showSecondCitizenship: true,
+      germanMonths: '60plus',
+      region: '',
     });
-    expect(parse('german_months=60').form.germanMonths).toBe('60plus');
-    expect(parse('german_months=59').form.germanMonths).toBe('lt60');
+    expect(parse('german_months=60').germanMonths).toBe('60plus');
+    expect(parse('german_months=59').germanMonths).toBe('lt60');
   });
 
   it.each([
@@ -81,11 +113,11 @@ describe('answers in the link', () => {
     'result=PROCEED&fileFrom=2020-01-01&attested=1',
     '',
   ])('ignores %s', (q) => {
-    expect(parse(q)).toEqual({ form: {}, secondCitizenshipKnown: false });
+    expect(parse(q)).toEqual({});
   });
 
   it('keeps the current month, the last one that can count', () => {
-    expect(parse('last_month=2026-12').form.lastContributionYear).toBe('2026');
+    expect(parse('last_month=2026-12').lastContributionYear).toBe('2026');
   });
 });
 
@@ -101,63 +133,94 @@ describe('the screen the check opens on', () => {
     expect(at(both)).toBe('work');
   });
 
-  it('the result at once for blocked countries, back to the countries', () => {
-    expect(open('citizenship=FR&residence=US')).toMatchObject({
-      step: 'result',
-      from: 'countries',
-    });
+  it('the result at once for blocked countries', () => {
+    expect(at('citizenship=FR&residence=US')).toBe('result');
   });
 
-  it('work, while a second citizenship is not answered', () => {
-    expect(at(both + '&last_month=2023-04')).toBe('work');
-    expect(at(both + '&last_month=2023-04&second_citizenship=xx')).toBe('work');
-  });
-
-  it('the result when nothing is open; the rules decide it here', () => {
-    const o = open(both + '&last_month=2023-04&second_citizenship=none');
-    if (o.step !== 'result') throw new Error(o.step);
-    expect(o.from).toBe('work');
-    expect(decide(o.answers, NOW).result).toBe('PROCEED');
-  });
-
-  it('asks the 60-month and the local-pension question when they apply', () => {
-    const us =
-      'citizenship=US&residence=US&second_citizenship=none&last_month=2023-04';
-    expect(at(us)).toBe('work');
-    expect(at(us + '&german_months=lt60')).toBe('result');
-    const tr =
-      'citizenship=TR&residence=TR&second_citizenship=none&last_month=2020-04';
-    expect(at(tr)).toBe('work');
-    expect(at(tr + '&local_pension=not-any-more')).toBe('work');
+  it('a complete link: the filled-in work screen, never the result', () => {
+    expect(at(both + '&second_citizenship=none&last_month=2023-04')).toBe(
+      'work'
+    );
     expect(
-      at(tr + '&local_pension=not-any-more&local_pension_end=2021-01')
-    ).toBe('result');
-    expect(open(tr + '&local_pension=yes-currently')).toMatchObject({
-      step: 'result',
-      from: 'work',
-    });
+      at(
+        'citizenship=US&residence=US&second_citizenship=none&last_month=2023-04' +
+          '&german_months=38&first_month=2020-03&region=west&income=4000'
+      )
+    ).toBe('work');
+  });
+
+  it('an answer that would refuse is shown first too', () => {
+    expect(at('citizenship=TR&residence=TR&local_pension=yes-currently')).toBe(
+      'work'
+    );
+    expect(at(both + '&second_citizenship=FR')).toBe('work');
+    // Residence India is refused only without Indian citizenship.
+    expect(at('citizenship=US&residence=IN')).toBe('result');
+    expect(at('citizenship=US&residence=IN&second_citizenship=IN')).toBe(
+      'work'
+    );
+  });
+
+  it('stays, without a result, when a country was changed while it loaded', () => {
+    const blocked = parse('citizenship=FR&residence=US');
+    const now = (c: CheckPrefill) =>
+      openingStep(blocked, page({ ...blocked, ...c }).answers);
+    expect(now({})).toBe('result');
+    expect(now({ citizenship: 'AR' })).toBe('countries');
+    expect(now({ residence: 'AR' })).toBe('countries');
+    expect(now({ citizenship: '' })).toBe('countries');
+    expect(
+      openingStep(
+        parse(both),
+        page({ citizenship: 'FR', residence: 'AR' }).answers
+      )
+    ).toBe('countries');
+  });
+});
+
+describe('a link never decides differently from the same answers typed', () => {
+  const us = 'citizenship=US&residence=US&second_citizenship=none&income=4000';
+  // Review of 31 Dec 2026, finding A1: a 160-month span without
+  // german_months used to open on PROCEED.
+  it.each([
+    ['&first_month=2010-01', 160, 'NOT_NOW'],
+    ['&first_month=2010-01&german_months=lt60', 160, 'NOT_NOW'],
+    ['&first_month=2020-03&german_months=60plus', 38, 'PROCEED'],
+  ])('calculator, %s', (q, months, result) => {
+    const link = parse(us + '&last_month=2023-04' + q);
+    expect(openingStep(link, page(link, true).answers)).toBe('work');
+    const typed: CheckPrefill = {
+      citizenship: 'US',
+      residence: 'US',
+      lastContributionMonth: '4',
+      lastContributionYear: '2023',
+      firstContributionMonth: link.firstContributionMonth,
+      firstContributionYear: link.firstContributionYear,
+      salary: '4000',
+    };
+    const fromLink = page(link, true);
+    expect(fromLink.answers).toEqual(page(typed, true).answers);
+    expect(fromLink.estimate.months).toBe(months);
+    expect(decide(fromLink.answers, NOW).result).toBe(result);
   });
 
   it('an answer to a question that does not apply counts for nothing', () => {
-    const o = open(
-      both +
-        '&second_citizenship=none&last_month=2023-04&local_pension=yes-currently&german_months=80'
+    const { answers } = page(
+      parse(
+        'citizenship=AR&residence=AR&last_month=2023-04' +
+          '&local_pension=yes-currently&german_months=80'
+      )
     );
-    if (o.step !== 'result') throw new Error(o.step);
-    expect(o.answers).toMatchObject({ localPension: null, germanMonths: null });
-    expect(decide(o.answers, NOW).result).toBe('PROCEED');
+    expect(answers).toMatchObject({ localPension: null, germanMonths: null });
+    expect(decide(answers, NOW).result).toBe('PROCEED');
   });
 
-  it('calculator: the months belong to the estimate screen', () => {
-    const us =
-      'citizenship=US&residence=US&second_citizenship=none&last_month=2023-04';
-    expect(at('citizenship=US&residence=US', false)).toBe('work');
-    expect(at(us, false)).toBe('estimate');
-    expect(open(us + '&german_months=38', true)).toMatchObject({
-      step: 'result',
-      from: 'estimate',
-      answers: { germanMonths: 'lt60' },
-    });
+  it('a region the link leaves out is asked, not west', () => {
+    const q = us + '&first_month=2020-03&last_month=2023-04';
+    expect(parse(q).region).toBe('');
+    expect(page(parse(q), true).estimate.valid).toBe(false);
+    expect(page(parse(q + '&region=north'), true).estimate.valid).toBe(false);
+    expect(page(parse(q + '&region=east'), true).estimate.valid).toBe(true);
   });
 });
 
