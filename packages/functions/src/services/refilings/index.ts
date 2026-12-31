@@ -215,6 +215,7 @@ async function fullApplication(
       date: new Date(),
       preview: true,
       complete: true,
+      again: true,
     });
     if (pack) return pack.bytes;
   } catch (error) {

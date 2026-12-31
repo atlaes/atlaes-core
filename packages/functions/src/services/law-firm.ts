@@ -105,6 +105,13 @@ import {
   type PackManifest,
 } from './drv-pack/pack';
 import {
+  firmStop,
+  formNameFor,
+  heldById,
+  ownFormFor,
+  refuseOtherForm,
+} from './manual-application/state';
+import {
   isoToday,
   releaseBlockMessage,
   releaseBlockWithPapers,
@@ -562,6 +569,7 @@ export async function releaseBlockOf(
   if (block) return block;
   if (await hasEffectiveWithdrawal(claim.id, exec)) return 'ended';
   if (await signaturesMissing(claim.id, exec)) return 'signatures_missing';
+  if (await heldById(claim.id, exec)) return 'manual_application';
   return !opts.duringCorrection && (await waitsForFirm(claim.id, exec))
     ? 'correction_hold'
     : null;
@@ -1606,7 +1614,8 @@ export class LawFirmService {
       this.holdStop(claim) ??
       outdated ??
       (await this.oldA1002Stop(claim)) ??
-      (await unsignedStop(claim));
+      (await unsignedStop(claim)) ??
+      (await firmStop(claim));
     const hold = isStopped(claim) ? await openCorrectionHold(claimId) : null;
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
@@ -1987,6 +1996,7 @@ export class LawFirmService {
       payslip: has('payslip'),
       idCopy: has('passport'),
       extras: client.survivor ? survivorEnclosureLabels(has) : undefined,
+      ...(await formNameFor(claim)),
     });
   }
 
@@ -2117,6 +2127,7 @@ export class LawFirmService {
       throw new Error(
         'Invalid download: the pack changed at the same moment; reload the case and try again'
       );
+    await refuseOtherForm(tx, now, pack.manifest);
     // Last: it writes the rule's answer down.
     await keepOriginalsWithPack(tx, now, pack.manifest);
     await tx
@@ -2332,6 +2343,8 @@ export class LawFirmService {
       preview: boolean;
       /** Goes out although it is built like a preview: nothing may lack. */
       complete?: boolean;
+      /** A full second application (services/refilings). */
+      again?: boolean;
     }
   ): Promise<{
     bytes: Uint8Array;
@@ -2415,6 +2428,10 @@ export class LawFirmService {
         citizenship: mapping.citizenshipIso!,
         residence: mapping.residenceIso!,
       });
+      const ownForm = await ownFormFor(claim, {
+        preview: opts.preview,
+        again: opts.again,
+      });
       const docs = await this.loadClaimAttachments(claim.id);
       const enclosures = mapping.client.survivor
         ? await loadSurvivorEnclosures(await this.latestAttachments(claim.id))
@@ -2456,11 +2473,16 @@ export class LawFirmService {
         renewed: { ...renewed.papers, ...originals?.papers },
         signedOn,
         extraDocuments: enclosures?.documents,
+        applicationForm: ownForm,
       });
       if (enclosures?.missing.length)
         pack.manifest.warnings.push(missingEnclosures(enclosures.missing));
       bytes = pack.pdf;
-      manifest = { ...pack.manifest, ...originals?.mark };
+      manifest = {
+        ...pack.manifest,
+        ...originals?.mark,
+        ...(ownForm ? { ownFormId: ownForm.recordId } : {}),
+      };
     }
 
     return { bytes, manifest };
@@ -3001,7 +3023,9 @@ export class LawFirmService {
   static async resetSubmissionPack(
     claimId: string,
     actorId: string | null,
-    reason: string
+    reason: string,
+    /** Saved together with it (manual-application). */
+    also?: (tx: any) => Promise<void>
   ): Promise<{ reset: boolean }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
@@ -3041,6 +3065,7 @@ export class LawFirmService {
         resourceId: claimId,
         details: { firmId: claim.lawFirmId, reason },
       });
+      await also?.(tx);
       if (resolveCaseType(claim) === 'drv_refund')
         await syncSignatureTask(tx, claimId, actorId);
     });

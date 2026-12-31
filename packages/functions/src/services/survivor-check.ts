@@ -2,23 +2,17 @@
  * What staff have to look at before a surviving-spouse claim is approved
  * (launch task 182): whose insurance number, address and dates the pack
  * prints, and everything the pack warns about. One point of the ATLAES
- * check; it is open again when any of it changes. Also: the certificates
- * the pack cannot go without.
+ * check; it is open again when any of it changes.
  */
 import { createHash } from 'crypto';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { PDFDocument, StandardFonts, type PDFFont } from 'pdf-lib';
-import {
-  claimDocuments,
-  claimsTable,
-  resolveCaseType,
-} from '../drizzle/schema/claims';
-import { documents } from '../drizzle/schema/shared';
+import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import { db } from '../utils/db';
 import { endedState } from './claim-ended';
-import { SURVIVOR_ENCLOSURES } from './drv-pack/survivor-texts';
 import { survivorWarnings } from './drv-pack/v0901-survivor';
-import { attachmentUsable, drvPackClientFromClaim } from './law-firm-pack';
+import { drvPackClientFromClaim } from './law-firm-pack';
+import { formStateOf } from './manual-application/state';
 import {
   compactNumber,
   readingsDiffer,
@@ -106,7 +100,11 @@ export async function survivorPackNote(
     `left Germany on ${claim.moveOutDate ?? '(empty)'}`,
   ].join('; ');
   const warnings = client?.survivor
-    ? survivorWarnings(client.survivor, await helvetica())
+    ? survivorWarnings(client.survivor, await helvetica(), {
+        // Waiting for another form counts like having it: recording that
+        // form does not take back the approval.
+        v0901: (await formStateOf(row, exec)).kind === 'ordinary',
+      })
     : [];
   const text = [
     `The survivor pack prints these as the late spouse’s: ${values}. Compare them with the papers: none of them may be the client’s own.`,
@@ -125,30 +123,4 @@ export async function survivorPackNote(
       : text,
     incomplete: missing.length > 0,
   };
-}
-
-/** Enclosures of which the claim has no file that can be printed. */
-export async function enclosuresNotOnFile(
-  claimId: string,
-  exec: any = db
-): Promise<string[]> {
-  const rows: { role: string; fileType: string }[] = await exec
-    .select({
-      role: claimDocuments.documentRole,
-      fileType: documents.fileType,
-    })
-    .from(claimDocuments)
-    .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
-    .where(
-      and(
-        eq(claimDocuments.claimId, claimId),
-        inArray(
-          claimDocuments.documentRole,
-          SURVIVOR_ENCLOSURES.map((e) => e.role)
-        )
-      )
-    );
-  return SURVIVOR_ENCLOSURES.filter(
-    (e) => !rows.some((r) => r.role === e.role && attachmentUsable(r.fileType))
-  ).map((e) => e.en);
 }

@@ -32,10 +32,16 @@ export type OpsSettingKey =
   | 'letter_translation'
   | 'paper_originals'
   | 'refiling'
-  | 'survivor_packs';
+  | 'survivor_packs'
+  | 'manual_application';
 
 /** DRV packs of surviving spouses are built here; off by default. */
 export interface SurvivorPacksSetting {
+  enabled: boolean;
+}
+
+/** Turkish citizens in Türkiye: no pack with the V0901; on by default. */
+export interface ManualApplicationSetting {
   enabled: boolean;
 }
 
@@ -441,6 +447,10 @@ export async function saveOpsSetting(
   value: A1002ValiditySetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'manual_application',
+  value: ManualApplicationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'intake_checks',
   value: IntakeChecksSetting
 ): Promise<OpsSetting>;
@@ -496,6 +506,7 @@ export async function saveOpsSetting(
     | PaperOriginalsSetting
     | RefilingSetting
     | SurvivorPacksSetting
+    | ManualApplicationSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

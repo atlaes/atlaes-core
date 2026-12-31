@@ -22,6 +22,7 @@ import {
 } from '../drizzle/schema/shared';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import * as coverLetter from '../services/drv-pack/cover-letter';
 import * as drvPack from '../services/drv-pack/pack';
 import { SURVIVOR_ITEM } from '../services/claim-check-rules';
 import { ClaimReviewService } from '../services/claim-review';
@@ -34,6 +35,11 @@ import {
 import { packOutOfDate } from '../services/document-signing/pack-current';
 import { recordOrderSignature } from '../services/document-signing/store';
 import { DrvPackDataService } from '../services/drv-pack-data-admin';
+import { recordManualApplication } from '../services/manual-application';
+import {
+  formOpen,
+  syncManualTasks,
+} from '../services/manual-application/state';
 import { releaseByPerson } from '../services/firm-release';
 import { getLateSpouse } from '../services/late-spouse-admin';
 import { LawFirmService } from '../services/law-firm';
@@ -731,4 +737,173 @@ it('two claims for one late spouse: staff read it, and no approval is lost', asy
   expect(seen?.label).toMatch(/names the same late spouse: Bela Specimen/);
   expect(seen?.answer).toBe('ok');
   expect(await release(first)).toMatchObject({ released: true });
+});
+
+// With the guard for Turkish citizens in Türkiye (launch task 181).
+const manualSwitch = async (enabled: boolean | null) => {
+  await db.delete(opsSettings).where(eq(opsSettings.key, 'manual_application'));
+  if (enabled !== null)
+    await db
+      .insert(opsSettings)
+      .values({ key: 'manual_application', value: { enabled } });
+};
+const people = (client: string, spouse: string, country = 'TR') => ({
+  nationality: client,
+  currentCountry: country,
+  lateSpouse: { ...LATE_SPOUSE, nationality: spouse },
+});
+const preview = async (id: string) =>
+  LawFirmService.buildPack(await row(id), ids.manager, {
+    aktenzeichen: 'AZ-1',
+    date: new Date(),
+    preview: true,
+  });
+const openTasks = async (id: string) =>
+  (await tasksOf(id)).filter((t) => t.status === 'open').map((t) => t.type);
+async function recordForm(id: string, outcome: 'by_hand' | 'ordinary_form') {
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) doc.addPage([595.28, 841.89]).drawText('Form');
+  const form = await doc.save();
+  vi.spyOn(s3, 'downloadFile').mockImplementation(async (key) =>
+    key.includes('/manual-application/') ? Buffer.from(form) : pdf
+  );
+  await recordManualApplication(id, ids.manager, {
+    outcome,
+    reason: 'Test',
+    formName: 'E5816',
+    file: new File([new Uint8Array(form)], 'form.pdf', {
+      type: 'application/pdf',
+    }),
+  });
+}
+
+it.each([
+  ['the client is Turkish', 'TR', 'IN'],
+  ['the late spouse was Turkish', 'IN', 'TR'],
+])('lives in Türkiye, %s: no survivor pack', async (_, client, spouse) => {
+  await turn(true);
+  const id = await makeClaim(people(client, spouse));
+  const sent = Object.keys(mail)
+    .filter((k) => k.startsWith('send'))
+    .map((k) => vi.spyOn(mail, k as never).mockResolvedValue(true as never));
+
+  await expect(preview(id)).rejects.toThrow(/prepares this .*by hand/);
+  expect(await release(id)).toMatchObject({
+    released: false,
+    block: 'manual_application',
+  });
+  for (let i = 0; i < 2; i++) {
+    await watchReleases();
+    await syncManualTasks();
+  }
+  expect(await openTasks(id)).toEqual(['application_by_hand']);
+
+  // Released before the guard was there: the firm's download is refused.
+  await db
+    .update(claimsTable)
+    .set({ lawFirmReleasedAt: new Date() })
+    .where(eq(claimsTable.id, id));
+  await expect(download(id)).rejects.toThrow(/prepares this .*by hand/);
+  expect((await row(id)).submissionPackS3Key).toBeNull();
+  for (const mailFn of sent) expect(mailFn).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['nobody is Turkish', 'IN', 'IN', 'TR'],
+  ['they live elsewhere', 'TR', 'TR', 'IN'],
+])('%s: the survivor pack as always', async (_, client, spouse, country) => {
+  await turn(true);
+  const id = await makeClaim(people(client, spouse, country));
+  await syncManualTasks();
+  expect(await openTasks(id)).not.toContain('application_by_hand');
+  expect(await release(id)).toMatchObject({ released: true });
+  const cover = vi.spyOn(coverLetter, 'renderCoverLetter');
+  await download(id);
+  expect(cover.mock.calls[0][1].intro).toContain('(V0901, Ziffer 1.2)');
+  const m = (await row(id)).submissionPackManifest as any;
+  expect(m.ownFormId).toBeUndefined();
+  expect(m.warnings.join()).toContain('V0901 section 9.2');
+});
+
+it.each([
+  [false, true, 'survivor_pack'],
+  [false, false, 'survivor_pack'],
+  [true, true, 'manual_application'],
+  [true, false, null],
+])('survivor packs %s, guard %s: %s', async (packs, guard, block) => {
+  await turn(packs);
+  await manualSwitch(guard);
+  try {
+    const id = await makeClaim(people('TR', 'TR'));
+    await syncManualTasks();
+    expect(await release(id)).toMatchObject({ released: !block, block });
+    expect(await openTasks(id)).toEqual(guard ? ['application_by_hand'] : []);
+  } finally {
+    await manualSwitch(null);
+  }
+});
+
+it('a form made by hand is in the survivor pack once, instead of the V0901', async () => {
+  await turn(true);
+  const id = await makeClaim(people('IN', 'TR'));
+  expect((await pointOf(id))?.label).not.toContain('V0901 section');
+  await recordForm(id, 'by_hand');
+  // What was approved before the form came stays approved.
+  expect((await pointOf(id))?.answer).toBe('ok');
+  expect(await openTasks(id)).toEqual(['firm_release']);
+  expect(await release(id)).toMatchObject({ released: true });
+
+  const cover = vi.spyOn(coverLetter, 'renderCoverLetter');
+  await download(id);
+  expect(cover.mock.calls[0][1].intro).toContain('im Ausland (E5816) sowie');
+  expect(cover.mock.calls[0][1].intro).not.toContain('V0901');
+  const m = (await row(id)).submissionPackManifest as any;
+  expect(m.ownFormId).toBeTruthy();
+  expect(m.replyType).toBe('none');
+  expect(m.documents.filter((d: any) => d.key === 'v0901')).toEqual([
+    { key: 'v0901', label: 'E5816 Antrag auf Beitragserstattung', pages: 3 },
+  ]);
+  expect(m.documents.map((d: any) => d.label)).toEqual(
+    expect.arrayContaining([
+      'Sterbeurkunde',
+      'Heiratsurkunde',
+      'Kopie des Reisepasses der verstorbenen Person',
+    ])
+  );
+  expect(m.warnings.join()).not.toContain('V0901 section');
+  expect(m.warnings.join()).toContain('contribution time is not recorded');
+  expect(await packOutOfDate(id)).toBe(false);
+});
+
+it('the recorded form ends with a change of the late spouse, not with the setting', async () => {
+  await turn(false);
+  const id = await makeClaim(people('IN', 'TR'));
+  await recordForm(id, 'by_hand');
+  for (const on of [true, false, true]) {
+    await turn(on);
+    expect(await formOpen(await row(id))).toBe(false);
+  }
+  await db
+    .update(claimsTable)
+    .set({
+      lateSpouse: {
+        ...LATE_SPOUSE,
+        nationality: 'TR',
+        dateOfDeath: '2025-08-10',
+      },
+    })
+    .where(eq(claimsTable.id, id));
+  expect(await formOpen(await row(id))).toBe(true);
+});
+
+it('“the V0901 is right” ends with another nationality of the late spouse', async () => {
+  await turn(true);
+  const id = await makeClaim(people('TR', 'IN'));
+  await recordForm(id, 'ordinary_form');
+  const now = async () => formOpen(await row(id));
+  expect(await now()).toBe(false);
+  await patchSpouse(id, { dateOfDeath: '2025-08-10' });
+  expect(await now()).toBe(false);
+  await patchSpouse(id, { nationality: 'TR' });
+  expect(await now()).toBe(true);
 });

@@ -15,7 +15,7 @@ import { claimsTable } from '../../drizzle/schema/claims';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
 import { isoToday } from '../claim-review-rules';
-import { enclosuresNotOnFile } from '../survivor-check';
+import { enclosuresNotOnFile } from '../survivor-enclosures';
 import { SURVIVOR_CLAIM_TYPE } from '../survivor-claim';
 import { packNotByHand } from '../survivor-pack';
 import { guarded } from './guarded';

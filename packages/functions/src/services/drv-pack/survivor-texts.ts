@@ -76,6 +76,8 @@ export function survivorCoverIntro(d: {
   dateOfDeath: string;
   /** As on the record; '' when it is not known. */
   vsnr: string;
+  /** The enclosed form, when it is another one than the V0901. */
+  formName?: string;
 }): string {
   const number = d.vsnr
     ? `, Versicherungsnr. ${d.vsnr}.`
@@ -83,6 +85,7 @@ export function survivorCoverIntro(d: {
   return (
     `in der vorbezeichneten Angelegenheit zeigen wir die anwaltliche Vertretung von ${clientNameLastFirst(d.client)} an. ` +
     `Versicherte Person ist ${clientNameLastFirst(d.insured)}, geboren am ${d.dateOfBirth}, verstorben am ${d.dateOfDeath}${number} ` +
-    'Namens und in Vollmacht unserer Mandantschaft überreichen wir Ihnen beiliegend einen Antrag auf Beitragserstattung an Hinterbliebene bei Aufenthalt im Ausland (V0901, Ziffer 1.2) sowie die folgenden Dokumente:'
+    'Namens und in Vollmacht unserer Mandantschaft überreichen wir Ihnen beiliegend einen Antrag auf Beitragserstattung an Hinterbliebene bei Aufenthalt im Ausland ' +
+    `(${d.formName ?? 'V0901, Ziffer 1.2'}) sowie die folgenden Dokumente:`
   );
 }

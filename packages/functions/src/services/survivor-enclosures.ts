@@ -2,11 +2,15 @@
  * The certificates and the late spouse's passport of a survivor pack
  * (launch task 182), as PDF from the client's uploads.
  */
+import { and, eq, inArray } from 'drizzle-orm';
+import { claimDocuments } from '../drizzle/schema/claims';
+import { documents } from '../drizzle/schema/shared';
+import { db } from '../utils/db';
 import { downloadFile } from '../utils/s3';
 import { logger } from '../utils/logger';
 import type { PackAttachment } from './drv-pack/pack';
 import { SURVIVOR_ENCLOSURES } from './drv-pack/survivor-texts';
-import { attachmentAsPdf, joinPdfs } from './law-firm-pack';
+import { attachmentAsPdf, attachmentUsable, joinPdfs } from './law-firm-pack';
 
 interface File {
   s3Key: string;
@@ -53,3 +57,29 @@ export async function loadSurvivorEnclosures(files: {
 /** The firm sees it when a download is refused, staff in the preview. */
 export const missingEnclosures = (missing: string[]): string =>
   `Invalid download: missing or not readable for the survivor pack: ${missing.join(', ')}`;
+
+/** Enclosures of which the claim has no file that can be printed. */
+export async function enclosuresNotOnFile(
+  claimId: string,
+  exec: any = db
+): Promise<string[]> {
+  const rows: { role: string; fileType: string }[] = await exec
+    .select({
+      role: claimDocuments.documentRole,
+      fileType: documents.fileType,
+    })
+    .from(claimDocuments)
+    .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
+    .where(
+      and(
+        eq(claimDocuments.claimId, claimId),
+        inArray(
+          claimDocuments.documentRole,
+          SURVIVOR_ENCLOSURES.map((e) => e.role)
+        )
+      )
+    );
+  return SURVIVOR_ENCLOSURES.filter(
+    (e) => !rows.some((r) => r.role === e.role && attachmentUsable(r.fileType))
+  ).map((e) => e.en);
+}

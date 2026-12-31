@@ -90,7 +90,7 @@ export const sameAsBuilt = async (
   claim: ClaimRow
 ): Promise<boolean> => fits(built, await packContent(claim));
 
-const fits = (built: Content | undefined, now: Content): boolean =>
+export const fits = (built: Content | undefined, now: Content): boolean =>
   Object.entries(built ?? {}).every(
     ([field, key]) => !(field in now) || now[field] === key
   );

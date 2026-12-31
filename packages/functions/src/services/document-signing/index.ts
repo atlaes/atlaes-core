@@ -46,6 +46,7 @@ import {
 import { isRealDate } from '../client-requests/rules';
 import { paperLabel } from '../identity-correction-rules';
 import { papersMissing, papersToRenew } from '../identity-correction-state';
+import { formKey, signingStop } from '../manual-application/state';
 import { postedPapers } from '../paper-originals/state';
 import { syncSignatureTask } from '../identity-signature-task';
 import { attachmentUsable } from '../law-firm-pack';
@@ -165,6 +166,8 @@ async function blockedReason(claim: ClaimRow): Promise<string | null> {
     return 'The client has no online signature on this claim.';
   if (claim.directPackReleasedAt)
     return 'The direct pack is released for dispatch. Withdraw that release first.';
+  const byHand = await signingStop(claim);
+  if (byHand) return byHand;
   const data = missingData(claim);
   if (data.length)
     return `The documents cannot be made yet. Missing: ${data.join(', ')}.`;
@@ -367,6 +370,7 @@ export async function ask(
     throw refuse('The client was asked already', 'already_open');
 
   const details = await contentOf(claim);
+  const form = await formKey(claim);
   const files = await renderDocuments(claim, papers, null, new Date());
   return withFiles(claimId, files, async (keys) => {
     const asked = async (tx: any, request: ClientRequestRow) => {
@@ -377,6 +381,7 @@ export async function ask(
         (await isPosted(now, tx)) ||
         now.handlingRoute !== claim.handlingRoute ||
         now.directPackReleasedAt ||
+        (await formKey(now, tx)) !== form ||
         papers.some(
           (p) =>
             !still.includes(p) || printed(p, content) !== printed(p, details)
@@ -570,6 +575,7 @@ const canSign = async (
   if (request.state !== 'open' || !rows.length || !claim.signatureId)
     return false;
   if (await closed(claim, exec)) return false;
+  if (await signingStop(claim, exec)) return false;
   const missing = await missingPapers(claim.id, exec);
   for (const v of rows)
     if (

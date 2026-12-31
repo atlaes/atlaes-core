@@ -32,7 +32,7 @@ import { endStop, isStopped } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, officeOf, releaseBlockOf } from './law-firm';
 import { drvPackClientFromClaim } from './law-firm-pack';
-import { enclosuresNotOnFile } from './survivor-check';
+import { enclosuresNotOnFile } from './survivor-enclosures';
 import { compactNumber } from './survivor-claim';
 import { withSurvivorPack } from './survivor-pack';
 import { closeReleaseTask } from './staff-tasks/release-ready';

@@ -35,7 +35,9 @@ import { answeredRejections, filingsOf, type Filing } from '../filings';
 import { filingOf, refilingObjections } from '../filings/rejections';
 import { signaturesMissing } from '../identity-correction-state';
 import { drvPackClientFromClaim } from '../law-firm-pack';
-import { enclosuresNotOnFile } from '../survivor-check';
+import { PREPARED_BY_HAND } from '../manual-application/rules';
+import { formOpen } from '../manual-application/state';
+import { enclosuresNotOnFile } from '../survivor-enclosures';
 import { withSurvivorPack } from '../survivor-pack';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
@@ -309,6 +311,7 @@ async function toPrepare(
       missing.push(...(await enclosuresNotOnFile(claim.id, exec)));
     if (missing.length)
       out.push(`The full application needs: ${missing.join(', ')}`);
+    if (await formOpen(claim, exec)) out.push(`Not yet: ${PREPARED_BY_HAND}`);
   }
   // Compared with the day it goes out; again when the posting is recorded.
   const a1002Goes =

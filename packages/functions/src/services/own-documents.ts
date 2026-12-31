@@ -21,6 +21,8 @@ const NOT_IN_OWN_LIST = [
   // Uploaded by the law firm: only in its portal, by rights.
   'drv_letter',
   'correspondence',
+  // The application form staff prepared (services/manual-application).
+  'manual_application',
 ];
 
 /** The documents a person uploaded for their own case, oldest first. */

@@ -9,7 +9,7 @@
  */
 
 import { and, eq, like } from 'drizzle-orm';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { noteContents } from './document-signing/contents';
 import { withdrawOutdated } from './document-signing/outdated';
@@ -42,6 +42,15 @@ export async function syncSignatureTask(
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
   if (!claim) return;
+  if (resolveCaseType(claim) === 'drv_refund') {
+    // A form prepared by hand may not count any more. Loaded on use: that
+    // folder reaches this file through the packs.
+    const { syncManualTask } = await import('./manual-application/state');
+    await syncManualTask(tx, claimId, {
+      actorId,
+      reason: 'Nothing to prepare by hand any more',
+    });
+  }
   const posted = await isPosted(claim, tx);
   if (!posted) await noteContents(tx, claimId);
   const missing = posted

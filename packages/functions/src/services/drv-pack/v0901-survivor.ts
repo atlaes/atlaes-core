@@ -141,7 +141,14 @@ export function fillV0901Survivor(
 }
 
 /** What staff and the firm have to look at or complete by hand. */
-export function survivorWarnings(s: SurvivorInsured, font: PDFFont): string[] {
+export function survivorWarnings(
+  s: SurvivorInsured,
+  font: PDFFont,
+  /** `v0901` false: another form takes its place, filled in by hand. */
+  opts: { v0901?: boolean } = {}
+): string[] {
+  if (opts.v0901 === false)
+    return s.notes.filter((n) => !n.startsWith('V0901'));
   const out = [...s.notes];
   if (!s.sex)
     out.push(

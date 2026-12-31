@@ -13,6 +13,8 @@
  *                       or replaced (services/unchecked-uploads.ts)
  *   firm_release        approved and the filing date has come (daily job) →
  *                       released, or not ready any more (./release-ready.ts)
+ *   application_by_hand another form than the V0901 is needed → a manager
+ *                       recorded it (services/manual-application)
  *   drv_letter          letter in the DRV letter queue → handled or
  *                       dismissed; not for a client's copy of the decision,
  *                       which has its payout alert
@@ -275,6 +277,17 @@ const openPendingReview = (
     reopenReason: by?.reason ?? 'Still waiting for the check',
   });
 
+/** Another form than the V0901 is needed (services/manual-application). */
+async function applicationByHand(
+  tx: Executor,
+  claimId: string,
+  by: By
+): Promise<void> {
+  // Loaded on use: that folder imports this one.
+  const { syncManualTask } = await import('../manual-application/state');
+  await syncManualTask(tx, claimId, by);
+}
+
 const letterKey = (id: string) => `drv_letter:${id}`;
 const leadKey = (id: string) => `eligibility_review:${id}`;
 const reviewKey = (id: string) => `senior_review:${id}`;
@@ -404,6 +417,7 @@ export class StaffTaskSources {
     actorId: string | null
   ): Promise<void> {
     return guarded(exec, 'review started', { claimId }, async (tx) => {
+      await applicationByHand(tx, claimId, { actorId, reason: NOT_NEEDED });
       if (!(await reviewPending(tx, claimId))) return;
       await openForSource(tx, {
         type: 'application_review',
@@ -452,6 +466,7 @@ export class StaffTaskSources {
       const { syncReminderTasks } =
         await import('../client-reminders/follow-up');
       await syncReminderTasks(tx, claimId, by);
+      await applicationByHand(tx, claimId, by);
     });
   }
 
@@ -967,6 +982,8 @@ export class StaffTaskSources {
         return this.reviewChanged(exec, sourceId, by);
       case 'firm_release':
         return closeReleaseTaskUnlessReady(exec, sourceId, by);
+      case 'manual_application':
+        return applicationByHand(exec, sourceId, by);
       case 'claim_upload': {
         // Loaded on use: that file imports this one.
         const { syncUploadTask } = await import('../unchecked-uploads');
@@ -1143,6 +1160,10 @@ export class StaffTaskSources {
       return without.length - (await lettersWithoutTask(db)).length;
     });
     const rebuilt = await step('rejection alarms', rebuildRejectionTasks);
+    await step('applications by hand', async () => {
+      const { syncManualTasks } = await import('../manual-application/state');
+      return syncManualTasks();
+    });
     await step('objections', async () => {
       // Loaded on use: that file imports this one.
       const { ObjectionsService } = await import('../objections');
@@ -1167,6 +1188,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when the documents arrive, or when you record the follow-up under “Document reminders” on the claim.',
   firm_release:
     'It closes when you release the case to the law firm in the ATLAES check.',
+  manual_application:
+    'It closes when a manager records the form under “Application by hand” on the claim.',
   claim_upload:
     'It closes when the file is marked as verified or replaced in the ATLAES check.',
   claim_identity:

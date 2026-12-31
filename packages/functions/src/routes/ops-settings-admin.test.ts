@@ -129,6 +129,7 @@ describe('admin ops settings', () => {
       'intake_checks',
       'refiling',
       'survivor_packs',
+      'manual_application',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',
