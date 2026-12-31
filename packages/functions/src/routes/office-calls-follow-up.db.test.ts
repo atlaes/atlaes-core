@@ -38,7 +38,7 @@ import {
   profiles,
   users,
 } from '../drizzle/schema/shared';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import {
   clientContactLog,
   clientUpdateTasks,
@@ -743,6 +743,98 @@ describe('the promised date', () => {
       ).status
     ).toBe(200);
     expect(await seen()).toEqual([day(9), day(9)]);
+  });
+
+  it('a weekday or a day of the month needs its tick too', async () => {
+    const { claimId, userId } = await running(day(8));
+    const text = 'Our team will be in touch by the 14th.';
+    const res = await writeTo(claimId, text);
+    expect(res.status).toBe(409);
+    expect(res.body.problems.join()).toContain('"by the 14th"');
+    expect(sendClientMessageEmail).not.toHaveBeenCalled();
+    expect(await shownOf(claimId, userId)).toEqual([day(8), day(8)]);
+  });
+
+  it('the same message posted twice at once is one e-mail', async () => {
+    const { claimId } = await running(day(8));
+    vi.mocked(sendClientMessageEmail).mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      return true;
+    });
+    const answer = { promisedUpdateDate: day(10) };
+    const text = `Next update: ${by(10)}.`;
+    const all = await Promise.all([
+      writeTo(claimId, text, answer),
+      writeTo(claimId, text, answer),
+      writeTo(claimId, text, answer),
+    ]);
+    expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(1);
+    expect(all[0].body.recordedAt).toBeTruthy();
+    expect(all[1].body).toEqual(all[0].body);
+    expect(all[2].body).toEqual(all[0].body);
+    const entries = async () =>
+      (
+        await db
+          .select({ metadata: claimWorkflowStates.metadata })
+          .from(claimWorkflowStates)
+          .where(eq(claimWorkflowStates.claimId, claimId))
+      ).filter((e) => (e.metadata as any)?.type === 'client_message');
+    expect(await entries()).toHaveLength(1);
+    // Repeated after the first one was done.
+    expect((await writeTo(claimId, text, answer)).body).toEqual(all[0].body);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(1);
+    // Another text is another message, and so is the same one later.
+    await writeTo(claimId, 'Thank you.');
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
+    await db
+      .update(claimWorkflowStates)
+      .set({ createdAt: new Date(Date.now() - 10 * 60_000) })
+      .where(eq(claimWorkflowStates.claimId, claimId));
+    await writeTo(claimId, 'Thank you.');
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits for the same message from another server process', async () => {
+    const { claimId } = await running(day(8));
+    const subject = 'Your application';
+    const body = 'Dear Mei,\n\nThank you.';
+    const key = JSON.stringify([claimId, subject, body, null]);
+    const recordedAt = new Date().toISOString();
+    let mine: ReturnType<typeof writeTo> | undefined;
+    await db.transaction(async (tx: any) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`client-message:${key}`}, 0))`
+      );
+      mine = writeTo(claimId, 'Thank you.');
+      await new Promise((r) => setTimeout(r, 400));
+      await tx.insert(claimWorkflowStates).values({
+        claimId,
+        state: 'submitted',
+        triggeredBy: 'admin',
+        metadata: {
+          type: 'client_message',
+          subject,
+          body,
+          to: 'first@example.com',
+          replyTo: 'reply@example.com',
+          recordedAt,
+        },
+      });
+    });
+    expect((await mine)?.body).toMatchObject({
+      to: 'first@example.com',
+      recordedAt,
+    });
+    expect(sendClientMessageEmail).not.toHaveBeenCalled();
+  });
+
+  it('a failed delivery can be sent again at once', async () => {
+    const { claimId } = await running(day(8));
+    vi.mocked(sendClientMessageEmail).mockResolvedValueOnce(false);
+    expect((await writeTo(claimId, 'Thank you.')).status).toBe(409);
+    expect((await writeTo(claimId, 'Thank you.')).status).toBe(200);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
   });
 
   it.each([

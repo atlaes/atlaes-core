@@ -46,6 +46,13 @@ vi.mock('../utils/db', () => {
     where: () => chain,
     limit: async () => mocks.claimRows,
   };
+  // Nothing was sent before; office-calls-follow-up.db.test.ts has the rest.
+  const none = {
+    from: () => none,
+    where: () => none,
+    orderBy: () => none,
+    limit: async () => [],
+  };
   const insert = (table: unknown) => ({
     values: async (values: unknown) => {
       mocks.inserts.push({ table, values });
@@ -54,7 +61,8 @@ vi.mock('../utils/db', () => {
   return {
     db: {
       select: () => chain,
-      transaction: async (fn: (tx: unknown) => Promise<void>) => fn({ insert }),
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({ insert, select: () => none, execute: async () => [] }),
     },
   };
 });

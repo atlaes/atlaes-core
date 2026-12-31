@@ -5,7 +5,13 @@
  * only fills in the field and gives hints. Pure.
  */
 import type { PromiseAnswer } from './client-emails-api';
-import { datesAhead, datesIn, readPromises } from './promise-text';
+import {
+  datesAhead,
+  datesIn,
+  readPromises,
+  vagueTime,
+  type DayAhead,
+} from './promise-text';
 
 const MONTH_NAMES = [
   'January',
@@ -47,8 +53,12 @@ export function putPromise(body: string, iso: string): string {
 export interface PromiseForm {
   /** Chosen in the field; undefined: what the wording suggests. */
   chosen?: string | null;
-  /** Ticked: "This date is not our next update". */
-  ticked: string[];
+  /**
+   * Ticked: "This date is not our next update". Each tick is for the words
+   * the date stood in; in other words, or once more in the text, it is asked
+   * again.
+   */
+  ticked: { iso: string; words: string }[];
 }
 
 export const emptyPromise: PromiseForm = { ticked: [] };
@@ -60,6 +70,7 @@ export interface PromiseView {
   others: {
     iso: string;
     label: string;
+    words: string;
     ticked: boolean;
     /** The sentence reads like our promise. */
     likePromise: boolean;
@@ -84,20 +95,24 @@ export function promiseView(
         ? suggested[0]
         : '';
   const others = datesAhead(`${text.subject}\n\n${text.body}`, today, date).map(
-    ({ iso, written }) => ({
-      iso,
-      label:
-        written.indexOf(longDate(iso)) >= 0
-          ? longDate(iso)
-          : `${longDate(iso)} ("${written}")`,
-      ticked: form.ticked.indexOf(iso) >= 0,
-      likePromise: suggested.indexOf(iso) >= 0,
+    (day) => ({
+      ...day,
+      ticked: form.ticked.some(
+        (t) => t.iso === day.iso && t.words === day.words
+      ),
+      likePromise: suggested.indexOf(day.iso) >= 0,
     })
   );
   return {
     date,
     others,
-    hint: promiseHint(text.body, date, next, today),
+    hint: promiseHint(
+      text.body,
+      date,
+      next,
+      today,
+      others.some((o) => !o.ticked)
+    ),
     answer: {
       promisedUpdateDate: date || null,
       otherDates: others.filter((o) => o.ticked).map((o) => o.iso),
@@ -121,31 +136,44 @@ export function choosePromise(
 
 export const tickDate = (
   form: PromiseForm,
-  iso: string,
+  { iso, words }: Pick<DayAhead, 'iso' | 'words'>,
   on: boolean
 ): PromiseForm => ({
   ...form,
-  ticked: form.ticked.filter((d) => d !== iso).concat(on ? [iso] : []),
+  ticked: form.ticked
+    .filter((t) => t.iso !== iso)
+    .concat(on ? [{ iso, words }] : []),
 });
+
+/** Another text was loaded, for example from another template. */
+export const promiseAfterLoad = (
+  form: PromiseForm,
+  shown: string,
+  loaded: string
+): PromiseForm => (shown === loaded ? form : emptyPromise);
 
 /** The line under the date: what it means for the client. */
 function promiseHint(
   body: string,
   date: string,
   next: { current: string | null; ended: boolean },
-  today: string
+  today: string,
+  /** A day in the text has no answer yet. */
+  open: boolean
 ): string {
   if (next.ended)
     return 'This case has no next update: it is closed or its updates have stopped. Do not promise one.';
   if (date) {
-    if (!datesIn(body, today).some((d) => d.isos.indexOf(date) >= 0))
+    if (
+      !datesIn(body, today).some((d) => !d.loose && d.isos.indexOf(date) >= 0)
+    )
       return `Write this date in the text too, like "You'll hear from us again by ${longDate(date)}".`;
     return date === next.current
       ? 'The client has this date already.'
       : 'Once this e-mail is sent, the client sees this date in their account.';
   }
   const { promises, unclear } = readPromises(body);
-  if (promises.length || unclear.length)
+  if (promises.length || unclear.length || open || vagueTime(body))
     return 'The text may promise our next update. If so, write it like "You\'ll hear from us again by 8 January 2027" and choose that date here.';
   return next.current
     ? `No new date. The one the client has stays: ${longDate(next.current)}.`

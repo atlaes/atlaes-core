@@ -11,7 +11,7 @@
  * new date (GPR): then the client's account has to say the same.
  */
 
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
@@ -36,6 +36,9 @@ import {
 } from './mail-brand';
 import { sendClientMessageEmail } from './email';
 import { OpsSettingsService } from './ops-settings';
+
+/** The same message to the same case within this time is a repeated request. */
+export const REPEAT_WINDOW_MS = 2 * 60_000;
 
 export const CLIENT_MESSAGE_LIMITS = { subject: 200, body: 10000 } as const;
 
@@ -130,6 +133,44 @@ function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
   });
 }
 
+/** Messages being sent by this process. */
+const underWay = new Map<string, Promise<SendClientMessageResult>>();
+
+/** This message, if it went out a moment ago. */
+async function sentJustNow(
+  tx: any,
+  claimId: string,
+  m: { subject: string; body: string; promised: string | null }
+): Promise<SendClientMessageResult | null> {
+  const rows = await tx
+    .select({ metadata: claimWorkflowStates.metadata })
+    .from(claimWorkflowStates)
+    .where(
+      and(
+        eq(claimWorkflowStates.claimId, claimId),
+        gte(
+          claimWorkflowStates.createdAt,
+          new Date(Date.now() - REPEAT_WINDOW_MS)
+        ),
+        sql`${claimWorkflowStates.metadata}->>'type' = 'client_message'`,
+        sql`${claimWorkflowStates.metadata}->>'subject' = ${m.subject}`,
+        sql`${claimWorkflowStates.metadata}->>'body' = ${m.body}`,
+        sql`coalesce(${claimWorkflowStates.metadata}->>'promisedUpdateDate', '') = ${m.promised ?? ''}`
+      )
+    )
+    .orderBy(desc(claimWorkflowStates.createdAt))
+    .limit(1);
+  const first = rows[0]?.metadata;
+  return first
+    ? {
+        sent: true,
+        to: first.to,
+        replyTo: first.replyTo,
+        recordedAt: first.recordedAt,
+      }
+    : null;
+}
+
 export class ClientMessagesService {
   /** Why a message cannot go out as far as its dates go, before saving. */
   static async datesProblem(
@@ -171,7 +212,9 @@ export class ClientMessagesService {
   static async send(
     claimId: string,
     actor: ClientMessageActor,
-    input: ClientMessageInput
+    input: ClientMessageInput,
+    /** The caller sends once per event itself, and may use the same words again. */
+    options: { ownRepeatCheck?: boolean } = {}
   ): Promise<SendClientMessageResult> {
     const claim = await loadClaim(claimId);
     if (!claim) throw new Error('Claim not found');
@@ -198,58 +241,86 @@ export class ClientMessagesService {
     if (promise.problem) problems.push(promise.problem);
     if (problems.length) return { sent: false, problems };
 
-    const ok = await sendClientMessageEmail(context.to!, {
-      subject,
-      body,
-      brand: context.brand,
-      replyTo: context.replyTo,
-      signer: takeover.signer,
-    });
-    if (!ok) {
-      return {
-        sent: false,
-        problems: ['The e-mail could not be sent; nothing was recorded'],
-      };
-    }
+    const deliver = async (
+      record: (write: (tx: any) => Promise<void>) => Promise<void>
+    ): Promise<SendClientMessageResult> => {
+      const ok = await sendClientMessageEmail(context.to!, {
+        subject,
+        body,
+        brand: context.brand,
+        replyTo: context.replyTo,
+        signer: takeover.signer,
+      });
+      if (!ok)
+        return {
+          sent: false,
+          problems: ['The e-mail could not be sent; nothing was recorded'],
+        };
 
-    const recordedAt = new Date();
-    const details = {
-      type: 'client_message',
-      subject,
-      body,
-      to: context.to,
-      replyTo: context.replyTo,
-      ...(promise.date ? { promisedUpdateDate: promise.date } : {}),
-      adminUserId: actor.id,
-      adminEmail: actor.email,
-    };
-    await db.transaction(async (tx: any) => {
-      await tx.insert(claimWorkflowStates).values({
-        claimId,
-        state: claim.workflowState ?? 'draft',
-        previousState: claim.workflowState ?? null,
-        triggeredBy: 'admin',
-        metadata: details,
-        createdAt: recordedAt,
+      const recordedAt = new Date();
+      await record(async (tx) => {
+        await tx.insert(claimWorkflowStates).values({
+          claimId,
+          state: claim.workflowState ?? 'draft',
+          previousState: claim.workflowState ?? null,
+          triggeredBy: 'admin',
+          metadata: {
+            type: 'client_message',
+            subject,
+            body,
+            to: context.to,
+            replyTo: context.replyTo,
+            recordedAt: recordedAt.toISOString(),
+            ...(promise.date ? { promisedUpdateDate: promise.date } : {}),
+            adminUserId: actor.id,
+            adminEmail: actor.email,
+          },
+          createdAt: recordedAt,
+        });
+        await tx.insert(auditLogs).values({
+          userId: actor.id,
+          action: 'client_message_sent',
+          resource: 'claim',
+          resourceId: claimId,
+          details: { subject, to: context.to, replyTo: context.replyTo },
+        });
+        if (promise.date)
+          await tx
+            .update(claimCase)
+            .set({ nextClientUpdateDue: promise.date, updatedAt: recordedAt })
+            .where(eq(claimCase.id, claimId));
       });
-      await tx.insert(auditLogs).values({
-        userId: actor.id,
-        action: 'client_message_sent',
-        resource: 'claim',
-        resourceId: claimId,
-        details: { subject, to: context.to, replyTo: context.replyTo },
-      });
-      if (promise.date)
-        await tx
-          .update(claimCase)
-          .set({ nextClientUpdateDue: promise.date, updatedAt: recordedAt })
-          .where(eq(claimCase.id, claimId));
-    });
-    return {
-      sent: true,
-      to: context.to!,
-      replyTo: context.replyTo,
-      recordedAt: recordedAt.toISOString(),
+      return {
+        sent: true,
+        to: context.to!,
+        replyTo: context.replyTo,
+        recordedAt: recordedAt.toISOString(),
+      };
     };
+
+    if (options.ownRepeatCheck)
+      return deliver((write) => db.transaction(write));
+
+    // One at a time for the same message: a second click or a repeated
+    // request gets the first one's result. Requests to this process share
+    // one promise, so they do not each hold a connection; the lock is for
+    // the other processes.
+    const promised = promise.date;
+    const key = JSON.stringify([claimId, subject, body, promised]);
+    const running = underWay.get(key);
+    if (running) return running;
+    const first = db
+      .transaction(async (tx: any): Promise<SendClientMessageResult> => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`client-message:${key}`}, 0))`
+        );
+        return (
+          (await sentJustNow(tx, claimId, { subject, body, promised })) ??
+          deliver((write) => write(tx))
+        );
+      })
+      .finally(() => underWay.delete(key));
+    underWay.set(key, first);
+    return first;
   }
 }

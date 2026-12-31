@@ -1257,6 +1257,18 @@ describe('one e-mail per round of a request', () => {
     );
   });
 
+  it('two requests close together both go out, in the same words too', async () => {
+    const c = await newCase();
+    const [a, b] = await Promise.all([
+      ask(c.claimId, [{ text: 'Your contract' }], { message }),
+      ask(c.claimId, [{ text: 'Your payslip' }], { message }),
+    ]);
+    expect(a).not.toEqual(b);
+    expect(to(c.who)).toBe(2);
+    await ask(c.claimId, [{ text: 'Your passport' }], { message });
+    expect(to(c.who)).toBe(3);
+  });
+
   it('asked again twice is one round and one e-mail', async () => {
     const c = await newCase();
     const [id] = await ask(c.claimId, [{ text: 'A file' }]);

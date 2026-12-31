@@ -263,6 +263,11 @@ export interface DateFound {
   /** As days; two where "8/1/2027" can be read both ways, none if impossible. */
   isos: string[];
   written: string;
+  /** Where it stands in the text. */
+  at: number;
+  end: number;
+  /** "by Friday", "the 14th": one day, but not written as a date. */
+  loose?: boolean;
 }
 
 /** English and German, long and short. */
@@ -284,6 +289,13 @@ const NAME = `(${NAMES.join('|')})`;
 const TH = '(?:st|nd|rd|th)?';
 const YEAR = "((?:19|20)\\d{2}\\b|['’]\\d{2}\\b)";
 const JOIN = '\\s*(?:-|–|—|/|&|\\band\\b|\\bor\\b|\\bto\\b)\\s*';
+
+const ordinal = (word: string): string => {
+  for (let n = 0; n < ORDINALS.length; n++)
+    if (new RegExp(`^(?:${ORDINALS[n]})$`, 'i').test(word))
+      return String(n + 1);
+  return '0';
+};
 
 const monthOf = (name: string): number => {
   for (let n = 0; n < NAMES.length; n++)
@@ -332,13 +344,53 @@ function dayOf(
   return best || isoDay(now + 2, month, day);
 }
 
-/** Every date in the text, in the order of the forms below. */
+/** The days of the month in words, "first" to "thirty-first". */
+const COUNT =
+  'first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth'.split(
+    ' '
+  );
+const ORDINALS = COUNT.concat(
+  COUNT.slice(0, 9).map((n) => `twenty[\\s-]${n}`),
+  ['thirtieth', 'thirty[\\s-]first']
+);
+/** From Sunday, as Date counts. */
+const WEEKDAYS = [
+  'sunday|sonntag',
+  'monday|montag',
+  'tuesday|dienstag',
+  'wednesday|mittwoch',
+  'thursday|donnerstag',
+  'friday|freitag',
+  'saturday|samstag|sonnabend',
+];
+const DAYNAME = `(?:${WEEKDAYS.join('|')})`;
+const UNTIL = '\\s*(?:-|–|—|\\bto\\b|\\bthrough\\b|\\buntil\\b|\\bbis\\b)\\s*';
+
+const plusDays = (iso: string, days: number): string =>
+  new Date(Date.parse(iso) + days * 86400000).toISOString().slice(0, 10);
+
+/** "the 14th" followed by this is the day, not "the 14th page". */
+const FREE =
+  /^\s*(?:$|[.,;:!?)\u2013\u2014-]|(?:at|by|and|or|you|we|i|our|your|the|is|it|if|when|because|as|to|for|with|in|then|latest|of\s+(?:the|this|next)\s+month)\b)/i;
+/** "on the 2nd page", "by the 1st of two letters". */
+const COUNTED =
+  /^\s+(?:pages?|floor|time|line|row|section|part|copy|form|letter|document|attempt|call|reminder|payment|instal?lment|step|month|year|week|quarter|person|child|of\b(?!\s+(?:the|this|next)\s+month\b))/i;
+
+/** Every day in the text, in the order of the forms below. */
 export function datesIn(text: string, today: string): DateFound[] {
   const found: DateFound[] = [];
-  const add = (written: string, isos: (string | null)[]) => {
+  let at = 0;
+  let end = 0;
+  const add = (written: string, isos: (string | null)[], loose?: boolean) => {
     const days: string[] = [];
     for (const iso of isos) if (iso && days.indexOf(iso) < 0) days.push(iso);
-    found.push({ isos: days, written: written.replace(/\s+/g, ' ').trim() });
+    found.push({
+      isos: days,
+      written: written.replace(/\s+/g, ' ').trim(),
+      at,
+      end,
+      ...(loose ? { loose } : {}),
+    });
   };
   const each = (pattern: string, read: (m: RegExpExecArray) => void) => {
     const re = new RegExp(pattern, 'gi');
@@ -349,6 +401,8 @@ export function datesIn(text: string, today: string): DateFound[] {
         re.lastIndex = m.index + 1;
         continue;
       }
+      at = m.index;
+      end = m.index + m[0].length;
       read(m);
     }
   };
@@ -364,7 +418,7 @@ export function datesIn(text: string, today: string): DateFound[] {
 
   // "8 January 2027", "8th of Jan", "8. Januar", "8-Jan-2027", "8 to 11 May"
   each(
-    `(?:(\\d{1,2})${TH}\\.?${JOIN})?(\\d{1,2})${TH}[\\s.-]*(?:of\\s+)?${NAME}\\b(?:[\\s,.-]*${YEAR})?`,
+    `(?:(\\d{1,2})${TH}\\.?${JOIN})?(\\d{1,2})${TH}(?:\\s+day\\b)?[\\s.-]*(?:of\\s+)?${NAME}\\b(?:[\\s,.-]*${YEAR})?`,
     (m) => {
       // "1. May we ask you ...": the number of a list.
       if (
@@ -417,7 +471,149 @@ export function datesIn(text: string, today: string): DateFound[] {
     `(?:by|on|before|until|till|bis|zum|am)\\s+(?:the\\s+)?(?:${WEEKDAY},?\\s+)?(\\d{1,2})[./](\\d{1,2})(?![\\d\\w]|[./]\\s?\\d|\\.)`,
     (m) => numbers(m[0], m[1], m[2], undefined)
   );
+  // "the fourteenth of January"
+  each(
+    `(?:the\\s+)?(${ORDINALS.join('|')})\\s+(?:day\\s+)?(?:of\\s+)?${NAME}\\b(?:,?\\s+${YEAR})?`,
+    (m) => named(m[0], ordinal(m[1]), m[2], m[3])
+  );
+
+  // One day without its date. What stands in a date above is no second one.
+  let dates = found.slice();
+  const free = () => !dates.some((d) => at < d.end && end > d.at);
+  const before = () => text.slice(0, at);
+  const after = () => text.slice(end);
+
+  // "tomorrow", "bis morgen"
+  each(
+    '(?:day\\s+after\\s+tomorrow|tomorrow|übermorgen|uebermorgen|morgen)\\b',
+    (m) => {
+      if (
+        /^morgen$/i.test(m[0]) &&
+        /\b(?:guten|heute|am|jeden)\s+$/i.test(before())
+      )
+        return;
+      add(m[0], [plusDays(today, /after|ber/i.test(m[0]) ? 2 : 1)], true);
+    }
+  );
+
+  // "the 14th", "by 14th", "Thursday the 14th", "by the fourteenth"
+  const dayOnly = (m: RegExpExecArray, day: number) => {
+    if (day < 1 || day > 31 || !free()) return;
+    let year = Number(today.slice(0, 4));
+    let month = Number(today.slice(5, 7));
+    if (/^\s*of\s+next\s+month\b/i.test(after())) month += 1;
+    let iso: string | null = null;
+    while (!iso || iso <= today) {
+      if (month > 12) {
+        month -= 12;
+        year += 1;
+      }
+      iso = isoDay(year, month, day);
+      month += 1;
+    }
+    add(m[0], [iso], true);
+  };
+  each(
+    '(?:(by|on|before|until|till|from)\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)\\b',
+    (m) => {
+      if (m[1] ? !COUNTED.test(after()) : FREE.test(after()))
+        dayOnly(m, Number(m[2]));
+    }
+  );
+  each(
+    `(?:by|on|before|until|till)\\s+the\\s+(${ORDINALS.join('|')})\\b`,
+    (m) => {
+      if (FREE.test(after())) dayOnly(m, Number(ordinal(m[1])));
+    }
+  );
+  // "bis zum 14."
+  each(
+    '(?:bis(?:\\s+zum)?|spätestens\\s+am|am|zum|vor\\s+dem|ab\\s+dem)\\s+(\\d{1,2})\\.(?!\\s?\\d)',
+    (m) => dayOnly(m, Number(m[1]))
+  );
+
+  // Last: a weekday belongs to the day beside it.
+  dates = found.slice();
+  // "by Friday", "Next update: Friday", "bis Freitag", "on Fri"
+  const weekday = (m: RegExpExecArray, next: string | undefined, n: number) => {
+    if (!free()) return;
+    if (
+      /\b(?:last|past|previous|since|every|each|letzten|vergangenen|vorigen|seit|jeden)\s+$/i.test(
+        before()
+      ) ||
+      // Opening hours: "Monday to Friday".
+      new RegExp(`${DAYNAME}${UNTIL}$`, 'i').test(before()) ||
+      new RegExp(`^${UNTIL}${DAYNAME}\\b`, 'i').test(after())
+    )
+      return;
+    for (const d of dates) {
+      // "Friday, 8 January 2027" and "8 January 2027 (Friday)"
+      if (
+        d.at >= end &&
+        /^\.?[\s,(]*(?:(?:the|den|dem|der|on)\s+)?$/i.test(
+          text.slice(end, d.at)
+        )
+      )
+        return;
+      if (
+        d.end <= at &&
+        /^[\s,(]*$/.test(text.slice(d.end, at)) &&
+        d.isos.some((iso) => new Date(iso).getUTCDay() === n)
+      )
+        return;
+    }
+    const first = plusDays(
+      today,
+      (n - new Date(today).getUTCDay() + 7) % 7 || 7
+    );
+    // "next Friday" may be the one after.
+    add(m[0], next ? [first, plusDays(first, 7)] : [first], true);
+  };
+  for (let n = 0; n < 7; n++) {
+    const day = `(?:${WEEKDAYS[n]})\\b`;
+    each(
+      `(?:(?:by|on|before|until|till|bis|am|ab)\\s+)?((?:next|nächste[nr]?|naechste[nr]?|kommende[nr]?)\\s+)?${day}`,
+      (m) => weekday(m, m[1], n)
+    );
+    const short = ['Sun', 'Mon', 'Tues?', 'Wed', 'Thu(?:rs?)?', 'Fri', 'Sat'][
+      n
+    ];
+    each(`(?:by|on|before|until|till)\\s+(?:(next)\\s+)?${short}\\b`, (m) =>
+      weekday(m, m[1], n)
+    );
+  }
   return found;
+}
+
+/** A time that is no single day: "next week", "in two weeks", "soon". */
+export function vagueTime(text: string): boolean {
+  if (
+    has(
+      `\\b(?:this|next)\\s+(?:week|weekend|month|year)\\b|\\bend\\s+of\\s+(?:the\\s+|this\\s+|next\\s+)?(?:week|month|year|${MONTH})|\\bin\\s+the\\s+(?:new\\s+year|(?:next|coming)\\s+(?:few\\s+)?(?:days|weeks))\\b|\\b(?:in|early|mid|late|by)[\\s-]+${MONTH}|\\b(?:within|in)\\s+(?:the\\s+next\\s+)?(?:\\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|a\\s+few|a\\s+couple\\s+of)\\s+(?:(?:working|business)\\s+)?(?:days?|weeks?|months?)\\b|\\bshortly\\b|nächste\\s+Woche|nächsten\\s+Monat|\\bbald\\b|in\\s+Kürze`,
+      text
+    )
+  )
+    return true;
+  return has('\\bsoon\\b', text.replace(/\bas\s+soon\s+as\b/gi, ''));
+}
+
+/** "11 January 2027", with how the text puts it if that differs. */
+function dayLabel(iso: string, written: string[]): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  const long = `${day} ${MONTHS[month - 1]} ${year}`;
+  const other = written.filter(
+    (w, n) => w.indexOf(long) < 0 && written.indexOf(w) === n
+  );
+  return other.length
+    ? `${long} (${other.map((w) => `"${w}"`).join(', ')})`
+    : long;
+}
+
+export interface DayAhead {
+  iso: string;
+  label: string;
+  /** The sentences it stands in: an answer is for these words only. */
+  words: string;
 }
 
 /** The days ahead that a text names and nobody has accounted for. */
@@ -426,13 +622,29 @@ export function datesAhead(
   today: string,
   /** The next update, if one is promised. */
   promised?: string | null
-): { iso: string; written: string }[] {
-  const ahead: { iso: string; written: string }[] = [];
-  for (const date of datesIn(text, today)) {
+): DayAhead[] {
+  const ahead: { iso: string; written: string[]; words: string[] }[] = [];
+  const dates = datesIn(text, today).sort((a, b) => a.at - b.at);
+  for (const date of dates) {
     if (promised && date.isos.indexOf(promised) >= 0) continue;
     const iso = date.isos.filter((d) => d > today)[0];
-    if (iso && !ahead.some((d) => d.iso === iso))
-      ahead.push({ iso, written: date.written });
+    if (!iso) continue;
+    const [start, end] = sentenceAt(text, date.at);
+    const words = text
+      .slice(start, Math.max(end, date.end))
+      .replace(/\s+/g, ' ')
+      .trim();
+    const same = ahead.filter((d) => d.iso === iso)[0];
+    if (same) {
+      same.written.push(date.written);
+      same.words.push(words);
+    } else ahead.push({ iso, written: [date.written], words: [words] });
   }
-  return ahead.sort((a, b) => (a.iso < b.iso ? -1 : 1));
+  return ahead
+    .sort((a, b) => (a.iso < b.iso ? -1 : 1))
+    .map((d) => ({
+      iso: d.iso,
+      label: dayLabel(d.iso, d.written),
+      words: d.words.join('\n'),
+    }));
 }

@@ -74,7 +74,10 @@ export function promiseOfText(i: PromiseInput): {
   const impossible = dates.find((d) => !d.isos.length);
   if (impossible)
     return no(`"${impossible.written}" is not a day: correct it in the text`);
-  if (date && !datesIn(i.body, i.today).some((d) => d.isos.includes(date)))
+  if (
+    date &&
+    !datesIn(i.body, i.today).some((d) => !d.loose && d.isos.includes(date))
+  )
     return no(
       `The text does not name ${formatLongDate(date)}, the date in "Next update promised by": write it in the text, or change the field`
     );
@@ -82,12 +85,7 @@ export function promiseOfText(i: PromiseInput): {
     (d) => !i.otherDates?.includes(d.iso)
   );
   if (open.length) {
-    const names = open
-      .map((d) => {
-        const long = formatLongDate(d.iso);
-        return d.written.includes(long) ? long : `${long} ("${d.written}")`;
-      })
-      .join(' and ');
+    const names = open.map((d) => d.label).join(' and ');
     const tick = 'tick "This date is not our next update"';
     return no(
       i.ended

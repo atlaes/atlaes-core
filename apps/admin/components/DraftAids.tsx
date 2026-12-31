@@ -125,7 +125,7 @@ export function PromisedDate({
                 className="mt-0.5"
                 checked={other.ticked}
                 onChange={(e) =>
-                  onChange(tickDate(form, other.iso, e.target.checked), body)
+                  onChange(tickDate(form, other, e.target.checked), body)
                 }
               />
               <span>

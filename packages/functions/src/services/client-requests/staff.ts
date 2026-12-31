@@ -241,7 +241,10 @@ async function send(
   let sent = false;
   try {
     const { ClientMessagesService } = await import('../client-messages');
-    const r = await ClientMessagesService.send(claimId, actor, message);
+    const r = await ClientMessagesService.send(claimId, actor, message, {
+      // Once per round; the next round may say the same.
+      ownRepeatCheck: true,
+    });
     sent = r.sent;
     return { emailed: r.sent, emailProblems: r.sent ? [] : r.problems };
   } finally {

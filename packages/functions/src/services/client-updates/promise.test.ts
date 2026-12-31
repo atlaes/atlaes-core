@@ -211,6 +211,64 @@ describe('every date ahead is the promise or ticked', () => {
     expect(promiseOfText({ ...message, body }).problem).not.toBeNull();
   });
 
+  // Today is Thursday, 31 December 2026.
+  it.each([
+    ["By Friday you'll hear from us.", '2027-01-01', 'By Friday'],
+    ['Next update: Monday.', '2027-01-04', 'Monday'],
+    ['Wir melden uns bis Freitag.', '2027-01-01', 'bis Freitag'],
+    ['We write on Tue at the latest.', '2027-01-05', 'on Tue'],
+    ['Our team calls you tomorrow.', '2027-01-01', 'tomorrow'],
+    ['Wir melden uns übermorgen.', '2027-01-02', 'übermorgen'],
+    ['Our team will be in touch on the 14th.', '2027-01-14', 'on the 14th'],
+    ["You'll hear from us Thursday the 14th.", '2027-01-14', 'the 14th'],
+    ["By the fourteenth you'll hear more.", '2027-01-14', 'By the fourteenth'],
+    ['Wir melden uns bis zum 14.', '2027-01-14', 'bis zum 14.'],
+    ['We write by the fourteenth of January.', '2027-01-14', 'fourteenth of'],
+    ['We write by the 14th day of January.', '2027-01-14', '14th day of'],
+  ])('one day without its date needs an answer: %s', (body, iso, words) => {
+    const { problem } = promiseOfText({ ...message, body });
+    expect(problem).toContain(words);
+    expect(datesAhead(body, message.today).map((d) => d.iso)).toEqual([iso]);
+    expect(promiseOfText({ ...message, body, otherDates: [iso] })).toEqual({
+      date: null,
+      problem: null,
+    });
+  });
+
+  it('a promise is written as a date, not as a weekday', () => {
+    const promised = { ...message, promisedUpdateDate: '2027-01-08' };
+    expect(
+      promiseOfText({ ...promised, body: 'We write by next Friday.' }).problem
+    ).toContain('does not name 8 January 2027');
+    for (const body of [
+      'We write by Friday, 8 January 2027.',
+      'We write by 8 January 2027 (Friday).',
+      'We write by Friday the 8th of January.',
+      'We write next Friday, so by 8 January 2027.',
+    ])
+      expect(promiseOfText({ ...promised, body }), body).toEqual({
+        date: '2027-01-08',
+        problem: null,
+      });
+  });
+
+  it('periods, past days and counted things need no answer', () => {
+    for (const body of [
+      "You'll hear from us next week.",
+      'We write in two weeks, or soon after.',
+      'We called the office last Monday.',
+      'We are here Monday to Friday, and closed on Sundays.',
+      'It is on the 2nd page, the 1st of two letters.',
+      'This is the second reminder on the first page.',
+      'Guten Morgen Ana, thank you.',
+      'We wrote on Monday, 28 December 2026.',
+    ])
+      expect(promiseOfText({ ...message, body }), body).toEqual({
+        date: null,
+        problem: null,
+      });
+  });
+
   it('reads both days of a span', () => {
     for (const body of [
       'between 8 and 11 January 2027',
@@ -270,7 +328,7 @@ describe('the form beside the text', () => {
       promisedUpdateDate: '2027-01-11',
       otherDates: [],
     });
-    const form = admin.tickDate(admin.emptyPromise, '2027-01-05', true);
+    const form = admin.tickDate(admin.emptyPromise, first.others[0], true);
     const { answer } = view(body, form);
     expect(answer.otherDates).toEqual(['2027-01-05']);
     expect(
@@ -283,7 +341,7 @@ describe('the form beside the text', () => {
       })
     ).toEqual({ date: '2027-01-11', problem: null });
     expect(
-      view(body, admin.tickDate(form, '2027-01-05', false)).answer.otherDates
+      view(body, admin.tickDate(form, first.others[0], false)).answer.otherDates
     ).toEqual([]);
   });
 
@@ -315,6 +373,66 @@ describe('the form beside the text', () => {
       date: '',
       others: [{ iso: '2027-01-08', likePromise: true }],
     });
+  });
+
+  it('a tick is for the words it was given for', () => {
+    const refund = "We'll transfer your refund by 11 January 2027.";
+    const tick = (body: string) =>
+      admin.tickDate(admin.emptyPromise, view(body).others[0], true);
+    const form = tick(refund);
+    expect(view(refund, form).answer.otherDates).toEqual(['2027-01-11']);
+    // Changes elsewhere leave it.
+    expect(
+      view(`Hello Ana.\n\n${refund}\n\nKind regards`, form).answer.otherDates
+    ).toEqual(['2027-01-11']);
+    for (const body of [
+      "By 11 January 2027 you'll hear from us again.",
+      `${refund} Our team will be in touch by 11 January 2027.`,
+      `${refund} Our team will be in touch by Monday 11 January.`,
+    ]) {
+      const { answer } = view(body, form);
+      expect(answer.otherDates, body).toEqual([]);
+      expect(
+        promiseOfText({
+          ...base,
+          today,
+          body,
+          acknowledgement: true,
+          ...answer,
+        }).problem,
+        body
+      ).toContain('11 January 2027');
+    }
+    // Gone and back in other words.
+    expect(view('Thank you.', form).answer.otherDates).toEqual([]);
+  });
+
+  it('another template starts without answers', () => {
+    const form = admin.choosePromise(
+      admin.emptyPromise,
+      'Next update: 11 January 2027.',
+      '2027-01-11'
+    ).form;
+    expect(admin.promiseAfterLoad(form, 'a', 'a')).toBe(form);
+    expect(admin.promiseAfterLoad(form, 'a', 'b')).toEqual(admin.emptyPromise);
+  });
+
+  it.each([
+    "By Friday you'll hear from us.",
+    'Our team will be in touch by Friday.',
+    'Next update: Friday.',
+    "Next week you'll hear from us.",
+    'Our team will be in touch in two weeks.',
+    'Our team will be in touch soon.',
+    "In January you'll hear from us.",
+  ])('the hint does not say that nothing changes: %s', (body) => {
+    expect(view(body).hint).toContain('may promise our next update');
+  });
+
+  it('the hint says so when nothing is open', () => {
+    const body = "We'll write as soon as we have news. The bank opens Friday.";
+    const form = admin.tickDate(admin.emptyPromise, view(body).others[0], true);
+    expect(view(body, form).hint).toContain('No new date');
   });
 
   it('a closed case gets no date', () => {

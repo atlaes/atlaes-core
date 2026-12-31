@@ -34,7 +34,7 @@ import {
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
-import { emptyPromise, promiseView } from '@/lib/promise-rules';
+import { emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { needsEvidenceCheck } from '@/lib/client-update-rules';
@@ -176,11 +176,14 @@ function DraftTask({
 }) {
   const [subject, setSubject] = useState(task.draftSubject ?? '');
   const [body, setBody] = useState(task.draftBody ?? '');
+  const [promise, setPromise] = useState(emptyPromise);
   useEffect(() => {
+    setPromise((form) => promiseAfterLoad(form, body, task.draftBody ?? ''));
     setSubject(task.draftSubject ?? '');
     setBody(task.draftBody ?? '');
+    // Only when another text arrives, not while staff type.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.draftSubject, task.draftBody]);
-  const [promise, setPromise] = useState(emptyPromise);
   const dirty = subject !== (task.draftSubject ?? '') || body !== (task.draftBody ?? '');
 
   const save = useMutation({
