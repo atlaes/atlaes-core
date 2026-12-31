@@ -297,7 +297,7 @@ beforeAll(async () => {
       'summitfx_collection',
       {
         holder: 'Collection (test)',
-        iban: 'DE12500105170648489890',
+        iban: 'DE02120300000000202051',
         bic: 'INGDDEFFXXX',
         bankName: 'Test bank',
       } as any,
