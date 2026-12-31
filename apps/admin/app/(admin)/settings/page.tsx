@@ -39,6 +39,7 @@ import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
+import { ObjectionSettingsCard } from '@/components/ObjectionSettingsCard';
 import { StatementConfirmCard } from '@/components/StatementConfirmCard';
 import { LetterTranslationCard } from '@/components/letters/LetterTranslationCard';
 import { StatementWarningCard } from '@/components/StatementWarningCard';
@@ -95,6 +96,7 @@ function SettingsContent() {
         <LawFirmMonitorSettingsCard />
         <A1002ValidityCard />
         <OfficeCallSettingsCard />
+        <ObjectionSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">

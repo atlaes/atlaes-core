@@ -22,6 +22,7 @@ export type OpsSettingKey =
   | 'law_firm_monitor'
   | 'retention_trial_runs'
   | 'office_call_rules'
+  | 'objections'
   | 'client_more_time'
   | 'a1002_validity'
   | 'statement_warning'
@@ -153,6 +154,12 @@ export interface OfficeCallRulesSetting {
   retryWorkingDays: number;
   daysBeforeClientUpdate: number;
   failedCallsBeforeLetter: number;
+}
+
+/** Objections: client updates in days, one review in calendar months. */
+export interface ObjectionsSetting {
+  updateDays: number;
+  reviewMonths: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
@@ -352,6 +359,10 @@ export async function saveOpsSetting(
   value: OfficeCallRulesSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'objections',
+  value: ObjectionsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'client_more_time',
   value: ClientMoreTimeSetting
 ): Promise<OpsSetting>;
@@ -392,6 +403,7 @@ export async function saveOpsSetting(
     | StaffOverdueAlertSetting
     | LawFirmMonitorSetting
     | OfficeCallRulesSetting
+    | ObjectionsSetting
     | ClientMoreTimeSetting
     | A1002ValiditySetting
     | StatementWarningSetting
