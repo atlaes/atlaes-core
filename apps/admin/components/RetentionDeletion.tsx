@@ -44,7 +44,7 @@ import {
   inputClass,
 } from '@/components/ui';
 
-const useDeletionSettings = () =>
+export const useDeletionSettings = () =>
   useQuery({
     queryKey: [...PRIVACY_KEY, 'deletion-settings'],
     queryFn: getDeletionSettings,

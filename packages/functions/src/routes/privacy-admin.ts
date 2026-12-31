@@ -45,11 +45,13 @@ import { RETENTION_CLASSES } from '../utils/privacy-periods';
 import { CLOSURE_KINDS, HOLD_KINDS } from '../utils/retention-rules';
 import { answer } from './privacy-answer';
 import retentionDeleteAdmin from './retention-delete-admin';
+import testDataAdmin from './test-data-admin';
 
 const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
 const managers = requireCapability('privacy.manage');
 router.route('/deletion', retentionDeleteAdmin);
+router.route('/test-data', testDataAdmin);
 
 const id = (c: Context) => c.req.param('id') as string;
 const uuid = validateUuidParams('id');

@@ -319,7 +319,7 @@ export class DeletionNoticeService {
 
   /** The day named to a client has come: a manager deletes, no job does. */
   private static async remind(today: IsoDate): Promise<void> {
-    const due: { batchId: string; deleteOn: IsoDate }[] = await db
+    const due: { batchId: string; deleteOn: IsoDate | null }[] = await db
       .selectDistinct({
         batchId: retentionBatchItems.batchId,
         deleteOn: retentionNotices.deleteOn,

@@ -351,7 +351,9 @@ describe('the privacy code writes its own tables only', () => {
       (f) => `services/privacy/${f}`
     ),
     'routes/privacy-admin.ts',
+    'routes/privacy-answer.ts',
     'routes/retention-delete-admin.ts',
+    'routes/test-data-admin.ts',
     'retention-cron.handler.ts',
   ].filter((f) => !f.endsWith('.test.ts'));
   /**
@@ -362,6 +364,7 @@ describe('the privacy code writes its own tables only', () => {
   const DELETE = [
     'services/privacy/erase.ts',
     'services/privacy/retention-delete.ts',
+    'services/privacy/test-data.ts',
   ];
   const OWN = [
     'accountSignIns',
@@ -386,7 +389,11 @@ describe('the privacy code writes its own tables only', () => {
     // Works on tables named by the catalog, see its header.
     const writes = file.endsWith('/erase.ts')
       ? []
-      : [...code.matchAll(/(?<!Service)\.(insert|update|delete)\(\s*(\w*)/g)];
+      : [
+          ...code.matchAll(
+            /(?<!Service|createHash\('sha256'\)\s*)\.(insert|update|delete)\(\s*(\w*)/g
+          ),
+        ];
     for (const [, verb, table] of writes) {
       expect(verb, table).not.toBe('delete');
       expect(OWN).toContain(table);
@@ -398,7 +405,7 @@ describe('the privacy code writes its own tables only', () => {
     expect(code).not.toMatch(/services\/email|client-s3|client-ses/);
   });
 
-  it('only the two checked ways lead to a deletion', () => {
+  it('only the checked ways lead to a deletion', () => {
     const all = (readdirSync(root, { recursive: true }) as string[]).filter(
       (f) => f.endsWith('.ts') && !f.endsWith('.test.ts')
     );
@@ -412,10 +419,22 @@ describe('the privacy code writes its own tables only', () => {
     expect(users(/\bdeleteItem\(|\beraseWaitingFiles\(/)).toEqual([
       'services/privacy/erase-files.ts',
       'services/privacy/retention-delete.ts',
+      'services/privacy/test-data.ts',
+    ]);
+    // By a manager's request only, never by a job.
+    expect(users(/\bTestDataService\b/)).toEqual([
+      'routes/test-data-admin.ts',
+      'services/privacy/test-data.ts',
     ]);
     expect(users(/\bRetentionDeleteService\.run\(/)).toEqual([
       'routes/retention-delete-admin.ts',
     ]);
+  });
+
+  it('test data: no outside service is contacted', () => {
+    expect(source('services/privacy/test-data.ts')).not.toMatch(
+      /lexoffice|lexware['/]|lettershop|stripe['/]|client-mails|fetch\(/i
+    );
   });
 
   it('only the notices before a deletion may send an e-mail', () => {
