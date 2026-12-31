@@ -109,6 +109,8 @@ export interface MoneyFacts {
 export interface ClaimFacts {
   today: IsoDate;
   status: string;
+  /** A payout customer (claims.payout_only): ATLAES files nothing. */
+  payoutOnly: boolean;
   caseType: ClaimCaseType;
   route: 'law_firm' | 'direct';
   ended: EndedState | null;
@@ -546,7 +548,15 @@ export function placeClaim(f: ClaimFacts): Placement {
   if (ended) return ended;
   if (isIntake(f.status))
     return at('intake', 'Application not finished', 'client');
-  const later = payout(f) ?? rejected(f) ?? posted(f);
+  const paying = payout(f);
+  // Nothing to prepare, release or post, also before its payment is booked
+  // and after it was taken back.
+  if (f.payoutOnly)
+    return (
+      paying ??
+      at('payout', 'Payout customer', 'atlaes', 'No payment assigned yet')
+    );
+  const later = paying ?? rejected(f) ?? posted(f);
   if (later) return later;
   if (f.stopped)
     return at(

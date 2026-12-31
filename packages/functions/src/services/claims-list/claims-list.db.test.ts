@@ -188,6 +188,7 @@ const EXPECTED: Record<ClaimView, string[]> = {
     'NoBescheid',
     'NoFunds',
     'OnHold',
+    'PayoutCustomer',
     'Returned',
     'Sent',
     'Signed',
@@ -308,6 +309,13 @@ async function payouts() {
   await payoutOf('ZePending', unsigned);
   await payoutOf('Signed', {}, {});
   await payoutOf('Sent', {}, { status: 'paid', paidOn: today });
+  // As services/payout-customers creates it, before a payment is assigned.
+  await claim('PayoutCustomer', {
+    payoutOnly: true,
+    status: 'processing',
+    handlingRoute: 'law_firm',
+    submittedAt: null,
+  });
   await claim('OnHold', {
     ...posted,
     payoutHoldAt: new Date(),
@@ -466,6 +474,18 @@ describe('the views', () => {
       'Account closed',
       'atlaes',
     ]);
+  });
+
+  it('shows a payout customer as a payout, also under the old "Processing"', async () => {
+    const w = await workOf('PayoutCustomer');
+    expect([w.view, w.stage, w.waitingOn]).toEqual([
+      'payout',
+      'Payout customer',
+      'atlaes',
+    ]);
+    expect(names(await list({ status: 'processing' }))).toContain(
+      'PayoutCustomer'
+    );
   });
 
   it('names a transfer as the payments page does', async () => {

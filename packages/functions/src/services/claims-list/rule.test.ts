@@ -41,6 +41,7 @@ const rejection = (over: Partial<RejectionFacts> = {}): RejectionFacts => ({
 const facts = (over: Partial<ClaimFacts> = {}): ClaimFacts => ({
   today,
   status: 'submitted',
+  payoutOnly: false,
   caseType: 'drv_refund',
   route: 'law_firm',
   ended: null,
@@ -246,6 +247,28 @@ describe('the route', () => {
         downloadedOn: '2027-03-02',
       })
     ).toEqual(['preparation', 'To be submitted', 'atlaes']);
+  });
+});
+
+describe('Payout customers', () => {
+  it('are never in preparation, with the firm or with the office', () => {
+    const nothing = ['payout', 'Payout customer', 'atlaes'];
+    for (const over of [
+      {},
+      { status: 'processing', reviewStatus: null },
+      { releasedOn: '2027-03-01' },
+      posted,
+      { fileFrom: '2027-08-01', identity: 'waiting' as const },
+    ])
+      expect(at({ payoutOnly: true, ...over })).toEqual(nothing);
+    // With a payment it is a payout like any other, and it can end.
+    expect(
+      at({
+        payoutOnly: true,
+        money: money({ release: release({ signedOn: null }) }),
+      })[1]
+    ).toBe('Payment instruction (ZE) pending');
+    expect(at({ payoutOnly: true, ended: 'completed' })[0]).toBe('closed');
   });
 });
 

@@ -164,6 +164,7 @@ const loadClaims = (filters: ClaimListFilters) =>
       id: claimsTable.id,
       userId: claimsTable.userId,
       status: claimsTable.status,
+      payoutOnly: claimsTable.payoutOnly,
       caseType: claimsTable.caseType,
       pensionType: claimsTable.pensionType,
       applicationId: claimsTable.applicationId,
@@ -519,6 +520,7 @@ function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
   return {
     today,
     status: c.status ?? 'draft',
+    payoutOnly: c.payoutOnly,
     caseType,
     route,
     ended: c.ended,
