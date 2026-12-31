@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mail, Send } from 'lucide-react';
 import {
@@ -39,7 +39,8 @@ import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
 import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
-import { needsEvidenceCheck } from '@/lib/client-update-rules';
+import { FollowUpOverride, NewsBox } from '@/components/SendAnswers';
+import { keepTyped, needsEvidenceCheck, newsAnswer, newsTick, outdatedKey, outdatedNote, setAsideBecause, type NewsTick } from '@/lib/client-update-rules';
 
 function Problems({ outcome }: { outcome: SendOutcome | undefined }) {
   if (!outcome || outcome.sent || outcome.repeated) return null;
@@ -85,14 +86,17 @@ function Composer({
   );
   const next = context.nextUpdate;
   const [promise, setPromise] = useState(emptyPromise);
+  const [news, setNews] = useState<NewsTick | null>(null);
   const send = useMutation({
     mutationFn: () =>
       sendClientMessage(claimId, {
         subject,
         body,
         ...(next ? promiseView(promise, { subject, body }, next, todayBerlin()).answer : {}),
+        tellsNews: newsAnswer(news, body),
       }),
     onSuccess: (outcome) => {
+      if (!outcome.sent && !outcome.repeated && outcome.question) setNews(newsTick(outcome.question, body));
       if (outcome.sent || outcome.repeated) onSent({ ...outcome, to: outcome.to ?? context.to ?? undefined });
     },
   });
@@ -144,6 +148,7 @@ function Composer({
           onChange={(form, text) => { setPromise(form); setBody(text); }}
         />
       )}
+      <NewsBox tick={news} text={body} onChange={setNews} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={!ready || send.isPending} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -156,6 +161,25 @@ function Composer({
       <Problems outcome={send.data} />
       {send.isError && <ErrorText error={send.error} fallback="Could not send the e-mail" />}
     </div>
+  );
+}
+
+/** What stood in a draft before the platform wrote it again. */
+function EarlierTexts({ task }: { task: ClientUpdateTask }) {
+  if (!task.history?.length) return null;
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer text-gray-700">Written again by the platform: earlier text ({task.history.length})</summary>
+      <ul className="mt-2 space-y-3">
+        {task.history.map((h) => (
+          <li key={h.at} className="text-gray-600">
+            <p className="text-xs text-gray-500">{formatDate(h.at, true)} · {h.because}</p>
+            <p className="mt-1 font-medium">{h.subject}</p>
+            <p className="whitespace-pre-line">{h.body}</p>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -179,42 +203,58 @@ function DraftTask({
   const [subject, setSubject] = useState(task.draftSubject ?? '');
   const [body, setBody] = useState(task.draftBody ?? '');
   const [promise, setPromise] = useState(emptyPromise);
+  const incoming = { subject: task.draftSubject ?? '', body: task.draftBody ?? '' };
+  // The text on screen as it came from the server, and which one it is.
+  const [loaded, setLoaded] = useState({ ...incoming, version: task.version });
+  // A new template or deadline replaces the text on purpose.
+  const replace = useRef(false);
+  const load = () => {
+    replace.current = false;
+    setPromise((form) => promiseAfterLoad(form, body, incoming.body));
+    setSubject(incoming.subject);
+    setBody(incoming.body);
+    setLoaded({ ...incoming, version: task.version });
+  };
+  const newer = keepTyped(loaded, { subject, body }, incoming);
   useEffect(() => {
-    setPromise((form) => promiseAfterLoad(form, body, task.draftBody ?? ''));
-    setSubject(task.draftSubject ?? '');
-    setBody(task.draftBody ?? '');
+    if (replace.current || !newer) load();
     // Only when another text arrives, not while staff type.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [task.draftSubject, task.draftBody]);
-  const dirty = subject !== (task.draftSubject ?? '') || body !== (task.draftBody ?? '');
+  }, [task.version]);
+  const dirty = subject !== incoming.subject || body !== incoming.body;
+  const typed = { draftSubject: subject, draftBody: body, seenVersion: loaded.version };
 
   const save = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { draftSubject: subject, draftBody: body }),
+    mutationFn: () => updateTaskDraft(task.id, typed),
     onSuccess: onChanged,
   });
   const old = isOldDeadlineDraft(task);
   const [deadline, setDeadline] = useState('');
   const putDeadline = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { customerActionDue: deadline }),
-    onSuccess: onChanged,
+    mutationFn: () => updateTaskDraft(task.id, { customerActionDue: deadline, seenVersion: loaded.version }),
+    onSuccess: () => { replace.current = true; onChanged(); },
   });
+  const [news, setNews] = useState<NewsTick | null>(null);
   const send = useMutation({
-    mutationFn: async () => {
-      if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
-      return sendTask(task.id, { ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to });
+    mutationFn: async (followUpOverride?: { key: string; reason: string }) => {
+      const saved = dirty ? await updateTaskDraft(task.id, typed) : null;
+      return sendTask(task.id, { seenVersion: saved?.version ?? loaded.version, ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to, tellsNews: newsAnswer(news, body), followUpOverride });
     },
+    // Also when it was refused: the server may have written the draft again.
     onSuccess: (outcome) => {
-      if (outcome.sent || dirty) onChanged();
+      if (!outcome.sent && !outcome.repeated && outcome.question) setNews(newsTick(outcome.question, body));
+      onChanged();
     },
   });
   const checked = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? { draftSubject: subject, draftBody: body } : {}), evidenceChecked: true }),
+    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? typed : { seenVersion: loaded.version }), evidenceChecked: true, seenOutdated: outdatedKey(task), seenContact: data.newestContact ?? null }),
     onSuccess: () => { send.reset(); onChanged(); },
   });
+  const outdated = outdatedNote(task);
   const datesChanged = postingDateChange(task);
   const confirm = useMutation({
     mutationFn: async () => {
-      if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
+      if (dirty) await updateTaskDraft(task.id, typed);
       await confirmDraftDates(task.id);
     },
     onSuccess: onChanged,
@@ -246,7 +286,22 @@ function DraftTask({
           {confirm.isError && <ErrorText error={confirm.error} fallback="Could not save" />}
         </div>
       )}
-      <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} heldReason={data.templatesHeldReason} unsaved={dirty} onChanged={onChanged} />
+      {outdated && (
+        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>This draft is outdated. {outdated} It was changed by hand, so its text was kept: correct it, choose another template or discard it.</p>
+          <Button size="sm" disabled={checked.isPending || newer} onClick={() => checked.mutate()}>
+            {checked.isPending ? 'Saving…' : 'I have checked the text, it is right'}
+          </Button>
+        </div>
+      )}
+      {newer && (
+        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>Something new is on file and this draft was written again. Below is still what you typed.</p>
+          <Button size="sm" onClick={load}>Show the new text</Button>
+        </div>
+      )}
+      <EarlierTexts task={task} />
+      <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} heldReason={data.templatesHeldReason} unsaved={dirty} onChanged={() => { replace.current = true; onChanged(); }} />
       {(task.templateKey === 'M5' || task.templateKey === 'M6B') && (
         <DraftReviewer task={task} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} disabled={dirty} onChanged={onChanged} />
       )}
@@ -288,8 +343,9 @@ function DraftTask({
         action={data.case.nextOfficeAction}
         onChange={(form, text) => { setPromise(form); setBody(text); }}
       />
+      <NewsBox tick={news} text={body} onChange={setNews} />
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
+        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate(undefined)}>
           <Send className="h-3.5 w-3.5" />
           {send.isPending ? 'Sending…' : 'Send to client'}
         </Button>
@@ -299,6 +355,9 @@ function DraftTask({
         <DiscardDraft task={task} onChanged={onChanged} />
       </div>
       <Problems outcome={send.data} />
+      {send.data && !send.data.sent && !send.data.repeated && send.data.followUp && !outdated && !dirty && (
+        <FollowUpOverride followUp={send.data.followUp} pending={send.isPending} onSend={(o) => send.mutate(o)} />
+      )}
       {send.data && !send.data.sent && needsEvidenceCheck(send.data.problems) && (
         <Button size="sm" disabled={checked.isPending} onClick={() => checked.mutate()}>
           {checked.isPending ? 'Saving…' : 'I have checked the text against the new contact'}
@@ -370,6 +429,7 @@ export function ClientEmailsCard({
   const data = caseQuery.data;
   const templates = new Map((data?.templates ?? []).map((t) => [t.key, t]));
   const open = (data?.tasks ?? []).filter((t) => t.status === 'open');
+  const setAside = (data?.tasks ?? []).filter((t) => setAsideBecause(t));
   const sent = (data?.tasks ?? [])
     .filter((t) => t.status === 'sent' || t.status === 'done')
     .sort((a, b) => new Date(b.sentAt ?? 0).getTime() - new Date(a.sentAt ?? 0).getTime());
@@ -435,6 +495,24 @@ export function ClientEmailsCard({
               </ul>
             )}
           </div>
+
+          {setAside.length > 0 && (
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-gray-900">Drafts set aside ({setAside.length})</h3>
+              <ul className="divide-y divide-gray-100 text-sm">
+                {setAside.map((t) => (
+                  <li key={t.id} className="py-2">
+                    <details>
+                      <summary className="cursor-pointer text-gray-900">{t.draftSubject ?? 'Update'}</summary>
+                      <p className="mt-2 text-xs text-gray-500">Not sent. {setAsideBecause(t)}</p>
+                      <p className="mt-1 whitespace-pre-line text-gray-600">{t.draftBody}</p>
+                      <EarlierTexts task={t} />
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {sent.length > 0 && (
             <div>

@@ -8,6 +8,7 @@ import {
   callChoices,
   callDateOf,
   complaintStatus,
+  callIsLate,
   sentBody,
   sentProblem,
   type SentForm,
@@ -39,6 +40,7 @@ const form: SentForm = {
   officeReference: ' ',
   callAfter: 14,
   callOn: '',
+  callReason: '',
 };
 
 describe('complaint form', () => {
@@ -76,6 +78,7 @@ describe('complaint form', () => {
       channel: 'portal',
       officeReference: null,
       callOn: null,
+      callReason: null,
     });
     expect(sentBody({ ...form, callAfter: 21 }, 14, today).callOn).toBe(
       '2026-12-10'
@@ -85,6 +88,24 @@ describe('complaint form', () => {
     expect(sentBody({ ...own, callOn: '2026-11-25' }, 14, today).callOn).toBe(
       '2026-11-25'
     );
+  });
+
+  it('a call later than staff may plan it needs a manager and a reason', () => {
+    const late = { ...form, callAfter: 28 };
+    const last = '2026-11-28';
+    expect(callIsLate(late, 14, last, today)).toBe(true);
+    // The days of the setting are fine for everybody.
+    expect(callIsLate(form, 14, last, today)).toBe(false);
+    expect(callIsLate(late, 28, last, today)).toBe(false);
+    expect(sentProblem(late, null, today, { manager: false })).toContain(
+      'ask a manager'
+    );
+    expect(sentProblem(late, null, today, { manager: true })).toContain(
+      'reason'
+    );
+    const why = { ...late, callReason: ' Office closed ' };
+    expect(sentProblem(why, null, today, { manager: true })).toBeNull();
+    expect(sentBody(why, 14, today).callReason).toBe('Office closed');
   });
 
   it('says that a complaint without proof is not sent', () => {

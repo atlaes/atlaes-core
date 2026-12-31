@@ -51,6 +51,8 @@ export interface SentForm {
   /** Days after sending, or a date of its own. */
   callAfter: number | 'date';
   callOn: string;
+  /** Why a manager plans it later than staff may. */
+  callReason: string;
 }
 
 /** The planned call as the server will set it; '' while a date is missing. */
@@ -64,12 +66,27 @@ export function callDateOf(
   return due < today ? today : due;
 }
 
+/** Later than staff may plan it, unless Settings says so. */
+export const callIsLate = (
+  f: Pick<SentForm, 'sentOn' | 'callAfter' | 'callOn'>,
+  setting: number,
+  lastCallDay: string,
+  today: string
+): boolean => {
+  const call = callDateOf(f, today);
+  return (
+    call > lastCallDay && call > callDateOf({ ...f, callAfter: setting }, today)
+  );
+};
+
 /** Why it cannot be recorded yet; null: it can. */
 export function sentProblem(
   f: SentForm,
   /** The proof that is on file from before. */
   onFile: ProofKind | null,
-  today: string
+  today: string,
+  /** A late call (`callIsLate`): only a manager, with a reason. */
+  late: { manager: boolean } | null = null
 ): string | null {
   if (!f.sentOn || f.sentOn > today)
     return 'Enter the date it was sent: today or earlier.';
@@ -80,6 +97,9 @@ export function sentProblem(
   const call = callDateOf(f, today);
   if (!call || call < today)
     return 'Choose the date of the call: today or later.';
+  if (late && !late.manager)
+    return 'This call is too far ahead: choose an earlier day or ask a manager.';
+  if (late && !f.callReason.trim()) return 'Give the reason for the late call.';
   return null;
 }
 
@@ -89,6 +109,7 @@ export const sentBody = (f: SentForm, setting: number, today: string) => ({
   officeReference: f.officeReference.trim() || null,
   // The server counts the days of the setting itself.
   callOn: f.callAfter === setting ? null : callDateOf(f, today),
+  callReason: f.callReason.trim() || null,
 });
 
 export interface ComplaintState {

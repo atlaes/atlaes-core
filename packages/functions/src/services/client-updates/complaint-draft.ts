@@ -8,7 +8,6 @@
 
 import { waitInWords } from '../../utils/complaints';
 import { elapsedOf } from '../office-calls/dates';
-import type { TemplateFacts } from './applicable-templates';
 import {
   addDays,
   formatLongDate,
@@ -34,14 +33,6 @@ export interface ComplaintDates {
   submissionDate: IsoDate;
   today: IsoDate;
 }
-
-/**
- * M6A tells the client "from now on … at least every two weeks", also before
- * six months. Once it is sent, no update may promise the next one later.
- * Null: the usual interval.
- */
-export const intervalLimit = (f: Pick<TemplateFacts, 'sent'>): number | null =>
-  f.sent.includes('M6A') ? FORTNIGHTLY_INTERVAL_DAYS : null;
 
 /** The last day this text may promise. */
 const lastDay = (today: IsoDate) => addDays(today, FORTNIGHTLY_INTERVAL_DAYS);

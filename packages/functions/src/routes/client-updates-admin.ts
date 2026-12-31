@@ -23,6 +23,10 @@ import {
 import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
+import {
+  DRAFT_CHANGED,
+  historyOf,
+} from '../services/client-updates/draft-version';
 import { PayoutFlowService } from '../services/payout-flow';
 import { REVIEWER_ROLES } from '../services/client-updates/senior-review';
 import { StaffTaskError } from '../services/staff-tasks';
@@ -62,6 +66,9 @@ function fail(c: any, error: unknown, label: string) {
   const message = error instanceof Error ? error.message : 'Request failed';
   if (/not found/i.test(message) || /^No application/.test(message)) {
     return c.json({ success: false, error: message }, 404);
+  }
+  if (/changed in the meantime/.test(message)) {
+    return c.json({ success: false, error: message }, 409);
   }
   if (/needs|not open|Not an|Invalid|Rescheduling/.test(message)) {
     return c.json({ success: false, error: message }, 400);
@@ -140,6 +147,9 @@ const draftPatchSchema = z.object({
   templateKey: z.enum(CLIENT_UPDATE_TEMPLATES).optional(),
   replaceEdits: z.boolean().optional(),
   evidenceChecked: z.boolean().optional(),
+  seenVersion: z.string().max(40).optional(),
+  seenOutdated: z.string().max(200).nullable().optional(),
+  seenContact: z.string().uuid().nullable().optional(),
   variables: stringMap.optional(),
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
@@ -154,6 +164,14 @@ router.patch('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
   const parsed = await parseJson(c, draftPatchSchema);
   if (!parsed.ok) return parsed.res;
   try {
+    const { seenVersion, draftBody, draftSubject } = parsed.data;
+    // A page from before this rule names no version. Its text may be older
+    // than what the engine wrote.
+    if (!seenVersion && (draftBody ?? draftSubject) !== undefined) {
+      const now = await ClientUpdatesService.getTask(c.req.param('taskId'));
+      if (historyOf(now?.variables ?? null).length)
+        throw new Error(DRAFT_CHANGED);
+    }
     const task = await ClientUpdatesService.updateTaskDraft(
       c.req.param('taskId'),
       parsed.data,
@@ -187,11 +205,25 @@ const promiseAnswer = {
   promisedUpdateDate: isoDate.nullable().optional(),
   otherDates: z.array(isoDate).max(50).optional(),
 };
+const tellsNews = z
+  .object({ news: z.enum(['funds', 'decision']), told: z.boolean() })
+  .nullable()
+  .optional();
 const sendSchema = z.object({
   ...promiseAnswer,
+  tellsNews,
+  /** Managers only (checked in the service). */
+  followUpOverride: z
+    .object({
+      key: z.string().max(200),
+      reason: z.string().trim().min(3).max(1000),
+    })
+    .nullable()
+    .optional(),
   routineAcknowledgement: z.boolean().optional(),
   statedContactDates: z.array(isoDate).optional(),
   expectedTo: z.string().max(255).nullable().optional(),
+  seenVersion: z.string().max(40).optional(),
 });
 
 /**
@@ -598,6 +630,7 @@ const messageSchema = z.object({
   subject: z.string().max(CLIENT_MESSAGE_LIMITS.subject),
   body: z.string().max(CLIENT_MESSAGE_LIMITS.body),
   ...promiseAnswer,
+  tellsNews,
 });
 
 /**

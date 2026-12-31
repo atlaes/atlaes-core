@@ -18,6 +18,7 @@ import {
   PROOF_OF_CHANNEL,
   callChoices,
   callDateOf,
+  callIsLate,
   complaintStatus,
   sentBody,
   sentProblem,
@@ -402,12 +403,19 @@ function SentFormView({
     officeReference: '',
     callAfter: data.callDays,
     callOn: '',
+    callReason: '',
   });
   const set = (change: Partial<SentForm>) =>
     setF((old) => ({ ...old, ...change }));
   const form: SentForm = { ...f, hasFile: !!file };
   const queryClient = useQueryClient();
-  const problem = sentProblem(form, complaint.proof?.kind ?? null, today);
+  const late = callIsLate(form, data.callDays, data.lastCallDay, today);
+  const problem = sentProblem(
+    form,
+    complaint.proof?.kind ?? null,
+    today,
+    late ? { manager: data.allowed.decide } : null
+  );
   const save = useMutation({
     mutationFn: async () => {
       if (file) {
@@ -535,6 +543,16 @@ function SentFormView({
               className={inputClass}
               value={f.callOn}
               onChange={(e) => set({ callOn: e.target.value })}
+            />
+          </Field>
+        )}
+        {late && data.allowed.decide && (
+          <Field label="Reason for the late call">
+            <input
+              className={inputClass}
+              maxLength={5000}
+              value={f.callReason}
+              onChange={(e) => set({ callReason: e.target.value })}
             />
           </Field>
         )}

@@ -63,6 +63,8 @@ export interface ClaimComplaints {
   closedBecause: string | null;
   reviewDue: string | null;
   callDays: number;
+  /** The last day for the call without a manager. */
+  lastCallDay: string;
   office: string | null;
   choices: { contacts: ContactChoice[]; letters: LetterChoice[] };
   allowed: { decide: boolean; record: boolean };
@@ -109,6 +111,7 @@ export const recordSent = (
     channel: ComplaintChannel;
     officeReference: string | null;
     callOn: string | null;
+    callReason: string | null;
   }
 ) => apiClient.post(`${BASE}/${id}/sent`, body);
 

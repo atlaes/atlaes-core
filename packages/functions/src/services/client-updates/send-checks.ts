@@ -9,6 +9,7 @@ import type { ClientUpdateTemplate } from '../../drizzle/schema/client-updates';
 import { toIsoDate, type IsoDate } from './schedule';
 import { WAITING } from './applicable-templates';
 import { isRoutineAcknowledgement } from './templates';
+import { hasPlaceholderText, progressProblem } from './text-gaps';
 
 /** In a draft's variables: staff looked at what arrived after it. */
 export const EVIDENCE_CHECKED = '__evidenceCheckedAt';
@@ -37,9 +38,15 @@ export interface DispatchCheckInput {
   otherDrafts: { templateKey: string | null }[];
   /** Reviewer on file, for the texts that name them. */
   reviewer: { name: string | null; role: string | null };
+  /** A letter or a reply came since the last update. */
+  heardSinceLast?: boolean;
+  /** A payment is booked: the text cannot say we wait for it. */
+  fundsOnFile?: boolean;
   /** Contacts recorded after the draft was written or last checked. */
   newerContacts: { contactDate: IsoDate }[];
   promisedUpdateDate?: IsoDate | null;
+  /** The text names another follow-up than the planned one. */
+  followUpProblem?: string | null;
 }
 
 const NAMES_REVIEWER: ClientUpdateTemplate[] = ['M5', 'M6B'];
@@ -119,6 +126,9 @@ const WAITING_FOR_DECISION = [
 export const saysWaiting = (body: string): boolean =>
   WAITING_FOR_DECISION.some((r) => r.test(body.replace(/[’‘]/g, "'")));
 
+const WAITING_FOR_FUNDS =
+  /\bwaiting for the (funds|money|payment|refund) to arrive\b/i;
+
 export const DECISION_WAITS =
   'A refund decision on this case has not been checked yet: verify and publish it, or reject it, then send this update';
 
@@ -148,9 +158,30 @@ export function dispatchProblems(i: DispatchCheckInput): string[] {
 
   if (i.templateProblem)
     problems.push(`"${i.templateTitle}" does not fit: ${i.templateProblem}`);
+  if (hasPlaceholderText(`${i.subject}\n${body}`))
+    problems.push(
+      'The text still has a placeholder ("TODO", "TBD", "..."): write the text it stands for, or remove it'
+    );
+  const gap = progressProblem(i.template, body);
+  if (gap) problems.push(gap);
+  if (i.followUpProblem)
+    problems.push(
+      `${i.followUpProblem} Correct the date in the text, or the planned step, then send it`
+    );
   if (i.decisionOnFile && saysWaiting(body))
     problems.push(
       'The text says we are waiting for the decision, but one is on file: correct the text, then send it'
+    );
+  if (i.fundsOnFile && WAITING_FOR_FUNDS.test(body))
+    problems.push(
+      'The text says we are waiting for the money, but a payment is on file: correct the text, then send it'
+    );
+  if (
+    i.heardSinceLast &&
+    /haven't received any further correspondence/i.test(body)
+  )
+    problems.push(
+      'The text says that no letter came since our last update, but one did: correct the text, then send it'
     );
   // Routine updates report "no news", whatever staff changed in them.
   if (i.decisionWaiting && (WAITING.includes(i.template) || saysWaiting(body)))

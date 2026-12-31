@@ -30,6 +30,79 @@ export function needsEvidenceCheck(problems: string[]): boolean {
   return problems.some((p) => p.includes('was logged after this draft'));
 }
 
+/** Why the server marked an edited draft as outdated; null: it is not. */
+export function outdatedNote(task: {
+  variables?: Record<string, string | null> | null;
+}): string | null {
+  return task.variables?.__outdated ?? null;
+}
+
+/** The name of that reason: a confirmation is for the one on screen. */
+export function outdatedKey(task: {
+  variables?: Record<string, string | null> | null;
+}): string | null {
+  return task.variables?.__outdatedKey ?? null;
+}
+
+/** Why the platform set a draft aside; null: it did not. */
+export function setAsideBecause(task: {
+  status: string;
+  variables?: Record<string, string | null> | null;
+}): string | null {
+  return task.status === 'superseded'
+    ? (task.variables?.__supersededBecause ?? null)
+    : null;
+}
+
+type News = 'funds' | 'decision';
+/** The box about good news, for the text it was shown with. */
+export interface NewsTick {
+  news: News;
+  told: boolean;
+  text: string;
+}
+
+/** The box as the server asked for it, filled in from the wording. */
+export const newsTick = (
+  question: { news: News; suggested: boolean } | undefined,
+  text: string
+): NewsTick | null =>
+  question ? { news: question.news, told: question.suggested, text } : null;
+
+/** The answer that goes along; a text changed since is asked about again. */
+export const newsAnswer = (
+  tick: NewsTick | null,
+  text: string
+): { news: News; told: boolean } | null =>
+  tick && tick.text === text ? { news: tick.news, told: tick.told } : null;
+
+export const NEWS_LABEL: Record<News, string> = {
+  funds: 'This e-mail tells the client that the refund has arrived',
+  decision: 'This e-mail tells the client that the refund was approved',
+};
+
+export interface DraftText {
+  subject: string;
+  body: string;
+}
+
+/**
+ * The server has another text than the one that was loaded, for example
+ * because money arrived. What staff typed and did not save is kept until
+ * they decide; without typing the new text is shown.
+ */
+export function keepTyped(
+  loaded: DraftText,
+  typed: DraftText,
+  incoming: DraftText
+): boolean {
+  const same = (a: DraftText, b: DraftText) =>
+    a.subject === b.subject && a.body === b.body;
+  return (
+    !same(loaded, incoming) && !same(typed, loaded) && !same(typed, incoming)
+  );
+}
+
 export interface ReviewForm {
   reviewerId: string;
   reviewerRole: string;

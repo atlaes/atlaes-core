@@ -25,6 +25,9 @@ export const CAPABILITIES = {
   /** Hotline, telephone hours and notes; adding an office is `settings.edit`. */
   'offices.edit': 'change the details of a pension office',
   'customer.contact': 'write to clients or set a task in their account',
+  /** The text names another day than the plan, and that is right. */
+  'updates.override_follow_up':
+    'send an update whose follow-up date differs from the planned one',
   /** Personal sender, photo and signature (client-updates/takeover.ts). */
   'customer.takeover': 'take over the contact with a client personally',
   'tasks.manage': 'change tasks that belong to someone else',

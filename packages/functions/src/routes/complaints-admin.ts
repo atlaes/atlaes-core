@@ -9,7 +9,7 @@
  *                                     letterIds, after }     managers
  *   POST /:id/proof                 multipart: kind, file, content?
  *   POST /:id/sent                  { sentOn, channel, officeReference,
- *                                     callOn }; needs the proof
+ *                                     callOn, callReason }; needs the proof
  *   POST /:id/withdraw              { reason }               managers
  */
 
@@ -118,6 +118,12 @@ const sentSchema = z.object({
   callOn: day('the date of the call')
     .nullish()
     .transform((v) => v ?? null),
+  callReason: z
+    .string()
+    .trim()
+    .max(5000)
+    .nullish()
+    .transform((v) => v || null),
 });
 
 async function checkedFile(file: unknown): Promise<File | null> {

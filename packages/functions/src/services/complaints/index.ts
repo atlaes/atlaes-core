@@ -31,7 +31,9 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import {
   PROOF_OF_CHANNEL,
+  callMoveProblem,
   complaintCallDue,
+  lastCallDay,
   type ComplaintChannel,
   type ComplaintDecision,
   type ProofKind,
@@ -133,6 +135,8 @@ export interface ClaimComplaints {
   reviewDue: IsoDate | null;
   /** Days between sending and the call, from Settings. */
   callDays: number;
+  /** The last day for the call without a manager. */
+  lastCallDay: IsoDate;
   office: string | null;
   choices: {
     contacts: { id: string; date: IsoDate; outcome: string }[];
@@ -268,6 +272,8 @@ export interface SentInput {
   officeReference: string | null;
   /** The call; null: after the days in Settings. */
   callOn: IsoDate | null;
+  /** Why a manager plans it later than staff may. */
+  callReason: string | null;
 }
 
 export class ComplaintsService {
@@ -301,6 +307,7 @@ export class ComplaintsService {
         ? milestones(claim.submissionDate).seniorReviewDue
         : null,
       callDays: rules.complaintCallDays,
+      lastCallDay: lastCallDay(todayBerlin(), claim.nextClientUpdateDue),
       office: officeOf(claim),
       choices: {
         contacts: contacts
@@ -723,9 +730,18 @@ export class ComplaintsService {
         !claim.decisionReceivedAt &&
         !claim.fundsReceivedAt
       ) {
-        callDue =
-          input.callOn ??
-          complaintCallDue(input.sentOn, complaintCallDays, today);
+        const usual = complaintCallDue(input.sentOn, complaintCallDays, today);
+        callDue = input.callOn ?? usual;
+        // The same limit as for moving it later.
+        const far = callMoveProblem({
+          manager: can(actor.role, 'complaints.decide'),
+          today,
+          from: usual,
+          to: callDue,
+          promised: claim.nextClientUpdateDue,
+          reason: input.callReason,
+        });
+        if (far) throw new StaffTaskError(far.message, far.status, far.code);
         await insertTask(tx, {
           claimId,
           type: 'pension_office_call',
@@ -786,6 +802,7 @@ export class ComplaintsService {
         channel: input.channel,
         officeReference: null,
         callOn: null,
+        callReason: null,
       },
       actor,
       { outcome: input.outcome, summaryEn: input.summaryEn }

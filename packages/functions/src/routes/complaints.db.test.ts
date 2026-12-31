@@ -40,7 +40,9 @@ import {
   addCalendarMonths,
   formatLongDate,
 } from '../services/client-updates/schedule';
+import { updateLimit } from '../services/client-updates/interim';
 import { ClientMessagesService } from '../services/client-messages';
+import { PayoutFlowService } from '../services/payout-flow';
 import { clearOpsSettingsCache } from '../services/ops-settings';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { letterWorld } from '../test/letters';
@@ -110,10 +112,10 @@ const withdraw = (id: string, who: Who = 'manager') =>
   });
 
 /** Decided, proved and recorded as sent today. */
-async function sent(id: string, over: object = {}) {
+async function sent(id: string, over: object = {}, who?: Who) {
   const complaintId = (await decide(id)).body.id as string;
   expect((await prove(complaintId)).status).toBe(200);
-  const res = await record(complaintId, over);
+  const res = await record(complaintId, over, who);
   expect(res.status).toBe(200);
   return { complaintId, ...res.body } as {
     complaintId: string;
@@ -375,7 +377,7 @@ describe('the call', () => {
       .where(eq(opsSettings.key, 'office_call_rules'));
     clearOpsSettingsCache();
     const b = await newCase();
-    await sent(b, { callOn: day(28) });
+    await sent(b, { callOn: day(28), callReason: 'Office closed' }, 'manager');
     expect((await calls(b))[0].dueDate).toBe(day(28));
   });
 
@@ -473,9 +475,9 @@ describe('the call', () => {
   it('a second complaint takes the place of the first call', async () => {
     const id = await newCase();
     const first = await sent(id);
-    const second = await sent(id, { callOn: day(20) });
+    const second = await sent(id, { callOn: day(8) });
     expect(await calls(id)).toMatchObject([
-      { dedupeKey: `complaint_call:${second.complaintId}`, dueDate: day(20) },
+      { dedupeKey: `complaint_call:${second.complaintId}`, dueDate: day(8) },
     ]);
     const { complaints } = await view(id);
     expect(complaints[0]).toMatchObject({ repeat: true });
@@ -886,6 +888,160 @@ describe('files and entries', () => {
       status: 'cancelled',
       contactLogId: null,
     });
+  });
+});
+
+describe('how far ahead the first complaint call may be', () => {
+  it('up to the promised update and 14 days; later a manager, with a reason', async () => {
+    const id = await newCase({ nextClientUpdateDue: day(20) });
+    const complaintId = (await decide(id)).body.id as string;
+    await prove(complaintId);
+    const far = await record(complaintId, { callOn: day(15) });
+    expect(far).toMatchObject({ status: 403, body: { code: 'manager_only' } });
+    const late = { callOn: day(300) };
+    expect(
+      (await record(complaintId, { ...late, callReason: 'Please' })).status
+    ).toBe(403);
+    expect((await record(complaintId, late, 'manager')).status).toBe(400);
+    // Refused as a whole: nothing was recorded.
+    expect(await calls(id)).toHaveLength(0);
+    expect((await view(id)).complaints[0].sent).toBeNull();
+
+    const why = { callOn: day(30), callReason: 'Closed until then' };
+    expect((await record(complaintId, why, 'manager')).status).toBe(200);
+    expect((await calls(id))[0].dueDate).toBe(day(30));
+    const logged = await db
+      .select({ action: auditLogs.action, details: auditLogs.details })
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, id));
+    expect(
+      logged.find((l) => l.action === 'complaint_sent')?.details
+    ).toMatchObject({ callReason: 'Closed until then', callDue: day(30) });
+  });
+
+  it('an earlier promise limits it; the days of the setting stay allowed', async () => {
+    const id = await newCase({
+      nextClientUpdateDue: day(5),
+    });
+    expect((await view(id)).lastCallDay).toBe(day(5));
+    // Sent three days ago: the setting says day 11.
+    const complaintId = (await decide(id)).body.id as string;
+    await prove(complaintId);
+    const on = (n: number) =>
+      record(complaintId, { sentOn: day(-3), callOn: day(n) });
+    expect((await on(12)).status).toBe(403);
+    expect((await on(11)).status).toBe(200);
+  });
+});
+
+describe('with the updates about money and decision (task 73)', () => {
+  const who = () => ({ id: w.ids.manager, email: 'm@example.com' });
+  const refreshed = async (id: string) =>
+    (
+      await db
+        .select({ action: auditLogs.action, details: auditLogs.details })
+        .from(auditLogs)
+        .where(eq(auditLogs.resourceId, id))
+    ).flatMap((l) =>
+      l.action === 'client_updates_draft_refreshed' ? [l.details as any] : []
+    );
+
+  it('an untouched text is set aside when money came, and stays readable', async () => {
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    const before = (await draftOf(taskId)).draftBody;
+    // As booked by another way: the hook of the claim did not run.
+    await db
+      .update(claimCase)
+      .set({ fundsReceivedAt: new Date() })
+      .where(eq(claimCase.id, id));
+    const res = await sendDraft(taskId, who());
+    expect(res.sent).toBe(false);
+    expect(res.problems[0]).toContain('set aside');
+    expect(await draftOf(taskId)).toMatchObject({
+      status: 'superseded',
+      draftBody: before,
+    });
+    expect(await refreshed(id)).toMatchObject([
+      { taskId, what: 'set aside', previousBody: before },
+    ]);
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+  });
+
+  it('an edited text is marked, keeps its words, and cannot go out', async () => {
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    const own = `${(await draftOf(taskId)).draftBody}\n\nThank you for your patience.`;
+    await ClientUpdatesService.updateTaskDraft(
+      taskId,
+      { draftBody: own },
+      who()
+    );
+    await db
+      .update(claimCase)
+      .set({ fundsReceivedAt: new Date() })
+      .where(eq(claimCase.id, id));
+    const res = await sendDraft(taskId, who());
+    expect(res.sent).toBe(false);
+    expect(res.problems[0]).toContain('outdated');
+    const m6a = await draftOf(taskId);
+    expect(m6a).toMatchObject({ status: 'open', draftBody: own });
+    expect(m6a.variables?.__outdated).toBeTruthy();
+    expect((await refreshed(id)).map((d) => d.what)).toEqual([
+      'marked as outdated',
+    ]);
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+  });
+
+  it('a new date in the text keeps the old text in the history', async () => {
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    const before = (await draftOf(taskId)).draftBody;
+    const [task] = await calls(id);
+    await w.call('manager', 'POST', `/admin/staff-tasks/${task.id}/due-date`, {
+      dueDate: day(6),
+      reason: 'Earlier',
+    });
+    const now = await draftOf(taskId);
+    expect(now.draftBody).not.toBe(before);
+    expect(JSON.parse(now.variables!.__history!)).toMatchObject([
+      { body: before, templateKey: 'M6A' },
+    ]);
+    expect(await refreshed(id)).toMatchObject([
+      { taskId, what: 'dates renewed', previousBody: before },
+    ]);
+  });
+
+  it('days to the next update: 28, after the complaint text 14, with one item missing 7', async () => {
+    const early = { submissionDate: addCalendarMonths(today, -2) };
+    const days = async (id: string) =>
+      (await ClientUpdatesService.getAdminCase(id)).nextUpdate?.days;
+    const normal = await newCase(early);
+    expect(
+      await updateLimit((await ClientUpdatesService.getCase(normal))!)
+    ).toBeNull();
+    expect(await days(normal)).toBe(28);
+
+    const id = await newCase(early);
+    const { taskId } = await sent(id);
+    expect(
+      await updateLimit((await ClientUpdatesService.getCase(id))!)
+    ).toBeNull();
+    expect((await sendDraft(taskId, who())).sent).toBe(true);
+    expect(await updateLimit((await ClientUpdatesService.getCase(id))!)).toBe(
+      14
+    );
+    expect(await days(id)).toBe(14);
+
+    // The money is booked, the decision is missing.
+    await PayoutFlowService.onFundsRecorded(id, {
+      amountEur: 4250,
+      valueDate: today,
+    });
+    expect(await updateLimit((await ClientUpdatesService.getCase(id))!)).toBe(
+      7
+    );
+    expect(await days(id)).toBe(7);
   });
 });
 
