@@ -1,4 +1,9 @@
 import axios from 'axios';
+import {
+  endStaffView,
+  readStaffView,
+  staffViewAuthorization,
+} from './staff-view';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -13,6 +18,15 @@ export const apiClient = axios.create({
 apiClient.interceptors.request.use(
   (config) => {
     if (typeof window !== 'undefined') {
+      // Staff looking at an account: their access, never a client session.
+      const view = readStaffView();
+      if (view) {
+        config.headers.Authorization = staffViewAuthorization(
+          view,
+          config.method
+        );
+        return config;
+      }
       const token = localStorage.getItem('accessToken');
       if (token) {
         config.headers.Authorization = `Bearer ${token}`;
@@ -46,6 +60,11 @@ function endSession(): void {
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
+    if (readStaffView()) {
+      // Nothing to refresh, and no session of this browser to touch.
+      if (error.response?.status === 401) endStaffView();
+      return Promise.reject(error);
+    }
     const originalRequest = error.config;
 
     if (error.response?.status === 401 && !originalRequest._retry) {

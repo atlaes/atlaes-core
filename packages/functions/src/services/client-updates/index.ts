@@ -31,6 +31,7 @@ import {
 } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '../../utils/db';
+import { onlyViewedClaim } from '../../utils/customer-view-context';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { env } from '../../utils/env';
 import { uploadFile, getPresignedUrl } from '../../utils/s3';
@@ -3863,7 +3864,11 @@ export class ClientUpdatesService {
       .select()
       .from(claimCase)
       .where(
-        and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
+        and(
+          eq(claimCase.userId, userId),
+          sql`${claimCase.status} <> 'draft'`,
+          onlyViewedClaim(claimCase.id)
+        )
       )
       .orderBy(desc(claimCase.updatedAt));
     const hidden = await uninvitedCases(rows);

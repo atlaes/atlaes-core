@@ -27,6 +27,10 @@ import {
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
+import {
+  BANK_DETAILS_ONLY,
+  currentCustomerView,
+} from '../../utils/customer-view-context';
 import { getPresignedUrl } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { documents, users } from '../../drizzle/schema/shared';
@@ -574,6 +578,14 @@ export class PayoutEscrowService {
       docId = row?.documentId ?? (shared ? r.docId : null);
     }
     if (!docId) return null;
+    // From here on it is the bank's own document, whatever was asked for:
+    // it can show the full account number.
+    if (currentCustomerView())
+      throw new PayoutFlowError(
+        BANK_DETAILS_ONLY.error,
+        403,
+        BANK_DETAILS_ONLY.code
+      );
     const [doc] = await db
       .select({ s3Key: documents.s3Key })
       .from(documents)

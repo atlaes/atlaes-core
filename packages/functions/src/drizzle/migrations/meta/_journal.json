@@ -787,6 +787,13 @@
       "breakpoints": true
     },
     {
+      "idx": 132,
+      "version": "7",
+      "when": 1799007400000,
+      "tag": "0132_customer_views",
+      "breakpoints": true
+    },
+    {
       "idx": 133,
       "version": "7",
       "when": 1799007500000,

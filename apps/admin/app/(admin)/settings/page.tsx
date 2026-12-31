@@ -48,6 +48,7 @@ import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsC
 import { A1002ValidityCard } from '@/components/A1002ValidityCard';
 import { IntakeChecksCard } from '@/components/IntakeChecksCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
+import { CustomerViewLog } from '@/components/CustomerView';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
   admin: 'Connected (key set here)',
@@ -101,6 +102,7 @@ function SettingsContent() {
         <OfficeCallSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
+        <CustomerViewLog />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">
           <h2 className="text-base font-semibold text-gray-900">
             Eligibility rules

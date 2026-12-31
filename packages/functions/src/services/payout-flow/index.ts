@@ -40,6 +40,10 @@ import {
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
+import {
+  currentCustomerView,
+  onlyViewedClaim,
+} from '../../utils/customer-view-context';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
 import { forbiddenMessage } from '../../utils/staff-roles';
@@ -1001,7 +1005,9 @@ export class PayoutFlowService {
     const rows: ClaimRow[] = await db
       .select()
       .from(claimsTable)
-      .where(eq(claimsTable.userId, userId))
+      .where(
+        and(eq(claimsTable.userId, userId), onlyViewedClaim(claimsTable.id))
+      )
       .orderBy(desc(claimsTable.updatedAt));
     const hidden = await uninvitedCases(rows);
     return rows.filter((r) => r.status !== 'draft' && !hidden.has(r.id));
@@ -1225,7 +1231,8 @@ export class PayoutFlowService {
           .where(
             and(
               eq(claimsTable.id, release.claimId),
-              eq(claimsTable.userId, userId)
+              eq(claimsTable.userId, userId),
+              onlyViewedClaim(claimsTable.id)
             )
           )
           .limit(1)
@@ -3683,6 +3690,8 @@ export class PayoutFlowService {
     d: Destination,
     plan: MethodPlan
   ): Promise<void> {
+    // Staff looking at the account is no question from the client.
+    if (currentCustomerView()) return;
     const where = `${d.currency} to an account in ${countryName(d.country) || d.country}`;
     await PayoutEmailService.openTask(
       { claim, managerEmail: null },
@@ -3951,6 +3960,9 @@ export class PayoutFlowService {
     const next = withQuote(choice, quote);
     if (!termsChanged)
       next.earlierQuotes = [old, ...(choice.earlierQuotes ?? [])].slice(0, 20);
+    // Staff looking at the account: shown, not stored.
+    if (currentCustomerView())
+      return { release: { ...read, routeChoice: next }, termsChanged };
     // On the row as it is now: another request may have changed it since.
     const release = await db.transaction(async (tx: any) => {
       const [row] = await tx

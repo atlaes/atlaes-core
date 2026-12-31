@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'util';
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
 import { CLIENT_SUBMISSION_MARK } from './client-updates/case-columns';
 import { db } from '../utils/db';
+import { onlyViewedClaim } from '../utils/customer-view-context';
 import {
   claimsTable,
   claimDocuments,
@@ -932,7 +933,13 @@ export class ClaimsApplicationService {
       const result = await db
         .select()
         .from(claimsTable)
-        .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
+        .where(
+          and(
+            eq(claimsTable.id, claimId),
+            eq(claimsTable.userId, userId),
+            onlyViewedClaim(claimsTable.id)
+          )
+        )
         .limit(1);
 
       // A payout customer's case is not theirs to see before the invitation.
@@ -955,7 +962,9 @@ export class ClaimsApplicationService {
       const result = await db
         .select()
         .from(claimsTable)
-        .where(eq(claimsTable.userId, userId))
+        .where(
+          and(eq(claimsTable.userId, userId), onlyViewedClaim(claimsTable.id))
+        )
         .orderBy(sql`${claimsTable.createdAt} DESC`);
 
       const hidden = await uninvitedCases(result);

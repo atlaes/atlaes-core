@@ -49,3 +49,4 @@ export * from './document-dispatches';
 export * from './payout-customers';
 export * from './account-files';
 export * from './optional-contact';
+export * from './customer-views';

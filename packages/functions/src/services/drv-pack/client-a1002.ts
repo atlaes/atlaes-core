@@ -11,6 +11,7 @@
 
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { currentCustomerView } from '../../utils/customer-view-context';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { passportIsNationalId } from '../intake-checks';
 import { identityStepRefusal } from '../order-papers';
@@ -159,6 +160,9 @@ export async function buildClientA1002(
 
   const { doc, language } = await buildA1002(data);
   const bytes = await doc.save();
+  const fileName = `A1002-${language.toUpperCase()}-certificate-of-life.pdf`;
+  // Staff looking at the account: no download by the client.
+  if (currentCustomerView()) return { bytes, language, fileName };
   // The first download is what the identity step's old "form downloaded"
   // flag recorded; keep it for ops.
   await db
@@ -170,9 +174,5 @@ export async function buildClientA1002(
         isNull(claimsTable.identityFormDownloadedAt)
       )
     );
-  return {
-    bytes,
-    language,
-    fileName: `A1002-${language.toUpperCase()}-certificate-of-life.pdf`,
-  };
+  return { bytes, language, fileName };
 }

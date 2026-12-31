@@ -24,6 +24,8 @@ export const CAPABILITIES = {
   'calls.work': 'work on pension office calls',
   /** Hotline, telephone hours and notes; adding an office is `settings.edit`. */
   'offices.edit': 'change the details of a pension office',
+  /** Read-only, one claim, 15 minutes, logged (services/customer-view.ts). */
+  'customer.view_as': 'open the read-only view of a client account',
   'customer.contact': 'write to clients or set a task in their account',
   /** Personal sender, photo and signature (client-updates/takeover.ts). */
   'customer.takeover': 'take over the contact with a client personally',
@@ -79,6 +81,7 @@ const CASE_MANAGER: readonly Capability[] = [
   'cases.work',
   'calls.work',
   'customer.contact',
+  'customer.view_as',
   'claims.release',
   'client_identity.correct',
   'correction_holds.manage',

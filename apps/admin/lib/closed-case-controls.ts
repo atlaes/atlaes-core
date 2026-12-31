@@ -41,6 +41,8 @@ export const CLAIM_CONTROLS = {
   payoutTasks: true,
   clientReports: true,
   clientFiles: true,
+  // Changes nothing; the view itself is limited on a closed case.
+  viewAsCustomer: true,
 } as const;
 export type ClaimControl = keyof typeof CLAIM_CONTROLS;
 
