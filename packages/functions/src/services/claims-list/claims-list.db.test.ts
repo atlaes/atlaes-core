@@ -19,13 +19,17 @@ import {
   payoutReturns,
 } from '../../drizzle/schema/payout-holds';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
-import { auditLogs, users } from '../../drizzle/schema/shared';
+import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
 import { staffAbsences } from '../../drizzle/schema/staff-cover';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { publishedDecision } from '../../test/payout';
 import admin from '../../routes/admin';
-import { ClaimsApplicationService } from '../claims-application';
+import { ClaimHoldService } from '../claim-holds';
+import {
+  ClaimsApplicationService,
+  LETTERSHOP_SEND_PENDING,
+} from '../claims-application';
 import { claimCase } from '../client-updates/case-columns';
 import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import { PayoutOverviewService } from '../payout-flow/overview';
@@ -485,6 +489,177 @@ describe('the views', () => {
     } finally {
       await db.delete(claimsTable).where(eq(claimsTable.id, made.OldRejected));
       delete made.OldRejected;
+    }
+  });
+});
+
+describe('cases from the review', () => {
+  /** A claim that exists for one test only. */
+  async function only(
+    extra: Extra,
+    more: CaseExtra,
+    check: (id: string) => Promise<void>
+  ) {
+    await claim('Only', extra, more);
+    try {
+      await check(made.Only);
+    } finally {
+      await db.delete(claimsTable).where(eq(claimsTable.id, made.Only));
+      delete made.Only;
+    }
+  }
+  const place = async () => {
+    const { view, stage } = await workOf('Only');
+    return [view, stage];
+  };
+  const vbl: Extra = { caseType: 'vbl_refund', reviewStatus: null };
+  const manual = 'manual_submission_required';
+  const toSend = ['preparation', 'To be submitted'];
+  const sent = ['office', 'Waiting for the pension fund'];
+
+  it('VBL: "Mark as submitted manually" means sent', async () => {
+    await only({ ...vbl, submissionHold: manual }, {}, async (id) => {
+      expect(await place()).toEqual(['preparation', 'On hold']);
+      await ClaimHoldService.clearHold(id, { triggeredBy: 'admin' });
+      expect(await place()).toEqual(sent);
+      // Put on that hold once more: it is not sent any more.
+      await db
+        .update(claimsTable)
+        .set({ submissionHold: manual })
+        .where(eq(claimsTable.id, id));
+      expect(await place()).toEqual(['preparation', 'On hold']);
+    });
+  });
+
+  it('VBL: another hold that was cleared does not mean sent', async () => {
+    const submissionHold = 'package_generation_failed';
+    await only({ ...vbl, submissionHold }, {}, async (id) => {
+      await ClaimHoldService.clearHold(id, { triggeredBy: 'admin' });
+      expect(await place()).toEqual(toSend);
+    });
+  });
+
+  it('VBL: the status "processing" means sent', async () => {
+    await only({ ...vbl, status: 'processing' }, {}, async () => {
+      expect(await place()).toEqual(sent);
+      expect((await workOf('Only')).reason).toBe(
+        'Sent, the day is not recorded'
+      );
+    });
+  });
+
+  it('VBL: a lettershop job that never started is not sent', async () => {
+    const lettershopSubmissionId = LETTERSHOP_SEND_PENDING;
+    await only({ ...vbl, lettershopSubmissionId }, {}, async () => {
+      expect(await place()).toEqual(toSend);
+      expect((await workOf('Only')).reason).toContain('not confirmed');
+    });
+  });
+
+  it('a withdrawal: open until processed, and no update due', async () => {
+    await only(
+      { ...posted, submissionHold: 'withdrawal_received' },
+      { nextClientUpdateDue: inDays(-2) },
+      async (id) => {
+        expect((await workOf('Only')).next?.title).toBe('Update to the client');
+        await db.insert(contractWithdrawals).values({
+          claimId: id,
+          userId: ids.client,
+          policyVersion: 'test',
+          declarationText: 'test',
+        });
+        const open = await list({ view: 'closed', closedAs: 'open_points' });
+        expect(names(open)).toEqual(['Only', 'RejectedClosed']);
+        expect((await workOf('Only')).next).toBeNull();
+        await db
+          .update(claimsTable)
+          .set({ submissionHold: null })
+          .where(eq(claimsTable.id, id));
+        expect((await workOf('Only')).stillOpen).toBeNull();
+      }
+    );
+  });
+
+  it('direct route: approved after the second application', async () => {
+    await only(
+      {
+        status: 'processing',
+        handlingRoute: 'direct',
+        submissionDispatchedAt: at(inDays(-5)),
+      },
+      { decisionReceivedAt: at(inDays(-9)) },
+      async (id) => {
+        await rejection('Only', {
+          nextAction: 'schedule_resubmission',
+          resubmitFrom: inDays(-6),
+        });
+        expect(await place()).toEqual(['office', 'Waiting for the decision']);
+        await db
+          .update(claimCase)
+          .set({ decisionReceivedAt: at(inDays(-1)) })
+          .where(eq(claimCase.id, id));
+        expect(await place()).toEqual(['payout', 'Decision received']);
+      }
+    );
+  });
+
+  it('released again on the day of the rejection, then downloaded', async () => {
+    const hour = (h: number) =>
+      new Date(`${today}T${String(h).padStart(2, '0')}:00:00Z`);
+    await only(posted, {}, async (id) => {
+      await rejection('Only', {
+        nextAction: 'schedule_resubmission',
+        resubmitFrom: today,
+        recordedAt: hour(8),
+      });
+      const set = (over: Extra) =>
+        db.update(claimsTable).set(over).where(eq(claimsTable.id, id));
+      await set({ lawFirmReleasedAt: hour(7) });
+      expect((await place())[0]).toBe('preparation');
+      await set({ lawFirmReleasedAt: hour(9) });
+      expect(await place()).toEqual([
+        'vividius',
+        'New application: released, not downloaded',
+      ]);
+      await set({ lawFirmDownloadedAt: hour(10) });
+      expect(await place()).toEqual([
+        'vividius',
+        'New application: downloaded, not posted',
+      ]);
+    });
+  });
+
+  it('a direct claim with an old release date is not with the firm', async () => {
+    await only({ ...released, handlingRoute: 'direct' }, {}, async () => {
+      expect(await place()).toEqual(toSend);
+    });
+  });
+
+  it('a second profile row neither repeats nor drops a claim', async () => {
+    await db.insert(profiles).values(
+      ['One', 'Two'].map((firstName) => ({
+        userId: ids.client,
+        firstName,
+        lastName: 'Specimen',
+      }))
+    );
+    try {
+      const seen: string[] = [];
+      const first = await list({ limit: 5 });
+      expect(first.total).toBe(Object.keys(made).length);
+      for (let page = 1; seen.length < first.total && page < 20; page++) {
+        const r = await list({ page, limit: 5 });
+        expect(r.claims.length).toBe(Math.min(5, first.total - (page - 1) * 5));
+        seen.push(...names(r));
+      }
+      expect(seen.sort()).toEqual(Object.keys(made).sort());
+      const old = await ClaimsApplicationService.getAllClaims({
+        search: tag,
+        limit: 100,
+      });
+      expect(old.claims.length).toBe(old.total);
+    } finally {
+      await db.delete(profiles).where(eq(profiles.userId, ids.client));
     }
   });
 });

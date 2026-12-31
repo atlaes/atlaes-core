@@ -12,6 +12,7 @@ import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   claimDocuments,
+  claimWorkflowStates,
   claimsTable,
   defaultHandlingRoute,
   resolveCaseType,
@@ -35,7 +36,10 @@ import { whenTableExists } from '../../utils/missing-table';
 import { effectiveOwnerOf } from '../../utils/staff-cover';
 import { compareQueue, nearestDeadline } from '../../utils/staff-queue';
 import { identityPhase, opensOn } from '../../utils/identity-window-rules';
-import { ClaimsApplicationService } from '../claims-application';
+import {
+  ClaimsApplicationService,
+  LETTERSHOP_SEND_PENDING,
+} from '../claims-application';
 import { endedState, type EndedState } from '../claim-ended';
 import {
   DEFAULT_COMMUNICATION_OWNER,
@@ -66,6 +70,7 @@ import {
   type ClaimView,
   type ClosedKind,
   type Placement,
+  type RejectionFacts,
   type ReleaseFacts,
   type TransferStage,
 } from './rule';
@@ -123,6 +128,9 @@ interface Placed {
   /** Every open step, the most pressing first. */
   steps: NextStep[];
 }
+
+/** Clearing this hold is how staff say that they sent the claim. */
+const SENT_BY_HAND_HOLD: ClaimSubmissionHold = 'manual_submission_required';
 
 const berlin = (d: Date | null | undefined) => (d ? todayBerlin(d) : null);
 const PAPER_LABELS: Record<string, string> = {
@@ -206,6 +214,7 @@ async function loadRest(today: IsoDate) {
     returns,
     alerts,
     openRefunds,
+    sentByHand,
   ] = await Promise.all([
     whenTableExists(
       () =>
@@ -315,6 +324,20 @@ async function loadRest(today: IsoDate) {
           sql`${endedState} is null`
         )
       ),
+    // "Mark as submitted manually" leaves only this entry behind.
+    db
+      .select({
+        claimId: claimWorkflowStates.claimId,
+        at: claimWorkflowStates.createdAt,
+      })
+      .from(claimWorkflowStates)
+      .where(
+        and(
+          sql`${claimWorkflowStates.metadata}->>'action' = 'submission_hold_cleared'`,
+          sql`${claimWorkflowStates.metadata}->>'hold' = ${SENT_BY_HAND_HOLD}`
+        )
+      )
+      .orderBy(desc(claimWorkflowStates.createdAt)),
   ]);
   const [cover, staff, offices, { windowDays }, missing] = await Promise.all([
     loadCover(today),
@@ -340,6 +363,7 @@ async function loadRest(today: IsoDate) {
     alerts: byClaim(alerts),
     missing: byClaim(missing.items),
     openRefunds: groupBy(openRefunds, (c) => c.userId),
+    sentByHand: byClaim(sentByHand),
     offices: new Map(offices.map((o) => [officeKey(o.name), o.name])),
     cover,
     staff,
@@ -396,6 +420,59 @@ function firstRelease(releases: ReleaseFacts[]): ReleaseFacts | null {
   return [...releases].sort((a, b) => rank(a) - rank(b))[0] ?? null;
 }
 
+/**
+ * The last time the application went to the firm and out to the office.
+ * MERGE (lane X6, claim_filings / claim_refilings): the claim keeps the dates
+ * of the FIRST application. Load both tables in `loadRest`, and here take
+ * `postedOn` from the newest filing and the release and download from the
+ * refiling in state 'released', before these columns.
+ */
+function lastSending(
+  c: ClaimRow,
+  _rest: Rest
+): {
+  releasedAt: Date | null;
+  downloadedAt: Date | null;
+  postedOn: IsoDate | null;
+} {
+  return {
+    releasedAt: c.releasedAt,
+    downloadedAt: c.downloadedAt,
+    postedOn:
+      berlin(c.lawFirmSubmittedAt ?? c.dispatchedAt) ?? c.submissionDate,
+  };
+}
+
+type RejectionRow = typeof drvRejections.$inferSelect;
+
+/**
+ * Where the objection against a rejection stands.
+ * MERGE (lane X7, drv_objections): load the rows in `loadRest` by rejection,
+ * and return 'resolved' here when the row of `r.id` has that state.
+ */
+function objectionOf(
+  r: RejectionRow,
+  _rest: Rest
+): RejectionFacts['objection'] {
+  return r.disposition === 'objection_submitted' ? 'submitted' : null;
+}
+
+/**
+ * Sent on the direct route of the other services, where only GPR and the
+ * provider packs record a dispatch: a lettershop job, the manual mark, or
+ * the status staff set once the package has gone out.
+ */
+function sentDirect(c: ClaimRow, rest: Rest) {
+  if (c.lettershopId && c.lettershopId !== LETTERSHOP_SEND_PENDING)
+    // The lettershop gives no date back.
+    return { on: berlin(c.submittedAt ?? c.createdAt), undated: false };
+  const mark = rest.sentByHand.get(c.id)?.[0];
+  // The hold set again: it has to be sent (again) by hand.
+  if (mark && c.submissionHold !== SENT_BY_HAND_HOLD)
+    return { on: berlin(mark.at), undated: false };
+  return { on: null, undated: c.status === 'processing' };
+}
+
 function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
   const caseType = resolveCaseType(c);
   const gpr = caseType === 'drv_refund';
@@ -412,16 +489,24 @@ function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
   const inState = (...states: string[]) =>
     route === 'law_firm' && states.includes(c.caseState ?? '');
   const stateOn = () => berlin(c.submittedAt ?? c.createdAt);
+  const last = lastSending(c, rest);
+  const direct = route === 'direct' && !gpr ? sentDirect(c, rest) : null;
   const postedOn =
-    berlin(c.lawFirmSubmittedAt ?? c.dispatchedAt) ??
-    c.submissionDate ??
-    (inState('submitted', 'response_received', 'closed') ||
-    // The lettershop sends the VBL packages; it gives no date back.
-    (route === 'direct' && !gpr && c.lettershopId)
-      ? stateOn()
-      : null);
+    last.postedOn ??
+    (inState('submitted', 'response_received', 'closed') ? stateOn() : null) ??
+    direct?.on ??
+    null;
+  // A new release: a download before it was of the old file.
+  const releasedAgain =
+    rejection?.state === 'recorded' &&
+    !!rejection.recordedAt &&
+    !!last.releasedAt &&
+    last.releasedAt > rejection.recordedAt;
   const downloadedOn =
-    berlin(c.downloadedAt) ?? (inState('downloaded') ? stateOn() : null);
+    releasedAgain && last.downloadedAt && last.downloadedAt < last.releasedAt!
+      ? null
+      : (berlin(last.downloadedAt) ??
+        (inState('downloaded') ? stateOn() : null));
   return {
     today,
     status: c.status ?? 'draft',
@@ -456,9 +541,12 @@ function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
         correction.filingState === 'downloaded' && !correction.firmAnswer,
     },
     stopped: !!correction || !!c.lawFirmStoppedAt,
-    releasedOn: berlin(c.releasedAt) ?? downloadedOn,
+    releasedOn: berlin(last.releasedAt) ?? downloadedOn,
     downloadedOn,
+    releasedAgain,
     postedOn,
+    sentUndated: !postedOn && !!direct?.undated,
+    lettershopUnclear: c.lettershopId === LETTERSHOP_SEND_PENDING,
     answered: inState('response_received', 'closed'),
     providerPaid: !!c.providerPaidAt,
     office: c.pensionOffice || c.drvOffice || null,
@@ -468,9 +556,9 @@ function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
       nextAction: rejection.nextAction,
       resubmitFrom: rejection.resubmitFrom,
       decisionDate: rejection.decisionDate,
-      recordedOn: berlin(rejection.recordedAt),
       disposition: rejection.disposition,
       objectionDeadline: rejection.objectionDeadline,
+      objection: objectionOf(rejection, rest),
     },
     money: {
       decisionOn: berlin(c.decisionReceivedAt),
@@ -531,7 +619,13 @@ function stepsOf(
     for (const a of [action, action?.plannedCall])
       if (a && a.status !== 'done' && !tasks.some((t) => t.sourceId === a.id))
         add(a.id, a.label, a.dueDate, a.owner);
-    const promised = noNextUpdate(c) ? openPromiseOf(c) : c.nextClientUpdateDue;
+    // A withdrawal leaves the status and the planned date as they were.
+    const promised =
+      c.ended === 'withdrawn'
+        ? null
+        : noNextUpdate(c)
+          ? openPromiseOf(c)
+          : c.nextClientUpdateDue;
     if (promised)
       add(
         `update:${c.id}`,

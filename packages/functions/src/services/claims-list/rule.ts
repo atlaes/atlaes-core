@@ -63,9 +63,10 @@ export interface RejectionFacts {
   nextAction: NextAction | null;
   resubmitFrom: IsoDate | null;
   decisionDate: IsoDate | null;
-  recordedOn: IsoDate | null;
   disposition: Disposition | null;
   objectionDeadline: IsoDate | null;
+  /** An objection that was filed; 'resolved' once its outcome is known. */
+  objection: 'submitted' | 'resolved' | null;
 }
 
 export type TransferStage =
@@ -134,7 +135,13 @@ export interface ClaimFacts {
   stopped: boolean;
   releasedOn: IsoDate | null;
   downloadedOn: IsoDate | null;
+  /** The last release to the firm came after the rejection was recorded. */
+  releasedAgain: boolean;
   postedOn: IsoDate | null;
+  /** Staff say it went out, without a day. */
+  sentUndated: boolean;
+  /** A lettershop job was started and never confirmed. */
+  lettershopUnclear: boolean;
   /** bAV: the provider answered the law firm. */
   answered: boolean;
   /** bAV: the payment by the provider is recorded. */
@@ -183,8 +190,8 @@ const at = (
 
 /** An objection nobody has decided on, or one that was filed. */
 function openObjection(r: RejectionFacts | null, today: IsoDate) {
-  if (r?.state !== 'recorded') return null;
-  if (r.disposition === 'objection_submitted')
+  if (r?.state !== 'recorded' || r.objection === 'resolved') return null;
+  if (r.objection === 'submitted')
     return DISPOSITION_LABELS.objection_submitted;
   if (r.disposition === 'no_objection' || !r.objectionDeadline) return null;
   return r.objectionDeadline >= today
@@ -225,10 +232,7 @@ function closed(f: ClaimFacts): Placement | null {
     completed: { stage: 'Completed', reason: null },
     withdrawn: {
       stage: 'Withdrawn by the client',
-      reason:
-        f.submissionHold === 'withdrawal_received'
-          ? 'The withdrawal still has to be processed'
-          : null,
+      reason: null,
     },
     ineligible: { stage: 'Not eligible', reason: 'Closed by ATLAES' },
     rejected: {
@@ -241,6 +245,8 @@ function closed(f: ClaimFacts): Placement | null {
     ...at('closed', stage, null, reason),
     closedAs: kind,
     stillOpen: list([
+      f.submissionHold === 'withdrawal_received' &&
+        'The withdrawal still has to be processed',
       openObjection(f.rejection, f.today),
       f.reapplied && kind !== 'completed' && 'The client has a new claim',
       latePayoutProblem(f.money),
@@ -257,8 +263,14 @@ function payout(f: ClaimFacts): Placement | null {
     return f.providerPaid
       ? at('payout', 'Paid by the provider', 'atlaes', 'Check and complete')
       : null;
-  // A decision that was noted when a rejection arrived awards nothing.
-  const awarded = f.rejection?.state === 'recorded' ? null : decisionOn;
+  // A decision that was noted when a rejection arrived awards nothing; one
+  // that came after the claim was sent again does.
+  const rejection = f.rejection?.state === 'recorded' ? f.rejection : null;
+  const awarded =
+    !rejection ||
+    (sentAgain(f, rejection) && decisionOn && decisionOn > f.postedOn!)
+      ? decisionOn
+      : null;
   if (!r && !missing && !fundsOn && !awarded) return null;
 
   // First what stops the payment, then what is missing for it.
@@ -350,15 +362,10 @@ function rejected(f: ClaimFacts): Placement | null {
   if (r?.state !== 'recorded' || sentAgain(f, r)) return null;
   const why = r.reason && REASON_LABELS[r.reason];
   const objection = openObjection(r, f.today);
-  // Given to the firm again, not posted yet.
-  if (f.releasedOn && r.recordedOn && f.releasedOn > r.recordedOn && !f.stopped)
-    return at(
-      'vividius',
-      'New application released',
-      'law_firm',
-      `Released on ${day(f.releasedOn)}`,
-      objection
-    );
+  if (f.releasedAgain && !f.stopped) {
+    const again = atFirm(f, 'New application');
+    if (again) return { ...again, reason: list([again.reason, objection]) };
+  }
   if (r.nextAction === 'schedule_resubmission' && r.resubmitFrom)
     return r.resubmitFrom > f.today
       ? at(
@@ -378,13 +385,15 @@ function rejected(f: ClaimFacts): Placement | null {
           objection
         );
   const [stage, waitingOn]: [string, WaitingOn] =
-    r.disposition === 'objection_submitted'
+    r.objection === 'submitted'
       ? ['Objection submitted', 'office']
-      : r.nextAction === 'request_evidence'
-        ? ['Rejected: evidence needed', 'client']
-        : r.nextAction === 'refer'
-          ? ['Rejected: decision being assessed', 'atlaes']
-          : ['Rejected: to be explained to the client', 'atlaes'];
+      : r.objection === 'resolved'
+        ? ['Objection decided', 'atlaes']
+        : r.nextAction === 'request_evidence'
+          ? ['Rejected: evidence needed', 'client']
+          : r.nextAction === 'refer'
+            ? ['Rejected: decision being assessed', 'atlaes']
+            : ['Rejected: to be explained to the client', 'atlaes'];
   return at(
     'office',
     stage,
@@ -400,8 +409,10 @@ const holdLabel = (f: ClaimFacts) =>
   f.submissionHold && SUBMISSION_HOLD_LABELS[f.submissionHold];
 
 function posted(f: ClaimFacts): Placement | null {
-  if (!f.postedOn) return null;
-  const since = `Sent on ${day(f.postedOn)}`;
+  if (!f.postedOn && !f.sentUndated) return null;
+  const since = f.postedOn
+    ? `Sent on ${day(f.postedOn)}`
+    : 'Sent, the day is not recorded';
   if (f.caseType !== 'drv_refund')
     return f.answered
       ? at('office', 'The provider has answered', 'atlaes', since, holdLabel(f))
@@ -428,6 +439,25 @@ function posted(f: ClaimFacts): Placement | null {
   return request
     ? at('office', 'Documents needed', 'client', request.title, since)
     : at('office', 'Waiting for the decision', 'office', since);
+}
+
+/**
+ * With the law firm: released, and not posted yet. A claim on the direct
+ * route is never there, whatever dates an old record carries.
+ */
+function atFirm(f: ClaimFacts, what?: string): Placement | null {
+  if (f.route !== 'law_firm' || !f.releasedOn) return null;
+  const stage = f.downloadedOn
+    ? 'Downloaded, not posted'
+    : 'Released, not downloaded';
+  return at(
+    'vividius',
+    what ? `${what}: ${stage.toLowerCase()}` : stage,
+    'law_firm',
+    `Released on ${day(f.releasedOn)}`,
+    f.downloadedOn && `downloaded on ${day(f.downloadedOn)}`,
+    holdLabel(f)
+  );
 }
 
 /** What the client owes, or what came back and has to be checked. */
@@ -499,7 +529,13 @@ function preparation(f: ClaimFacts): Placement {
   const item = owed(f);
   if (item) return item;
   if (f.route === 'direct')
-    return at('preparation', 'To be submitted', 'atlaes');
+    return at(
+      'preparation',
+      'To be submitted',
+      'atlaes',
+      f.lettershopUnclear &&
+        'A lettershop job was started and not confirmed. Check it before sending again'
+    );
   return f.reviewStatus === 'approved'
     ? at('preparation', 'Ready for release', 'atlaes', 'ATLAES check done')
     : at('preparation', 'ATLAES check', 'atlaes', 'Not checked yet');
@@ -520,14 +556,5 @@ export function placeClaim(f: ClaimFacts): Placement {
       f.correction?.reason,
       f.correction?.askFirm && 'The law firm has to say whether it was posted'
     );
-  if (f.releasedOn)
-    return at(
-      'vividius',
-      f.downloadedOn ? 'Downloaded, not posted' : 'Released, not downloaded',
-      'law_firm',
-      `Released on ${day(f.releasedOn)}`,
-      f.downloadedOn && `downloaded on ${day(f.downloadedOn)}`,
-      holdLabel(f)
-    );
-  return waitsForFiling(f) ?? preparation(f);
+  return atFirm(f) ?? waitsForFiling(f) ?? preparation(f);
 }

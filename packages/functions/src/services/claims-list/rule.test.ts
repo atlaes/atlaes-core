@@ -33,9 +33,9 @@ const rejection = (over: Partial<RejectionFacts> = {}): RejectionFacts => ({
   nextAction: 'refer',
   resubmitFrom: null,
   decisionDate: '2027-02-01',
-  recordedOn: '2027-02-03',
   disposition: null,
   objectionDeadline: null,
+  objection: null,
   ...over,
 });
 const facts = (over: Partial<ClaimFacts> = {}): ClaimFacts => ({
@@ -57,7 +57,10 @@ const facts = (over: Partial<ClaimFacts> = {}): ClaimFacts => ({
   stopped: false,
   releasedOn: null,
   downloadedOn: null,
+  releasedAgain: false,
   postedOn: null,
+  sentUndated: false,
+  lettershopUnclear: false,
   answered: false,
   providerPaid: false,
   office: null,
@@ -187,9 +190,12 @@ describe('With Vividius and with DRV', () => {
     expect(
       at({
         ...posted,
-        rejection: rejection({ disposition: 'objection_submitted' }),
+        rejection: rejection({ objection: 'submitted' }),
       })
     ).toEqual(['office', 'Objection submitted', 'office']);
+    expect(
+      at({ ...posted, rejection: rejection({ objection: 'resolved' }) })
+    ).toEqual(['office', 'Objection decided', 'atlaes']);
   });
 
   it('moves a rejected case along to its new application', () => {
@@ -207,10 +213,39 @@ describe('With Vividius and with DRV', () => {
       'Waiting for resubmission',
     ]);
     expect(again(today)).toEqual(['preparation', 'New application to prepare']);
-    expect(again(today, { releasedOn: '2027-03-05' })[0]).toBe('vividius');
+    const released = {
+      releasedOn: '2027-03-05',
+      downloadedOn: null,
+      releasedAgain: true,
+    };
+    expect(again(today, released)).toEqual([
+      'vividius',
+      'New application: released, not downloaded',
+    ]);
+    expect(again(today, { ...released, downloadedOn: '2027-03-06' })).toEqual([
+      'vividius',
+      'New application: downloaded, not posted',
+    ]);
+    // The old release is not a new one, and a direct claim is never there.
+    expect(again(today)[0]).toBe('preparation');
+    expect(again(today, { ...released, route: 'direct' })[0]).toBe(
+      'preparation'
+    );
     expect(
       again(today, { releasedOn: '2027-03-05', postedOn: '2027-03-06' })
     ).toEqual(['office', 'Waiting for the decision']);
+  });
+});
+
+describe('the route', () => {
+  it('a direct claim with old release dates is not with the firm', () => {
+    expect(
+      at({
+        route: 'direct',
+        releasedOn: '2027-03-01',
+        downloadedOn: '2027-03-02',
+      })
+    ).toEqual(['preparation', 'To be submitted', 'atlaes']);
   });
 });
 
@@ -253,6 +288,20 @@ describe('Payout', () => {
     expect(pay({ decisionOn })[0]).toBe('payout');
     expect(pay({ decisionOn }, { rejection: rejection() })[0]).toBe('office');
   });
+
+  it('is entered by the approval after a second application', () => {
+    const second = {
+      rejection: rejection(),
+      route: 'direct' as const,
+      postedOn: '2027-02-20',
+    };
+    expect(pay({ decisionOn: '2027-03-05' }, second).slice(0, 2)).toEqual([
+      'payout',
+      'Decision received',
+    ]);
+    // Still only the old decision on record.
+    expect(pay({ decisionOn: '2027-02-02' }, second)[0]).toBe('office');
+  });
 });
 
 describe('Closed', () => {
@@ -279,9 +328,20 @@ describe('Closed', () => {
     const open = (over: Partial<ClaimFacts>) =>
       end({ ended: 'rejected', ...over }).stillOpen;
     expect(open({})).toBeNull();
+    expect(open({ rejection: rejection({ objection: 'submitted' }) })).toBe(
+      'Objection submitted'
+    );
     expect(
-      open({ rejection: rejection({ disposition: 'objection_submitted' }) })
-    ).toBe('Objection submitted');
+      open({
+        rejection: rejection({
+          objection: 'resolved',
+          objectionDeadline: '2027-03-20',
+        }),
+      })
+    ).toBeNull();
+    expect(open({ submissionHold: 'withdrawal_received' })).toBe(
+      'The withdrawal still has to be processed'
+    );
     const objectionDeadline = '2027-03-20';
     expect(open({ rejection: rejection({ objectionDeadline }) })).toBe(
       'Objection possible until 20 March 2027'
@@ -334,6 +394,11 @@ describe('the other services', () => {
     expect(vbl({ postedOn: '2027-03-01' })[1]).toBe(
       'Waiting for the pension fund'
     );
+    expect(vbl({ sentUndated: true })).toEqual([
+      'office',
+      'Waiting for the pension fund',
+      'office',
+    ]);
   });
 
   it('an unfinished application is in none of the work views', () => {

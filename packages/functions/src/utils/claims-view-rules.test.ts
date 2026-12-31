@@ -1,6 +1,7 @@
 /** Views and filters of the Claims page; apps/admin has no test runner. */
 import { describe, expect, it } from 'vitest';
 import {
+  CLAIMS_START_VIEW,
   CLAIM_TABS,
   OLD_VIEWS,
   changed,
@@ -30,7 +31,7 @@ const asked = (query: string) => {
 };
 
 describe('Claims page', () => {
-  it('has the seven views of the handover and opens on all claims', () => {
+  it('has the seven views of the handover', () => {
     expect(CLAIM_TABS.map((t) => t.label)).toEqual([
       'All claims',
       'Preparation',
@@ -40,8 +41,22 @@ describe('Claims page', () => {
       'Payout',
       'Closed',
     ]);
-    expect(page().view).toBe('all');
-    expect(asked('')).toEqual({});
+  });
+
+  it('opens on the work list staff always saw first', () => {
+    expect(CLAIMS_START_VIEW).toBe('needs-ops');
+    expect(page()).toEqual(page('view=needs-ops'));
+    expect(asked('')).toEqual({ status: 'submitted' });
+    // An unknown name too, as before; a filter alone is taken as it is.
+    expect(asked('view=nonsense')).toEqual({ status: 'submitted' });
+    expect(asked('view=constructor')).toEqual({ status: 'submitted' });
+    expect(asked('product=bav_cashout')).toEqual({ caseType: 'bav_cashout' });
+  });
+
+  it('"All claims" stays open after a reload', () => {
+    const all = switchTab(changed(page(), { status: '' }), 'all');
+    expect(claimsPageUrl(all)).toBe('/claims?view=all');
+    expect(asked('view=all')).toEqual({});
   });
 
   it('asks the server for views it knows', () => {
@@ -59,15 +74,13 @@ describe('Claims page', () => {
     expect(asked('view=bav')).toEqual({ caseType: 'bav_cashout' });
     expect(asked('view=drv')).toEqual({ caseType: 'drv_refund' });
     expect(asked('view=all')).toEqual({});
-    expect(asked('view=nonsense')).toEqual({});
-    expect(asked('view=constructor')).toEqual({});
     // No old name means something new.
     for (const { key } of CLAIM_TABS) expect(OLD_VIEWS).not.toHaveProperty(key);
   });
 
   it('an old filter can be removed again', () => {
     const cleared = changed(page('view=needs-ops'), { status: '' });
-    expect(claimsPageUrl(cleared)).toBe('/claims');
+    expect(claimsPageUrl(cleared)).toBe('/claims?view=all');
   });
 
   it('keeps its state in the address', () => {

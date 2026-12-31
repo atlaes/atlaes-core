@@ -96,10 +96,22 @@ export const OLD_VIEWS: Record<string, Partial<Record<FilterKey, string>>> = {
   drv: { product: 'drv_refund' },
 };
 
+/**
+ * What the page opens on without a view or a filter in its address (the menu
+ * entry): the work list staff always saw first. Another tab or old view name
+ * works too, such as 'all' or 'preparation'.
+ */
+export const CLAIMS_START_VIEW: string = 'needs-ops';
+
 type Params = { get(name: string): string | null };
 
 export function parseClaimsPage(params: Params): ClaimsPageState {
-  const asked = params.get('view') ?? '';
+  const given = params.get('view') ?? '';
+  const known =
+    CLAIM_TABS.some((t) => t.key === given) ||
+    Object.prototype.hasOwnProperty.call(OLD_VIEWS, given);
+  const asked =
+    known || FILTERS.some((k) => params.get(k)) ? given : CLAIMS_START_VIEW;
   const old = Object.prototype.hasOwnProperty.call(OLD_VIEWS, asked)
     ? OLD_VIEWS[asked]
     : {};
@@ -118,14 +130,12 @@ export function parseClaimsPage(params: Params): ClaimsPageState {
   };
 }
 
-/** The address of the page for a state; only what is set. */
+/** The address of the page for a state; always names the view. */
 export function claimsPageUrl(state: ClaimsPageState): string {
-  const params = new URLSearchParams();
-  if (state.view !== 'all') params.set('view', state.view);
+  const params = new URLSearchParams({ view: state.view });
   for (const k of FILTERS) if (state[k]) params.set(k, state[k]);
   if (state.page > 1) params.set('page', String(state.page));
-  const query = params.toString();
-  return query ? `/claims?${query}` : '/claims';
+  return `/claims?${params}`;
 }
 
 /** A change of a filter starts again on page 1. */
