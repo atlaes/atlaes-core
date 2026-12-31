@@ -45,6 +45,7 @@ import {
 } from '../../../../../apps/admin/lib/claims-view-rules';
 import { claimCase } from '../client-updates/case-columns';
 import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
+import { clearOpsSettingsCache } from '../ops-settings';
 import { PayoutOverviewService } from '../payout-flow/overview';
 import { ClaimsListService, NONE, type ClaimsListFilters } from './index';
 import { CLAIM_VIEWS, type ClaimView } from './rule';
@@ -1031,6 +1032,8 @@ describe('the Claims page and the tabs on it', () => {
 describe('a few thousand claims', () => {
   it('takes the same number of queries and stays fast', async () => {
     const queries = async (filters: ClaimsListFilters) => {
+      // Read again after 30 seconds: one query more, whatever the page holds.
+      clearOpsSettingsCache();
       const spy = vi.spyOn((db as any).session.client, 'unsafe');
       try {
         await ClaimsListService.list(filters);
