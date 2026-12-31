@@ -10,7 +10,7 @@ import {
 } from 'vitest';
 import { randomUUID } from 'crypto';
 import { Hono } from 'hono';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { AuthService } from '../../utils/auth';
 import { eraseStoredFile } from '../../utils/s3-erase';
@@ -42,6 +42,8 @@ import { staffRoles } from '../../drizzle/schema/staff-roles';
 import privacyAdmin from '../../routes/privacy-admin';
 import { TEST_DATA_BLOCKERS } from '../../utils/test-data-rules';
 import type { TaskViewer } from '../../utils/staff-tasks';
+import { ClientDetailsService } from '../client-details-admin';
+import { UserService } from '../user';
 import { DeletionSettingsService } from './deletion-settings';
 
 vi.mock('../../utils/s3-erase', () => ({ eraseStoredFile: vi.fn() }));
@@ -86,6 +88,14 @@ async function makeUser(role = 'user') {
     })
     .returning();
   userIds.push(u.id);
+  // As services/user.ts writes it with the account.
+  await db.insert(auditLogs).values({
+    userId: u.id,
+    action: 'user_created',
+    resource: 'user',
+    resourceId: u.id,
+    details: { email: u.email, authProvider: 'email' },
+  });
   await db
     .insert(profiles)
     .values({ userId: u.id, firstName: 'Mei', lastName: `Probe${tag}` });
@@ -552,6 +562,79 @@ describe('removing test data', () => {
         } as never),
     ],
   ];
+  const entriesOf = (id: string) =>
+    and(eq(auditLogs.resourceId, id), eq(auditLogs.action, 'user_created'));
+
+  describe('a test address since the first day', () => {
+    const staffChange = (claimId: string, email: string) =>
+      ClientDetailsService.update(claimId, manager.id, { email } as never);
+    const refused = async (u: { id: string }, claimId?: string) => {
+      const p = await preview([], [u.id]);
+      expect(p.blockers).toContain('address_unproven');
+      expect((await remove([], [u.id], p.fingerprint)).status).toBe(409);
+      expect(await exists(users, u.id)).toBe(true);
+      if (claimId)
+        expect((await preview([claimId])).blockers).toContain(
+          'address_unproven'
+        );
+    };
+
+    it('an account of the platform itself is accepted', async () => {
+      const u = await UserService.createUser({
+        email: `Own-${tag}@example.com`,
+        password: '',
+        skipPasswordHash: true,
+        firstName: 'Mei',
+        lastName: `Probe${tag}`,
+      } as never);
+      userIds.push(u.id);
+      expect((await preview([], [u.id])).blockers).toEqual([]);
+    });
+
+    it('refuses a client whom staff moved to a test address', async () => {
+      const u = await makeUser();
+      const real = `real-${tag}@provider.de`;
+      await db.update(users).set({ email: real }).where(eq(users.id, u.id));
+      await db
+        .update(auditLogs)
+        .set({ details: { email: real } })
+        .where(entriesOf(u.id));
+      const c = await makeClaim(u.id);
+      await staffChange(c.id, `moved-${tag}@example.com`);
+      expect((await preview([], [u.id])).blockers).not.toContain(
+        'not_test_address'
+      );
+      await refused(u, c.id);
+    });
+
+    it('refuses one that had a real address in between', async () => {
+      const u = await makeUser();
+      const c = await makeClaim(u.id);
+      await staffChange(c.id, `between-${tag}@provider.de`);
+      await staffChange(c.id, `back-${tag}@example.com`);
+      await refused(u, c.id);
+      // Also when only one of the two records is left.
+      await db
+        .delete(auditLogs)
+        .where(eq(auditLogs.action, 'claim_client_details_updated'));
+      await refused(u, c.id);
+    });
+
+    it('accepts a change from one test address to another', async () => {
+      const u = await makeUser();
+      const c = await makeClaim(u.id);
+      await staffChange(c.id, `second-${tag}@example.com`);
+      expect((await preview([], [u.id])).blockers).toEqual([]);
+    });
+
+    it('refuses when nothing shows the first address', async () => {
+      const u = await makeUser();
+      const c = await makeClaim(u.id);
+      await db.delete(auditLogs).where(entriesOf(u.id));
+      await refused(u, c.id);
+    });
+  });
+
   it.each(REFUSED)(
     'refuses the claim and the account: %s',
     async (code, change) => {

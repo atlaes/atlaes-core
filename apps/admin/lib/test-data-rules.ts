@@ -16,6 +16,8 @@ export const TEST_DATA_BLOCKERS: Record<string, string> = {
   firm_downloaded: 'The law firm downloaded the documents',
   posted: 'A posting date is recorded: it went to the pension office',
   not_test_address: 'The e-mail address is not a test address',
+  address_unproven:
+    'It cannot be shown that the account had a test address from the day it was created, or the address was changed from or to a real one',
   staff: 'It is the account of a staff member or of the law firm',
   other_product: 'It belongs to CompanyPension',
   hold: 'A hold is active',

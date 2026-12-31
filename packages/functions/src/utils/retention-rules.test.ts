@@ -377,6 +377,7 @@ describe('the privacy code writes its own tables only', () => {
     'retentionClosures',
     'retentionDeletions',
     'retentionFiles',
+    'retentionGivenUp',
     'retentionHolds',
     'retentionNotices',
     'retentionSettings',

@@ -47,6 +47,7 @@ import {
   type Periods,
   type SubjectType,
 } from '../../utils/retention-rules';
+import type { OpenMatter } from '../../utils/open-matters';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { taskDueDate } from '../../utils/staff-tasks';
 import { OpsSettingsService } from '../ops-settings';
@@ -59,6 +60,8 @@ import {
   type Executor,
 } from '../staff-tasks/store';
 import { closureFacts } from './closure-proof';
+import { givenUpOf, type GivenUpView } from './given-up';
+import { openMatters } from './open-matters';
 import { deletedByBatch } from './deletion-log';
 import { PrivacyPeriodsService } from './periods';
 import { loadCandidates, type Reader } from './retention-candidates';
@@ -856,6 +859,8 @@ export class RetentionService {
         : null;
     return {
       problem: problem && CLOSURE_PROBLEMS[problem],
+      open: (await openMatters(db, claimId)).get(claimId) ?? [],
+      givenUp: await givenUpOf(claimId),
       closures: closures.map((c) => ({
         id: c.id,
         kind: c.kind as ClosureKind,
@@ -890,6 +895,10 @@ export interface HoldView {
 export interface ClaimRetentionView {
   /** Why the newest entry does not count; null: it does, or there is none. */
   problem: string | null;
+  /** What is still open and protects the claim (utils/open-matters.ts). */
+  open: OpenMatter[];
+  /** Second applications recorded as given up; newest first. */
+  givenUp: GivenUpView[];
   /** Newest first; only the first one can count, unless it is withdrawn. */
   closures: {
     id: string;

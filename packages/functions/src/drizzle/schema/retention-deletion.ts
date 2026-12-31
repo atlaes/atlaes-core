@@ -12,6 +12,7 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import { claimsTable } from './claims';
 import { retentionBatchItems } from './privacy';
 import { shared, users } from './shared';
 
@@ -140,5 +141,32 @@ export const retentionNotices = shared.table(
     userIdx: index('retention_notices_user_idx').on(t.userId),
   })
 );
+
+/**
+ * A manager recorded that a second application is not pursued any more, so
+ * that it stops protecting its claim (services/privacy/given-up.ts). Counts
+ * for what was planned, prepared or filed before `createdAt`.
+ */
+export const retentionGivenUp = shared.table(
+  'retention_given_up',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    givenUpOn: date('given_up_on').notNull(),
+    /** What shows it. */
+    evidence: text('evidence').notNull(),
+    recordedBy: person('recorded_by'),
+    createdAt: at('created_at').notNull().defaultNow(),
+    withdrawnAt: at('withdrawn_at'),
+    withdrawnBy: person('withdrawn_by'),
+    withdrawReason: text('withdraw_reason'),
+  },
+  (t) => ({
+    claimIdx: index('retention_given_up_claim_idx').on(t.claimId, t.createdAt),
+  })
+);
+export type RetentionGivenUpRow = typeof retentionGivenUp.$inferSelect;
 export type RetentionNoticeRow = typeof retentionNotices.$inferSelect;
 export type RetentionDeletionRow = typeof retentionDeletions.$inferSelect;

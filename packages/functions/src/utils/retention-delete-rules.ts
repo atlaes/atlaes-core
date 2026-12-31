@@ -29,6 +29,7 @@ export const DELETION_REASONS: Record<string, string> = {
   ...RECHECK_REASONS,
   period_changed: 'The period changed since the approval',
   records_kept: 'Records that are still kept would go with it',
+  set_aside: 'A manager set it aside in this run or in a later one',
   reference_kept: 'Another record that is kept still refers to it',
   other_claim: 'A record of another claim would go with it',
   shared_kept: 'What another claim still uses was kept',
@@ -85,7 +86,7 @@ export interface ApprovedItem {
   records: Records[];
 }
 
-const keysOf = (records: Records[]) =>
+export const keysOf = (records: Records[]) =>
   records.flatMap((r) => r.ids.map((id) => `${r.table}:${id}`));
 
 /** Empty: the item passes. */

@@ -22,6 +22,8 @@
  *   POST /retention/items/:id/set-aside    { reason }, null puts it back
  *   GET  /retention/claims/:id, POST …/:id/closures
  *   POST /retention/closures/:id/withdraw  { reason }
+ *   POST /retention/claims/:id/given-up    { on, evidence }
+ *   POST /retention/given-up/:id/withdraw  { reason }
  *   POST /retention/holds, /retention/holds/:id/release
  */
 
@@ -34,6 +36,7 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import { OpsSettingsService } from '../services/ops-settings';
 import { PrivacyPeriodsService } from '../services/privacy/periods';
 import { PrivacyRequestsService } from '../services/privacy/requests';
+import { recordGivenUp, withdrawGivenUp } from '../services/privacy/given-up';
 import { RetentionService } from '../services/privacy/retention';
 import {
   IDENTITY_STATUSES,
@@ -336,6 +339,28 @@ router.post('/retention/closures/:id/withdraw', managers, uuid, (c) =>
     z.object({ reason: required('Say why this entry is withdrawn', 1000) }),
     ({ reason }, viewer) =>
       RetentionService.withdrawClosure(id(c), reason, viewer)
+  )
+);
+router.post('/retention/claims/:id/given-up', managers, uuid, (c) =>
+  answer(
+    c,
+    z.object({
+      on: isoDate,
+      evidence: required('Say what shows that the application was given up'),
+    }),
+    async (data, viewer) => {
+      await recordGivenUp(id(c), data, viewer);
+      return RetentionService.ofClaim(id(c));
+    },
+    201
+  )
+);
+router.post('/retention/given-up/:id/withdraw', managers, uuid, (c) =>
+  answer(
+    c,
+    z.object({ reason: required('Say why this entry is withdrawn', 1000) }),
+    async ({ reason }, viewer) =>
+      RetentionService.ofClaim(await withdrawGivenUp(id(c), reason, viewer))
   )
 );
 router.post('/retention/holds', managers, (c) =>

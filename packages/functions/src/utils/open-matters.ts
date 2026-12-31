@@ -20,5 +20,9 @@ export const OPEN_MATTERS = {
   staff_task_open: 'A staff task about it is open',
   letter_action_open: 'Something a letter asks for is not done yet',
   internal_review_open: 'An internal question is not answered',
+  client_update_open: 'An update to the client is due and not sent yet',
+  signature_waiting: 'A document is waiting for the signature of the client',
+  letter_unmatched:
+    'A letter that may belong to the claim is not assigned to a claim yet',
 } as const;
 export type OpenMatter = keyof typeof OPEN_MATTERS;

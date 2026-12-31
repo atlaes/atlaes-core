@@ -4,7 +4,7 @@
  * and privacy requests in retention-candidates.ts. Only reads.
  */
 
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, or, sql, type SQL } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import type { OpenMatter } from '../../utils/open-matters';
@@ -14,6 +14,15 @@ type Reader = Pick<typeof db, 'select'>;
 
 const claim = sql`"claims"."id"`;
 const today = sql`(now() at time zone 'Europe/Berlin')::date`;
+
+/**
+ * A manager recorded that the second application was given up, after the
+ * last work on it (given-up.ts). Going on with it protects the claim again.
+ */
+const givenUpAfter = (changed: SQL) => sql`exists (
+  select 1 from shared.retention_given_up g
+  where g.claim_id = ${claim} and g.withdrawn_at is null
+    and g.created_at >= ${changed})`;
 
 /** One condition on `claims.claims` per entry. */
 const OPEN: Record<Exclude<OpenMatter, 'staff_task_open'>, SQL> = {
@@ -32,10 +41,13 @@ const OPEN: Record<Exclude<OpenMatter, 'staff_task_open'>, SQL> = {
       or (r.state = 'recorded'
         and (coalesce(r.disposition, 'under_review') = 'under_review'
           or r.objection_deadline >= ${today}))))`,
-  // Planned, prepared, or filed and without a later decision.
+  // Planned, prepared, or filed and without a later decision; until it is
+  // given up. With the law firm it always counts: the firm may still post it.
   refiling_open: sql`exists (
     select 1 from claims.claim_refilings f
-    where f.claim_id = ${claim} and (f.state <> 'filed'
+    where f.claim_id = ${claim}
+      and (f.state = 'released' or not ${givenUpAfter(sql`f.updated_at`)})
+      and (f.state <> 'filed'
       or ("claims"."status" is distinct from 'completed' and not exists (
         select 1 from claims.drv_rejections later
         where later.claim_id = f.claim_id and later.state = 'recorded'
@@ -45,6 +57,7 @@ const OPEN: Record<Exclude<OpenMatter, 'staff_task_open'>, SQL> = {
     select 1 from claims.drv_rejections r
     where r.claim_id = ${claim} and r.state = 'recorded'
       and r.next_action = 'schedule_resubmission'
+      and not ${givenUpAfter(sql`r.updated_at`)}
       and not exists (select 1 from claims.claim_refilings f
         where f.rejection_id = r.id)
       and not exists (select 1 from claims.drv_rejections later
@@ -92,11 +105,27 @@ const OPEN: Record<Exclude<OpenMatter, 'staff_task_open'>, SQL> = {
   internal_review_open: sql`exists (
     select 1 from shared.internal_reviews x
     where x.claim_id = ${claim} and x.state = 'open')`,
+  // 'sending': under way, or it goes back to open.
+  client_update_open: sql`exists (
+    select 1 from claims.client_update_tasks x
+    where x.claim_id = ${claim} and x.status in ('open', 'sending'))`,
+  signature_waiting: sql`exists (
+    select 1 from claims.document_authorisations x
+    where x.claim_id = ${claim} and x.state = 'waiting')`,
+  // Handed in for the claim, or the claim is only one of several it may
+  // belong to.
+  letter_unmatched: sql`exists (
+    select 1 from claims.law_firm_letters x
+    where x.status = 'needs_review' and (x.claim_id = ${claim}
+      or x.known_claim_id = ${claim}
+      or x.candidate_claim_ids ? ${claim}::text))`,
 };
 
 /** By the id of the claim; staff tasks also by an account or an enquiry. */
 export async function openMatters(
-  tx: Reader
+  tx: Reader,
+  /** Of this claim only. */
+  claimId?: string
 ): Promise<Map<string, OpenMatter[]>> {
   const found = new Map<string, OpenMatter[]>();
   const add = (id: string | null, matter: OpenMatter) => {
@@ -107,12 +136,22 @@ export async function openMatters(
     for (const { id } of await tx
       .select({ id: claimsTable.id })
       .from(claimsTable)
-      .where(open))
+      .where(claimId ? and(eq(claimsTable.id, claimId), open) : open))
       add(id, matter as OpenMatter);
   for (const t of await tx
     .select({ claimId: staffTasks.claimId, sourceId: staffTasks.sourceId })
     .from(staffTasks)
-    .where(eq(staffTasks.status, 'open'))) {
+    .where(
+      and(
+        eq(staffTasks.status, 'open'),
+        claimId
+          ? or(
+              eq(staffTasks.claimId, claimId),
+              eq(staffTasks.sourceId, claimId)
+            )
+          : undefined
+      )
+    )) {
     add(t.claimId, 'staff_task_open');
     add(t.sourceId, 'staff_task_open');
   }

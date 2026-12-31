@@ -93,6 +93,10 @@ export const REASONS = {
   staff_task_open: 'A staff task about it is open',
   letter_action_open: 'Something a letter asks for is not done yet',
   internal_review_open: 'An internal question is not answered',
+  client_update_open: 'An update to the client is due and not sent yet',
+  signature_waiting: 'A document is waiting for the signature of the client',
+  letter_unmatched:
+    'A letter that may belong to the claim is not assigned to a claim yet',
   enquiry_open: 'The enquiry is still open',
   reminder_waiting: 'A reminder the person asked for is still to be sent',
   order_unclear: 'Signed but not submitted: decide if there is a contract',
@@ -108,6 +112,15 @@ export const REASONS = {
   records_changed: 'The records changed since the approval',
   period_not_confirmed: 'The period is no longer confirmed',
 } as const;
+
+/** Claim page: what a manager can do about a second application. */
+export const givenUpActions = (r: {
+  open: string[];
+  givenUp: { withdrawn: unknown }[];
+}): { record: boolean; withdraw: boolean } => ({
+  record: r.open.includes('refiling_open'),
+  withdraw: !!r.givenUp[0] && !r.givenUp[0].withdrawn,
+});
 
 /** The label of a stored key; an unknown one stays readable. */
 export const labelOf = (labels: Record<string, string>, key: string): string =>

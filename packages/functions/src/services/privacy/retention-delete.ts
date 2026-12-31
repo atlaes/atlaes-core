@@ -10,7 +10,7 @@
  * with a reason. An item is deleted once at most.
  */
 
-import { and, asc, count, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   retentionBatchItems,
@@ -33,6 +33,7 @@ import {
   DELETE_ORDER,
   DELETE_PHRASE,
   deletionProblems,
+  keysOf,
   strictItems,
   takesKeptRecords,
 } from '../../utils/retention-delete-rules';
@@ -73,7 +74,7 @@ export async function lockRules(tx: Tx): Promise<void> {
     sql`select pg_advisory_xact_lock(hashtext('shared.retention_deletions'))`
   );
   await tx.execute(
-    sql`lock table shared.retention_holds, shared.privacy_requests, shared.retention_closures, shared.privacy_periods in share mode`
+    sql`lock table shared.retention_holds, shared.privacy_requests, shared.retention_closures, shared.retention_given_up, shared.privacy_periods in share mode`
   );
 }
 
@@ -136,25 +137,57 @@ async function claimsOf(tx: Tx, item: RetentionBatchItemRow) {
 }
 
 /**
- * What an earlier item left behind only because another claim still used it:
- * approved there, and by the rules due and free for this claim now.
+ * What a manager set aside in the same run or in a later one, as
+ * `table:id`. It never goes with another item, whatever used it before.
+ */
+async function setAsideSince(
+  tx: Tx,
+  batch: RetentionBatchRow
+): Promise<Set<string>> {
+  const rows: { records: Records[] }[] = await tx
+    .select({ records: retentionBatchItems.records })
+    .from(retentionBatchItems)
+    .innerJoin(
+      retentionBatches,
+      eq(retentionBatches.id, retentionBatchItems.batchId)
+    )
+    .where(
+      and(
+        eq(retentionBatchItems.state, 'set_aside'),
+        or(
+          eq(retentionBatches.id, batch.id),
+          gte(retentionBatches.preparedAt, batch.preparedAt)
+        )
+      )
+    );
+  return new Set(rows.flatMap((r) => keysOf(r.records)));
+}
+
+/**
+ * What an earlier item left behind only because this claim still used it.
+ * It goes with the approved item only when the rules list it under exactly
+ * this item now (same class, same claim): what belongs to another class
+ * waits for the approval of that one.
  */
 async function leftBehind(
   tx: Tx,
   item: RetentionBatchItemRow,
-  due: Iterable<Item>
+  now: Item | undefined,
+  setAside: Set<string>
 ): Promise<Records[]> {
-  if (item.subjectType !== 'claim') return [];
-  const now = [...due]
-    .filter(
-      (i) =>
-        i.subjectType === 'claim' &&
-        i.subjectId === item.subjectId &&
-        i.state === 'eligible'
-    )
-    .flatMap((i) => i.records)
-    .filter((r) => UNUSED.includes(r.table));
-  if (!now.length) return [];
+  if (item.subjectType !== 'claim' || now?.state !== 'eligible') return [];
+  const own = new Set(keysOf(item.records));
+  const due = now.records
+    .filter((r) => UNUSED.includes(r.table))
+    .map((r) => ({
+      table: r.table,
+      ids: r.ids.filter((id) => {
+        const key = `${r.table}:${id}`;
+        return !own.has(key) && !setAside.has(key);
+      }),
+    }))
+    .filter((r) => r.ids.length);
+  if (!due.length) return [];
   const left: { records: Records[] }[] = await tx
     .select({ records: retentionBatchItems.records })
     .from(retentionBatchItems)
@@ -168,7 +201,7 @@ async function leftBehind(
         sql`${retentionDeletions.reasons} ? 'shared_kept'`
       )
     );
-  return now
+  return due
     .map((r) => ({
       table: r.table,
       ids: r.ids.filter((id) =>
@@ -283,12 +316,14 @@ export async function deleteItem(
       if (reasons.length) return skip([...new Set(reasons)]);
 
       const claims = await claimsOf(tx, item);
+      const setAside = await setAsideSince(tx, batch);
       const records = [
         ...item.records,
         ...(await leftBehind(
           tx,
           item,
-          strictItems(candidates, periods, asOf).values()
+          strictItems(candidates, periods, asOf).get(item.itemKey),
+          setAside
         )),
       ];
       const plan = await planErase(
@@ -311,6 +346,12 @@ export async function deleteItem(
         )
       )
         return skip(['records_kept']);
+      if (
+        [...plan.rows].some(([table, ids]) =>
+          [...ids].some((id) => setAside.has(`${table}:${id}`))
+        )
+      )
+        return skip(['set_aside']);
       if (plan.refusals.some((r) => r.startsWith('other_claim:')))
         return skip(['other_claim']);
       if (plan.refusals.length) {

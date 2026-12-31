@@ -100,6 +100,20 @@ describe('a trial run', () => {
   });
 });
 
+it('a second application: given up, and taken back', () => {
+  const g = (withdrawn: unknown) => ({ withdrawn });
+  expect(
+    screen.givenUpActions({ open: ['refiling_open'], givenUp: [] })
+  ).toEqual({ record: true, withdraw: false });
+  expect(screen.givenUpActions({ open: [], givenUp: [g(null)] })).toEqual({
+    record: false,
+    withdraw: true,
+  });
+  expect(
+    screen.givenUpActions({ open: ['staff_task_open'], givenUp: [g({})] })
+  ).toEqual({ record: false, withdraw: false });
+});
+
 it('Home opens the request and the run, also without a claim', () => {
   const target = (type: string) =>
     taskTarget(

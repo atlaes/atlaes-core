@@ -67,6 +67,7 @@ import {
 } from './erase';
 import { eraseWaitingFiles, filesWaiting } from './erase-files';
 import { lockRules } from './retention-delete';
+import { withoutProof } from './test-address';
 
 export interface Selection {
   claimIds: string[];
@@ -347,6 +348,7 @@ async function inspect(
     ).map((u: { id: string; email: string }) => [u.id, u.email])
   );
   block('not_test_address', ![...addresses.values()].every(isTestAddress));
+  block('address_unproven', (await withoutProof(tx, addresses)).length > 0);
   block(
     'hold',
     await any(

@@ -32,6 +32,7 @@ import {
 import {
   retentionDeletions,
   retentionFiles,
+  retentionGivenUp,
   retentionSettings,
 } from '../../drizzle/schema/retention-deletion';
 import {
@@ -53,6 +54,8 @@ import {
   payoutReturns,
   payoutTransferReports,
 } from '../../drizzle/schema/payout-holds';
+import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
+import { documentAuthorisations } from '../../drizzle/schema/document-authorisations';
 import { claimRefilings } from '../../drizzle/schema/claim-refilings';
 import { officeComplaints } from '../../drizzle/schema/complaints';
 import { correctionHolds } from '../../drizzle/schema/correction-holds';
@@ -255,7 +258,10 @@ async function traces(ids: string[]): Promise<string[]> {
 }
 
 /** Runs for these subjects only, approved. */
-async function approved(subjectIds: string[], classes?: string[]) {
+async function approved(
+  subjectIds: string[],
+  classes?: string[] | ((r: { subjectId: string; class: string }) => boolean)
+) {
   const ids: string[] = [];
   for (const cadence of ['quarterly', 'annual'] as const) {
     const id = (await RetentionService.prepare(cadence, manager))!;
@@ -272,7 +278,9 @@ async function approved(subjectIds: string[], classes?: string[]) {
     for (const r of rows)
       if (
         subjectIds.includes(r.subjectId) &&
-        (!classes || classes.includes(r.class))
+        (typeof classes === 'function'
+          ? classes(r)
+          : !classes || classes.includes(r.class))
       )
         left += 1;
       else await RetentionService.setAside(r.id, 'Not in this test', manager);
@@ -641,6 +649,28 @@ const refiling = (state: string): Case => [
     await rejection(claimId);
   },
 ];
+const unmatched = (label: string, names: (id: string) => object): Case => {
+  const letterId = randomUUID();
+  return [
+    'letter_unmatched',
+    label,
+    (claimId) =>
+      add(lawFirmLetters, {
+        id: letterId,
+        fileName: 'letter.pdf',
+        fileType: 'application/pdf',
+        fileSize: 1,
+        fileSha256: letterId.replace(/-/g, '').repeat(2),
+        s3Key: `test/${tag}/${letterId}.pdf`,
+        status: 'needs_review',
+        ocrStatus: 'done',
+        matchReason: 'ambiguous',
+        createdAt: old,
+        ...names(claimId),
+      }),
+    () => db.delete(lawFirmLetters).where(eq(lawFirmLetters.id, letterId)),
+  ];
+};
 const OPEN_CASES: Case[] = [
   objection('preparing'),
   objection('pending'),
@@ -831,6 +861,40 @@ const OPEN_CASES: Case[] = [
       add(internalReviews, { claimId, state: 'open', question: 'Test' }),
     (id) => change(internalReviews, id, { state: 'recorded' }),
   ],
+  ...(['open', 'sending'] as const).map(
+    (status): Case => [
+      'client_update_open',
+      status,
+      (claimId) =>
+        add(clientUpdateTasks, {
+          claimId,
+          kind: 'milestone',
+          trigger: 'day_30',
+          assignedTo: manager.id,
+          dueDate: '2001-06-01',
+          status,
+        }),
+      (id) => change(clientUpdateTasks, id, { status: 'cancelled' }),
+    ]
+  ),
+  [
+    'signature_waiting',
+    '',
+    (claimId) =>
+      add(documentAuthorisations, {
+        claimId,
+        paper: 'a1310',
+        version: 1,
+        state: 'waiting',
+        source: 'online',
+        details: {},
+      }),
+    (id) => change(documentAuthorisations, id, { state: 'superseded' }),
+  ],
+  unmatched('only a candidate', (id) => ({
+    candidateClaimIds: [randomUUID(), id],
+  })),
+  unmatched('handed in for the claim', (id) => ({ knownClaimId: id })),
 ];
 
 describe('something open protects a claim', () => {
@@ -875,6 +939,86 @@ describe('something open protects a claim', () => {
     }
     await settle(c.claimId);
     expect((await openMatters(db)).get(c.claimId)).toBeUndefined();
+  });
+});
+
+describe('a second application that was given up', () => {
+  const url = (id: string) => `/retention/claims/${id}`;
+  const giveUp = (id: string, set: object = {}, token?: string) =>
+    call(
+      'POST',
+      `${url(id)}/given-up`,
+      { on: '2001-07-01', evidence: 'Letter of the client', ...set },
+      token
+    );
+  const prepared = (claimId: string, set: object = {}) =>
+    rejection(claimId).then((rejectionId) =>
+      add(claimRefilings, { claimId, rejectionId, updatedAt: old, ...set })
+    );
+
+  it.each([
+    ['filed', (id: string) => prepared(id, { state: 'filed' })],
+    ['prepared', (id: string) => prepared(id)],
+    [
+      'planned',
+      (id: string) => rejection(id, { nextAction: 'schedule_resubmission' }),
+    ],
+  ])('%s: protects until a manager records it', async (_, open) => {
+    const c = await makeContract();
+    await open(c.claimId);
+    // The claim page says why.
+    expect((await call('GET', url(c.claimId))).body).toMatchObject({
+      open: ['refiling_open'],
+      givenUp: [],
+    });
+    expect((await giveUp(c.claimId, {}, caseToken)).status).toBe(403);
+    expect((await giveUp(c.claimId, { evidence: ' ' })).status).toBe(400);
+    expect((await giveUp(c.claimId, { on: '2999-01-01' })).status).toBe(400);
+    const saved = await giveUp(c.claimId);
+    expect(saved.status).toBe(201);
+    expect(saved.body).toMatchObject({
+      open: [],
+      givenUp: [{ on: '2001-07-01', evidence: 'Letter of the client' }],
+    });
+    expect((await openMatters(db)).get(c.claimId)).toBeUndefined();
+    // Nothing is open any more: a second entry makes no sense.
+    expect((await giveUp(c.claimId)).status).toBe(409);
+    const id = saved.body.givenUp[0].id;
+    const back = await call('POST', `/retention/given-up/${id}/withdraw`, {
+      reason: 'Wrong claim',
+    });
+    expect(back.body).toMatchObject({
+      open: ['refiling_open'],
+      givenUp: [{ withdrawn: { reason: 'Wrong claim' } }],
+    });
+    await giveUp(c.claimId);
+    const batches = await approved([c.claimId]);
+    await setLive(true);
+    for (const b of batches) await run(b);
+    expect(await exists(claimsTable, c.claimId)).toBe(false);
+  });
+
+  it('work on it afterwards protects the claim again', async () => {
+    const c = await makeContract();
+    await prepared(c.claimId);
+    await giveUp(c.claimId);
+    await change(claimRefilings, c.claimId, {
+      updatedAt: new Date(Date.now() + 1000),
+    });
+    expect((await openMatters(db)).get(c.claimId)).toEqual(['refiling_open']);
+  });
+
+  it('not while the law firm has the file', async () => {
+    const c = await makeContract();
+    await prepared(c.claimId, { state: 'released' });
+    expect((await giveUp(c.claimId)).body.code).toBe('released');
+    // Also not with an entry made before the release.
+    await add(retentionGivenUp, {
+      claimId: c.claimId,
+      givenUpOn: '2001-07-01',
+      evidence: 'Test',
+    });
+    expect((await openMatters(db)).get(c.claimId)).toEqual(['refiling_open']);
   });
 });
 
@@ -1039,6 +1183,135 @@ describe('what another claim still uses', () => {
       expect(await exists(claimsTable, id)).toBe(false);
     expect(await exists(documents, c.passport.id)).toBe(false);
     expect(eraseFile.mock.calls.flat()).toContain(c.passport.s3Key);
+  });
+
+  // Which claim the rules read first decides under which one a shared
+  // record is listed.
+  describe.each(['first', 'second'])('read last: the %s claim', (last) => {
+    async function sharing() {
+      const c = await makeContract();
+      const [s] = await db
+        .insert(signatures)
+        .values({
+          userId: c.userId,
+          signatureData: 'x',
+          s3Key: `test/${tag}/${randomUUID()}.png`,
+        } as never)
+        .returning();
+      const other = await second(c, {
+        status: 'rejected',
+        submittedAt: old,
+        createdAt: old,
+        applicationId: c.applicationId,
+        signatureId: s.id,
+      });
+      await add(retentionClosures, {
+        claimId: other,
+        kind: 'rejection_final',
+        closedOn: '2001-06-01',
+        evidence: 'Test',
+      });
+      await add(claimDocuments, {
+        claimId: other,
+        documentId: c.passport.id,
+        documentRole: 'passport',
+      });
+      const touch = (id: string) =>
+        db
+          .update(claimsTable)
+          .set({ signatureId: s.id })
+          .where(eq(claimsTable.id, id));
+      for (const id of last === 'first'
+        ? [other, c.claimId]
+        : [c.claimId, other])
+        await touch(id);
+      const left = async () => ({
+        signature: await exists(signatures, s.id),
+        application: await exists(applications, c.applicationId),
+        passport: await exists(documents, c.passport.id),
+      });
+      return { c, other, s, left };
+    }
+
+    it.each([
+      [['contract_identity']],
+      [['accounting']],
+      [['contract_case']],
+      [['contract_identity', 'accounting']],
+      [['accounting', 'contract_case']],
+      [['contract_identity', 'accounting', 'contract_case']],
+      [['contract_identity', 'contract_correspondence']],
+      [['contract_correspondence']],
+    ])(
+      'what a manager set aside stays when only this is approved: %s',
+      async (classes) => {
+        const { c, other, s, left } = await sharing();
+        await setLive(true);
+        for (const b of await approved([other])) await run(b);
+        expect(await exists(claimsTable, other)).toBe(false);
+        expect(await left()).toEqual({
+          signature: true,
+          application: true,
+          passport: true,
+        });
+        for (const b of await approved([c.claimId], classes)) await run(b);
+        expect(await exists(claimsTable, c.claimId)).toBe(true);
+        expect(await left()).toEqual({
+          signature: true,
+          application: !classes.includes('contract_case'),
+          passport: !classes.includes('contract_identity'),
+        });
+        expect(eraseFile.mock.calls.flat()).not.toContain(s.s3Key);
+      }
+    );
+
+    it('all approved: everything goes in one run', async () => {
+      const { c, other, s, left } = await sharing();
+      await setLive(true);
+      for (const b of await approved([other])) await run(b);
+      const batches = await approved([c.claimId]);
+      for (const b of batches) await run(b);
+      expect((await logOf(batches)).map((l) => l.result)).toEqual(
+        (await logOf(batches)).map(() => 'deleted')
+      );
+      expect(await exists(claimsTable, c.claimId)).toBe(false);
+      expect(await left()).toEqual({
+        signature: false,
+        application: false,
+        passport: false,
+      });
+      expect(eraseFile.mock.calls.flat()).toContain(s.s3Key);
+    });
+
+    it('both in one run: what is set aside for one of them stays', async () => {
+      const { c, other, s, left } = await sharing();
+      const batches = await approved(
+        [c.claimId, other],
+        (r) => r.subjectId === other || r.class === 'contract_identity'
+      );
+      await setLive(true);
+      // Again, as a manager would after the first round.
+      for (const b of [...batches, ...batches]) await run(b);
+      expect(await exists(claimsTable, c.claimId)).toBe(true);
+      expect(await left()).toMatchObject({
+        signature: true,
+        application: true,
+      });
+      expect(eraseFile.mock.calls.flat()).not.toContain(s.s3Key);
+    });
+  });
+
+  it('set aside in a later run: the older approval does not count', async () => {
+    const c = await makeContract();
+    const batches = await approved([c.claimId]);
+    await approved([]);
+    await setLive(true);
+    const before = await traces([c.claimId]);
+    for (const b of batches) await run(b);
+    const log = await logOf(batches);
+    expect(log.map((l) => l.result)).toEqual(log.map(() => 'skipped'));
+    expect(log.flatMap((l) => l.reasons)).toContain('set_aside');
+    expect(await traces([c.claimId])).toEqual(before);
   });
 
   it('a staff task of another claim that names this one stays', async () => {

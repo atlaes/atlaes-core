@@ -71,3 +71,31 @@ CREATE UNIQUE INDEX IF NOT EXISTS "retention_deletions_item_uq" ON "shared"."ret
 CREATE INDEX IF NOT EXISTS "retention_deletions_batch_idx" ON "shared"."retention_deletions" ("batch_id");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "retention_files_waiting_idx" ON "shared"."retention_files" ("deletion_id") WHERE "deleted_at" IS NULL;
+--> statement-breakpoint
+-- A second application that is not pursued any more, recorded by a manager,
+-- so that it stops protecting its claim. Empty at deploy.
+CREATE TABLE IF NOT EXISTS "shared"."retention_given_up" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"claim_id" uuid NOT NULL,
+	"given_up_on" date NOT NULL,
+	"evidence" text NOT NULL,
+	"recorded_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"withdrawn_at" timestamp with time zone,
+	"withdrawn_by" uuid,
+	"withdraw_reason" text
+);
+--> statement-breakpoint
+DO $$ BEGIN
+ ALTER TABLE "shared"."retention_given_up" ADD CONSTRAINT "retention_given_up_claim_id_fk" FOREIGN KEY ("claim_id") REFERENCES "claims"."claims"("id") ON DELETE cascade;
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+--> statement-breakpoint
+DO $$ BEGIN
+ ALTER TABLE "shared"."retention_given_up" ADD CONSTRAINT "retention_given_up_recorded_by_fk" FOREIGN KEY ("recorded_by") REFERENCES "shared"."users"("id") ON DELETE set null;
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+--> statement-breakpoint
+DO $$ BEGIN
+ ALTER TABLE "shared"."retention_given_up" ADD CONSTRAINT "retention_given_up_withdrawn_by_fk" FOREIGN KEY ("withdrawn_by") REFERENCES "shared"."users"("id") ON DELETE set null;
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "retention_given_up_claim_idx" ON "shared"."retention_given_up" ("claim_id","created_at");
