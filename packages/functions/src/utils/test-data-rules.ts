@@ -19,6 +19,11 @@ export const MONEY_TABLES = [
   'claims.payout_customers',
   'claims.small_refund_settlements',
   'claims.refund_confirmations',
+  'claims.summitfx_setups',
+  'claims.summitfx_bookings',
+  'claims.summitfx_dispatches',
+  'claims.summitfx_questions',
+  'shared.friend_rewards',
 ];
 
 /**

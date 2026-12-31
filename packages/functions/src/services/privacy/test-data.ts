@@ -23,8 +23,11 @@ import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { applications, pendingSessions } from '../../drizzle/schema/gpr';
 import { leads } from '../../drizzle/schema/leads';
+import { childRaisingForms } from '../../drizzle/schema/child-raising';
+import { clarificationForms } from '../../drizzle/schema/clarifications';
 import { claimFilings } from '../../drizzle/schema/claim-filings';
 import { documentAuthorisations } from '../../drizzle/schema/document-authorisations';
+import { friendReferrals } from '../../drizzle/schema/friend-referrals';
 import {
   invoices,
   smallRefundSettlements,
@@ -187,6 +190,15 @@ async function inspect(
         table: 'shared.partner_introductions',
         ids: await byEmail(partnerIntroductions),
       },
+      {
+        table: 'shared.friend_referrals',
+        ids: (
+          await tx
+            .select({ id: friendReferrals.id })
+            .from(friendReferrals)
+            .where(within(friendReferrals.friendEmail, emails))
+        ).map((r: { id: string }) => r.id),
+      },
     ],
     {
       lock,
@@ -293,6 +305,20 @@ async function inspect(
           within(documentAuthorisations.claimId, allClaims),
           isNotNull(documentAuthorisations.authorisedAt)
         )!
+      )) ||
+      (await any(
+        clarificationForms,
+        and(
+          within(clarificationForms.id, ids('claims.clarification_forms')),
+          isNotNull(clarificationForms.authorisedAt)
+        )
+      )) ||
+      (await any(
+        childRaisingForms,
+        and(
+          within(childRaisingForms.id, ids('claims.child_raising_forms')),
+          isNotNull(childRaisingForms.authorisedAt)
+        )
       ))
   );
   block(

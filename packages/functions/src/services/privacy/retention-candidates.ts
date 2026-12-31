@@ -21,7 +21,16 @@ import {
   clientLetters,
   clientUpdateTasks,
 } from '../../drizzle/schema/client-updates';
+import {
+  childRaisingEvidence,
+  childRaisingForms,
+  childRaisingQuestionnaires,
+} from '../../drizzle/schema/child-raising';
 import { claimDocumentVersions } from '../../drizzle/schema/client-requests';
+import {
+  friendReferrals,
+  friendRewards,
+} from '../../drizzle/schema/friend-referrals';
 import { applications as gprApplications } from '../../drizzle/schema/gpr';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { leads } from '../../drizzle/schema/leads';
@@ -68,6 +77,16 @@ import {
   signatures,
   users,
 } from '../../drizzle/schema/shared';
+import {
+  serviceCheckDocuments,
+  serviceChecks,
+} from '../../drizzle/schema/service-checks';
+import {
+  summitfxBookings,
+  summitfxDispatches,
+  summitfxQuestions,
+  summitfxSetups,
+} from '../../drizzle/schema/summitfx';
 import { applications as vblApplications } from '../../drizzle/schema/vbl';
 import type { RetentionClass } from '../../utils/privacy-periods';
 import {
@@ -95,6 +114,13 @@ const IDENTITY_ROLES = new Set([
 const PAYMENT_ROLE = 'zahlungserklaerung';
 /** An order was placed (cf. services/leads/eligibility-list.ts). */
 const ORDERED = new Set(['submitted', 'processing', 'completed', 'rejected']);
+
+/**
+ * Folders of a claim whose files are linked in tables of their own; also a
+ * page that was replaced and that nothing points to any more.
+ */
+const CLAIM_FOLDER =
+  /^claims\/([0-9a-f-]{36})\/(?:clarification|child-raising|manual-application|other-refunds)\//;
 
 const day = (d: Date) => todayBerlin(d);
 const latest = (dates: (IsoDate | null | undefined)[]): IsoDate | null =>
@@ -252,6 +278,18 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     introductions,
     (i: (typeof introductions)[number]) => i.email.toLowerCase()
   );
+  // Friends who were only named by their address and have no account.
+  const named = await tx
+    .select({
+      id: friendReferrals.id,
+      email: friendReferrals.friendEmail,
+      introducedAt: friendReferrals.introducedAt,
+    })
+    .from(friendReferrals)
+    .where(isNull(friendReferrals.friendUserId));
+  const namedOf = groupBy(named, (r: (typeof named)[number]) =>
+    r.email.toLowerCase()
+  );
   const claimsOf = groupBy(allClaims, (c: ClaimRow) => c.userId);
   const userByEmail = new Map(
     clients.map((u: (typeof clients)[number]) => [u.email.toLowerCase(), u])
@@ -285,6 +323,7 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     // With an account they go with the account, or with the contract.
     if (leadUser(group[0])) continue;
     const known = introductionsOf.get(email) ?? [];
+    const friends = namedOf.get(email) ?? [];
     // Not a reminder we sent, nor a change in the admin: only what the
     // person did and our reply. Imported rows keep their original date.
     const contact = latest([
@@ -296,7 +335,7 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         ),
         l.repliedAt && day(l.repliedAt),
       ]),
-      ...known.map((i) => day(i.introducedAt)),
+      ...[...known, ...friends].map((i) => day(i.introducedAt)),
     ]);
     const newest = [...group].sort(
       (a, b) =>
@@ -311,7 +350,8 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       clockOn: contact,
       records: records(
         ['gpr.leads', idsOf(group)],
-        ['shared.partner_introductions', idsOf(known)]
+        ['shared.partner_introductions', idsOf(known)],
+        ['shared.friend_referrals', idsOf(friends)]
       ),
       exclusions: [
         ...leadProtection(group),
@@ -330,8 +370,16 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     ).map((r: { userId: string }) => r.userId)
   );
   const allDocuments = await tx
-    .select({ id: documents.id, userId: documents.userId })
+    .select({
+      id: documents.id,
+      userId: documents.userId,
+      s3Key: documents.s3Key,
+    })
     .from(documents);
+  const inFolderOf = groupBy(
+    allDocuments,
+    (d: (typeof allDocuments)[number]) => CLAIM_FOLDER.exec(d.s3Key ?? '')?.[1]
+  );
   const documentsOf = groupBy(
     allDocuments,
     (d: (typeof allDocuments)[number]) => d.userId
@@ -416,7 +464,8 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
           [
             'shared.partner_introductions',
             idsOf(introductionsOf.get(u.email.toLowerCase())),
-          ]
+          ],
+          ['shared.friend_referrals', idsOf(namedOf.get(u.email.toLowerCase()))]
         ),
         exclusions: [
           ...facts,
@@ -669,6 +718,78 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       .from(smallRefundSettlements)
       .where(inArray(smallRefundSettlements.claimId, claimIds))
   );
+  const fxSetups = await byClaim(
+    tx
+      .select()
+      .from(summitfxSetups)
+      .where(inArray(summitfxSetups.claimId, claimIds))
+  );
+  const fxBookings = await byClaim(
+    tx
+      .select()
+      .from(summitfxBookings)
+      .where(inArray(summitfxBookings.claimId, claimIds))
+  );
+  const fxDispatches = await byClaim(
+    tx
+      .select()
+      .from(summitfxDispatches)
+      .where(inArray(summitfxDispatches.claimId, claimIds))
+  );
+  const fxQuestions = await byClaim(
+    tx
+      .select()
+      .from(summitfxQuestions)
+      .where(inArray(summitfxQuestions.claimId, claimIds))
+  );
+  const rewards = await byClaim(
+    tx
+      .select()
+      .from(friendRewards)
+      .where(inArray(friendRewards.claimId, claimIds))
+  );
+  // Files of the questionnaire about raising children, also those staff
+  // linked, and of a check of another pension.
+  const childFiles = await byClaim(
+    tx
+      .select({
+        claimId: childRaisingQuestionnaires.claimId,
+        documentId: childRaisingEvidence.documentId,
+      })
+      .from(childRaisingEvidence)
+      .innerJoin(
+        childRaisingQuestionnaires,
+        eq(childRaisingQuestionnaires.id, childRaisingEvidence.questionnaireId)
+      )
+      .where(inArray(childRaisingQuestionnaires.claimId, claimIds))
+  );
+  const childForms = await byClaim(
+    tx
+      .select({
+        claimId: childRaisingQuestionnaires.claimId,
+        documentId: childRaisingForms.documentId,
+        signatureId: childRaisingForms.signatureId,
+      })
+      .from(childRaisingForms)
+      .innerJoin(
+        childRaisingQuestionnaires,
+        eq(childRaisingQuestionnaires.id, childRaisingForms.questionnaireId)
+      )
+      .where(inArray(childRaisingQuestionnaires.claimId, claimIds))
+  );
+  const checkFiles = await byClaim(
+    tx
+      .select({
+        claimId: serviceChecks.claimId,
+        documentId: serviceCheckDocuments.documentId,
+      })
+      .from(serviceCheckDocuments)
+      .innerJoin(
+        serviceChecks,
+        eq(serviceChecks.id, serviceCheckDocuments.checkId)
+      )
+      .where(inArray(serviceChecks.claimId, claimIds))
+  );
   const bills = await byClaim(
     tx
       .select({
@@ -825,6 +946,32 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       r.signedAt,
       r.supersededAt,
     ]);
+    // The portal of the payment provider (migration 0144). A booking stays
+    // as long as what was sent under it.
+    const sent = fxDispatches.get(c.id) ?? [];
+    onRelease('claims.summitfx_setups', fxSetups.get(c.id), (r) => [r.setUpAt]);
+    onRelease('claims.summitfx_bookings', fxBookings.get(c.id), (r) => [
+      r.bookedOn,
+      r.createdAt,
+      r.voidedAt,
+      ...sent
+        .filter((d) => d.bookingId === r.id)
+        .flatMap((d) => [d.sentOn, d.createdAt]),
+    ]);
+    onRelease('claims.summitfx_dispatches', sent, (r) => [
+      r.sentOn,
+      r.createdAt,
+    ]);
+    onRelease('claims.summitfx_questions', fxQuestions.get(c.id), (r) => [
+      r.askedAt,
+      r.resolvedAt,
+    ]);
+    for (const r of rewards.get(c.id) ?? [])
+      money.add(
+        ownYear(r.earnedAt, r.decidedAt, r.settledOn, r.recoveryAt),
+        'shared.friend_rewards',
+        r.id
+      );
     for (const r of instructions.get(c.id) ?? [])
       file(ownYear(r.signedAt, r.supersededAt), r.zeDocumentId);
     for (const r of payees.get(c.id) ?? [])
@@ -956,7 +1103,20 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
           ['claims.claim_documents', idsOf(ordinary)],
           ['claims.claim_document_versions', idsOf(oldOrdinary)],
           ['claims.payout_decisions', idsOf(decided)],
-          ['shared.documents', docs([...ordinary, ...oldOrdinary, ...decided])]
+          [
+            'shared.documents',
+            [
+              ...docs([
+                ...ordinary,
+                ...oldOrdinary,
+                ...decided,
+                ...(childFiles.get(c.id) ?? []),
+                ...(childForms.get(c.id) ?? []),
+                ...(checkFiles.get(c.id) ?? []),
+              ]),
+              ...idsOf(inFolderOf.get(c.id)),
+            ],
+          ]
         ),
         needs: records(['claims.claims', [c.id]]),
         exclusions: protect('contract_case'),
@@ -1004,7 +1164,11 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     // The contract: the claim row (terms, mandate and pack are named on it),
     // the client's signature, and the withdrawal from it.
     within.set('claims.claims', [c.id]);
-    if (c.signatureId) within.set('shared.signatures', [c.signatureId]);
+    const signed = [
+      c.signatureId,
+      ...(childForms.get(c.id) ?? []).map((f) => f.signatureId),
+    ].filter((id): id is string => !!id);
+    if (signed.length) within.set('shared.signatures', signed);
     const withdrawal = withdrawn.get(c.id);
     if (withdrawal) within.set('claims.contract_withdrawals', [withdrawal]);
     out.push({

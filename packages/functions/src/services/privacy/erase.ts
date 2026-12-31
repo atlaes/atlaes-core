@@ -47,6 +47,11 @@ const RULES: Record<string, Rule> = {
   'claims.statement_lines.claim_id': 'refuse',
   'claims.small_refund_settlements.claim_id': 'keep',
   'claims.optional_emails.claim_id': 'keep',
+  // The check was asked from another claim and goes with that one.
+  'claims.service_checks.linked_claim_id': 'keep',
+  // Evidence of a payment, listed with its own year under the friend's
+  // claim. Until it is gone the person who got it stays as well.
+  'shared.friend_rewards.claim_id': 'with_parent',
   'shared.privacy_requests.claim_id': 'keep',
   'shared.service_events.claim_id': 'with_parent',
   'shared.service_events.origin_claim_id': 'keep',
@@ -55,6 +60,8 @@ const RULES: Record<string, Rule> = {
   'claims.contact_takeovers.user_id': 'keep',
   'gpr.leads.user_id': 'keep',
   'shared.audit_logs.user_id': 'with_parent',
+  'shared.friend_rewards.friend_user_id': 'with_parent',
+  'shared.friend_rewards.referrer_id': 'refuse',
   'shared.partner_introductions.user_id': 'keep',
   'shared.privacy_requests.user_id': 'keep',
   'shared.service_events.user_id': 'with_parent',
@@ -498,6 +505,15 @@ async function collect(
           (part) => sql`resource_id in ${list(part)}`,
           uuids
         );
+        // Filed under the account, with the evidence for this claim.
+        if (t === 'claims.claims')
+          await include(
+            'shared.audit_logs',
+            (part) =>
+              sql`action = 'partner_attribution_corrected'
+                  and details->>'claimId' in ${list(part)}`,
+            uuids
+          );
       }
     }
   };
@@ -641,6 +657,21 @@ export async function erase(tx: Tx, plan: ErasePlan): Promise<string[]> {
                 where ${column(r.column)} in ${list(part)}`
       );
   }
+  // Named in a text, not by a reference.
+  for (const part of chunks(plan.rows.get('gpr.leads') ?? []))
+    await tx.execute(
+      sql`update claims.refund_milestones set reference = null
+          where reference in ${list(part.map((id) => `lead:${id}`))}`
+    );
+  const owners = new Set<string>();
+  for (const part of chunks(plan.rows.get('claims.claims') ?? []))
+    for (const { id } of rowsOf<{ id: string }>(
+      await tx.execute(
+        sql`select distinct user_id::text as id from claims.claims
+            where id in ${list(part)} and user_id is not null`
+      )
+    ))
+      owners.add(id);
   for (const t of sequence) {
     const pk = column(plan.catalog.key.get(t)!);
     let deleted = 0;
@@ -653,6 +684,20 @@ export async function erase(tx: Tx, plan: ErasePlan): Promise<string[]> {
     if (deleted !== plan.rows.get(t)!.size)
       throw new Error(`Rows changed in the meantime: ${t}`);
   }
+  // Corrections of the partner, kept on the account: those of which no
+  // claim is left.
+  for (const part of chunks(owners))
+    await tx.execute(
+      sql`update shared.users u set attribution = jsonb_set(u.attribution, '{staff}',
+            coalesce((select jsonb_agg(e.entry order by e.n)
+              from jsonb_array_elements(u.attribution->'staff')
+                with ordinality e(entry, n)
+              where jsonb_typeof(e.entry->'claimIds') is distinct from 'array'
+                or exists (select 1 from claims.claims c
+                  where e.entry->'claimIds' ? c.id::text)), '[]'::jsonb))
+          where u.id in ${list(part)}
+            and jsonb_typeof(u.attribution->'staff') = 'array'`
+    );
   const files = new Set(plan.fileKeys);
   for (const [t, columns] of plan.catalog.files)
     for (const c of columns)

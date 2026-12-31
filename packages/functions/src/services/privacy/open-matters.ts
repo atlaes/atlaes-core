@@ -6,6 +6,7 @@
 
 import { and, eq, or, sql, type SQL } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
+import { users } from '../../drizzle/schema/shared';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import type { OpenMatter } from '../../utils/open-matters';
 import type { db } from '../../utils/db';
@@ -23,6 +24,10 @@ const givenUpAfter = (changed: SQL) => sql`exists (
   select 1 from shared.retention_given_up g
   where g.claim_id = ${claim} and g.withdrawn_at is null
     and g.created_at >= ${changed})`;
+
+/** Not decided, not paid, or it may have to be paid back. */
+const rewardOpen = sql`((x.status <> 'declined' and x.settled_on is null)
+      or x.recovery = 'open')`;
 
 /** One condition on `claims.claims` per entry. */
 const OPEN: Record<Exclude<OpenMatter, 'staff_task_open'>, SQL> = {
@@ -119,9 +124,37 @@ const OPEN: Record<Exclude<OpenMatter, 'staff_task_open'>, SQL> = {
     where x.status = 'needs_review' and (x.claim_id = ${claim}
       or x.known_claim_id = ${claim}
       or x.candidate_claim_ids ? ${claim}::text))`,
+  // Also ended, while the client says the decision is not right.
+  clarification_open: sql`exists (
+    select 1 from claims.clarifications x
+    where x.claim_id = ${claim} and (x.state <> 'ended'
+      or (x.discrepancy_at is not null and x.discrepancy_settled_at is null)))`,
+  // Where it stands is the state of its request.
+  child_raising_open: sql`exists (
+    select 1 from claims.child_raising_questionnaires q
+    join claims.client_requests x on x.id = q.request_id
+    where q.claim_id = ${claim} and x.state <> 'closed'
+      and (x.state <> 'accepted' or exists (
+        select 1 from claims.child_raising_forms f
+        where f.questionnaire_id = q.id and f.state = 'waiting')))`,
+  service_check_open: sql`exists (
+    select 1 from claims.service_checks x
+    where x.claim_id = ${claim} and x.closed_at is null)`,
+  inactive_review_open: sql`exists (
+    select 1 from claims.inactive_order_reviews x
+    where x.claim_id = ${claim} and x.state = 'open')`,
+  friend_reward_open: sql`exists (
+    select 1 from shared.friend_rewards x
+    where x.claim_id = ${claim} and ${rewardOpen})`,
+  partner_hold_open: sql`exists (
+    select 1 from claims.partner_holds x
+    where x.claim_id = ${claim} and x.resolved_at is null)`,
 };
 
-/** By the id of the claim; staff tasks also by an account or an enquiry. */
+/**
+ * By the id of the claim; staff tasks also by an account or an enquiry, and
+ * a reward also by the account of the person who gets it.
+ */
 export async function openMatters(
   tx: Reader,
   /** Of this claim only. */
@@ -138,6 +171,15 @@ export async function openMatters(
       .from(claimsTable)
       .where(claimId ? and(eq(claimsTable.id, claimId), open) : open))
       add(id, matter as OpenMatter);
+  if (!claimId)
+    for (const { id } of await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        sql`exists (select 1 from shared.friend_rewards x
+          where x.referrer_id = "shared"."users"."id" and ${rewardOpen})`
+      ))
+      add(id, 'friend_reward_open');
   for (const t of await tx
     .select({ claimId: staffTasks.claimId, sourceId: staffTasks.sourceId })
     .from(staffTasks)

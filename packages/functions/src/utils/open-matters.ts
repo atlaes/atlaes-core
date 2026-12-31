@@ -24,5 +24,12 @@ export const OPEN_MATTERS = {
   signature_waiting: 'A document is waiting for the signature of the client',
   letter_unmatched:
     'A letter that may belong to the claim is not assigned to a claim yet',
+  clarification_open: 'A Kontenklärung with the pension office is not finished',
+  child_raising_open: 'The forms about raising children are not finished',
+  service_check_open: 'A check of another German pension is open',
+  inactive_review_open: 'The review of the order without an answer is open',
+  friend_reward_open:
+    'A reward for a referred friend is not decided or not paid yet',
+  partner_hold_open: 'It is not decided yet who introduced the client',
 } as const;
 export type OpenMatter = keyof typeof OPEN_MATTERS;

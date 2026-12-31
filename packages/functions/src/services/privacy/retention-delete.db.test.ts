@@ -56,6 +56,33 @@ import {
 } from '../../drizzle/schema/payout-holds';
 import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { documentAuthorisations } from '../../drizzle/schema/document-authorisations';
+import {
+  childRaisingEvidence,
+  childRaisingForms,
+  childRaisingQuestionnaires,
+} from '../../drizzle/schema/child-raising';
+import {
+  clarificationEvidence,
+  clarificationForms,
+  clarificationIntervals,
+  clarifications,
+} from '../../drizzle/schema/clarifications';
+import {
+  friendReferrals,
+  friendRewards,
+} from '../../drizzle/schema/friend-referrals';
+import { inactiveOrderReviews } from '../../drizzle/schema/inactive-orders';
+import { manualApplications } from '../../drizzle/schema/manual-applications';
+import { partnerHolds } from '../../drizzle/schema/partners';
+import {
+  serviceCheckDocuments,
+  serviceChecks,
+} from '../../drizzle/schema/service-checks';
+import {
+  summitfxBookings,
+  summitfxDispatches,
+  summitfxSetups,
+} from '../../drizzle/schema/summitfx';
 import { claimRefilings } from '../../drizzle/schema/claim-refilings';
 import { officeComplaints } from '../../drizzle/schema/complaints';
 import { correctionHolds } from '../../drizzle/schema/correction-holds';
@@ -78,7 +105,13 @@ import { RETENTION_CLASS_KEYS } from '../../utils/privacy-periods';
 import { OPEN_MATTERS, type OpenMatter } from '../../utils/open-matters';
 import { HOLD_KINDS } from '../../utils/retention-rules';
 import type { TaskViewer } from '../../utils/staff-tasks';
-import { ID_LISTS, moneyTables, readCatalog, ruleFor } from './erase';
+import {
+  ID_LISTS,
+  moneyTables,
+  planErase,
+  readCatalog,
+  ruleFor,
+} from './erase';
 import { eraseWaitingFiles } from './erase-files';
 import { openMatters } from './open-matters';
 import { PrivacyPeriodsService } from './periods';
@@ -378,6 +411,9 @@ afterAll(async () => {
   await db
     .delete(contractWithdrawals)
     .where(inArray(contractWithdrawals.userId, userIds));
+  await db
+    .delete(friendRewards)
+    .where(inArray(friendRewards.claimId, claimIds));
   for (const t of [invoices, payoutReleases])
     await db.delete(t).where(inArray(t.claimId, claimIds));
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
@@ -671,7 +707,123 @@ const unmatched = (label: string, names: (id: string) => object): Case => {
     () => db.delete(lawFirmLetters).where(eq(lawFirmLetters.id, letterId)),
   ];
 };
+const questionnaire = async (claimId: string, state: string) => {
+  const [request] = await db
+    .insert(clientRequests)
+    .values({
+      claimId,
+      kind: 'other',
+      text: 'Test',
+      button: 'Test',
+      accepts: 'children',
+      state,
+    } as never)
+    .returning();
+  const [q] = await db
+    .insert(childRaisingQuestionnaires)
+    .values({ claimId, requestId: request.id, answers: {} } as never)
+    .returning();
+  return q.id as string;
+};
+const childForm = (questionnaireId: string, set: object) =>
+  add(childRaisingForms, {
+    questionnaireId,
+    formKey: 'v0800',
+    kind: 'v0800',
+    version: 1,
+    state: 'waiting',
+    content: {},
+    contentHash: 'x',
+    ...set,
+  });
+const reward = async (claimId: string, set: object = {}) =>
+  (
+    await db
+      .insert(friendRewards)
+      .values({
+        claimId,
+        amountCents: 5000,
+        minRefundCents: 800000,
+        refundCents: 900000,
+        status: 'approved',
+        earnedAt: old,
+        ...set,
+      } as never)
+      .returning()
+  )[0].id as string;
 const OPEN_CASES: Case[] = [
+  [
+    'clarification_open',
+    'with the client',
+    (claimId) => add(clarifications, { claimId, state: 'with_customer' }),
+    (id) => change(clarifications, id, { state: 'ended' }),
+  ],
+  [
+    'clarification_open',
+    'the client says the decision is not right',
+    (claimId) =>
+      add(clarifications, { claimId, state: 'ended', discrepancyAt: old }),
+    (id) => change(clarifications, id, { discrepancySettledAt: old }),
+  ],
+  [
+    'child_raising_open',
+    'with the client',
+    (id) => questionnaire(id, 'open'),
+    (id) => change(clientRequests, id, { state: 'accepted' }),
+  ],
+  [
+    'child_raising_open',
+    'a form waits for the signature',
+    async (id) => childForm(await questionnaire(id, 'accepted'), {}),
+    () => db.update(childRaisingForms).set({ state: 'authorised' } as never),
+  ],
+  [
+    'service_check_open',
+    '',
+    async (claimId) => {
+      const [c] = await db
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId));
+      return add(serviceChecks, {
+        claimId,
+        userId: c.userId,
+        requestedVia: 'staff',
+      });
+    },
+    (id) => change(serviceChecks, id, { closedAt: old }),
+  ],
+  [
+    'inactive_review_open',
+    '',
+    (claimId) =>
+      add(inactiveOrderReviews, {
+        claimId,
+        owedSince: '2001-01-01',
+        countedFrom: '2001-01-01',
+        months: 24,
+      }),
+    (id) => change(inactiveOrderReviews, id, { state: 'decided' }),
+  ],
+  [
+    'friend_reward_open',
+    'not paid',
+    (id) => reward(id),
+    (id) => change(friendRewards, id, { settledOn: '2001-06-01' }),
+  ],
+  [
+    'friend_reward_open',
+    'may have to be paid back',
+    (id) => reward(id, { settledOn: '2001-06-01', recovery: 'open' }),
+    (id) => change(friendRewards, id, { recovery: 'keep' }),
+  ],
+  [
+    'partner_hold_open',
+    '',
+    (claimId) =>
+      add(partnerHolds, { claimId, reason: 'Test', source: 'staff' }),
+    (id) => change(partnerHolds, id, { resolvedAt: old }),
+  ],
   objection('preparing'),
   objection('pending'),
   [
@@ -1498,6 +1650,277 @@ describe('each record of a payment has its own years', () => {
       'utf8'
     );
     expect([...money].filter((t) => !source.includes(`'${t}'`))).toEqual([]);
+  });
+});
+
+describe('what the lanes of wave 9 store', () => {
+  /** A booking of the payment portal with what was sent under it. */
+  async function portal(claimId: string, sentOn: string, at: Date) {
+    const payout = {
+      claimId,
+      releaseId: await release(claimId),
+      instructionVersion: 1,
+    };
+    await add(summitfxSetups, { ...payout, setUpAt: old });
+    const [booking] = await db
+      .insert(summitfxBookings)
+      .values({
+        ...payout,
+        bookedOn: '2001-05-01',
+        totalEur: '90.00',
+        createdAt: old,
+      } as never)
+      .returning();
+    await add(summitfxDispatches, {
+      ...payout,
+      bookingId: booking.id,
+      amountEur: '90.00',
+      amount: '90.00',
+      currency: 'EUR',
+      sentOn,
+      createdAt: at,
+    });
+    return booking.id as string;
+  }
+
+  it('goes with an ended claim, its files too', async () => {
+    const c = await makeContract();
+    const { claimId, userId } = c;
+    const referrer = await makeUser();
+    const folder = (name: string) =>
+      makeFile(userId, `claims/${claimId}/${name}/${randomUUID()}.pdf`);
+    const files = {
+      excerpt: await folder('clarification'),
+      evidence: await folder('clarification'),
+      shown: await folder('clarification'),
+      // A page that was replaced: nothing points to it any more.
+      replaced: await folder('clarification'),
+      certificate: await folder('tasks'),
+      form: await folder('child-raising'),
+      check: await folder('other-refunds'),
+      byHand: await folder('manual-application'),
+    };
+    const [k] = await db
+      .insert(clarifications)
+      .values({
+        claimId,
+        state: 'ended',
+        excerptDocumentId: files.excerpt.id,
+      } as never)
+      .returning();
+    const [interval] = await db
+      .insert(clarificationIntervals)
+      .values({
+        clarificationId: k.id,
+        position: 1,
+        fromDate: '1999-01-01',
+        toDate: '1999-02-01',
+        explanation: 'Travelling',
+      })
+      .returning();
+    await add(clarificationEvidence, {
+      intervalId: interval.id,
+      documentId: files.evidence.id,
+    });
+    await add(clarificationForms, {
+      clarificationId: k.id,
+      version: 1,
+      edition: 'x',
+      state: 'authorised',
+      values: {},
+      contentKey: 'x',
+      shownDocumentId: files.shown.id,
+    });
+    const q = await questionnaire(claimId, 'accepted');
+    const [signature] = await db
+      .insert(signatures)
+      .values({ userId, signatureData: 'x' } as never)
+      .returning();
+    const shownS3Key = `claims/${claimId}/child-raising/${randomUUID()}.pdf`;
+    await childForm(q, {
+      state: 'authorised',
+      documentId: files.form.id,
+      signatureId: signature.id,
+      shownS3Key,
+    });
+    await add(childRaisingEvidence, {
+      questionnaireId: q,
+      childKey: 'a',
+      kind: 'birth_certificate',
+      documentId: files.certificate.id,
+      byClient: true,
+    });
+    const [check] = await db
+      .insert(serviceChecks)
+      .values({
+        claimId,
+        userId,
+        requestedVia: 'account',
+        closedAt: old,
+      } as never)
+      .returning();
+    await add(serviceCheckDocuments, {
+      checkId: check.id,
+      documentId: files.check.id,
+      sha256: 'x'.repeat(64),
+    });
+    await add(manualApplications, {
+      claimId,
+      outcome: 'by_hand',
+      reason: 'Test',
+      route: 'direct',
+      documentId: files.byHand.id,
+      content: {},
+    });
+    await add(partnerHolds, {
+      claimId,
+      reason: 'Test',
+      source: 'staff',
+      resolvedAt: old,
+    });
+    await reward(claimId, {
+      referrerId: referrer,
+      friendUserId: userId,
+      settledOn: '2001-06-01',
+    });
+    await portal(claimId, '2001-05-02', old);
+    // The evidence of a correction is kept on the account.
+    await db
+      .update(users)
+      .set({
+        attribution: {
+          touches: [],
+          staff: [
+            { reason: 'Of this claim', claimIds: [claimId] },
+            { reason: 'Without a claim' },
+          ],
+        },
+      } as never)
+      .where(eq(users.id, userId));
+    await add(auditLogs, {
+      userId: manager.id,
+      action: 'partner_attribution_corrected',
+      resource: 'user',
+      resourceId: userId,
+      details: { claimId, evidence: 'Mei Tanaka wrote' },
+    });
+
+    const batches = await approved([claimId]);
+    await setLive(true);
+    for (const b of batches)
+      expect((await run(b)).body.deletion).toMatchObject({
+        skipped: 0,
+        failed: 0,
+      });
+    // The reward went with its own year, so it does not hold the referrer.
+    expect(await traces([claimId])).toEqual([]);
+    for (const f of Object.values(files)) {
+      expect(await exists(documents, f.id)).toBe(false);
+      expect(eraseFile.mock.calls.flat()).toContain(f.s3Key);
+    }
+    expect(eraseFile.mock.calls.flat()).toContain(shownS3Key);
+    expect(await exists(signatures, signature.id)).toBe(false);
+    const [account] = await db.select().from(users).where(eq(users.id, userId));
+    expect(account.attribution).toEqual({
+      touches: [],
+      staff: [{ reason: 'Without a claim' }],
+    });
+  });
+
+  it('a check stays when only the claim it led to goes', async () => {
+    const from = await makeContract();
+    const c = await makeContract();
+    const [check] = await db
+      .insert(serviceChecks)
+      .values({
+        claimId: from.claimId,
+        userId: from.userId,
+        linkedClaimId: c.claimId,
+        requestedVia: 'staff',
+      } as never)
+      .returning();
+    const batches = await approved([c.claimId]);
+    await setLive(true);
+    for (const b of batches) await run(b);
+    expect(await exists(claimsTable, c.claimId)).toBe(false);
+    const [kept] = await db
+      .select()
+      .from(serviceChecks)
+      .where(eq(serviceChecks.id, check.id));
+    expect(kept).toMatchObject({ claimId: from.claimId, linkedClaimId: null });
+  });
+
+  it('a recent transfer or reward keeps the claim and the evidence', async () => {
+    const recent = new Date(Date.now() - 365 * 86_400_000);
+    const day = recent.toISOString().slice(0, 10);
+    const sent = await makeContract();
+    const bookingId = await portal(sent.claimId, day, recent);
+    const paid = await makeContract();
+    const rewardId = await reward(paid.claimId, { settledOn: day });
+    const batches = await approved([sent.claimId, paid.claimId]);
+    await setLive(true);
+    for (const b of batches) await run(b);
+    for (const id of [sent.claimId, paid.claimId])
+      expect(await exists(claimsTable, id)).toBe(true);
+    expect(await exists(summitfxBookings, bookingId)).toBe(true);
+    expect(await exists(friendRewards, rewardId)).toBe(true);
+  });
+
+  it('who gets a reward is protected, then kept while the record is there', async () => {
+    const friend = await makeContract();
+    const userId = await makeUser();
+    await db.insert(applications).values({ userId } as never);
+    await makeFile(userId);
+    await db
+      .insert(accountSignIns)
+      .values({ userId, lastSignInAt: old, recordedSince: old });
+    const id = await reward(friend.claimId, { referrerId: userId });
+    expect((await openMatters(db)).get(userId)).toEqual(['friend_reward_open']);
+    await db
+      .update(friendRewards)
+      .set({ settledOn: '2001-06-01' })
+      .where(eq(friendRewards.id, id));
+    expect((await openMatters(db)).get(userId)).toBeUndefined();
+    const refusals = await db.transaction(
+      async (tx: any) =>
+        (
+          await planErase(tx, [{ table: 'shared.users', ids: [userId] }], {
+            lock: false,
+            claims: [],
+          })
+        ).refusals
+    );
+    expect(refusals).toEqual(['kept:shared.friend_rewards.referrer_id']);
+  });
+
+  it('a friend without an account goes with their enquiry', async () => {
+    const referrerId = await makeUser();
+    const email = `friend-${tag}@example.com`;
+    const [lead] = await db
+      .insert(leads)
+      .values({
+        email,
+        type: 'eligibility',
+        source: 'test',
+        status: 'closed',
+        createdAt: old,
+      } as never)
+      .returning();
+    const [named] = await db
+      .insert(friendReferrals)
+      .values({
+        referrerId,
+        friendEmail: email,
+        entry: 'staff',
+        introducedAt: old,
+      } as never)
+      .returning();
+    const batches = await approved([lead.id]);
+    await setLive(true);
+    for (const b of batches) await run(b);
+    expect(await exists(leads, lead.id)).toBe(false);
+    expect(await exists(friendReferrals, named.id)).toBe(false);
+    expect(await exists(users, referrerId)).toBe(true);
   });
 });
 
