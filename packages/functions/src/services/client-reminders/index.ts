@@ -43,6 +43,8 @@ export interface ReminderRun {
   failed: number;
   /** Staff tasks opened. */
   followUps: number;
+  /** Not checked because of an error; without a claim: a whole sequence. */
+  problems: { kind: string; claimId?: string }[];
 }
 
 type Saved = Awaited<ReturnType<typeof refreshItems>>;
@@ -130,6 +132,11 @@ async function remind(
   const listed = items
     .filter((i) => i.owed.mailable && !stateOf(i).followedUp)
     .filter((i) => !isQuiet(stateOf(i), today))
+    // With staff since the task of today.
+    .filter(
+      (i) =>
+        !followUpDue(config.plan(i.owed), stateOf(i), config.startsOn, today)
+    )
     .map((i) => {
       const plan = config.plan(i.owed);
       const step = dueStep(plan, stateOf(i), config.startsOn, today);
@@ -253,28 +260,65 @@ export async function runDocumentReminders(
   /** For tests: only these claims. */
   only?: readonly string[]
 ): Promise<ReminderRun> {
-  const result: ReminderRun = { due: 0, sent: 0, failed: 0, followUps: 0 };
-  for (const kind of REMINDER_KINDS) {
-    const config = await kind.config();
-    if (!config.startsOn) continue;
-    const claimIds = new Set([
-      ...(await kind.collect(now)).map((i) => i.claimId),
-      ...(await claimsWithItems(kind.key)),
-    ]);
-    for (const claimId of claimIds) {
-      if (only && !only.includes(claimId)) continue;
-      try {
-        await runClaim(kind, config, claimId, now, result);
-      } catch (error) {
-        result.failed++;
-        result.due++;
-        logger.error('Document reminder failed', {
-          claimId,
-          kind: kind.key,
-          ...toErrorMeta(error),
-        });
+  const result: ReminderRun = {
+    due: 0,
+    sent: 0,
+    failed: 0,
+    followUps: 0,
+    problems: [],
+  };
+  // One claim or sequence that fails never stops the others.
+  const failed = (error: unknown, kind: string, claimId?: string) => {
+    if (only && claimId && !only.includes(claimId)) return;
+    logger.error('Document reminders not checked', {
+      kind,
+      claimId,
+      ...toErrorMeta(error),
+    });
+    const known = result.problems.some(
+      (p) => p.kind === kind && p.claimId === claimId
+    );
+    if (!known) result.problems.push({ kind, ...(claimId && { claimId }) });
+  };
+  for (const kind of REMINDER_KINDS)
+    try {
+      const config = await kind.config();
+      if (!config.startsOn) continue;
+      const owed = await kind.collect(now, undefined, (claimId, error) =>
+        failed(error, kind.key, claimId)
+      );
+      const claimIds = new Set([
+        ...owed.map((i) => i.claimId),
+        ...(await claimsWithItems(kind.key)),
+      ]);
+      for (const claimId of claimIds) {
+        if (only && !only.includes(claimId)) continue;
+        await runClaim(kind, config, claimId, now, result).catch((error) =>
+          failed(error, kind.key, claimId)
+        );
       }
+    } catch (error) {
+      failed(error, kind.key);
     }
-  }
   return result;
+}
+
+const NAMED = 10;
+
+/** For the list of scheduled runs: claim ids only, nothing about a person. */
+export function problemText({ problems }: ReminderRun): string | null {
+  const kinds = problems.filter((p) => !p.claimId).map((p) => p.kind);
+  const ids = [...new Set(problems.flatMap((p) => p.claimId ?? []))];
+  const more = ids.length - NAMED;
+  const named = ids.slice(0, NAMED).join(', ');
+  return (
+    [
+      ...kinds.map((kind) => `Reminders "${kind}" could not be checked`),
+      ...(ids.length
+        ? [
+            `Claim ${named}${more > 0 ? ` and ${more} more` : ''} could not be checked`,
+          ]
+        : []),
+    ].join('; ') || null
+  );
 }

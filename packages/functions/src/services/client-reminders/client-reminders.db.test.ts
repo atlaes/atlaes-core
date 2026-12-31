@@ -4,7 +4,7 @@
  * mails and S3 are stubbed.
  */
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
@@ -19,7 +19,9 @@ import {
 import { identityWindows } from '../../drizzle/schema/identity-windows';
 import { privacyRequests } from '../../drizzle/schema/privacy';
 import { refundOrders } from '../../drizzle/schema/refund-orders';
+import { scheduledRuns } from '../../drizzle/schema/scheduled-runs';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
+import { handler } from '../../document-reminders-cron.handler';
 import claimsRouter from '../../routes/claims';
 import remindersAdmin from '../../routes/document-reminders';
 import { gprOrders, requestsAs, type TestClaim } from '../../test/gpr-order';
@@ -36,6 +38,7 @@ import {
   type NewRequest,
 } from '../client-requests/store';
 import * as mail from '../email';
+import * as identityState from '../identity-window/state';
 import {
   DEFAULT_DOCUMENT_REMINDERS,
   OpsSettingsService,
@@ -43,6 +46,7 @@ import {
 import * as rawMail from '../payout-emails/send';
 import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { a1002Kind } from './a1002';
 import { runDocumentReminders } from './index';
 
 const g = gprOrders('reminders');
@@ -594,4 +598,85 @@ it('staff see, pause, follow up and settle help; others may not', async () => {
   expect((await change({ subjectKey: 'x', action: 'help_done' })).status).toBe(
     409
   );
+});
+
+// ------------------------------------------------- found in the review
+
+/** Reading the identity step of this claim fails. */
+const breakStep = (claimId: string, message = 'broken') => {
+  const real = identityState.identityStepState;
+  return vi
+    .spyOn(identityState, 'identityStepState')
+    .mockImplementation(async (claim, now) => {
+      if (claim.id === claimId) throw new Error(message);
+      return real(claim, now);
+    });
+};
+
+it('one claim that fails does not stop the others', async () => {
+  const broken = await ordered();
+  const fine = await ordered();
+  await withCertificate(fine);
+  await ask(fine, '2027-02-19');
+  const beside = await ordered();
+  // Once found by its order, once by what is stored about it.
+  await runDocumentReminders(at('2027-02-16'), [broken.claimId]);
+  const broke = breakStep(broken.claimId);
+  const ids = [broken.claimId, fine.claimId, beside.claimId];
+  const r = await runDocumentReminders(at('2027-02-22'), ids);
+  expect(sent.map((m) => m.to).sort()).toEqual(
+    [fine.user.email, beside.user.email].sort()
+  );
+  expect(r.problems).toEqual([{ kind: 'a1002', claimId: broken.claimId }]);
+  // Not taken for settled: it goes on once it can be read again.
+  broke.mockRestore();
+  expect((await itemsIn(broken))[0].inactiveSince).toBeNull();
+  expect(await play(broken, '2027-02-23', 1)).toHaveLength(1);
+});
+
+it('a sequence that fails does not stop the next one', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  await ask(c, '2027-02-19');
+  vi.spyOn(a1002Kind, 'config').mockRejectedValue(new Error('broken'));
+  const r = await runDocumentReminders(at('2027-02-22'), [c.claimId]);
+  expect(r).toMatchObject({ sent: 1, problems: [{ kind: 'a1002' }] });
+});
+
+it('the run names the claim that failed, and nothing about the person', async () => {
+  const c = await ordered();
+  breakStep(c.claimId, 'invalid date for Juan juan@example.com');
+  const res = await handler({});
+  expect(res.statusCode).toBe(200);
+  const [run] = await db
+    .select()
+    .from(scheduledRuns)
+    .where(eq(scheduledRuns.job, 'document_reminders'))
+    .orderBy(desc(scheduledRuns.startedAt))
+    .limit(1);
+  expect(run.status).toBe('ok');
+  expect(run.error).toContain(`Claim ${c.claimId} could not be checked`);
+  expect(run.error).not.toMatch(/juan/i);
+  await db.delete(scheduledRuns).where(eq(scheduledRuns.id, run.id));
+});
+
+it('what is handed to staff today is not in the e-mail of that day', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  await ask(c, '2027-02-01');
+  await ask(c, '2027-02-19', { title: 'Marriage certificate' });
+  expect(await play(c, '2027-02-22', 1)).toEqual([
+    `2027-02-22 ${SUBJECTS.o3}`,
+    '2027-02-22 task',
+  ]);
+  expect(sent[0].text).toContain('Marriage certificate');
+  expect(sent[0].text).not.toContain('Payslip 2019');
+  // The same when a person helps with it already: no second task.
+  const h = await ordered();
+  await withCertificate(h);
+  const helped = await ask(h, '2027-02-01');
+  await ask(h, '2027-02-19', { title: 'Marriage certificate' });
+  await askForHelp(h.user.id, helped, null);
+  await play(h, '2027-02-22', 1);
+  expect(sent[1].text).not.toContain('Payslip 2019');
 });

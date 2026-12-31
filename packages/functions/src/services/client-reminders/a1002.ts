@@ -28,7 +28,7 @@ import { missingPapersOf, ORDER_FIRST } from '../orders';
 import type { IsoDate } from '../payout-flow/deadlines';
 import { a1002Mail, DOCUMENT_REMINDER_COPY_VERSION } from './copy';
 import { a1002Evidence } from './deliveries';
-import type { ReminderKind } from './types';
+import type { ClaimRow, OwedItem, ReminderKind } from './types';
 
 export const A1002_ROLE = 'certified_id_form';
 export const A1002_SUBJECT = 'a1002';
@@ -70,6 +70,28 @@ const askedElsewhere = (claimId: typeof claimsTable.id) =>
       )
     );
 
+/** Null: the step is not open, or nobody asked the client yet. */
+async function owedBy(
+  claim: ClaimRow,
+  placedAt: Date | null,
+  now: Date
+): Promise<OwedItem | null> {
+  const state = await identityStepState(claim, now);
+  if (state?.phase !== 'open' && state?.phase !== 'questions') return null;
+  const ordered = placedAt ?? claim.submittedAt;
+  const dayZero = ordered && a1002DayZero(state.facts, berlinDay(ordered));
+  if (!dayZero) return null;
+  return {
+    claimId: claim.id,
+    subjectKey: A1002_SUBJECT,
+    requestId: null,
+    dayZero,
+    label: 'Identity confirmation (form A1002)',
+    guidance: null,
+    mailable: true,
+  };
+}
+
 export const a1002Kind: ReminderKind = {
   key: 'a1002',
   label: 'Identity confirmation (A1002)',
@@ -85,8 +107,8 @@ export const a1002Kind: ReminderKind = {
     };
   },
 
-  async collect(now, claimId) {
-    const rows: { claim: any; placedAt: Date | null }[] = await db
+  async collect(now, claimId, skip) {
+    const rows: { claim: ClaimRow; placedAt: Date | null }[] = await db
       .select({ claim: claimsTable, placedAt: refundOrders.placedAt })
       .from(claimsTable)
       .leftJoin(refundOrders, eq(refundOrders.claimId, claimsTable.id))
@@ -110,23 +132,15 @@ export const a1002Kind: ReminderKind = {
           notExists(askedElsewhere(claimsTable.id))
         )
       );
-    const items = [];
-    for (const { claim, placedAt } of rows) {
-      const state = await identityStepState(claim, now);
-      if (state?.phase !== 'open' && state?.phase !== 'questions') continue;
-      const ordered = placedAt ?? claim.submittedAt;
-      const dayZero = ordered && a1002DayZero(state.facts, berlinDay(ordered));
-      if (!dayZero) continue;
-      items.push({
-        claimId: claim.id as string,
-        subjectKey: A1002_SUBJECT,
-        requestId: null,
-        dayZero,
-        label: 'Identity confirmation (form A1002)',
-        guidance: null,
-        mailable: true,
-      });
-    }
+    const items: OwedItem[] = [];
+    for (const { claim, placedAt } of rows)
+      try {
+        const item = await owedBy(claim, placedAt, now);
+        if (item) items.push(item);
+      } catch (error) {
+        if (!skip) throw error;
+        skip(claim.id, error);
+      }
     return items;
   },
 

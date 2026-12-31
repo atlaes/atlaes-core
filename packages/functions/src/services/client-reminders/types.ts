@@ -54,8 +54,15 @@ export interface ReminderKind {
   /** An e-mail also uses up steps of the items it names this many days ahead. */
   coversDays: number;
   config: () => Promise<ReminderConfig>;
-  /** What is owed now: of one claim, or of all. */
-  collect: (now: Date, claimId?: string) => Promise<OwedItem[]>;
+  /**
+   * What is owed now: of one claim, or of all. With `skip` a claim that
+   * cannot be read is reported there and left out; without it, it throws.
+   */
+  collect: (
+    now: Date,
+    claimId?: string,
+    skip?: (claimId: string, error: unknown) => void
+  ) => Promise<OwedItem[]>;
   /**
    * Subject keys still owed, read through the caller's transaction, to close
    * the staff task at once. May name more than `collect`, never less.
