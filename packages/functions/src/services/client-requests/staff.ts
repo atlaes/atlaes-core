@@ -191,6 +191,16 @@ async function requestOf(id: string): Promise<ClientRequestRow> {
   return row;
 }
 
+/** A Kontenklärung is worked on its own card, item by item. */
+const notByHand = (r: Pick<ClientRequestRow, 'accepts'>) => {
+  if (r.accepts === 'questions')
+    throw new ClientRequestError(
+      'These questions belong to the Kontenklärung. Work on them under “Kontenklärung” on the claim.',
+      409,
+      'clarification'
+    );
+};
+
 const realDate = (value: string | null | undefined, what: string) => {
   const v = value?.trim() || null;
   if (v && !isRealDate(v))
@@ -661,6 +671,7 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<void> {
     const before = await requestOf(id);
+    notByHand(before);
     const claim = await claimOf(before.claimId);
     const role = before.documentRole;
     if (input.makeCurrent) {
@@ -853,7 +864,9 @@ export class StaffRequests {
     input: { reason: string },
     actor: StaffActor
   ): Promise<void> {
-    const claim = await claimOf((await requestOf(id)).claimId);
+    const before = await requestOf(id);
+    notByHand(before);
+    const claim = await claimOf(before.claimId);
     await db.transaction(async (tx: any) => {
       const r = await closeRequest(tx, id, { actorId: actor.id }, input.reason);
       await audit(tx, actor, 'client_request_closed', r, {
@@ -892,6 +905,7 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<MailResult> {
     const request = await requestOf(id);
+    notByHand(request);
     if (request.state === 'open') throw alreadyOpen();
     if (request.accepts === 'signature')
       throw new ClientRequestError(

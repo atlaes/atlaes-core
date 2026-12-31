@@ -84,12 +84,20 @@ export function letterWorld(
     }).accessToken;
   }
 
-  async function call(who: Who, method: string, path: string, body?: unknown) {
+  const call = (who: Who, method: string, path: string, body?: unknown) =>
+    callWith(tokens[who], method, path, body);
+  /** The same for somebody else, for example the client of a case. */
+  async function callWith(
+    token: string,
+    method: string,
+    path: string,
+    body?: unknown
+  ) {
     const form = body instanceof FormData;
     const res = await app.request(`/api${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${tokens[who]}`,
+        Authorization: `Bearer ${token}`,
         'x-forwarded-for': '203.0.113.77',
         ...(form ? {} : { 'Content-Type': 'application/json' }),
       },
@@ -114,6 +122,7 @@ export function letterWorld(
     tag,
     texts,
     call,
+    callWith,
     one,
     letterOf,
     pdf,

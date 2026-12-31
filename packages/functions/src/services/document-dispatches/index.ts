@@ -41,6 +41,7 @@ import {
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { LETTER_TYPE_LABELS } from '../law-firm-letters/extract';
+import { withClarifications } from '../clarifications/forwarding';
 import { ClientFilesService } from '../client-files';
 import {
   acceptRequest,
@@ -293,7 +294,7 @@ async function candidatesOf(
     };
   });
   const known = new Set(fromClient.map((f) => f.documentId));
-  return [
+  const all = [
     ...fromClient,
     ...answers.map((e: any): DispatchCandidate => {
       const request = byId.get(e.requestId)!;
@@ -333,6 +334,12 @@ async function candidatesOf(
         })
       ),
   ];
+  return withClarifications(
+    exec,
+    claimId,
+    all,
+    (c) => sent.get(c.documentId ? docKey(c.documentId) : keyOf(c)) ?? []
+  );
 }
 
 /** Nothing can have gone to the office for this claim before this day. */
@@ -965,7 +972,12 @@ export class DocumentDispatchesService {
         );
       const sent = new Set(mine.map((c) => c.id));
       const isSent = (x: { id: string }) => sent.has(x.id);
-      if ([...round, ...answers].some(isSent) && answers.every(isSent)) {
+      // The approved German reply stands for what the client wrote.
+      const reply = mine.some((c) => c.source === 'clarification');
+      if (
+        reply ||
+        ([...round, ...answers].some(isSent) && answers.every(isSent))
+      ) {
         if (request.helpAskedAt)
           undo.help[id] = request.helpAskedAt.toISOString();
         await acceptRequest(tx, id, by, SETTLED_NOTE);

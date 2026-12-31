@@ -64,6 +64,18 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   documentSigning: ['ask', 'scan'].map(
     (a) => `POST /api/admin/document-signing/claims/c1/${a}`
   ),
+  clarification: [
+    ...['start', 'excerpt', 'send', 'files', 'answered', 'review/i1'].map(
+      (a) => `POST /api/admin/clarifications/claims/c1/${a}`
+    ),
+    ...['return', 'approve', 'cancel'].map(
+      (a) => `POST /api/admin/clarifications/claims/c1/${a}`
+    ),
+    ...['record', 'intervals/i1', 'periods/p1', 'questions'].map(
+      (a) => `PUT /api/admin/clarifications/claims/c1/${a}`
+    ),
+    'DELETE /api/admin/clarifications/claims/c1/files/f1',
+  ],
   packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
   directSubmission: [

@@ -55,6 +55,8 @@ type ClaimRow = typeof claimsTable.$inferSelect;
 const notFound = () => new ClientRequestError('Task not found', 404);
 const signOnly = () =>
   new ClientRequestError('Please sign the documents in your account.');
+const questionsOnly = () =>
+  new ClientRequestError('Please answer the questions in your account.');
 const claimant = (c: Pick<ClaimRow, 'firstName' | 'lastName'>) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim() || 'A claimant';
 
@@ -309,6 +311,7 @@ export async function uploadForRequest(
 ): Promise<{ documentId: string; taskId: string }> {
   const { request, claim } = await activeOwnRequest(userId, requestId);
   if (request.accepts === 'signature') throw signOnly();
+  if (request.accepts === 'questions') throw questionsOnly();
   if (request.accepts === 'text')
     throw new ClientRequestError('Please answer this request in writing.');
   const ext = file.name.split('.').pop() || 'bin';
@@ -341,6 +344,7 @@ export async function answerRequest(
 ): Promise<{ taskId: string }> {
   const { request, claim } = await activeOwnRequest(userId, requestId);
   if (request.accepts === 'signature') throw signOnly();
+  if (request.accepts === 'questions') throw questionsOnly();
   if (request.accepts === 'files')
     throw new ClientRequestError('Please upload the documents asked for.');
   await answered(userId, request, claim, { answer });
