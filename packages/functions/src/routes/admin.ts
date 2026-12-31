@@ -25,6 +25,10 @@ import { claimLetters } from './drv-letters-admin';
 import { getPresignedUrl } from '../utils/s3';
 import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
+import {
+  isReleasedByPersonOnly,
+  releaseByPerson,
+} from '../services/firm-release';
 import { PayoutFlowService } from '../services/payout-flow';
 import { withMaskedClaimBank } from '../services/payout-flow/release-detail';
 import { AdminOverviewService } from '../services/admin-overview';
@@ -52,6 +56,7 @@ import {
   AbmeldungAdminError,
   AbmeldungAdminService,
 } from '../services/abmeldung-admin';
+import { deregistrationChargeOf } from '../services/deregistration-charge';
 import {
   ClientDetailsError,
   ClientDetailsService,
@@ -853,7 +858,8 @@ admin.post('/claims/:id/abmeldung', validateUuidParams('id'), async (c) => {
     const result = await AbmeldungAdminService.attach(
       c.req.param('id') as string,
       c.get('user').id,
-      file
+      file,
+      form.get('paidService') === 'true'
     );
     return c.json({ success: true, ...result }, 201);
   } catch (error) {
@@ -867,6 +873,24 @@ admin.post('/claims/:id/abmeldung', validateUuidParams('id'), async (c) => {
     );
   }
 });
+
+// Is the EUR 50 missing for a deregistration the client ordered or ATLAES did?
+admin.get(
+  '/claims/:id/deregistration-charge',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const charge = await deregistrationChargeOf(c.req.param('id') as string);
+      return c.json({ success: true, charge });
+    } catch (error) {
+      logger.error('Admin deregistration charge error', toErrorMeta(error));
+      return c.json(
+        { success: false, error: 'Failed to check the deregistration charge' },
+        500
+      );
+    }
+  }
+);
 
 // Surviving-spouse claims: the late spouse's confirmed details next to what
 // the documents say. `applicable: false` for every other claim.
@@ -1212,13 +1236,23 @@ admin.put(
 admin.post(
   '/claims/:id/law-firm/release',
   validateUuidParams('id'),
+  requireCapability('claims.release'),
   async (c) => {
     try {
       const user = c.get('user');
-      const result = await LawFirmService.releaseToFirm(
-        c.req.param('id'),
-        user.id
-      );
+      const id = c.req.param('id') as string;
+      if (await isReleasedByPersonOnly(id)) {
+        // GPR (services/firm-release.ts). The client is asked for a new
+        // A1002 only when the call says so.
+        const body = await c.req.json().catch(() => null);
+        const result = await releaseByPerson(id, user.id, new Date(), {
+          askClient: body?.askClient === true,
+        });
+        return result.released || result.asked
+          ? c.json({ success: true, ...result })
+          : c.json({ success: false, error: result.message, ...result }, 409);
+      }
+      const result = await LawFirmService.releaseToFirm(id, user.id);
       return c.json({ success: true, ...result });
     } catch (error) {
       const message =
@@ -1237,6 +1271,7 @@ admin.post(
 admin.post(
   '/claims/:id/law-firm/rerelease',
   validateUuidParams('id'),
+  requireCapability('claims.release'),
   async (c) => {
     try {
       const user = c.get('user');

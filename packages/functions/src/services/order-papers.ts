@@ -15,13 +15,9 @@ import {
   type ClaimDocumentRole,
 } from '../drizzle/schema/claims';
 import { auditLogs } from '../drizzle/schema/shared';
-import { hasEffectiveWithdrawal } from './contract-withdrawal';
-import {
-  isOrderFirst,
-  missingPapersOf,
-  PAPERS_AFTER_ORDER,
-  STEPS_AFTER_ORDER,
-} from './orders';
+import { REFUSALS } from './identity-window/copy';
+import { identityStepState } from './identity-window/state';
+import { isOrderFirst, PAPERS_AFTER_ORDER, STEPS_AFTER_ORDER } from './orders';
 
 type ClaimLike = {
   id: string;
@@ -29,14 +25,29 @@ type ClaimLike = {
   orderFlow?: string | null;
 };
 
-const ONGOING = ['submitted', 'processing'];
-
-/** Ordered, still going on, and the certified A1002 is not on file. */
+/**
+ * Ordered, still going on, the certified A1002 is not on file, and the
+ * client may prepare it now (services/identity-window): not while the claim
+ * waits for its filing date or a reported change is being checked.
+ */
 export async function identityStepOpen(claim: ClaimLike): Promise<boolean> {
-  if (!isOrderFirst(claim) || !ONGOING.includes(claim.status ?? ''))
-    return false;
-  if ((await missingPapersOf(claim)).length === 0) return false;
-  return !(await hasEffectiveWithdrawal(claim.id));
+  return (await identityStepState(claim))?.phase === 'open';
+}
+
+/** The form or its upload was refused; the message is for the client. */
+export class IdentityStepClosedError extends Error {}
+
+/** Why the form and its upload are closed for now; null when they are not. */
+export async function identityStepRefusal(
+  claim: ClaimLike
+): Promise<string | null> {
+  // Before the order too: the form follows it.
+  if (isOrderFirst(claim) && claim.status === 'draft') return REFUSALS.draft;
+  const state = await identityStepState(claim);
+  if (!state || state.phase === 'open') return null;
+  return state.phase === 'waiting'
+    ? REFUSALS.waiting(state.waiting!.contactOn)
+    : REFUSALS[state.phase];
 }
 
 /** A save that holds the certifying authority and nothing else. */
@@ -150,8 +161,9 @@ export async function recordIdentityFormDownload(
     .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
     .limit(1);
   if (!claim) return 'not_found';
-  if (claim.status !== 'draft' && !(await identityStepOpen(claim)))
-    return 'closed';
+  // A draft in the old step order prepares the form before the submission.
+  const oldDraft = claim.status === 'draft' && !isOrderFirst(claim);
+  if (!oldDraft && !(await identityStepOpen(claim))) return 'closed';
   const now = new Date();
   await db
     .update(claimsTable)

@@ -41,6 +41,9 @@ import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { PackVersionsService } from './pack-versions';
+import { FIRM_HAS_PACK, guardRouteChange } from './correction-hold-state';
+import { syncSignatureTask } from './identity-signature-task';
+import { askForNextUpdate } from './next-update-task';
 import {
   claimStartRoute,
   recordClaimEvent,
@@ -89,8 +92,11 @@ import {
   placeOrder,
   STEPS_AFTER_ORDER,
 } from './orders';
+import { startIdentityWindow } from './identity-window/state';
 import {
+  IdentityStepClosedError,
   identityStepOpen,
+  identityStepRefusal,
   isIdentityStepUpdate,
   onOrderPaperReceived,
 } from './order-papers';
@@ -1197,7 +1203,13 @@ export class ClaimsApplicationService {
       // The certified A1002 follows the order (orders.ts).
       const afterOrder =
         PAPERS_AFTER_ORDER.includes(role) && (await identityStepOpen(existing));
-      if (!afterOrder) assertDraft(existing);
+      if (!afterOrder) {
+        const refusal = PAPERS_AFTER_ORDER.includes(role)
+          ? await identityStepRefusal(existing)
+          : null;
+        if (refusal) throw new IdentityStepClosedError(refusal);
+        assertDraft(existing);
+      }
 
       // Verify the document belongs to the user
       const [doc] = await db
@@ -1800,6 +1812,15 @@ export class ClaimsApplicationService {
         ? termsAcceptanceRecord(termsAcceptance, submittedAt)
         : null;
 
+      // Every route: the filing date of the eligibility check decides when
+      // the identity step opens (services/identity-window). Not for a late
+      // spouse's claim: that check was about the person's own refund.
+      const { ClaimReviewService: Reviews } = await import('./claim-review');
+      const fileFrom =
+        isOrderFirst(current) && !current.fileFrom && !isSurvivorClaim(current)
+          ? await Reviews.fileFromLead(userId)
+          : null;
+
       const result = await db.transaction(async (tx: any) => {
         // Update claim status — only if it is still a draft (see above).
         const [updatedClaim] = await tx
@@ -1809,6 +1830,7 @@ export class ClaimsApplicationService {
             workflowState: 'submitted',
             submittedAt,
             lastCustomerActivityAt: submittedAt,
+            ...(fileFrom ? { fileFrom } : {}),
             ...(terms?.columns ?? {}),
             workflowHistory: sql`${claimsTable.workflowHistory} || ${JSON.stringify(
               [
@@ -1846,6 +1868,11 @@ export class ClaimsApplicationService {
             termsTextVersion: choices.termsTextVersion ?? null,
             consequencesTextVersion: choices.consequencesTextVersion ?? null,
           });
+          await startIdentityWindow(
+            { id: claimId, orderFlow: current.orderFlow },
+            fileFrom ?? current.fileFrom ?? null,
+            tx
+          );
         }
 
         // Record workflow transition
@@ -2765,6 +2792,16 @@ export class ClaimsApplicationService {
         );
       }
 
+      // The firm may still post the pack it has: its portal shows the stop
+      // at once, the route changes after its answer.
+      if (leavesLawFirm && claim.caseType === 'drv_refund') {
+        const { CorrectionHoldsService } = await import('./correction-holds');
+        if (
+          await CorrectionHoldsService.stopForRouteChange(claimId, adminUserId)
+        )
+          throw new Error(`Invalid routing change: ${FIRM_HAS_PACK}`);
+      }
+
       // Direct handling always pays the client and has no law-firm file.
       const payoutTarget =
         input.handlingRoute === 'law_firm'
@@ -2789,6 +2826,13 @@ export class ClaimsApplicationService {
           .for('update');
         if (routeChanged && submittedToDrv(locked))
           throw new Error(ROUTE_AFTER_POSTING);
+        if (routeChanged)
+          await guardRouteChange(
+            tx,
+            claimId,
+            leavesLawFirm && claim.caseType === 'drv_refund',
+            adminUserId
+          );
         newReference =
           !routeChanged &&
           !!locked.submissionPackS3Key &&
@@ -2851,6 +2895,15 @@ export class ClaimsApplicationService {
           })
           .where(eq(claimsTable.id, claimId))
           .returning();
+        if (routeChanged && claim.caseType === 'drv_refund')
+          await syncSignatureTask(tx, claimId, adminUserId);
+        if (routeChanged && locked.lawFirmStoppedAt)
+          await askForNextUpdate(
+            tx,
+            claimId,
+            locked.lawFirmStoppedAt,
+            adminUserId
+          );
         if (leavesLawFirm) {
           // A correction asked in the check is no longer the client's task.
           await closeRequests(

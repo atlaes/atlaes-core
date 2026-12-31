@@ -11,9 +11,14 @@ import {
   type Claim,
 } from '../services/claims-application';
 import {
-  identityStepOpen,
+  IdentityStepClosedError,
   recordIdentityFormDownload,
 } from '../services/order-papers';
+import {
+  identityStepView,
+  type IdentityStepView,
+} from '../services/identity-window/state';
+import identityStepRoutes from './identity-step';
 import { isOrderFirst } from '../services/orders';
 import {
   ClientUpdatesService,
@@ -441,12 +446,14 @@ claims.post(
 /**
  * Adds the state `/account` shows, so the client's list and claim page never
  * say something else. DRV refunds only; other claims stay as they are.
- * `identityStep`: ordered, and the certified A1002 is still to come.
+ * `identityStep`: ordered, and the client has to do the identity step now.
+ * `identityPhase` and `identityWaiting`: where that step stands, also while
+ * it waits for its day (services/identity-window).
  */
 async function withAccountStatus(
   list: Claim[]
 ): Promise<
-  Array<Claim & { accountStatus?: AccountStatus; identityStep?: boolean }>
+  Array<Claim & { accountStatus?: AccountStatus } & Partial<IdentityStepView>>
 > {
   const statuses = await ClientUpdatesService.accountStatuses(
     list
@@ -459,7 +466,7 @@ async function withAccountStatus(
       return {
         ...c,
         ...(accountStatus ? { accountStatus } : {}),
-        ...(isOrderFirst(c) ? { identityStep: await identityStepOpen(c) } : {}),
+        ...(isOrderFirst(c) ? await identityStepView(c) : {}),
       };
     })
   );
@@ -649,13 +656,15 @@ claims.post(
           error:
             error instanceof Error ? error.message : 'Failed to add document',
         },
-        error instanceof Error && error.message === 'Claim not found'
-          ? 404
-          : error instanceof Error &&
-              (error.message.includes('Cannot update') ||
-                error.message.includes('does not belong'))
-            ? 400
-            : 500
+        error instanceof IdentityStepClosedError
+          ? 409
+          : error instanceof Error && error.message === 'Claim not found'
+            ? 404
+            : error instanceof Error &&
+                (error.message.includes('Cannot update') ||
+                  error.message.includes('does not belong'))
+              ? 400
+              : 500
       );
     }
   }
@@ -1171,10 +1180,14 @@ claims.post(
       );
 
       logger.info(`Claim submitted: ${claimId} by user: ${user.id}`);
+      // Which step follows the order; the page asks again if this failed.
+      const [withStatus] = await withAccountStatus([claim]).catch(() => [
+        claim,
+      ]);
 
       return c.json({
         success: true,
-        claim,
+        claim: withStatus,
         message: 'Claim submitted successfully',
       });
     } catch (error) {
@@ -1397,5 +1410,8 @@ claims.get(
     }
   }
 );
+
+// "Has anything changed?" and "Resend email" of the identity step.
+claims.route('/', identityStepRoutes);
 
 export default claims;

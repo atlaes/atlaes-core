@@ -18,6 +18,7 @@ import { ManagementPanel } from '@/components/home/Management';
 import { MyWorkPanel } from '@/components/home/MyWork';
 import { TeamOverviewPanel } from '@/components/home/TeamOverview';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
+import { UninvitedOrdersNote } from '@/components/UninvitedOrdersNote';
 import { Button, ErrorText, PageHeader, Spinner } from '@/components/ui';
 
 const HOME_STATE = ['staff-home-state'];
@@ -29,7 +30,8 @@ const HOME_STATE = ['staff-home-state'];
  */
 export default function HomePage() {
   const { user } = useAuth();
-  const manager = useCan()('team.view');
+  const can = useCan();
+  const manager = can('team.view');
   const router = useRouter();
   const params = useSearchParams();
   const queryClient = useQueryClient();
@@ -85,6 +87,7 @@ export default function HomePage() {
         }
       />
       <StatementWarning link />
+      {can('cases.work') && <UninvitedOrdersNote />}
       {manager && (
         <div className="mb-5 flex flex-wrap items-end justify-between gap-2 border-b border-gray-200">
           <nav className="flex gap-1" aria-label="Home">

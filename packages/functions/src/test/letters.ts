@@ -4,7 +4,7 @@
  * holds what the reading returns, by file name.
  */
 import { Hono } from 'hono';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, or } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import {
@@ -21,6 +21,7 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { deps } from '../services/drv-letters/filing';
 import { readingDone } from '../services/drv-letters/intake';
+import { translationsDone } from '../services/drv-letters/translation';
 import { ClientUpdatesService } from '../services/client-updates';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import type { StaffRole } from '../utils/staff-roles';
@@ -44,7 +45,7 @@ export function letterWorld() {
   const tokens = {} as Record<Who, string>;
   const userIds: string[] = [];
   const claimIds: string[] = [];
-  const texts = new Map<string, string>();
+  const texts = new Map<string, string | string[]>();
   const realDeps = { ...deps };
   let firm = '';
   let cases = 0;
@@ -91,7 +92,7 @@ export function letterWorld() {
   const letterOf = (sourceId: string) =>
     one(lawFirmLetters, eq(lawFirmLetters.sourceId, sourceId));
 
-  function pdf(text: string | null) {
+  function pdf(text: string | string[] | null) {
     const name = `letter-${++files}-${tag}.pdf`;
     if (text) texts.set(name, text);
     return new File([`%PDF-1.4 ${name}`], name, { type: 'application/pdf' });
@@ -176,7 +177,7 @@ export function letterWorld() {
 
     async clientLetter(
       c: { userId: string },
-      text: string | null,
+      text: string | string[] | null,
       meta: { note?: string } = {}
     ) {
       const r = await ClientUpdatesService.uploadLetter(
@@ -185,6 +186,7 @@ export function letterWorld() {
         meta
       );
       await readingDone();
+      await translationsDone();
       return letterOf(r.letterId);
     },
 
@@ -214,7 +216,12 @@ export function letterWorld() {
       Object.assign(deps, realDeps);
       const letters = await db
         .delete(lawFirmLetters)
-        .where(inArray(lawFirmLetters.knownClaimId, claimIds))
+        .where(
+          or(
+            inArray(lawFirmLetters.knownClaimId, claimIds),
+            eq(lawFirmLetters.lawFirmId, firm)
+          )
+        )
         .returning({ id: lawFirmLetters.id });
       const sources = letters.map((l: { id: string }) => l.id);
       if (sources.length)

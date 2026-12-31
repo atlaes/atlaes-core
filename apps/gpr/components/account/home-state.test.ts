@@ -8,6 +8,7 @@ import {
   headline,
   isClosed,
   isStopped,
+  nothingToDo,
   payoutTodo,
 } from './home-state';
 
@@ -153,5 +154,15 @@ describe('identity step after the order', () => {
       ]
     );
     expect(clientTodo({ caseId: 'c1' }, undefined)).toEqual([]);
+  });
+
+  it('an order that waits says when we get in touch', () => {
+    const text =
+      "Everything is on track. We'll contact you on 15 February 2027.";
+    const data = (identityPhase: string) =>
+      normalizeAccountCase({ identityPhase, anythingToDo: { text } });
+    expect(nothingToDo(data('waiting'), 'Nothing')).toBe(text);
+    expect(nothingToDo(data('open'), 'Nothing')).toBe('Nothing');
+    expect(clientTodo(data('waiting'), undefined)).toEqual([]);
   });
 });

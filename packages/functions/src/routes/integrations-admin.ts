@@ -33,6 +33,7 @@ import {
   PayoutAccountsService,
   type PayoutAccountKey,
 } from '../services/payout-accounts';
+import { letterSettingChanged } from '../services/drv-letters/reading-sweep';
 import {
   OPS_SETTING_KEYS,
   OpsSettingsError,
@@ -220,6 +221,7 @@ router.put('/ops-settings/:key', async (c) => {
       await c.req.json().catch(() => ({})),
       actorOf(c)
     );
+    if (key === 'letter_translation') letterSettingChanged();
     return c.json({ success: true, setting });
   } catch (error) {
     if (error instanceof OpsSettingsError) {

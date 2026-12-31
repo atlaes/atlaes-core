@@ -144,8 +144,9 @@ export async function recordRun<T extends { statusCode: number; body: string }>(
 export interface JobView {
   job: ScheduledJob;
   label: string;
-  /** Every day at this time, UTC. */
-  dailyAtUtc: string;
+  /** Every day at this time, UTC; or every hour at this minute. */
+  dailyAtUtc?: string;
+  hourlyAtMinute?: number;
   state: JobState;
   /** What is wrong, in plain English; null when nothing is. */
   warning: string | null;
@@ -159,8 +160,10 @@ export interface JobView {
 
 /** Jobs with a switch in the settings; the others are always on. */
 const switchedOff = async (job: ScheduledJob): Promise<boolean> =>
-  job === 'retention' &&
-  !(await OpsSettingsService.retentionTrialRuns()).automatic;
+  job === 'retention'
+    ? !(await OpsSettingsService.retentionTrialRuns()).automatic
+    : job === 'application_reminders' &&
+      !(await OpsSettingsService.applicationReminders()).startsOn;
 
 export async function scheduledJobs(
   now: Date = new Date()

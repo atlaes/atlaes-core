@@ -17,6 +17,7 @@ export const DECISION_FOLLOW_UP_WORKING_DAYS = 5;
 
 export type SuggestionKind =
   | 'retry'
+  | 'letter'
   | 'other_call'
   | 'schedule'
   | 'before_update'
@@ -32,6 +33,8 @@ export interface Suggestion {
 
 export interface SuggestInput {
   reached: boolean;
+  /** Failed tries in a row on this enquiry before this one. */
+  failedBefore: number;
   contactDate: IsoDate;
   today: IsoDate;
   /** Another call on this case that stays open. */
@@ -45,7 +48,11 @@ export interface SuggestInput {
   decisionMissing: boolean;
   /** Closed days in Settings; weekends and Berlin's holidays are added. */
   closures: Closures;
-  rules: { retryWorkingDays: number; daysBeforeClientUpdate: number };
+  rules: {
+    retryWorkingDays: number;
+    daysBeforeClientUpdate: number;
+    failedCallsBeforeLetter: number;
+  };
 }
 
 /** The working day `n` working days before `date`. */
@@ -71,11 +78,15 @@ export function suggestFollowUp(i: SuggestInput): Suggestion {
   if (!i.reached) {
     const { retryWorkingDays: n } = i.rules;
     const retry = businessDayN(i.contactDate, n, closed);
+    const failed = i.failedBefore + 1;
+    const letter = failed >= i.rules.failedCallsBeforeLetter;
     return {
-      kind: 'retry',
+      kind: letter ? 'letter' : 'retry',
       // An attempt entered late: not a date that is already over.
       dueDate: retry > i.today ? retry : businessDayN(i.today, 1, closed),
-      reason: `Nobody was reached: try again ${days(n)} later`,
+      reason: letter
+        ? `Nobody was reached ${failed} ${failed === 1 ? 'time' : 'times'} in a row: a written enquiry may help. Next try ${days(n)} later`
+        : `Nobody was reached: try again ${days(n)} later`,
     };
   }
   if (i.otherCall)

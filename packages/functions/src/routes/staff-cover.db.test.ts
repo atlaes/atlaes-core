@@ -220,11 +220,14 @@ describe('targets', () => {
       upload_check: 2,
       eligibility_review: 1,
       drv_letter: 3,
+      letter_original: 1,
       payout_alert: 0,
       possible_duplicate: 1,
       internal_review: 1,
       senior_review: 1,
       client_request: 0,
+      identity_change_review: 1,
+      firm_release: 1,
     });
     expect((await letter()).dueDate).toBe('2027-01-14');
     expect((await rowOf(before.id)).dueDate).toBe('2027-01-12');

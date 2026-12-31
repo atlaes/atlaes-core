@@ -45,6 +45,16 @@ export const missingDataAction = (reported: boolean | undefined) =>
 export const needsReload = (message: string | null): boolean =>
   message === CHANGED || message === SAVE_UNKNOWN || message === ORDER_CHANGED;
 
+const A1002_TOO_OLD =
+  'Die Beglaubigung des Formulars A1002 ist zu alt. Bitte versenden Sie diesen Antrag nicht. ATLAES wurde informiert.';
+const RAN_OUT = /certification of the A1002 is too old/;
+
+/** Next to the closed download button. */
+export const downloadStopText = (reason: string): string =>
+  RAN_OUT.test(reason)
+    ? A1002_TOO_OLD
+    : 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.';
+
 /** Server answer → German. First match wins. */
 const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
   // Aktenzeichen
@@ -80,6 +90,7 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
     (m) =>
       `${PACK_INCOMPLETE} ${missingDataAction(/ATLAES has been informed/.test(m.input ?? ''))}`,
   ],
+  [RAN_OUT, A1002_TOO_OLD],
   [/Versand gesperrt/, 'Bitte versenden Sie diesen Antrag nicht.'],
   [
     /not released to|not routed via/,

@@ -1,4 +1,5 @@
 import apiClient from './api';
+import type { PromiseAnswer } from './client-emails-api';
 
 /** Requests to the client (backend routes/client-requests-admin.ts). */
 export type RequestAccepts = 'files' | 'text' | 'both';
@@ -101,7 +102,7 @@ export interface AskInput {
   /** The letter of the office it is asked for. */
   letterId: string | null;
   formDocumentId: string | null;
-  message: { subject: string; body: string } | null;
+  message: ({ subject: string; body: string } & PromiseAnswer) | null;
 }
 
 export interface MailResult {

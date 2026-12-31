@@ -93,6 +93,10 @@ function Rules({ value }: { value: OfficeCallRulesSetting }) {
         'daysBeforeClientUpdate',
         'Call before a promised client update (working days)'
       )}
+      {days(
+        'failedCallsBeforeLetter',
+        'Suggest a letter after so many failed calls in a row'
+      )}
       <Button type="submit" size="sm" disabled={save.isPending}>
         {save.isPending ? 'Saving…' : 'Save'}
       </Button>

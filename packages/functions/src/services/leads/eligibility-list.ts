@@ -5,6 +5,10 @@ import { leads } from '../../drizzle/schema/leads';
 import { users } from '../../drizzle/schema/shared';
 import { partnerDef } from '../partner-attribution';
 import { orderedCondition } from '../orders';
+import {
+  reminderStatuses,
+  type ReminderStatus,
+} from '../application-reminders';
 import { reviewFollowUps, type ReviewFollowUp } from './review-follow-up';
 import {
   GPR_ELIG_LEAD_TYPES,
@@ -198,6 +202,8 @@ export interface SignupInfo {
   claimName: string | null;
   /** The account's address today, when it differs from the sign-up's. */
   accountEmail: string | null;
+  /** The two reminders for an application without an order. */
+  reminders: ReminderStatus | null;
 }
 
 export interface EligibilityLeadListItem extends AdminEligibilityLead {
@@ -344,6 +350,9 @@ export async function listEligibilityLeads(
       .orderBy(...order)
       .limit(q.limit)
       .offset(offset);
+    const reminders = await reminderStatuses(
+      rows.flatMap((r: (typeof rows)[number]) => (r.claimId ? [r.claimId] : []))
+    );
     items = rows.map((r: (typeof rows)[number]) => ({
       ...toAdminEligibilityLead(r.lead),
       source: { key: r.source, label: sourceLabel(r.source) },
@@ -359,6 +368,7 @@ export async function listEligibilityLeads(
         claimRef: r.claimRef,
         claimName: r.claimName,
         accountEmail: r.accountEmail,
+        reminders: reminders.get(r.claimId ?? '') ?? null,
       },
       followUp: null,
     }));

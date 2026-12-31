@@ -11,9 +11,11 @@ import {
   type CallCase,
 } from '@/lib/office-calls-api';
 import {
+  clientUpdateOf,
   emptyForm,
   missing,
   nextDateOf,
+  suggestClientUpdate,
   toInput,
   type CallForm as Form,
 } from '@/lib/office-calls-rules';
@@ -24,6 +26,12 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+
+const CLIENT_UPDATE = [
+  ['now', 'Update the client now', 'The case manager gets a task and a draft.'],
+  ['next', 'With the next update', 'Your sentence goes into that draft.'],
+  ['none', 'No update needed', 'It stays in the history of the case.'],
+] as const;
 
 const newId = () => crypto.randomUUID();
 
@@ -65,10 +73,14 @@ export function CallForm({
   });
   const nextDate = nextDateOf(f, suggestion.data);
   const problem = missing(f, nextDate);
+  const clientUpdate = clientUpdateOf(f, data);
 
   const save = useMutation({
     mutationFn: (_goOn: boolean) =>
-      logCall(data.claimId, toInput(f, nextDate, requestId.current)),
+      logCall(
+        data.claimId,
+        toInput(f, nextDate, requestId.current, clientUpdate)
+      ),
     onSuccess: async (_result, goOn) => {
       // The next form starts with the calls that are open then.
       const fresh = queryClient.invalidateQueries({
@@ -304,7 +316,46 @@ export function CallForm({
                   }${suggestion.data.reason}. You can choose an earlier or later date.`
                 : 'Looking for a date…'}
           </p>
+          {!reached && suggestion.data?.kind === 'letter' && (
+            <label className="mt-2 flex items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                checked={f.askForLetter}
+                onChange={(e) => set({ askForLetter: e.target.checked })}
+              />
+              Ask the case manager to decide on a letter to the office
+            </label>
+          )}
         </div>
+      )}
+
+      {reached && clientUpdate && (
+        <fieldset className="border-t border-gray-200 pt-3 text-sm text-gray-700">
+          <legend className="float-left mb-1 w-full text-xs font-medium uppercase tracking-wide text-gray-500">
+            What the client is told
+          </legend>
+          <div className="clear-both space-y-1">
+            {CLIENT_UPDATE.map(([value, label, hint]) => (
+              <label key={value} className="flex items-baseline gap-2">
+                <input
+                  type="radio"
+                  name="client-update"
+                  checked={clientUpdate === value}
+                  onChange={() => set({ clientUpdate: value })}
+                />
+                <span>
+                  {label}
+                  <span className="ml-2 text-xs text-gray-500">{hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <p className="mt-1 text-xs text-gray-500">
+            Suggested for: {suggestClientUpdate(f, data.history).reason}.
+            Nothing is sent from here, and the date promised to the client
+            stays.
+          </p>
+        </fieldset>
       )}
 
       {f.reached && (

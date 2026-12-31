@@ -140,7 +140,7 @@ function emptyResult(rejectedEmails: string[]): E2eCleanupResult {
 /** Staff tasks without a claim do not cascade; those with one do. */
 async function deleteTasksOf(
   tx: any,
-  sourceType: 'drv_letter' | 'lead',
+  sourceType: 'drv_letter' | 'letter_text' | 'lead',
   rows: { id: string }[]
 ): Promise<void> {
   if (!rows.length) return;
@@ -283,6 +283,7 @@ export class E2eCleanupService {
           if (l.channel === 'staff_email' && l.documentId)
             documentRows.push({ id: l.documentId, s3Key: l.s3Key });
         await deleteTasksOf(tx, 'drv_letter', letters);
+        await deleteTasksOf(tx, 'letter_text', letters);
         const letterDocIds = letters
           .map((l: { documentId: string | null }) => l.documentId)
           .filter(Boolean);

@@ -140,7 +140,7 @@ export const SIB_FAQ = {
     },
     {
       q: "I'm still in Germany, or I only just left — when can I apply?",
-      a: "A refund can be filed 24 full calendar months after your last German pension contribution, from the 1st of the 25th month. You don't have to wait to start: sign up now, we prepare everything so your claim is filed on the first possible date — and about two months before, we confirm with you that nothing has changed.",
+      a: "A refund can be filed 24 full calendar months after your last German pension contribution, from the 1st of the 25th month. You don't have to wait to start: sign up now, we prepare everything so your claim is filed on the first possible date — and before you confirm your identity for it, we ask you whether anything has changed.",
     },
     {
       q: 'What does it cost?',

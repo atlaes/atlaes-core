@@ -4,7 +4,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  CORRECTION_TEXTS_VERSION,
   DATA_CHECK,
+  DATA_CORRECTED,
+} from '../../../../apps/admin/lib/portal/correction-texts';
+import {
   caseState,
   referenceChanged,
   type CaseStateInput,
@@ -18,7 +22,9 @@ import {
   signInLinkError,
   transferSaveError,
   twoFactorError,
+  downloadStopText,
 } from '../../../../apps/admin/lib/portal/errors';
+import { A1002_RAN_OUT } from './a1002-watch';
 import {
   amountCopy,
   count,
@@ -173,6 +179,13 @@ describe('case card state', () => {
       'Bitte versenden Sie den Antrag vorerst nicht. Wir prüfen die Mandantendaten. Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'
     );
   });
+
+  it('a corrected case uses the handover text; a new text needs a version', () => {
+    expect(CORRECTION_TEXTS_VERSION).toBe('gpr-portal-correction-2026-12-31');
+    expect(DATA_CORRECTED).toBe(
+      'Die Mandantendaten wurden korrigiert. Bitte gleichen Sie die Angaben mit Ihrer Kanzleisoftware ab. Laden Sie die Antragsunterlagen erneut herunter und verwenden Sie nur die neue Fassung.'
+    );
+  });
 });
 
 describe('portal errors', () => {
@@ -240,6 +253,14 @@ describe('portal errors', () => {
       expect(text).toContain('Das Aktenzeichen kann nicht geändert werden.');
       expect(text).not.toContain('Versanddatum');
     }
+  });
+
+  it('tells the firm not to send an application with an old A1002', () => {
+    const error = `Invalid download: ${A1002_RAN_OUT}`;
+    const text = portalError(api(400, { error }), FALLBACK);
+    expect(text).toMatch(/A1002 ist zu alt.*versenden Sie diesen Antrag nicht/);
+    expect(downloadStopText(A1002_RAN_OUT)).toBe(text);
+    expect(downloadStopText('anything else')).not.toMatch(/A1002/);
   });
 
   it('says that ATLAES knows only when the server says so', () => {

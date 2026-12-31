@@ -9,6 +9,8 @@ import {
   nextAtOffice,
   nextDateOf,
   openCallNote,
+  clientUpdateOf,
+  suggestClientUpdate,
   toInput,
 } from '../../../../apps/admin/lib/office-calls-rules';
 
@@ -155,4 +157,33 @@ it('names the share as time passed', () => {
       percent: 117,
     })
   ).toBe('117 % of the six months has passed (7 full months since posting)');
+});
+
+describe('what the client is told', () => {
+  const f = (over: object = {}) => ({
+    ...emptyForm(today, 'action:1'),
+    reached: 'yes' as const,
+    ...over,
+  });
+  const before = [{ reached: true }];
+  it.each([
+    ['nobody reached', { reached: 'no' }, before, 'none'],
+    ['the first answer', {}, [{ reached: false }], 'now'],
+    ['a correction', { correctsContactId: 'c1' }, before, 'now'],
+    ['another office', { newOffice: 'DRV Bund' }, before, 'now'],
+    ['an estimate', { uncertain: true }, before, 'now'],
+    ['still processing', {}, before, 'next'],
+  ])('suggests for %s', (_name, over, history, choice) => {
+    expect(suggestClientUpdate(f(over), history).choice).toBe(choice);
+  });
+
+  it('the person can choose otherwise, but not for a failed call', () => {
+    const data = { clientUpdates: true, history: before };
+    expect(clientUpdateOf(f({ clientUpdate: 'none' }), data)).toBe('none');
+    expect(
+      clientUpdateOf(f({ reached: 'no', clientUpdate: 'now' }), data)
+    ).toBe('none');
+    // Another service, or a stopped case: nothing to choose.
+    expect(clientUpdateOf(f(), { ...data, clientUpdates: false })).toBeNull();
+  });
 });

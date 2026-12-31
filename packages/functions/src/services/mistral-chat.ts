@@ -141,6 +141,18 @@ export async function mistralFetch(
   }
 }
 
+/**
+ * The provider's id of a request, for the logs. Never log an answer's body:
+ * it can repeat the document that was sent.
+ */
+export function providerRequestId(response: Response): string | undefined {
+  for (const name of ['mistral-correlation-id', 'x-request-id', 'request-id']) {
+    const id = response.headers.get(name);
+    if (id) return id.slice(0, 100);
+  }
+  return undefined;
+}
+
 let workingModel: string | null = null;
 
 /** Test hook. */
@@ -230,17 +242,12 @@ export async function postMistralChat({
     const isLast = i === candidates.length - 1;
     if (!MODEL_REJECTED.has(response.status) || isLast) return last;
 
-    // Log Mistral's reason (model name, JSON mode, ...) and try the next one.
-    const reason = await response
-      .clone()
-      .text()
-      .catch(() => '');
     logger.warn('Mistral rejected the extraction model, trying the next', {
       context,
       model: candidate,
       next: candidates[i + 1],
       status: response.status,
-      body: reason.slice(0, 1000),
+      requestId: providerRequestId(response),
     });
     if (workingModel === candidate) workingModel = null;
   }

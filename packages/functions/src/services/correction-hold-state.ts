@@ -1,0 +1,199 @@
+/**
+ * Reads of the correction hold (services/correction-holds.ts) for the law
+ * firm's portal and the release gate. Kept apart: those import nothing of
+ * the service.
+ */
+
+import { and, desc, eq, gt, isNotNull, isNull } from 'drizzle-orm';
+import { db } from '../utils/db';
+import { whenTableExists } from '../utils/missing-table';
+import { claimsTable } from '../drizzle/schema/claims';
+import {
+  correctionHolds,
+  type CorrectionHoldRow,
+} from '../drizzle/schema/correction-holds';
+import { submissionPackVersions } from '../drizzle/schema/submission-packs';
+
+/**
+ * The open hold of a claim. In a savepoint when it runs in a transaction:
+ * between a deploy and its migration the table is missing.
+ */
+export function openCorrectionHold(
+  claimId: string,
+  exec: any = db
+): Promise<CorrectionHoldRow | null> {
+  return whenTableExists(
+    () =>
+      exec.transaction(async (tx: any) => {
+        const [row] = await tx
+          .select()
+          .from(correctionHolds)
+          .where(
+            and(
+              eq(correctionHolds.claimId, claimId),
+              isNull(correctionHolds.endedAt)
+            )
+          )
+          .limit(1);
+        return row ?? null;
+      }),
+    null
+  );
+}
+
+/**
+ * Has the firm a pack it did not confirm as set aside? It counts also after
+ * the pack was reset or taken back.
+ */
+export async function firmHasCopies(
+  claimId: string,
+  exec: any = db
+): Promise<boolean> {
+  const [last] = await exec
+    .select({ version: submissionPackVersions.version })
+    .from(submissionPackVersions)
+    .where(
+      and(
+        eq(submissionPackVersions.claimId, claimId),
+        isNotNull(submissionPackVersions.firstDownloadedAt)
+      )
+    )
+    .orderBy(desc(submissionPackVersions.version))
+    .limit(1);
+  if (!last) {
+    const [claim] = await exec
+      .select({ at: claimsTable.lawFirmDownloadedAt })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId));
+    return !!claim?.at;
+  }
+  const aside = await whenTableExists(
+    () =>
+      exec.transaction(async (tx: any) => {
+        const [row] = await tx
+          .select({ version: correctionHolds.downloadedVersion })
+          .from(correctionHolds)
+          .where(
+            and(
+              eq(correctionHolds.claimId, claimId),
+              eq(correctionHolds.copiesSetAside, true),
+              isNotNull(correctionHolds.endedAt)
+            )
+          )
+          .orderBy(desc(correctionHolds.downloadedVersion))
+          .limit(1);
+        return row?.version ?? 0;
+      }),
+    0
+  );
+  return aside < last.version;
+}
+
+/**
+ * The case must not go back to the firm by itself: it is held, or it was
+ * stopped and nobody recorded yet whether the firm posted its pack.
+ */
+export async function waitsForFirm(
+  claimId: string,
+  exec: any = db
+): Promise<boolean> {
+  if (await openCorrectionHold(claimId, exec)) return true;
+  const [claim] = await exec
+    .select({
+      stoppedAt: claimsTable.lawFirmStoppedAt,
+      submittedAt: claimsTable.lawFirmSubmittedAt,
+    })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  return (
+    !!claim?.stoppedAt &&
+    !claim.submittedAt &&
+    (await firmHasCopies(claimId, exec))
+  );
+}
+
+/**
+ * May the firm record a posting? During a correction only after it told
+ * ATLAES that it posted the pack; also from a page that was open before the
+ * hold. A posting of an ended case is a fact and is always recorded.
+ */
+export const postingRefused = (
+  hold: CorrectionHoldRow | null,
+  ended: boolean
+): boolean =>
+  !!hold &&
+  hold.cause === 'correction' &&
+  hold.firmAnswer !== 'posted' &&
+  !ended;
+
+export function refusePostingDuringHold(
+  hold: CorrectionHoldRow | null,
+  ended: boolean
+): void {
+  if (!postingRefused(hold, ended)) return;
+  throw new Error(
+    'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
+  );
+}
+
+/**
+ * The route in front of a claim stays as it is while it is held, and while
+ * the firm may still post the pack it has. A hold ends here once the firm
+ * confirmed that it did not post and set its copies aside.
+ */
+export async function guardRouteChange(
+  tx: any,
+  claimId: string,
+  /** GPR claim that leaves the law firm. */
+  leavesFirm: boolean,
+  actorId: string
+): Promise<void> {
+  const hold = await openCorrectionHold(claimId, tx);
+  if (!hold) {
+    if (leavesFirm && (await firmHasCopies(claimId, tx)))
+      throw new Error(`Invalid routing change: ${FIRM_HAS_PACK}`);
+    return;
+  }
+  if (!leavesFirm || !hold.copiesSetAside)
+    throw new Error(
+      `Invalid routing change: ${
+        hold.filingState === 'downloaded' && !hold.copiesSetAside
+          ? FIRM_HAS_PACK
+          : 'the claim is on hold for a correction; end that hold first'
+      }`
+    );
+  await tx
+    .update(correctionHolds)
+    .set({ endKind: 'route_changed', endedBy: actorId, endedAt: new Date() })
+    .where(eq(correctionHolds.id, hold.id));
+}
+
+export const FIRM_HAS_PACK =
+  'the law firm has the pack and its portal shows the case as stopped. Record its answer under “Hold for a correction” first: not posted, and all copies set aside';
+
+/**
+ * The case was resumed, whatever stopped it, the firm had a pack before and
+ * has not fetched a new one since: its copy is not valid any more.
+ */
+export async function mustDownloadAgain(claimId: string): Promise<boolean> {
+  return whenTableExists(async () => {
+    const [last] = await db
+      .select()
+      .from(correctionHolds)
+      .where(eq(correctionHolds.claimId, claimId))
+      .orderBy(desc(correctionHolds.openedAt))
+      .limit(1);
+    if (last?.endKind !== 'resumed' || !last.downloadedVersion) return false;
+    const [fresh] = await db
+      .select({ id: submissionPackVersions.id })
+      .from(submissionPackVersions)
+      .where(
+        and(
+          eq(submissionPackVersions.claimId, claimId),
+          gt(submissionPackVersions.firstDownloadedAt, last.endedAt!)
+        )
+      )
+      .limit(1);
+    return !fresh;
+  }, false);
+}

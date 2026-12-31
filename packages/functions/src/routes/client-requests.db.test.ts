@@ -571,6 +571,25 @@ describe('earlier versions', () => {
     ).rejects.toThrow();
   });
 
+  it('an accepted replacement is listed once for the client, as passport', async () => {
+    const c = await newCase();
+    await attach(c.claimId, c.who, 'passport');
+    const { taskId } = await ClaimReviewService.requestCorrection(
+      c.claimId,
+      ids.case_manager,
+      { message: 'Clearer please', documentRole: 'passport' }
+    );
+    await upload(c.who, taskId, 'clearer.pdf');
+    expect((await act(taskId, 'accept', {})).status).toBe(200);
+    const [other] = await ask(c.claimId, [{ text: 'Any payslip' }]);
+    await upload(c.who, other, 'payslip.pdf');
+    const page = await ClientUpdatesService.getAccountCase(ids[c.who]);
+    expect(page!.documents.map((d) => [d.fileName, d.role]).sort()).toEqual([
+      ['clearer.pdf', 'passport'],
+      ['payslip.pdf', 'task_document'],
+    ]);
+  });
+
   it('a page asked again does not replace the document unless staff say so', async () => {
     const c = await newCase();
     await attach(c.claimId, c.who, 'payslip');
@@ -1255,6 +1274,18 @@ describe('one e-mail per round of a request', () => {
     expect(await ask(c.claimId, [{ text: 'Your payslip' }])).not.toEqual(
       a.body.requestIds
     );
+  });
+
+  it('two requests close together both go out, in the same words too', async () => {
+    const c = await newCase();
+    const [a, b] = await Promise.all([
+      ask(c.claimId, [{ text: 'Your contract' }], { message }),
+      ask(c.claimId, [{ text: 'Your payslip' }], { message }),
+    ]);
+    expect(a).not.toEqual(b);
+    expect(to(c.who)).toBe(2);
+    await ask(c.claimId, [{ text: 'Your passport' }], { message });
+    expect(to(c.who)).toBe(3);
   });
 
   it('asked again twice is one round and one e-mail', async () => {

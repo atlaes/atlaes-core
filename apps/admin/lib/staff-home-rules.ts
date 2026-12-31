@@ -97,8 +97,11 @@ const REVIEW_TYPES = [
   'application_review',
   'correction_review',
   'upload_check',
+  'identity_change_review',
   'eligibility_review',
+  'firm_release',
   'drv_letter',
+  'letter_original',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -157,6 +160,8 @@ export function taskTarget(
       hash: '',
       label: 'Open letter',
     };
+  if (t.source?.type === 'letter_text')
+    return { path: `/letters/${t.source.id}`, hash: '', label: 'Open letter' };
   if (t.source?.type === 'lead')
     return {
       path: `/eligibility-leads?lead=${t.source.id}`,
@@ -189,10 +194,12 @@ export function taskTarget(
     };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
-  if (t.source?.type === 'claim_review')
+  if (t.source?.type === 'claim_review' || t.source?.type === 'firm_release')
     return { path, hash: 'review', label: 'Open check' };
   if (t.source?.type === 'claim_upload')
     return { path, hash: 'order', label: 'Open upload' };
+  if (t.source?.type === 'claim_identity')
+    return { path, hash: 'identity', label: 'Open identity step' };
   if (t.source?.type === 'client_request')
     return { path, hash: 'client-requests', label: 'Open request' };
   if (t.source?.type === 'payout_task')

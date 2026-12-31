@@ -30,6 +30,7 @@ import { activeRequestsOf } from './client-requests/store';
 import {
   DEFAULT_COMMUNICATION_OWNER,
   claimCase,
+  heldAtFirm,
   openPromiseOf,
   shownOfficeAction,
   updatesOff,
@@ -279,6 +280,8 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       fundsReceivedAt: claimCase.fundsReceivedAt,
       clientUpdateStoppedAt: claimCase.clientUpdateStoppedAt,
       clientUpdateStopReason: claimCase.clientUpdateStopReason,
+      lawFirmStoppedAt: claimCase.lawFirmStoppedAt,
+      lawFirmSubmittedAt: claimCase.lawFirmSubmittedAt,
     })
     .from(claimCase)
     .where(
@@ -341,7 +344,7 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
         ? shownOfficeAction({ ...r, ...kind }, r.nextOfficeAction)
         : r.nextOfficeAction,
       reportedOffice: reported.get(r.id) ?? null,
-      nextClientUpdateDue: isoOf(r.nextClientUpdateDue),
+      nextClientUpdateDue: heldAtFirm(r) ? null : isoOf(r.nextClientUpdateDue),
       clientRequests: asked.get(r.id) ?? [],
       decisionReceivedAt: isoOf(r.decisionReceivedAt),
       fundsReceivedAt: isoOf(r.fundsReceivedAt),

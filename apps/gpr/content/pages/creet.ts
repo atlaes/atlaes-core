@@ -251,7 +251,7 @@ export const CREET_FAQ: RichFaqItem[] = [
     q: 'I am still inside the 24 months — when can I apply, and should I wait to start?',
     blocks: [
       p(
-        "From the 1st of the 25th month after your last month of mandatory pension insurance — condition 4 above has the countries that count. You don't have to wait to start: sign up now, we prepare everything so your claim is filed on the first possible date — and about two months before, we confirm with you that nothing has changed. There is no deadline for applying for your own contributions; what you lose by waiting is interest, because none accrues for the years before you apply."
+        "From the 1st of the 25th month after your last month of mandatory pension insurance — condition 4 above has the countries that count. You don't have to wait to start: sign up now, we prepare everything so your claim is filed on the first possible date — and before you confirm your identity for it, we ask you whether anything has changed. There is no deadline for applying for your own contributions; what you lose by waiting is interest, because none accrues for the years before you apply."
       ),
     ],
   },

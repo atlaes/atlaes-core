@@ -11,9 +11,13 @@
  *   client_request      "I need more time" (./client-requests.ts)
  *   upload_check        file the automatic check could not confirm → verified
  *                       or replaced (services/unchecked-uploads.ts)
+ *   firm_release        approved and the filing date has come (daily job) →
+ *                       released, or not ready any more (./release-ready.ts)
  *   drv_letter          letter in the DRV letter queue → handled or
  *                       dismissed; not for a client's copy of the decision,
  *                       which has its payout alert
+ *   letter_original     DRV letter without a complete translation → a German
+ *                       reader checked the original (drv-letters/original-check)
  *   outside_payment     payment handled outside the platform → acknowledged
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
@@ -78,7 +82,9 @@ import {
 } from './client-requests';
 import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
+import { syncOriginalTask } from '../drv-letters/original-check';
 import { alertOverdue } from './overdue';
+import { closeReleaseTaskUnlessReady } from './release-ready';
 import {
   addEvents,
   closeForSource,
@@ -433,6 +439,7 @@ export class StaffTaskSources {
       )
         await openPendingReview(tx, claimId, state.since, by);
       await syncRequestTasks(tx, claimId, by);
+      await closeReleaseTaskUnlessReady(tx, claimId, by);
     });
   }
 
@@ -467,6 +474,7 @@ export class StaffTaskSources {
     by: By
   ): Promise<void> {
     return guarded(exec, 'letter changed', { letterId }, async (tx) => {
+      await syncOriginalTask(tx, letterId, by);
       const task = await taskByKey(tx, letterKey(letterId));
       const [l] = await tx
         .select()
@@ -941,10 +949,16 @@ export class StaffTaskSources {
     switch (sourceType) {
       case 'claim_review':
         return this.reviewChanged(exec, sourceId, by);
+      case 'firm_release':
+        return closeReleaseTaskUnlessReady(exec, sourceId, by);
       case 'claim_upload': {
         // Loaded on use: that file imports this one.
         const { syncUploadTask } = await import('../unchecked-uploads');
         return syncUploadTask(exec, sourceId, by);
+      }
+      case 'claim_identity': {
+        const { syncIdentityTask } = await import('../identity-window');
+        return syncIdentityTask(exec, sourceId, by);
       }
       case 'client_request': {
         if (task.claimId) return this.requestsChanged(exec, task.claimId, by);
@@ -954,6 +968,8 @@ export class StaffTaskSources {
       }
       case 'drv_letter':
         return this.letterChanged(exec, sourceId, by);
+      case 'letter_text':
+        return syncOriginalTask(exec, sourceId, by);
       case 'lead': {
         const [lead] = await exec
           .select({ id: leads.id, status: leads.status })
@@ -1095,9 +1111,15 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   client_request:
     'It closes when you settle the request under “Requests to the client” on the claim.',
+  firm_release:
+    'It closes when you release the case to the law firm in the ATLAES check.',
   claim_upload:
     'It closes when the file is marked as verified or replaced in the ATLAES check.',
+  claim_identity:
+    'It closes when the reported changes are marked as checked under “Identity step” on the claim.',
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
+  letter_text:
+    'It closes when a German reader confirms the original on the letter.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

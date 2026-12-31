@@ -22,6 +22,8 @@ import {
   type LetterChannel,
   type LetterSourceType,
 } from '../../drizzle/schema/law-firm-letters';
+import { letterFacts } from '../../drizzle/schema/letter-texts';
+import { whenTableExists } from '../../utils/missing-table';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   classifyLetter,
@@ -29,7 +31,15 @@ import {
   matchLetter,
 } from '../law-firm-letters/extract';
 import { checkKnownCase } from './known-case';
+import { joinOcrPages } from '../drv-refund-decision-extraction';
 import { closeCertainCopies } from './decision-copies';
+import { syncOriginalTask } from './original-check';
+import {
+  countReading,
+  expectText,
+  startTranslation,
+  storeText,
+} from './translation';
 import {
   CASE_COLUMNS,
   deps,
@@ -158,19 +168,49 @@ export async function takeIn(input: LetterIntake): Promise<string | null> {
         emailFrom: input.emailFrom?.trim() || null,
       },
     });
+    // Older letters (the transfer) are worked as they always were.
+    if (!input.createdAt) await expectText(tx, row.id);
     await StaffTaskSources.letterReceived(tx, row.id);
     return row.id as string;
   });
 }
 
+/** A person confirmed or corrected the kind of this letter. */
+const kindDecided = async (tx: any, letterId: string): Promise<boolean> =>
+  (
+    await whenTableExists<{ id: string }[]>(
+      // In a savepoint: before migration 0100 the reading goes on.
+      () =>
+        tx.transaction((t: any) =>
+          t
+            .select({ id: letterFacts.id })
+            .from(letterFacts)
+            .where(
+              and(
+                eq(letterFacts.letterId, letterId),
+                eq(letterFacts.field, 'kind')
+              )
+            )
+            .limit(1)
+        ),
+      []
+    )
+  ).length > 0;
+
 /**
  * Reads the letter and matches it, or tries that again (`actorId`: the
  * staff member who asked). Only a letter still under "Needs matching"
- * changes: whatever staff did meanwhile stays.
+ * changes: whatever staff did meanwhile stays, and so does the kind a
+ * person confirmed. A new reading is only shown beside it (./facts.ts).
  */
 export async function readLetter(
   letterId: string,
-  opts: { actorId?: string | null; bytes?: Buffer } = {}
+  opts: {
+    actorId?: string | null;
+    bytes?: Buffer;
+    /** The caller counted this try already. */
+    counted?: boolean;
+  } = {}
 ): Promise<void> {
   const [letter]: LetterRow[] = await db
     .select()
@@ -178,17 +218,21 @@ export async function readLetter(
     .where(eq(lawFirmLetters.id, letterId))
     .limit(1);
   if (!letter) return;
+  if (!opts.counted) await countReading(letterId);
 
   let text: string | null = null;
+  let pages: string[] | null = null;
   let ocrError: string | null = null;
   try {
     const buf = opts.bytes ?? Buffer.from(await deps.download(letter.s3Key));
-    text =
-      (await deps.ocr({
+    pages = [
+      await deps.ocr({
         buf,
         name: letter.fileName,
         type: letter.fileType,
-      })) || null;
+      }),
+    ].flat();
+    text = joinOcrPages(pages) || null;
   } catch (error) {
     ocrError = error instanceof Error ? error.message : String(error);
     logger.warn('DRV letter not read', { letterId, ocrError });
@@ -230,7 +274,10 @@ export async function readLetter(
         : { ocrStatus: 'failed', ocrError };
     const decision = now.channel === 'client_decision';
     const waiting = now.status === 'needs_review' && !now.claimId && !decision;
-    const letterType = text ? classifyLetter(text) : now.letterType;
+    const letterType =
+      text && !(await kindDecided(tx, letterId))
+        ? classifyLetter(text)
+        : now.letterType;
     const [row]: LetterRow[] = await tx
       .update(lawFirmLetters)
       .set({
@@ -288,12 +335,19 @@ export async function readLetter(
         resourceId: letterId,
         details: { read: !!text, ocrError, claimId },
       });
+    await storeText(tx, letterId, text ? pages : null);
     if (waiting)
       await StaffTaskSources.letterChanged(tx, letterId, {
         actorId: opts.actorId ?? null,
         reason: claimId ? 'Matched to a claim' : 'Read, not matched',
       });
+    else
+      await syncOriginalTask(tx, letterId, {
+        actorId: opts.actorId ?? null,
+        reason: 'Read',
+      });
   });
+  startTranslation(letterId);
 }
 
 const reading = new Set<Promise<void>>();

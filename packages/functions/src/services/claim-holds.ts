@@ -185,7 +185,8 @@ export class ClaimHoldService {
     });
     logger.info('Claim submission hold cleared', { claimId, hold });
 
-    // A law-firm claim assigned while held is released to the firm now.
+    // A law-firm claim assigned while held is released to the firm now; a
+    // GPR claim waits for a person (firm-release.ts).
     // Lazy import: law-firm.ts imports claims-application, which imports
     // this module. Non-fatal; ops can release from the admin.
     try {

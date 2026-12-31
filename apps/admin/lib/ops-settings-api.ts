@@ -12,6 +12,8 @@ export type OpsSettingKey =
   | 'payout_signer'
   | 'summitfx_stall'
   | 'payout_completion'
+  | 'identity_window'
+  | 'application_reminders'
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
@@ -19,8 +21,10 @@ export type OpsSettingKey =
   | 'retention_trial_runs'
   | 'office_call_rules'
   | 'client_more_time'
+  | 'a1002_validity'
   | 'statement_warning'
-  | 'statement_import';
+  | 'statement_import'
+  | 'letter_translation';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -33,6 +37,13 @@ export interface LawFirmMonitorSetting {
 /** Bank statements: nothing is booked before a person confirmed the file. */
 export interface StatementImportSetting {
   confirm_every_file: boolean;
+}
+
+/** English translation of DRV letters; off by default. */
+export interface LetterTranslationSetting {
+  enabled: boolean;
+  /** Staff who may check a German original, besides the managers. */
+  german_readers: string[];
 }
 
 export interface StatementWarningSetting {
@@ -57,13 +68,33 @@ export interface PayoutCompletionSetting {
   startsOn: string | null;
 }
 
+/** GPR: identity step of orders that wait for their filing date. */
+export interface IdentityWindowSetting {
+  /** Days before the filing date. */
+  windowDays: number;
+  /** Null: no invitation e-mail. */
+  invitationStartsOn: string | null;
+}
+
+/** GPR: reminders for applications without an order. */
+export interface ApplicationRemindersSetting {
+  firstHours: number;
+  secondDays: number;
+  /** Null: off. */
+  startsOn: string | null;
+}
+
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
 export interface StaffTaskOwnersSetting {
   application_review: string | null;
   correction_review: string | null;
   upload_check: string | null;
+  /** The client reported a change before their certificate. */
+  identity_change_review: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
+  /** A German reader. */
+  letter_original: string | null;
   outside_payment: string | null;
   payout_alert: string | null;
   /** A manager. */
@@ -79,12 +110,22 @@ export interface StaffTaskOwnersSetting {
   pension_office_call: string | null;
   /** "I need help" and "I need more time" in the client's account. */
   client_request: string | null;
+  /** Approved GPR claims whose filing date has come. */
+  firm_release: string | null;
+}
+
+/** How long a certified A1002 can be filed. */
+export interface A1002ValiditySetting {
+  months: number;
+  /** No date entered: count from the upload, or staff enter it first. */
+  withoutDate: 'upload' | 'staff';
 }
 
 /** Dates the call screen suggests (Berlin working days). */
 export interface OfficeCallRulesSetting {
   retryWorkingDays: number;
   daysBeforeClientUpdate: number;
+  failedCallsBeforeLetter: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
@@ -240,6 +281,14 @@ export async function saveOpsSetting(
   value: PayoutCompletionSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'identity_window',
+  value: IdentityWindowSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'application_reminders',
+  value: ApplicationRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'staff_task_owners',
   value: StaffTaskOwnersSetting
 ): Promise<OpsSetting>;
@@ -264,8 +313,16 @@ export async function saveOpsSetting(
   value: ClientMoreTimeSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'a1002_validity',
+  value: A1002ValiditySetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_import',
   value: StatementImportSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'letter_translation',
+  value: LetterTranslationSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'statement_warning',
@@ -280,6 +337,8 @@ export async function saveOpsSetting(
     | PayoutReviewsSetting
     | EligibilityExclusionsSetting
     | PayoutCompletionSetting
+    | IdentityWindowSetting
+    | ApplicationRemindersSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
     | PayoutSigningSetting
@@ -291,8 +350,10 @@ export async function saveOpsSetting(
     | LawFirmMonitorSetting
     | OfficeCallRulesSetting
     | ClientMoreTimeSetting
+    | A1002ValiditySetting
     | StatementWarningSetting
     | StatementImportSetting
+    | LetterTranslationSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

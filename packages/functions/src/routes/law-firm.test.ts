@@ -12,7 +12,9 @@ import {
 import { readFile } from 'fs/promises';
 import { Hono } from 'hono';
 import postgres from 'postgres';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { addClaimFile, dateA1002 } from '../test/review-checks';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '../drizzle/schema';
 import {
@@ -34,6 +36,7 @@ import * as mail from '../services/email';
 import { env } from '../utils/env';
 import * as clientMail from '../services/client-updates/emails/send';
 import { OpsSettingsService } from '../services/ops-settings';
+import { asShown } from '../test/send-draft';
 
 // Firm-scoped portal routes against a real database. Mirrors
 // claims-stop.test.ts so it runs in isolation:
@@ -839,7 +842,7 @@ describe('Law firm portal routes', () => {
         });
       });
 
-      it('not downloaded, withdrawn in vain: released again without the hold', async () => {
+      it('not downloaded, withdrawn in vain: a person can release it again', async () => {
         const claim = await released({ reviewStatus: 'approved' });
         await ContractWithdrawalService.confirm({
           claimId: claim.id,
@@ -862,7 +865,8 @@ describe('Law firm portal routes', () => {
           );
         await expect(mark('  ')).rejects.toThrow(/give the reason/);
         await mark('Received after the 14 days');
-        expect((await load(claim.id)).lawFirmReleasedAt).not.toBeNull();
+        // Nothing stands in the way any more, and still nobody released it.
+        expect((await load(claim.id)).lawFirmReleasedAt).toBeNull();
         await expect(mark('again')).rejects.toThrow(/recorded already/);
         const [trail] = await testClient`
           SELECT
@@ -1025,6 +1029,35 @@ describe('Law firm portal routes', () => {
           token,
           body
         );
+
+      it('the age of the A1002 is checked again with the posting date', async () => {
+        const claim = await postable();
+        await addClaimFile(claim.id, 'certified_id_form');
+        await dateA1002(claim.id, new Date('2026-06-09T10:00:00Z'));
+        const open = () =>
+          testDb
+            .select({ title: staffTasks.title })
+            .from(staffTasks)
+            .where(
+              and(
+                eq(staffTasks.claimId, claim.id),
+                eq(staffTasks.createdByRule, 'a1002_date'),
+                eq(staffTasks.status, 'open')
+              )
+            );
+        // Three months and a day: recorded all the same, staff get a task.
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+        expect(await open()).toEqual([
+          { title: 'Posted with a certified A1002 that was too old' },
+        ]);
+        // ATLAES corrects the date: exactly three months.
+        const fixed = await correct(claim.id, {
+          date: '2026-09-09',
+          reason: 'Read from the receipt',
+        });
+        expect(fixed.status).toBe(200);
+        expect(await open()).toEqual([]);
+      });
 
       it('a same-date repeat starts the client updates when the first save could not', async () => {
         const claim = await postable();
@@ -1517,7 +1550,11 @@ describe('Law firm portal routes', () => {
                 return signer.call(OpsSettingsService);
               });
             try {
-              const res = await updates('POST', `/tasks/${draft.id}/send`, {});
+              const res = await updates(
+                'POST',
+                `/tasks/${draft.id}/send`,
+                asShown(draft.draft_body)
+              );
               expect(res.status).toBe(409);
               expect((await res.json()).problems.join()).toMatch(
                 edited ? /Posting date changed/ : /draft changed/
@@ -1538,13 +1575,24 @@ describe('Law firm portal routes', () => {
             .mockImplementationOnce(async () => {
               // A second click meanwhile does not send it twice.
               expect(
-                (await updates('POST', `/tasks/${draft.id}/send`, {})).status
+                (
+                  await updates(
+                    'POST',
+                    `/tasks/${draft.id}/send`,
+                    asShown(draft.draft_body)
+                  )
+                ).status
               ).toBe(400);
               await fix(claim.id);
               return false;
             });
           try {
-            const send = () => updates('POST', `/tasks/${draft.id}/send`, {});
+            const send = () =>
+              updates(
+                'POST',
+                `/tasks/${draft.id}/send`,
+                asShown(draft.draft_body)
+              );
             const failed = await send();
             expect(failed.status).toBe(409);
             expect((await failed.json()).problems.join()).toMatch(
@@ -1619,7 +1667,11 @@ describe('Law firm portal routes', () => {
             .spyOn(clientMail, 'sendClientUpdateEmail')
             .mockResolvedValue(true);
           try {
-            const sent = await updates('POST', `/tasks/${draft.id}/send`, {});
+            const sent = await updates(
+              'POST',
+              `/tasks/${draft.id}/send`,
+              asShown(draft.draft_body)
+            );
             expect(sent.status).toBe(200);
           } finally {
             mail.mockRestore();
@@ -1647,7 +1699,11 @@ describe('Law firm portal routes', () => {
                 return false;
               });
             try {
-              await updates('POST', `/tasks/${draft.id}/send`, {});
+              await updates(
+                'POST',
+                `/tasks/${draft.id}/send`,
+                asShown(draft.draft_body)
+              );
               expect((await drafts(claim.id))[0].status).toBe('cancelled');
               // The same after a crash; an answer to a contact stays.
               await testClient`

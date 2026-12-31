@@ -42,6 +42,10 @@ import {
   claimWorkflowStates,
   resolveCaseType,
 } from '../drizzle/schema/claims';
+import { IDENTITY_CHANGE_UNCHECKED } from './claim-review-rules';
+import { hasUncheckedChange } from './identity-window/state';
+import { signaturesMissing } from './identity-correction-state';
+import { syncSignatureTask } from './identity-signature-task';
 import {
   drvDirectPackClientFromClaim,
   submissionPackKey,
@@ -215,6 +219,31 @@ function caseMissing(claim: ClaimRow): string[] {
     : drvDirectPackClientFromClaim(claim).missing;
 }
 
+const signaturesError = () =>
+  new DirectSubmissionError(
+    'The client’s details were corrected and a newly signed or certified paper is still missing.',
+    409
+  );
+
+/** Locks the claim; refused when it is not the one read before. */
+async function lockUnchanged(tx: any, claim: ClaimRow): Promise<void> {
+  const [now]: ClaimRow[] = await tx
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claim.id))
+    .for('update');
+  if (
+    now?.updatedAt?.getTime() !== claim.updatedAt?.getTime() ||
+    now?.submissionPackS3Key !== claim.submissionPackS3Key ||
+    now?.directPackReleasedAt?.getTime() !==
+      claim.directPackReleasedAt?.getTime()
+  )
+    throw new DirectSubmissionError(
+      'The case or its pack changed at the same moment; reload and try again',
+      409
+    );
+}
+
 /** The provider hold is this workflow's queue marker, not a blocker. */
 const PROVIDER_QUEUE_HOLD = 'manual_submission_required';
 
@@ -222,7 +251,11 @@ const PROVIDER_QUEUE_HOLD = 'manual_submission_required';
 export function directReleaseBlockers(
   claim: ClaimRow,
   missing: string[],
-  documents: { missing: number; unchecked: number } = {
+  documents: {
+    missing: number;
+    unchecked: number;
+    identityChange?: boolean;
+  } = {
     missing: 0,
     unchecked: 0,
   }
@@ -247,6 +280,7 @@ export function directReleaseBlockers(
     out.push(
       'An upload the automatic check could not confirm has not been verified yet.'
     );
+  if (documents.identityChange) out.push(IDENTITY_CHANGE_UNCHECKED);
   const m = directManifest(claim);
   if (!claim.submissionPackS3Key || !m) {
     out.push('Generate the direct pack first.');
@@ -269,12 +303,26 @@ export function directReleaseBlockers(
   return out;
 }
 
-/** Papers to come after the order and uploads staff have to look at. */
+/** Papers to come after the order, uploads and changes staff have to check. */
 async function openDocuments(claim: ClaimRow) {
   return {
     missing: (await missingPapersOf(claim)).length,
     unchecked: (await openUncheckedUploads(claim)).length,
+    identityChange: await hasUncheckedChange(claim.id),
   };
+}
+
+/** With the claim locked, so that no change is saved in between. */
+async function mustHaveNoOpenChange(tx: any, claimId: string): Promise<void> {
+  await tx
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .for('update');
+  if (await hasUncheckedChange(claimId, tx))
+    throw new DirectSubmissionError(IDENTITY_CHANGE_UNCHECKED, 409, [
+      IDENTITY_CHANGE_UNCHECKED,
+    ]);
 }
 
 export class DirectSubmissionService {
@@ -513,9 +561,8 @@ export class DirectSubmissionService {
     // this module's callers.
     const { LawFirmService } = await import('./law-firm');
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
-    const signature = await LawFirmService.loadClientSignature(
-      claim.signatureId
-    );
+    const { signature, renewed } =
+      await LawFirmService.loadPackSignatures(claim);
     const generatedAt = new Date();
     let pack;
     try {
@@ -532,7 +579,7 @@ export class DirectSubmissionService {
         payslipPdf: docs.payslip,
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
-        certifiedA1002Pdf: docs.certifiedA1002,
+        certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
       });
     } catch (error) {
       if (error instanceof DirectPackIncompleteError)
@@ -542,15 +589,19 @@ export class DirectSubmissionService {
 
     const key = submissionPackKey(claim.id, generatedAt);
     await uploadFile(key, Buffer.from(pack.pdf), 'application/pdf');
-    await db
-      .update(claimsTable)
-      .set({
-        submissionPackS3Key: key,
-        submissionPackGeneratedAt: generatedAt,
-        submissionPackManifest: pack.manifest,
-        updatedAt: generatedAt,
-      })
-      .where(eq(claimsTable.id, claim.id));
+    await db.transaction(async (tx: any) => {
+      await lockUnchanged(tx, claim);
+      await tx
+        .update(claimsTable)
+        .set({
+          submissionPackS3Key: key,
+          submissionPackGeneratedAt: generatedAt,
+          submissionPackManifest: pack.manifest,
+          updatedAt: generatedAt,
+        })
+        .where(eq(claimsTable.id, claim.id));
+      await syncSignatureTask(tx, claim.id, actor.id);
+    });
     await this.record(claim, actor, 'direct_pack_generated', {
       s3Key: key,
       previousKey: claim.submissionPackS3Key,
@@ -569,9 +620,7 @@ export class DirectSubmissionService {
     const { LawFirmService } = await import('./law-firm');
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
     const extras = await LawFirmService.loadProviderAttachments(claim.id);
-    const signature = await LawFirmService.loadClientSignature(
-      claim.signatureId
-    );
+    const { signature } = await LawFirmService.loadPackSignatures(claim);
     const agent = await OpsSettingsService.postalAgent();
     const generatedAt = new Date();
     let pack;
@@ -708,6 +757,7 @@ export class DirectSubmissionService {
         `This claim waits for eligibility until ${waiting}.`,
         409
       );
+    if (await signaturesMissing(claim.id)) throw signaturesError();
     const blockers = directReleaseBlockers(
       claim,
       caseMissing(claim),
@@ -720,24 +770,20 @@ export class DirectSubmissionService {
         blockers
       );
     const now = new Date();
-    // Conditional update: a concurrent release or regeneration loses.
-    const updated = await db
-      .update(claimsTable)
-      // updatedAt untouched: it is the "case changed since generation"
-      // signal of directReleaseBlockers.
-      .set({ directPackReleasedAt: now, directPackReleasedBy: actor.id })
-      .where(
-        and(
-          eq(claimsTable.id, claim.id),
-          eq(claimsTable.submissionPackS3Key, claim.submissionPackS3Key!)
-        )
-      )
-      .returning({ id: claimsTable.id });
-    if (!updated.length)
-      throw new DirectSubmissionError(
-        'The pack changed while releasing; reload and try again',
-        409
-      );
+    // A correction of the client's details locks the claim, too: it is
+    // seen here, or it waits and is refused because of this release.
+    await db.transaction(async (tx: any) => {
+      await lockUnchanged(tx, claim);
+      if (await signaturesMissing(claim.id, tx)) throw signaturesError();
+      await mustHaveNoOpenChange(tx, claim.id);
+      await tx
+        .update(claimsTable)
+        // updatedAt untouched: it is the "case changed since generation"
+        // signal of directReleaseBlockers.
+        .set({ directPackReleasedAt: now, directPackReleasedBy: actor.id })
+        .where(eq(claimsTable.id, claim.id));
+      await syncSignatureTask(tx, claim.id, actor.id);
+    });
     await this.record(claim, actor, 'direct_pack_released', {
       s3Key: claim.submissionPackS3Key,
     });
@@ -815,23 +861,27 @@ export class DirectSubmissionService {
 
     const now = new Date();
     const dispatchedAt = new Date(`${input.date}T12:00:00Z`);
-    const updated = await db
-      .update(claimsTable)
-      .set({
-        submissionDispatchedAt: dispatchedAt,
-        submissionDispatchedBy: sender.slice(0, 200),
-        submissionDispatchMethod: input.method,
-        submissionDispatchRecordedAt: now,
-        submissionDispatchRecordedBy: actor.id,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(claimsTable.id, claim.id),
-          eq(claimsTable.submissionPackS3Key, claim.submissionPackS3Key!)
+    const updated = await db.transaction(async (tx: any) => {
+      // It may have been reported since the release.
+      await mustHaveNoOpenChange(tx, claim.id);
+      return tx
+        .update(claimsTable)
+        .set({
+          submissionDispatchedAt: dispatchedAt,
+          submissionDispatchedBy: sender.slice(0, 200),
+          submissionDispatchMethod: input.method,
+          submissionDispatchRecordedAt: now,
+          submissionDispatchRecordedBy: actor.id,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(claimsTable.id, claim.id),
+            eq(claimsTable.submissionPackS3Key, claim.submissionPackS3Key!)
+          )
         )
-      )
-      .returning({ id: claimsTable.id });
+        .returning({ id: claimsTable.id });
+    });
     if (!updated.length)
       throw new DirectSubmissionError(
         'The pack changed while recording; reload and try again',

@@ -226,7 +226,12 @@ export function supportedScheduled(
 }
 
 /** In these, `date` is the next promised update, not the day of an event. */
-const PROMISE_IN_DATE: ClientUpdateTemplate[] = ['T1', 'M0', 'M1', 'M6B'];
+export const PROMISE_IN_DATE: ClientUpdateTemplate[] = [
+  'T1',
+  'M0',
+  'M1',
+  'M6B',
+];
 
 /**
  * The values of a draft carried over to another template. The date promised

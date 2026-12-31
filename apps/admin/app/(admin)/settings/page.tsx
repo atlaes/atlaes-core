@@ -28,6 +28,8 @@ import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutCompletionCard } from '@/components/PayoutCompletionCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
 import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
+import { ApplicationRemindersCard } from '@/components/ApplicationRemindersCard';
+import { IdentityWindowSettingsCard } from '@/components/IdentityWindowSettingsCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
@@ -37,9 +39,11 @@ import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
 import { StatementConfirmCard } from '@/components/StatementConfirmCard';
+import { LetterTranslationCard } from '@/components/letters/LetterTranslationCard';
 import { StatementWarningCard } from '@/components/StatementWarningCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
+import { A1002ValidityCard } from '@/components/A1002ValidityCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
@@ -71,6 +75,8 @@ function SettingsContent() {
         <PayoutSigningCard />
         <PayoutServiceCard />
         <PayoutCompletionCard />
+        <ApplicationRemindersCard />
+        <IdentityWindowSettingsCard />
         <PayoutAccountsCard />
         <OpsSettingsCard />
         <PayoutEmailSettingsCard />
@@ -83,7 +89,9 @@ function SettingsContent() {
         <StaffTargetsCard />
         <StatementWarningCard />
         <StatementConfirmCard />
+        <LetterTranslationCard />
         <LawFirmMonitorSettingsCard />
+        <A1002ValidityCard />
         <OfficeCallSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
