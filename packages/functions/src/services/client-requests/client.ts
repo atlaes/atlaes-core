@@ -216,7 +216,7 @@ async function answered(
         : `${claimant(claim)} wrote an answer for "${saved.text}".`,
       detailLines: [
         saved.kind === 'drv_request'
-          ? 'Forward it to the office and log "documents forwarded" (E3) when done.'
+          ? 'Send it to the office, then use "Mark as forwarded" on the claim page.'
           : 'Check it on the claim page and accept it or ask again.',
       ],
       claimUrl: adminClaimUrl(claim.id),

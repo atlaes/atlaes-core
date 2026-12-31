@@ -13,6 +13,8 @@ export interface RequestEvent {
     | 'file_removed'
     | 'answered'
     | 'accepted'
+    | 'forwarded'
+    | 'forward_undone'
     | 'closed'
     | 'reopened'
     | 'dates_changed'

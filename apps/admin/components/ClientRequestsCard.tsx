@@ -36,6 +36,7 @@ import { getDocumentDownloadUrl } from '@/lib/admin-api';
 import { getMessageContext } from '@/lib/client-emails-api';
 import { emptyPromise, promiseView } from '@/lib/promise-rules';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
+import { ForwardLink } from '@/components/DocumentDispatchCard';
 import { PromisedDate } from '@/components/DraftAids';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DocumentViewer, type ViewerDoc } from '@/components/DocumentViewer';
@@ -367,6 +368,7 @@ function RequestRow({
       <ClosedCaseLock control="clientRequests">
         {!form && (
           <div className="flex flex-wrap gap-2">
+            <ForwardLink request={r} />
             {r.state === 'received' && (
               <Button
                 size="sm"

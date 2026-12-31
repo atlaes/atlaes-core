@@ -30,6 +30,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   order: 'documents',
   review: 'documents',
   'client-requests': 'documents',
+  forwarded: 'documents',
   'pack-versions': 'documents',
   'sign-again': 'documents',
   'correction-hold': 'documents',

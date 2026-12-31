@@ -44,3 +44,4 @@ export * from './after-payout';
 export * from './money-corrections';
 export * from './document-authorisations';
 export * from './paper-originals';
+export * from './document-dispatches';
