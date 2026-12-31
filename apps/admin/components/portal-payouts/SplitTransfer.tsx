@@ -65,7 +65,7 @@ export function SplitTransfer({
   });
   const row = (n: 0 | 1) => (
     <div className="flex flex-wrap items-center gap-3">
-      <span className="w-[120px] font-semibold">Teilzahlung {n + 1} von 2</span>
+      <span className="w-[150px] font-semibold">Teilzahlung {n + 1} von 2</span>
       {n === 0 ? (
         <input
           className={`${field} w-[130px] text-right tabular-nums`}

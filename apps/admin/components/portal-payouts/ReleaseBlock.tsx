@@ -215,11 +215,16 @@ function TransferRow({
         </div>
         <div className="min-w-0 text-right lg:text-left">
           <Label>Betrag</Label>
-          {value(
-            'Betrag',
-            euro(l.amount),
-            'font-bold tabular-nums',
-            amountCopy(l.amount)
+          {l.state === 'split' || l.state === 'plan' ? (
+            // Not one transfer: the parts get their own amounts.
+            <span className="font-bold tabular-nums">{euro(l.amount)}</span>
+          ) : (
+            value(
+              'Betrag',
+              euro(l.amount),
+              'font-bold tabular-nums',
+              amountCopy(l.amount)
+            )
           )}
         </div>
         <div className="order-4 min-w-0 lg:order-none">
