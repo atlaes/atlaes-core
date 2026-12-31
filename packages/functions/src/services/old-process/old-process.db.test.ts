@@ -26,6 +26,7 @@ import { isStoppedByAssignment } from '../payout-flow/readiness';
 import { OutsideHandoffService } from '../outside-handoffs';
 import { PayoutQueueService } from '../payout-queue';
 import { WrongAssignmentService } from '../payout-flow/wrong-assignment';
+import { PayoutEscrowService } from '../payout-flow/escrow';
 import { FundsService } from '../payout-queue/funds';
 import { StatementImportService } from '../statement-import';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -526,12 +527,13 @@ describe('money of the sender never goes to the client', () => {
         valueDate: r.valueDate,
         actorId: w.ids.manager,
         confirmAdditionalPayment: true,
+        notSenderReason: 'Another payment, see the letter',
       });
     await expect(byHand(2801)).rejects.toMatchObject({
       code: 'belongs_to_sender',
     });
     expect(await live(c.id)).toHaveLength(0);
-    // Another payment of the case is free.
+    // Another payment of the case, confirmed by a manager.
     await byHand(150.5);
     expect(await live(c.id)).toHaveLength(1);
   });
@@ -660,6 +662,202 @@ describe('money of the sender never goes to the client', () => {
     await comeBack((await clientLines(r.id))[0].id);
     expect((await release(r.id)).assignmentStopKind).toBe('old_process');
     await noWayToPay(r.id);
+  });
+});
+
+describe('a credit typed in on a case with money of the sender', () => {
+  const day = (back: number) =>
+    todayBerlin(new Date(Date.now() - back * 86_400_000));
+  const type = (
+    who: 'manager' | 'case_manager',
+    c: MoneyCase,
+    amountEur: number,
+    back = 0,
+    over: object = {}
+  ) =>
+    w.call(who, 'POST', `/admin/payout/claims/${c.id}/funds`, {
+      amountEur,
+      valueDate: day(back),
+      ...over,
+    });
+  const logged = (c: MoneyCase) =>
+    db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, c.id),
+          eq(auditLogs.action, 'funds_not_sender_money_confirmed')
+        )
+      );
+  /** The payout of the second payment is sent already, then marked. */
+  const marked = async (amount: number) => {
+    const c = await w.newCase();
+    await w.decide(c.id, amount);
+    await arrive([[text(c), amount]]);
+    const [r] = await live(c.id);
+    await w.sign(c, r.id);
+    await db
+      .update(payoutLines)
+      .set({ status: 'paid', paidOn: todayBerlin() })
+      .where(eq(payoutLines.payoutReleaseId, r.id));
+    const { id } = await enter(c);
+    const res = await decide(id, c, { decision: 'twice', releaseId: r.id });
+    expect(res.status).toBe(200);
+    return { c, id };
+  };
+
+  it.each([
+    ['a wrong amount', 2901, 2910, 0],
+    ['a day 20 days off', 2902, 2902, 20],
+    ['both', 2903, 2903.1, 20],
+  ])('%s needs a manager and a reason', async (_what, amount, typed, back) => {
+    const { c } = await marked(amount);
+    const why = /belongs to the sender\. A manager must confirm/;
+    const refused = await type('case_manager', c, typed, back, {
+      notSenderReason: 'I am sure',
+    });
+    expect(refused).toMatchObject({
+      status: 403,
+      body: { code: 'role_forbidden', error: expect.stringMatching(why) },
+    });
+    for (const over of [{}, { notSenderReason: null }])
+      expect(await type('manager', c, typed, back, over)).toMatchObject({
+        status: 400,
+        body: {
+          code: 'not_sender_reason_required',
+          error: expect.stringMatching(why),
+        },
+      });
+    expect(
+      (await type('manager', c, typed, back, { notSenderReason: '   ' })).status
+    ).toBe(400);
+    expect(await live(c.id)).toHaveLength(1);
+    expect(await logged(c)).toHaveLength(0);
+
+    const booked = await type('manager', c, typed, back, {
+      notSenderReason:
+        'Other payment, from DE89 3704 0044 0532 0130 00 by letter',
+    });
+    expect(booked).toMatchObject({
+      status: 201,
+      body: { accountNumberRemoved: true },
+    });
+    expect(await live(c.id)).toHaveLength(2);
+    expect(await logged(c)).toMatchObject([
+      {
+        userId: w.ids.manager,
+        details: {
+          payoutReleaseId: booked.body.releaseId,
+          amountReceived: typed,
+          reason: 'Other payment, from [account number removed] by letter',
+        },
+      },
+    ]);
+  });
+
+  it('the very same amount and day stay refused, also with a reason', async () => {
+    const { c } = await marked(2904);
+    const res = await type('manager', c, 2904, 0, {
+      notSenderReason: 'I am sure',
+    });
+    expect(res.status).toBe(409);
+    expect(await live(c.id)).toHaveLength(1);
+  });
+
+  it('without the mark a case manager books as before', async () => {
+    const c = await w.newCase();
+    expect((await type('case_manager', c, 2905)).status).toBe(201);
+    expect(await logged(c)).toHaveLength(0);
+    // Nor when the mark was taken back.
+    const { c: other, id } = await marked(2906);
+    await decide(id, other, { decision: 'separate' });
+    expect((await type('case_manager', other, 2915, 20)).status).toBe(201);
+    expect(await logged(other)).toHaveLength(0);
+  });
+});
+
+describe('a transfer SummitFX returns', () => {
+  const today = todayBerlin();
+  const onward = (c: MoneyCase, id: string) =>
+    PayoutEscrowService.recordOnwardTransfer(
+      c.id,
+      id,
+      { amount: 250_000, currency: 'INR', transferDate: today },
+      w.actor()
+    );
+  const comeBack = (c: MoneyCase, id: string) =>
+    PayoutEscrowService.onwardReturned(c.id, id, 'Account closed', w.actor());
+  const resume = (c: MoneyCase, id: string) =>
+    w.call(
+      'manager',
+      'POST',
+      `/admin/payout/claims/${c.id}/releases/${id}/assignment/resume`,
+      { reason: 'Checked with SummitFX' }
+    );
+  /** Funded by the firm and sent on by SummitFX. */
+  const sent = async (amount: number) => {
+    const c = await w.newCase();
+    await w.decide(c.id, amount);
+    await arrive([[text(c), amount]]);
+    const [r] = await live(c.id);
+    await w.sign(c, r.id);
+    await db
+      .update(payoutReleases)
+      .set({ route: 'B' })
+      .where(eq(payoutReleases.id, r.id));
+    await db
+      .update(payoutLines)
+      .set({ route: 'B', status: 'paid', paidOn: today })
+      .where(eq(payoutLines.payoutReleaseId, r.id));
+    await onward(c, r.id);
+    return { c, r };
+  };
+  const stopped = async (c: MoneyCase, id: string, kind: string) => {
+    expect(await release(id)).toMatchObject({
+      assignmentStopKind: kind,
+      onwardTransferDate: null,
+      heldAt: expect.any(Date),
+    });
+    await expect(onward(c, id)).rejects.toMatchObject({ code: 'payout_hold' });
+  };
+
+  it('of the marked payment is never sent again', async () => {
+    const { c, r } = await sent(3001);
+    const { id } = await enter(c);
+    await decide(id, c, { decision: 'twice', releaseId: r.id });
+    await comeBack(c, r.id);
+    await stopped(c, r.id, 'old_process');
+    expect((await resume(c, r.id)).body.code).toBe('paid_twice');
+    await stopped(c, r.id, 'old_process');
+  });
+
+  it('while nobody decided is stopped at once, and stays so when marked', async () => {
+    const { c, r } = await sent(3002);
+    const { id } = await enter(c);
+    await comeBack(c, r.id);
+    await stopped(c, r.id, 'old_process');
+    await decide(id, c, { decision: 'twice', releaseId: r.id });
+    await stopped(c, r.id, 'old_process');
+    expect((await resume(c, r.id)).body.code).toBe('paid_twice');
+  });
+
+  it('of the client’s own payout waits for a manager', async () => {
+    const { c, r } = await sent(3003);
+    const { id } = await enter(c);
+    const { lines } = await arrive([[text(c), 3004]]);
+    await decide(id, c, { decision: 'twice', lineId: lines[0] });
+    await comeBack(c, r.id);
+    await stopped(c, r.id, 'returned');
+    expect((await resume(c, r.id)).status).toBe(200);
+    expect((await onward(c, r.id)).onwardTransferDate).toBe(today);
+  });
+
+  it('of a case without an entry can be sent again, as before', async () => {
+    const { c, r } = await sent(3005);
+    await comeBack(c, r.id);
+    expect(isStoppedByAssignment(await release(r.id))).toBe(false);
+    expect((await onward(c, r.id)).onwardTransferDate).toBe(today);
   });
 });
 

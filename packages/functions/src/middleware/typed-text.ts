@@ -13,6 +13,7 @@ const TYPED = new Set([
   'note',
   'evidence',
   'reassignmentReason',
+  'notSenderReason',
   'separateReason',
   'duplicateEvidence',
   'externalReference',

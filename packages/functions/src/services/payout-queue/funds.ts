@@ -39,7 +39,13 @@ import { InvoicingService } from '../invoicing';
 import { isAmountMismatch } from './lines';
 import { lockCredit } from './booked-elsewhere';
 import { notifyPayoutFlowFundsRecorded } from './hooks';
-import { belongsToSender, oldProcessBlock } from '../old-process/blocks';
+import { blankBankDetails } from '../old-process/bank-details';
+import {
+  belongsToSender,
+  oldProcessBlock,
+  twiceInForce,
+} from '../old-process/blocks';
+import { StaffRolesService } from '../staff-roles';
 import {
   PayoutFlowError,
   PayoutFlowService,
@@ -71,6 +77,11 @@ export interface RecordFundsInput {
   };
   statementReference?: string | null;
   actorId?: string | null;
+  /**
+   * Typed in by hand on a case with money that belongs to the sender: why a
+   * manager is sure that this credit is not that money.
+   */
+  notSenderReason?: string | null;
   /** Admin only: a further payment, not the same money recorded again. */
   confirmAdditionalPayment?: boolean;
   /**
@@ -96,6 +107,9 @@ export interface RecordFundsResult {
   invoiceStatus: string | null;
   amountMismatch: boolean;
 }
+
+export const SENDER_MONEY_ON_CASE =
+  'This case has money that belongs to the sender. A manager must confirm that this credit is not that money.';
 
 export class FundsService {
   static async recordFundsReceived(
@@ -149,6 +163,15 @@ export class FundsService {
         : decisionAmount;
     const amountMismatch = isAmountMismatch(payable, split.amountReceived);
 
+    const notSenderReason =
+      blankBankDetails(input.notSenderReason?.trim() ?? '') || null;
+    // Read before the booking: nothing else may run inside it.
+    const manager =
+      !input.statementLineId &&
+      !!input.actorId &&
+      (await StaffRolesService.staffCan(input.actorId, 'money.reassign'));
+    let ruledOut = false;
+
     // Release flow first: it validates the event and owns the client side.
     // The receipt is part of its transaction.
     let booked: FundsReceiptRow | null = null;
@@ -177,6 +200,23 @@ export class FundsService {
             valueDate: input.valueDate,
           }));
         if (theirs) throw new PayoutFlowError(theirs, 409, 'belongs_to_sender');
+        // A slip in the amount or the day would hide it from the check above.
+        ruledOut =
+          !input.statementLineId &&
+          readinessGated(claim) &&
+          (await twiceInForce(tx, claim.id)).length > 0;
+        if (ruledOut && !manager)
+          throw new PayoutFlowError(
+            SENDER_MONEY_ON_CASE,
+            403,
+            'role_forbidden'
+          );
+        if (ruledOut && !notSenderReason)
+          throw new PayoutFlowError(
+            `${SENDER_MONEY_ON_CASE} Enter the reason.`,
+            400,
+            'not_sender_reason_required'
+          );
         await input.beforeBooking?.(tx);
         if (input.statementLineId)
           await this.takeStatementLine(
@@ -209,6 +249,19 @@ export class FundsService {
           })
           .returning();
         booked = row;
+        if (ruledOut)
+          await tx.insert(auditLogs).values({
+            userId: input.actorId,
+            action: 'funds_not_sender_money_confirmed',
+            resource: 'claim',
+            resourceId: claim.id,
+            details: {
+              payoutReleaseId: releaseId,
+              amountReceived: split.amountReceived,
+              valueDate: input.valueDate,
+              reason: notSenderReason,
+            },
+          });
         await input.onBooked?.(tx, releaseId);
       },
     });
