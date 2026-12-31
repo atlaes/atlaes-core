@@ -41,7 +41,13 @@ export interface AssignmentSnapshot {
   emails: { template: string; at: string | null }[];
   /** What is logged about the release, the client's steps included. */
   history: { action: string; at: string | null; by: string | null }[];
-  removedLines: { id: string; kind: string; amount: string }[];
+  removedLines: {
+    id: string;
+    kind: string;
+    amount: string;
+    /** Set when the transfer had been made. */
+    paidOn?: string | null;
+  }[];
   clientTold: boolean;
 }
 

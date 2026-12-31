@@ -26,6 +26,7 @@ import {
 } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { env } from '../../utils/env';
+import { forbiddenMessage, type Capability } from '../../utils/staff-roles';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
 import { documents, users } from '../../drizzle/schema/shared';
@@ -49,6 +50,7 @@ import { sendTaskNoticeEmail } from '../client-updates/emails/send';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { PayoutAccountsService } from '../payout-accounts';
 import { escalateTask } from '../staff-tasks/escalation';
+import { StaffRolesService } from '../staff-roles';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { OpsSettingsService } from '../ops-settings';
 import {
@@ -189,7 +191,24 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   assignment_stopped: 'Payment may belong to another case: payout stopped',
   wrong_payment_told: 'Tell the client: the payment was not theirs',
   return_to_sender: 'Paid twice by the sender: give the money back',
+  fee_owed_back:
+    'Fee was already transferred: correct the invoice / return the fee',
 };
+
+/**
+ * Who may complete a task that settles money, and then only with a note;
+ * null: everyone who works on cases, the note is free.
+ */
+export function taskCapability(
+  kind: string,
+  /** A payment of its payout came back and is not settled. */
+  returnOpen: boolean
+): Capability | null {
+  if (kind === 'fee_owed_back') return 'money.reassign';
+  return kind === 'return_to_sender' && returnOpen
+    ? 'payout_hold.release'
+    : null;
+}
 
 /** Shown in the platform only; no staff e-mail when they open. */
 const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
@@ -1147,6 +1166,22 @@ export class PayoutEmailService {
       );
       const [task] = await tx.select().from(payoutTasks).where(mine);
       if (!task) return null;
+      if (task.kind === 'fee_owed_back') {
+        const needs = taskCapability(task.kind, false)!;
+        const { PayoutFlowError } = await import('../payout-flow');
+        if (!(await StaffRolesService.staffCan(actorId, needs)))
+          throw new PayoutFlowError(
+            forbiddenMessage(needs),
+            403,
+            'manager_only'
+          );
+        if (!note?.trim())
+          throw new PayoutFlowError(
+            'Enter how the invoice was corrected and how the fee goes back.',
+            400,
+            'reason_required'
+          );
+      }
       // The sender has the money back: a return that is open on this payout
       // ends with the task. Its locks come before the task's row.
       const returnId =

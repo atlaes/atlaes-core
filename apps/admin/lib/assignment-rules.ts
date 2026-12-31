@@ -12,7 +12,11 @@ export interface AssignmentView {
   clientTold: boolean;
   problem: { code: string; text: string } | null;
   /** A returned payment is open; `problem`: why it is not all back yet. */
-  moneyBack: { problem: string | null } | null;
+  moneyBack: {
+    problem: string | null;
+    /** The fee that was already transferred, else null. */
+    fee: string | null;
+  } | null;
   confirmNothingSent: boolean;
   correction: { at: string; by: string | null; reason: string } | null;
 }
