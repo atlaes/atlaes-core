@@ -48,6 +48,8 @@ export interface StaffRecord {
   actorId: string;
   at: string;
   previous: { partner: string | null; placement: string | null };
+  /** The claims changed; absent on older records: all of them. */
+  claimIds?: string[];
 }
 
 export interface ClaimAttribution {
@@ -67,6 +69,32 @@ export interface ClaimAttribution {
     staff?: StaffRecord[];
   } | null;
   conflicts: PartnerConflictView[];
+  introduction: IntroductionFacts & {
+    signals: Array<IntroductionFacts & { key: string; result: string }>;
+    changes: Array<{
+      previous: IntroductionFacts;
+      next: IntroductionFacts;
+      reason: string;
+      evidence: string | null;
+      at: string;
+    }>;
+  };
+  milestones: Array<{
+    milestone: string;
+    reachedOn: string;
+    grossEur: string | null;
+    now: { reachedOn: string; grossEur: string | null } | null;
+  }>;
+}
+
+/** The one introduction of a refund (backend refund-introductions.ts). */
+export interface IntroductionFacts {
+  partner: string | null;
+  placement: string | null;
+  introducedAt: string | null;
+  origin: 'visit' | 'introduction' | 'import' | 'staff';
+  matchedBy: string | null;
+  reference: string | null;
 }
 
 export interface PartnerConflictView {
@@ -117,6 +145,8 @@ export type ApplyOutcome =
   | 'applied'
   | 'no_account'
   | 'already_credited'
+  | 'replaced'
+  | 'after_order'
   | 'conflict';
 
 export interface Introduction {

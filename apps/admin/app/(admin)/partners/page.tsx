@@ -50,6 +50,10 @@ const OUTCOME: Record<ApplyOutcome, string> = {
   no_account:
     'No account with this e-mail yet: it takes this partner when it is created.',
   already_credited: 'The account already has this partner.',
+  replaced:
+    'This introduction is earlier, so it took the place of the other partner',
+  after_order:
+    'Kept on file only: the client had already ordered before this introduction.',
   conflict: 'The account already has another partner',
 };
 
@@ -537,6 +541,7 @@ function PartnersContent() {
                 Accounts: {preview.accounts.applied} credited now,{' '}
                 {preview.accounts.no_account} without an account yet,{' '}
                 {preview.accounts.already_credited} already credited,{' '}
+                {preview.accounts.after_order} ordered before the introduction,{' '}
                 {preview.accounts.conflict} with another partner.
               </p>
             )}

@@ -3,6 +3,8 @@ import {
   date,
   decimal,
   index,
+  jsonb,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -141,3 +143,119 @@ export const partnerHolds = claims.table(
   })
 );
 export type PartnerHoldRow = typeof partnerHolds.$inferSelect;
+
+export type IntroductionOrigin =
+  /** The visits the site recorded, or the enquiry they led to. */
+  | 'visit'
+  /** Documented by staff (shared.partner_introductions). */
+  | 'introduction'
+  /** An imported row of the old sheets. */
+  | 'import'
+  /** A manager's correction. */
+  | 'staff';
+
+export interface IntroductionFacts {
+  partner: string | null;
+  placement: string | null;
+  /** ISO time; null: not known. */
+  introducedAt: string | null;
+  origin: IntroductionOrigin;
+  matchedBy: string | null;
+  /** Shared reference (AAB-E-001) or the evidence of a correction. */
+  reference: string | null;
+}
+
+/** Something that named a partner for this refund, and what came of it. */
+export interface IntroductionSignal extends IntroductionFacts {
+  /** The same signal again changes nothing. */
+  key: string;
+  result: string;
+  seenAt: string;
+}
+
+/**
+ * The one introduction of a refund (migration 0154, task 139), kept through
+ * long waits, later visits and changes of the partner. `claims.partner` and
+ * `claims.placement` always say the same. Claims from before have no row
+ * until something changes; services/refund-introductions.ts reads those
+ * from what is stored on the claim and the account.
+ */
+export const refundIntroductions = claims.table('refund_introductions', {
+  claimId: uuid('claim_id')
+    .primaryKey()
+    .references(() => claimsTable.id, { onDelete: 'cascade' }),
+  partner: varchar('partner', { length: 40 }),
+  placement: varchar('placement', { length: 100 }),
+  introducedAt: at('introduced_at'),
+  origin: varchar('origin', { length: 20 })
+    .$type<IntroductionOrigin>()
+    .notNull(),
+  matchedBy: varchar('matched_by', { length: 30 }),
+  reference: varchar('reference', { length: 500 }),
+  signals: jsonb('signals').$type<IntroductionSignal[]>().notNull().default([]),
+  createdAt: at('created_at').notNull().defaultNow(),
+  updatedAt: at('updated_at').notNull().defaultNow(),
+});
+export type RefundIntroductionRow = typeof refundIntroductions.$inferSelect;
+
+/** Every change of it, with what it was before. Never changed. */
+export const refundIntroductionChanges = claims.table(
+  'refund_introduction_changes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    previous: jsonb('previous').$type<IntroductionFacts>().notNull(),
+    next: jsonb('next').$type<IntroductionFacts>().notNull(),
+    reason: text('reason').notNull(),
+    evidence: text('evidence'),
+    /** Null: the platform. */
+    actorId: staff('actor_id'),
+    at: at('at').notNull().defaultNow(),
+  },
+  (t) => ({
+    claimIdx: index('refund_introduction_changes_claim_idx').on(t.claimId),
+  })
+);
+export type RefundIntroductionChange =
+  typeof refundIntroductionChanges.$inferSelect;
+
+export const MILESTONES = [
+  'enquiry',
+  'account',
+  'order',
+  'certified_id',
+  'file_complete',
+  'filed',
+  'outcome',
+  'client_receipt',
+] as const;
+export type Milestone = (typeof MILESTONES)[number];
+
+/**
+ * The first day each step of a refund was reached. Written once and never
+ * changed, whatever is replaced or corrected in the case afterwards.
+ */
+export const refundMilestones = claims.table(
+  'refund_milestones',
+  {
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    milestone: varchar('milestone', { length: 20 })
+      .$type<Milestone>()
+      .notNull(),
+    /** Berlin day. */
+    reachedOn: date('reached_on').notNull(),
+    /** The record it comes from, e.g. "lead:<id>". */
+    reference: varchar('reference', { length: 200 }),
+    /** Only for the outcome: the refund awarded, before our fee. */
+    grossEur: decimal('gross_eur', { precision: 12, scale: 2 }),
+    recordedAt: at('recorded_at').notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.claimId, t.milestone] }),
+  })
+);
+export type RefundMilestoneRow = typeof refundMilestones.$inferSelect;

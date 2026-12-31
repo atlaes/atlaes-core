@@ -41,7 +41,7 @@ import {
  *   GET /claims/:id/attribution → partner, placement and the evidence.
  *   PUT /claims/:id/attribution { partner|null, placement?, reason,
  *     evidence?, introducedOn? } → staff record or correction for the
- *     person behind the claim (account + all their claims), audited.
+ *     refund (the person's own GPR claims), audited.
  *   GET /introductions?email=&partner= → introductions by e-mail
  *     (services/partner-introductions.ts).
  *   POST /introductions { email, partner, placement?, channel,

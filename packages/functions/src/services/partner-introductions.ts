@@ -14,7 +14,8 @@ import {
   resolveAttribution,
   type AttributionTouch,
 } from './partner-attribution';
-import { adoptUserPartner, type StoredAttribution } from './partners';
+import type { StoredAttribution } from './partners';
+import { weighForPerson } from './refund-introductions';
 
 /**
  * Partner introductions known apart from a visit to the site (Johannes,
@@ -23,7 +24,7 @@ import { adoptUserPartner, type StoredAttribution } from './partners';
  * - Staff record an introduction by e-mail address: an All About Berlin
  *   e-mail (gets a shared reference AAB-E-001 …), an Afarly case ID, any
  *   other documented introduction. If an account with that address exists
- *   and has no partner it takes the credit now; otherwise it does when the
+ *   it is weighed now (./refund-introductions.ts); otherwise when the
  *   account is created (services/partners.ts partnerFromLeads: the earliest
  *   of leads and introductions wins).
  * - The Wix-era sheets (Leads, V0900, Wegzug; gpr-lead-endpoint-v7.3.gs)
@@ -70,6 +71,10 @@ export type ApplyOutcome =
   | 'applied'
   | 'no_account'
   | 'already_credited'
+  /** Earlier than the partner the account had, and documented. */
+  | 'replaced'
+  /** The client had ordered before this introduction. */
+  | 'after_order'
   | 'conflict';
 
 function introductionCredit(
@@ -96,27 +101,55 @@ function introductionCredit(
   };
 }
 
-/** Give an existing account the credit, or say why not. */
+/**
+ * Give an existing account and its refund the credit, or say why not
+ * (rules: services/refund-introductions.ts).
+ */
 async function applyToAccount(
   email: string,
   partner: string,
   placement: string | null,
-  attribution: StoredAttribution
+  attribution: StoredAttribution,
+  introductionId: string,
+  actorId: string
 ): Promise<{ outcome: ApplyOutcome; userId: string | null; current?: string }> {
   const [user] = await db
-    .select({ id: users.id, partner: users.partner })
+    .select({ id: users.id })
     .from(users)
     .where(sql`lower(${users.email}) = ${email}`)
     .limit(1);
   if (!user) return { outcome: 'no_account', userId: null };
-  if (user.partner === partner) {
+  const intro = attribution.introduction!;
+  const { result, current } = await weighForPerson(
+    user.id,
+    introductionId,
+    {
+      partner,
+      placement,
+      introducedAt: intro.introducedAt,
+      origin: intro.source === 'staff' ? 'introduction' : 'import',
+      matchedBy: attribution.resolution.matchedBy,
+      reference: intro.reference ?? null,
+    },
+    attribution,
+    actorId
+  );
+  if (current === partner)
     return { outcome: 'already_credited', userId: user.id };
-  }
-  if (user.partner) {
-    return { outcome: 'conflict', userId: user.id, current: user.partner };
-  }
-  await adoptUserPartner(user.id, { partner, placement, attribution });
-  return { outcome: 'applied', userId: user.id };
+  if (result === 'later' || result === 'conflict')
+    return {
+      outcome: 'conflict',
+      userId: user.id,
+      ...(current ? { current } : {}),
+    };
+  return {
+    outcome:
+      result === 'same' || result === 'earlier_date'
+        ? 'already_credited'
+        : result,
+    userId: user.id,
+    ...(current ? { current } : {}),
+  };
 }
 
 /** Next All About Berlin e-mail reference: AAB-E-001, AAB-E-002 … */
@@ -187,7 +220,9 @@ export async function recordIntroduction(
     input.email,
     input.partner,
     placement,
-    attribution
+    attribution,
+    row.id,
+    actorId
   );
   if (applied.userId) {
     await db
@@ -599,6 +634,8 @@ export async function importLegacySheet(
     applied: 0,
     no_account: 0,
     already_credited: 0,
+    replaced: 0,
+    after_order: 0,
     conflict: 0,
   };
   const result: LegacyImportResult = {
@@ -671,7 +708,9 @@ export async function importLegacySheet(
         r.email,
         r.partner,
         r.placement,
-        attribution
+        attribution,
+        inserted[0].id,
+        opts.actorId
       );
       accounts[applied.outcome] += 1;
       if (applied.userId) {

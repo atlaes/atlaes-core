@@ -22,6 +22,7 @@ import { ClientUpdatesService } from './services/client-updates';
 import { LawFirmService } from './services/law-firm';
 import { sendIdentityInvitations } from './services/identity-window';
 import { runPaperOriginalsDaily } from './services/paper-originals/daily';
+import { runMilestonesDaily } from './services/refund-milestones';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
@@ -85,6 +86,7 @@ async function run(problem: NoteProblem) {
   const review = await runReviewDaily(problem);
   const identityInvitations = await runInvitations(problem);
   const paperOriginals = await runPaperOriginalsDaily(problem);
+  const milestones = await runMilestonesDaily(problem);
   try {
     const result = await ClientUpdatesService.runDaily();
     const staffTasks = await runTasksDaily(problem);
@@ -97,6 +99,7 @@ async function run(problem: NoteProblem) {
         review,
         identityInvitations,
         paperOriginals,
+        milestones,
         staffTasks,
       }),
     };
@@ -112,6 +115,7 @@ async function run(problem: NoteProblem) {
         review,
         identityInvitations,
         paperOriginals,
+        milestones,
         staffTasks,
       }),
     };

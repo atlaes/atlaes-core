@@ -79,6 +79,7 @@ import {
 import { logger, toErrorMeta } from '../utils/logger';
 import { adoptUserPartner, creditFor, normalizePartner } from './partners';
 import { refreshPartnerRegister } from './partner-register-store';
+import { startRefundIntroduction } from './refund-introductions';
 import { abmeldungFields } from './abmeldung-ocr';
 import {
   isSurvivorClaim,
@@ -916,6 +917,7 @@ export class ClaimsApplicationService {
         return newClaim;
       });
 
+      await startRefundIntroduction(result.id, userId);
       logger.info(`Claim created for user: ${userId}, claim: ${result.id}`);
       return mapRowToClaim(result);
     } catch (error) {

@@ -19,6 +19,13 @@ import {
 } from './partner-attribution';
 import { holdsOf } from './partner-holds';
 import { refreshPartnerRegister } from './partner-register-store';
+import {
+  correctIntroduction,
+  dayTime,
+  introductionView,
+  type IntroductionView,
+} from './refund-introductions';
+import { milestonesView, type MilestoneView } from './refund-milestones';
 
 /**
  * Referral partners: storage side of services/partner-attribution.ts
@@ -28,8 +35,9 @@ import { refreshPartnerRegister } from './partner-register-store';
  * and `attribution` = { touches, resolution }: the visits the site saw and
  * how the partner was decided. An account takes the credit of its first
  * partner-credited record and keeps it (first valid introduction); a claim
- * takes the account's. Only an audited staff correction changes it
- * (setPartnerByStaff).
+ * takes the account's. Each refund then keeps one introduction
+ * (./refund-introductions.ts): an earlier documented one or a staff
+ * correction (setPartnerByStaff) changes it, and both are logged.
  */
 export type Partner = string;
 
@@ -111,6 +119,8 @@ export interface StoredAttribution {
     sheet?: string;
     introducedAt: string;
   };
+  /** When the enquiry with this credit reached us (ISO). */
+  recordedAt?: string;
 }
 
 export interface PartnerCredit {
@@ -238,12 +248,17 @@ export async function partnerFromLeads(
   const partner = normalizePartner(row?.partner);
   if (!row || !partner) return null;
   const stored = row.attribution as StoredAttribution | null;
+  const recorded =
+    row === lead && row.at
+      ? { recordedAt: new Date(row.at).toISOString() }
+      : {};
   return {
     partner,
     placement: row.placement ?? null,
     attribution: stored?.resolution
-      ? stored
+      ? { ...stored, ...recorded }
       : {
+          ...recorded,
           touches: [],
           resolution: {
             ...resolveAttribution([]),
@@ -324,6 +339,9 @@ export interface ClaimAttributionView {
   accountAttribution: unknown;
   /** Disputed introduction, newest first (services/partner-holds.ts). */
   conflicts: ConflictView[];
+  /** The one introduction of this refund (refund-introductions.ts). */
+  introduction: IntroductionView;
+  milestones: MilestoneView[];
 }
 
 export interface ConflictView {
@@ -345,15 +363,38 @@ export async function claimAttribution(
       placement: claimsTable.placement,
       claimAttribution: claimsTable.attribution,
       accountAttribution: users.attribution,
+      createdAt: claimsTable.createdAt,
+      accountPartner: users.partner,
+      accountPlacement: users.placement,
     })
     .from(claimsTable)
     .innerJoin(users, eq(users.id, claimsTable.userId))
     .where(eq(claimsTable.id, claimId))
     .limit(1);
   if (!row) return null;
-  const holds = await holdsOf(claimId);
+  const { createdAt, accountPartner, accountPlacement, ...view } = row;
+  const [holds, introduction, milestones] = await Promise.all([
+    holdsOf(claimId),
+    introductionView(
+      {
+        id: claimId,
+        partner: row.partner,
+        placement: row.placement,
+        attribution: row.claimAttribution,
+        createdAt,
+      },
+      {
+        partner: accountPartner,
+        placement: accountPlacement,
+        attribution: row.accountAttribution,
+      }
+    ),
+    milestonesView(claimId),
+  ]);
   return {
-    ...row,
+    ...view,
+    introduction,
+    milestones,
     conflicts: holds.map((h) => ({
       reasons: h.reason.split('\n'),
       openedAt: h.openedAt,
@@ -389,10 +430,11 @@ export const staffAttributionSchema = z.object({
 export type StaffAttribution = z.infer<typeof staffAttributionSchema>;
 
 /**
- * Staff record or correct the partner of the person behind a claim (a
- * direct e-mail introduction, a wrong automatic match). The account and
- * all its claims change; the automatic result stays in the stored
- * attribution, and the change is audited with actor, reason and evidence.
+ * Staff record or correct the partner of a refund (a direct e-mail
+ * introduction, a wrong automatic match): this claim and the person's other
+ * own GPR claims. A widow's or widower's claim and the other services keep
+ * theirs. The automatic result stays in the stored attribution, and the
+ * change is audited with actor, reason and evidence.
  */
 export async function setPartnerByStaff(
   claimId: string,
@@ -417,27 +459,41 @@ export async function setPartnerByStaff(
       .select({ attribution: users.attribution })
       .from(users)
       .where(eq(users.id, current.userId))
-      .limit(1);
+      .for('update');
+    const changed = await correctIntroduction(
+      tx,
+      claimId,
+      current.userId,
+      {
+        partner: input.partner,
+        placement: input.placement ?? null,
+        introducedAt: input.introducedOn ? dayTime(input.introducedOn) : null,
+        origin: 'staff',
+        matchedBy: 'staff',
+        reference: input.evidence ?? null,
+      },
+      { reason: input.reason, evidence: input.evidence ?? null, actorId }
+    );
     const prior = (account?.attribution ?? {}) as Record<string, unknown>;
     const history = Array.isArray(prior.staff) ? prior.staff : [];
     await tx
       .update(users)
       .set({
-        partner: input.partner,
-        placement: input.placement ?? null,
-        attribution: { ...prior, staff: [...history, staff] },
+        ...(changed.accountFollows
+          ? { partner: input.partner, placement: input.placement ?? null }
+          : {}),
+        attribution: {
+          ...prior,
+          staff: [...history, { ...staff, ...changed }],
+        },
       })
       .where(eq(users.id, current.userId));
-    await tx
-      .update(claimsTable)
-      .set({ partner: input.partner, placement: input.placement ?? null })
-      .where(eq(claimsTable.userId, current.userId));
     await tx.insert(auditLogs).values({
       userId: actorId,
       action: PARTNER_CORRECTED_ACTION,
       resource: 'user',
       resourceId: current.userId,
-      details: { claimId, ...staff },
+      details: { claimId, ...staff, ...changed },
     });
   });
   return claimAttribution(claimId);

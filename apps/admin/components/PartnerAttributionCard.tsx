@@ -11,6 +11,7 @@ import {
 } from '@/lib/partners-api';
 import { ManagerOnly } from '@/components/ManagerOnly';
 import { PartnerConflict } from '@/components/PartnerConflict';
+import { PartnerHistory } from '@/components/PartnerHistory';
 import {
   Button,
   ErrorText,
@@ -25,8 +26,8 @@ import {
  * "GPR partner attribution" § 1). Shows the credit, how it was decided and
  * anything to review, the visits the site recorded, and lets staff record
  * a direct introduction (e.g. an All About Berlin e-mail) or correct the
- * credit. A change applies to the person's account and all their claims;
- * the automatic result is kept and the change is audited.
+ * credit. A change applies to the refund, that is the person's own GPR
+ * claims; the automatic result is kept and the change is audited.
  */
 
 const MATCHED_BY: Record<string, string> = {
@@ -141,7 +142,10 @@ export function PartnerAttributionCard({
     a.claimAttribution?.resolution ?? a.accountAttribution?.resolution;
   const touches =
     a.claimAttribution?.touches ?? a.accountAttribution?.touches ?? [];
-  const staff = a.accountAttribution?.staff ?? [];
+  const staff = (a.accountAttribution?.staff ?? []).filter(
+    (s) => !s.claimIds || s.claimIds.includes(claimId)
+  );
+  const intro = a.introduction;
   const review = auto?.review ?? [];
 
   const body = (
@@ -153,17 +157,25 @@ export function PartnerAttributionCard({
         </dd>
         <dt className="text-gray-500">Placement</dt>
         <dd className="text-gray-900">{a.placement ?? '—'}</dd>
+        <dt className="text-gray-500">Introduced on</dt>
+        <dd className="text-gray-900">
+          {intro.introducedAt ? formatDate(intro.introducedAt) : '—'}
+        </dd>
         <dt className="text-gray-500">Decided by</dt>
         <dd className="text-gray-900">
-          {staff.length
+          {intro.origin === 'staff' && staff.length
             ? `staff, ${formatDate(staff[staff.length - 1].at, true)}`
-            : auto?.matchedBy
-              ? `${MATCHED_BY[auto.matchedBy] ?? auto.matchedBy}${
-                  auto.touchIndex !== null && touches.length > 1
-                    ? ` (visit ${auto.touchIndex + 1} of ${touches.length})`
-                    : ''
+            : intro.origin === 'introduction' || intro.origin === 'import'
+              ? `${intro.origin === 'import' ? 'row of the old sheets' : 'recorded introduction'}${
+                  intro.reference ? ` ${intro.reference}` : ''
                 }`
-              : '—'}
+              : auto?.matchedBy
+                ? `${MATCHED_BY[auto.matchedBy] ?? auto.matchedBy}${
+                    auto.touchIndex !== null && touches.length > 1
+                      ? ` (visit ${auto.touchIndex + 1} of ${touches.length})`
+                      : ''
+                  }`
+                : '—'}
           {auto?.excluded && (
             <span className="ml-2 text-amber-700">
               excluded ({auto.excluded} traffic)
@@ -215,6 +227,8 @@ export function PartnerAttributionCard({
           </ol>
         </details>
       )}
+
+      <PartnerHistory attribution={a} label={(id) => label(id)} />
 
       <PartnerConflict claimId={claimId} conflicts={a.conflicts} />
 
@@ -283,8 +297,10 @@ export function PartnerAttributionCard({
             />
           </Field>
           <p className="text-xs text-gray-500">
-            Applies to this person&apos;s account and all their claims. The
-            automatic result is kept and the change is logged.
+            Applies to this refund: this claim and the person&apos;s other own
+            GPR claims. A widow&apos;s or widower&apos;s claim and other
+            services keep their own introduction. The automatic result is kept
+            and the change is logged.
           </p>
           <div className="flex gap-2">
             <Button

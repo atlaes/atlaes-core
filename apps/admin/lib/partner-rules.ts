@@ -95,3 +95,24 @@ export const shortName = (label: string): string =>
     .toLowerCase()
     .replace(/^\d+/, '')
     .slice(0, 40);
+
+export const SIGNAL_RESULTS: Record<string, string> = {
+  applied: 'this is the introduction that counts',
+  replaced: 'documented earlier, so it took the place of the other one',
+  earlier_date: 'same partner, the earlier day counts',
+  same: 'same partner, nothing changed',
+  later: 'later, does not count',
+  after_order: 'after the order, does not count',
+  conflict: 'in question, for a manager to decide',
+};
+
+export const MILESTONES: Record<string, string> = {
+  enquiry: 'First enquiry or reminder',
+  account: 'Account',
+  order: 'Order',
+  certified_id: 'Certified ID form (A1002) received',
+  file_complete: 'File complete, with originals',
+  filed: 'Sent to the pension office',
+  outcome: 'Decision',
+  client_receipt: 'Client confirmed the money',
+};
