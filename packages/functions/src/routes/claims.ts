@@ -3,6 +3,7 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
+import { originOf, siteOf } from '../middleware/service-site';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { clientIp } from '../middleware/rate-limiter';
 import {
@@ -45,6 +46,7 @@ import {
 import { MAX_CLAIM_EMPLOYERS } from '../utils/employers';
 import { CLAIM_ENTRIES } from '../services/service-events';
 import { lateSpouseSchema } from '../services/survivor-claim';
+import { onSite, otherSiteOf } from '../services/service-scope';
 import { ClaimPdfService } from '../services/claim-pdf';
 import { recordSentMail } from '../services/contact-history/sent-mail';
 import { mailBrandForClaim } from '../services/mail-brand';
@@ -417,14 +419,26 @@ claims.post(
         entry,
       } = c.req.valid('json');
 
+      const newCaseType = deriveCaseTypeOnCreate({
+        caseType,
+        applicationId,
+        origin: c.req.header('origin') ?? c.req.header('referer'),
+      });
+      // Each site starts claims of its own service only.
+      if (!onSite(siteOf(c), { caseType: newCaseType })) {
+        return c.json(
+          {
+            success: false,
+            error: 'This application cannot be started on this site',
+          },
+          400
+        );
+      }
+
       const claim = await ClaimsApplicationService.createClaim(
         user.id,
         applicationId,
-        deriveCaseTypeOnCreate({
-          caseType,
-          applicationId,
-          origin: c.req.header('origin') ?? c.req.header('referer'),
-        }),
+        newCaseType,
         attribution ?? null,
         { identityCertifyingAuthority: identityCertifyingAuthority || null },
         termsVersion ? { version: termsVersion, ip: clientIp(c) } : null,
@@ -489,15 +503,18 @@ async function withAccountStatus(list: Claim[]): Promise<
   );
 }
 
-// Get all claims for user
+// Get all claims for user: on a client site those of its service
 claims.get('/', authMiddleware, async (c) => {
   try {
     const user = c.get('user');
-    const userClaims = await ClaimsApplicationService.getUserClaims(user.id);
+    const site = siteOf(c);
+    const all = await ClaimsApplicationService.getUserClaims(user.id);
+    const userClaims = all.filter((claim) => onSite(site, claim));
 
     return c.json({
       success: true,
       claims: await withAccountStatus(userClaims),
+      otherSite: otherSiteOf(site, originOf(c), all),
     });
   } catch (error) {
     logger.error('Get claims error:', error);

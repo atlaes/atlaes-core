@@ -267,6 +267,7 @@ import {
   uploadForRequest,
   type AccountRequest,
 } from '../client-requests/client';
+import { companyPayoutOf, gprAccountCases } from '../service-scope';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -564,6 +565,11 @@ export interface AccountCaseRef {
 export interface AccountPanel {
   claimId: string;
   cases: AccountCaseRef[];
+  /**
+   * The client's CompanyPension claim with a payout or decision they can
+   * open, whatever the state of this case.
+   */
+  companyPayout: string | null;
   stage: ReturnType<typeof stageFor>;
   /** The client ended it themselves: no work and no updates follow. */
   stopped: boolean;
@@ -5090,6 +5096,9 @@ export class ClientUpdatesService {
    *    closed claim is a leftover and does not count;
    * 4. the newest.
    *
+   * Never a CompanyPension claim next to a submitted pension refund, also
+   * not a named one (service-scope.ts).
+   *
    * An account with an invited payout customer's case shows the case the
    * client asked for (`claimId`, or the one of an open `requestId`; anything
    * else is ignored), else the one the payout screens show while its payout
@@ -5129,6 +5138,11 @@ export class ClientUpdatesService {
 
   /** Newest first; no drafts and no payout nobody was invited to yet. */
   private static async visibleCases(userId: string): Promise<ClaimCaseRow[]> {
+    return gprAccountCases(await this.submittedCases(userId));
+  }
+
+  /** The same, of both services. */
+  private static async submittedCases(userId: string): Promise<ClaimCaseRow[]> {
     const rows: ClaimCaseRow[] = await db
       .select()
       .from(claimCase)
@@ -5517,6 +5531,9 @@ export class ClientUpdatesService {
     return {
       claimId: row.id,
       cases: await this.accountCases(userId),
+      companyPayout: isClientUpdateCase(row)
+        ? await companyPayoutOf(await this.submittedCases(userId))
+        : null,
       stage,
       stopped,
       closed,

@@ -488,6 +488,8 @@ export async function markStepComplete(
 export async function getUserClaims(): Promise<{
   success: boolean;
   claims: Claim[];
+  /** Where the account's claims of the other service are. */
+  otherSite?: { name: string; url: string; withdrawal: string } | null;
 }> {
   const { data } = await apiClient.get('/claims');
   return data;

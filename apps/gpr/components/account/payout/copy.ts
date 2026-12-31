@@ -66,6 +66,14 @@ export const CASES_COPY = {
   checking: 'We are checking the figures',
   open: 'Open',
   asked: 'We asked you for something',
+  companyPension: 'Payout of your company pension',
+};
+
+/** A second payout is open: which one it is. */
+export const OTHER_PAYOUT_COPY = {
+  gpr: 'A second payout is open in your account: your German pension refund.',
+  company_pension:
+    'A second payout is open in your account: your company pension.',
 };
 
 /** Payouts of the case (Figma G14); labels other than the spec's are chrome. */

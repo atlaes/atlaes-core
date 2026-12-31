@@ -13,10 +13,23 @@ import { CASES_COPY } from './payout/copy';
 export function OtherCases({
   data,
 }: {
-  data: Pick<AccountCase, 'cases' | 'caseId'>;
+  data: Pick<AccountCase, 'cases' | 'caseId' | 'companyPayout'>;
 }) {
   return (
     <>
+      {data.companyPayout ? (
+        <div className="acc-banner">
+          <div className="acc-banner-text">
+            <p className="acc-banner-body">{CASES_COPY.companyPension}</p>
+          </div>
+          <a
+            href={withClaim('/account/payout', data.companyPayout)}
+            className={buttonClass('secondary', 'sm')}
+          >
+            {CASES_COPY.open}
+          </a>
+        </div>
+      ) : null}
       {data.cases
         .filter((c) => c.claimId !== data.caseId)
         .map((c) => (

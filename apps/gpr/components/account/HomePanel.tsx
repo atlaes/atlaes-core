@@ -1,7 +1,9 @@
 'use client';
 
+import { useEffect } from 'react';
 import type { AccountCase, AccountOpenTask } from '@/lib/account-api';
 import { signHref } from '@/lib/account-signing';
+import { leavePayoutClaim, usePayoutClaim } from '@/lib/payout-claim';
 import { t } from '@/content/tokens';
 import { SmartLink } from '@/components/marketing/ui/SmartLink';
 import { formatLongDate, formatShortDate } from './format';
@@ -19,6 +21,7 @@ import {
   endedView,
   headline,
   clientTodo,
+  leftBehind,
   nothingToDo,
   shownCase,
   shownRejection,
@@ -286,7 +289,12 @@ const LATEST_LIMIT = 3;
 
 export function HomePanel({ data }: { data: AccountCase }) {
   // Status, tasks and money of one case: the one shown.
-  const claim = shownCase(data);
+  const looked = usePayoutClaim();
+  const claim = shownCase(data, looked);
+  const leave = leftBehind(data, looked);
+  useEffect(() => {
+    if (leave) leavePayoutClaim(looked!);
+  }, [leave, looked]);
   const query = usePayoutStateQuery(true, claim);
   const payout = query.data;
   const { title, lead } = headline(data, payout);

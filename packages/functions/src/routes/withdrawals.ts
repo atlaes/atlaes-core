@@ -1,8 +1,9 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { optionalAuthMiddleware } from '../middleware/auth';
+import { originOf, siteOf } from '../middleware/service-site';
 import { rateLimiter } from '../middleware/rate-limiter';
 import {
   ContractWithdrawalService,
@@ -10,9 +11,35 @@ import {
   WithdrawalDuplicateError,
   WITHDRAWAL_NOT_FOUND_MESSAGE,
 } from '../services/contract-withdrawal';
+import { isOtherServiceClaim } from '../services/service-scope';
+import { noteOtherSiteAttempt } from '../services/withdrawal-attempts';
+import { otherSite } from '../utils/site-service';
 import { recordSentMail } from '../services/contact-history/sent-mail';
 
 const withdrawals = new Hono();
+
+/**
+ * A contract of the other service is withdrawn from on its own site. Which
+ * one that is, is only said to who identified the contract; anybody else
+ * gets the usual answer. The attempt is noted. Null: go on.
+ */
+async function otherSiteRefusal(
+  c: Context,
+  input: Parameters<typeof ContractWithdrawalService.identify>[0],
+  step: 'identify' | 'confirm'
+): Promise<string | null> {
+  const site = siteOf(c);
+  if (!site || !(await isOtherServiceClaim(site, input.claimId))) return null;
+  if (!(await ContractWithdrawalService.identify(input)))
+    return WITHDRAWAL_NOT_FOUND_MESSAGE;
+  await noteOtherSiteAttempt({
+    claimId: input.claimId,
+    site,
+    step,
+    signedIn: !!input.actorUserId,
+  });
+  return otherSite(site, originOf(c)).withdrawal;
+}
 
 // ============================================================
 // Validation Schemas
@@ -55,6 +82,13 @@ withdrawals.post(
     try {
       const input = c.req.valid('json');
       const user = c.get('user'); // set when a valid token is sent
+      const refusal = await otherSiteRefusal(
+        c,
+        { ...input, actorUserId: user?.id },
+        'identify'
+      );
+      if (refusal) return c.json({ success: false, error: refusal }, 404);
+
       const contract = await ContractWithdrawalService.identify({
         ...input,
         actorUserId: user?.id,
@@ -91,6 +125,19 @@ withdrawals.post(
     try {
       const body = c.req.valid('json');
       const user = c.get('user'); // undefined on the public path
+
+      const refusal = await otherSiteRefusal(
+        c,
+        {
+          claimId: body.claimId,
+          fullName: body.fullName ?? '',
+          email: body.email ?? '',
+          pensionTypeOrInstitution: body.pensionTypeOrInstitution ?? '',
+          actorUserId: user?.id,
+        },
+        'confirm'
+      );
+      if (refusal) return c.json({ success: false, error: refusal }, 404);
 
       const result = await ContractWithdrawalService.confirm({
         claimId: body.claimId,

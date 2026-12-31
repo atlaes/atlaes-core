@@ -105,6 +105,7 @@ import {
   type PayoutProduct,
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
+import { payoutLinkQuery } from '../service-scope';
 import { alertEndedPayout, endedCauses } from './ended-claim';
 import { ReviewInvitationService } from './review-invitation';
 import { senderIdentity } from './signers';
@@ -241,6 +242,8 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
 
 interface Snapshot {
   claim: ClaimRow;
+  /** For the links into the account (service-scope.ts). */
+  linkQuery: string;
   manager: string | null;
   managerEmail: string | null;
   email: string | null;
@@ -689,6 +692,7 @@ export class PayoutEmailService {
 
     return {
       claim,
+      linkQuery: await payoutLinkQuery(claim),
       manager: cc?.owner ?? null,
       managerEmail: cc?.ownerEmail ?? null,
       email: u?.email ?? null,
@@ -1091,8 +1095,8 @@ export class PayoutEmailService {
   ): PayoutEmailVars {
     const { claim, decision } = snap;
     const base = accountBase();
-    // The account can hold another refund case: the link names this one.
-    const own = claim.payoutOnly ? `?claim=${claim.id}` : '';
+    // The account can hold another claim: the link names this one.
+    const own = snap.linkQuery;
     const sent = release ? snap.transfers.get(release.id) : undefined;
     const account = (release?.account as PayoutAccount | null) ?? null;
     const delay = release ? activeDelay(release) : null;

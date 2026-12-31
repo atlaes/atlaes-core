@@ -14,12 +14,14 @@ import { useAuth } from '@/contexts/AuthContext';
 import { claimsApi, Claim, claimNumber } from '@/lib/claims-api';
 import { newClaimPath, signInPath } from '@/lib/claim-entry';
 import { claimStatusLabel } from '@/lib/claim-status';
+import { OTHER_SITE_COPY, type OtherSite } from '@/lib/other-site';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
 
 export default function ClaimsPage() {
   const router = useRouter();
   const { user, isLoading: authLoading } = useAuth();
   const [claims, setClaims] = useState<Claim[]>([]);
+  const [otherSite, setOtherSite] = useState<OtherSite | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,8 +39,9 @@ export default function ClaimsPage() {
   const loadClaims = async () => {
     try {
       setLoading(true);
-      const data = await claimsApi.getClaims();
-      setClaims(data);
+      const data = await claimsApi.getClaimList();
+      setClaims(data.claims);
+      setOtherSite(data.otherSite);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load claims');
     } finally {
@@ -106,6 +109,13 @@ export default function ClaimsPage() {
             <AlertCircle className="w-5 h-5" />
             <span>{error}</span>
           </div>
+        )}
+
+        {otherSite && (
+          <p className="claims-list-subtitle claims-other-site">
+            {OTHER_SITE_COPY.text(otherSite.name)}{' '}
+            <a href={otherSite.url}>{OTHER_SITE_COPY.link(otherSite.name)}</a>
+          </p>
         )}
 
         {claims.length === 0 ? (

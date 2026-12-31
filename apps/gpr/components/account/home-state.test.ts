@@ -9,8 +9,10 @@ import {
   headline,
   isClosed,
   isStopped,
+  leftBehind,
   nothingToDo,
   payoutTodo,
+  shownCase,
   shownRejection,
 } from './home-state';
 
@@ -283,5 +285,37 @@ describe('an account with a payout customer’s case', () => {
       `/account/payout/review?claim=${id(1)}`
     );
     expect(normalizeAccountCase({ claimId: 'app' }).cases).toEqual([]);
+  });
+});
+
+describe('the case of the overview', () => {
+  const [refund, company] = ['refund-case', 'company-case'];
+
+  it('leaves the claim of a payout link opened before', () => {
+    const data = home({ caseId: refund });
+    expect(leftBehind(data, company)).toBe(true);
+    // Until it is left, the links name the case shown.
+    expect(shownCase(data, company)).toBe(refund);
+  });
+
+  it('names its case while the company pension has the payout', () => {
+    const data = home({ caseId: refund, companyPayout: company });
+    expect(data.companyPayout).toBe(company);
+    expect(shownCase(data)).toBe(refund);
+    expect(home({ caseId: refund }).companyPayout).toBeNull();
+  });
+
+  it('keeps its links as they are for the only claim', () => {
+    const data = home({ caseId: refund });
+    for (const looked of [null, refund]) {
+      expect(leftBehind(data, looked)).toBe(false);
+      expect(shownCase(data, looked)).toBeNull();
+    }
+  });
+
+  it('keeps the choice between several refunds', () => {
+    const data = { caseId: refund, cases: [{} as never, {} as never] };
+    expect(leftBehind(data, company)).toBe(false);
+    expect(shownCase(data, company)).toBe(refund);
   });
 });

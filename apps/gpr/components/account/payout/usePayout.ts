@@ -5,12 +5,18 @@ import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { httpStatus } from '@/lib/account-api';
-import { dropPayoutClaim, usePayoutClaim, withClaim } from '@/lib/payout-claim';
+import {
+  dropPayoutClaim,
+  keepPayoutClaim,
+  usePayoutClaim,
+  withClaim,
+} from '@/lib/payout-claim';
 import payoutApi, {
   type PayoutCaseChoice,
   type PayoutProblem,
   type PayoutState,
 } from '@/lib/payout-api';
+import { claimToKeep } from './other-payout';
 
 export const payoutKeys = {
   all: ['payout'] as const,
@@ -67,6 +73,14 @@ export function usePayoutView(redirectTo: string): PayoutView {
       );
     }
   }, [isLoading, user, router, redirectTo, claim]);
+  const qc = useQueryClient();
+  const keep = claimToKeep(query.data, claim);
+  useEffect(() => {
+    if (!keep) return;
+    // The same answer under its name, so the screen does not load again.
+    qc.setQueryData(payoutKeys.stateOf(keep), query.data);
+    keepPayoutClaim(keep);
+  }, [keep, qc, query.data]);
   if (isLoading || !user || query.isPending) return { state: 'loading' };
   if (query.isError) {
     if (httpStatus(query.error) === 404)
