@@ -5,6 +5,7 @@ import {
   dispatchInput,
   mailLine,
   mayForward,
+  takenBackMessage,
   newForm,
   toggle,
   type DispatchForm,
@@ -30,6 +31,8 @@ const page = {
   candidates: [thing({}), sent, thing({ id: 'f3', requestId: 'r2' })],
   pensionOffice: 'DRV Nord',
   people: [{ id: 'u1', name: 'A' }],
+  letters: [{ id: 'l1', label: 'Request', receivedOn: '2027-01-03' }],
+  firstDay: '2026-12-01',
   officeAction: { id: 'a1', label: 'Send it', dueDate: '2027-01-09' },
 };
 const today = '2027-01-05';
@@ -80,6 +83,8 @@ describe('the form', () => {
       { chosen: { 'client_file:f1': '[x]' } },
       { forwardedOn: '' },
       { forwardedOn: '2027-01-06' },
+      { forwardedOn: '2026-11-30' },
+      { forwardedOn: '2027-01-02', letterId: 'l1' },
       { channel: '' as const },
       { pensionOffice: ' ' },
       { submittedBy: '' },
@@ -98,6 +103,24 @@ describe('the form', () => {
     ).toMatchObject({ input: { sentAgain: true } });
     expect(toggle(form, sent).chosen).toEqual(filled().chosen);
   });
+});
+
+it('takes the letter of a link only when it is of this claim', () => {
+  expect(newForm('k', page, { letterId: 'l1' }).letterId).toBe('l1');
+  expect(newForm('k', page, { letterId: 'l2' }).letterId).toBeNull();
+  expect(newForm('k', page).letterId).toBeNull();
+});
+
+it('says what is open again', () => {
+  const text = (
+    requests: number,
+    officeStep: 'reopened' | 'changed' | null,
+    clientWasTold = false
+  ) => takenBackMessage({ clientWasTold, reopened: { requests, officeStep } });
+  expect(text(0, null)).toBe('Taken back.');
+  expect(text(1, 'reopened')).toContain('The request is open for staff again.');
+  expect(text(1, 'reopened')).toContain('step with the office is open again');
+  expect(text(0, 'changed', true)).toMatch(/another step.*write to them/);
 });
 
 it('says where each thing stands', () => {

@@ -55,6 +55,9 @@ export interface DispatchPage {
   pensionOffice: string | null;
   officeAction: { id: string; label: string; dueDate: string } | null;
   people: { id: string; name: string }[];
+  letters: { id: string; label: string; receivedOn: string }[];
+  /** YYYY-MM-DD: no dispatch can be older. */
+  firstDay: string | null;
 }
 
 export interface DispatchInput {
@@ -70,6 +73,14 @@ export interface DispatchInput {
   proofIds: string[];
   officeActionId: string | null;
   sentAgain: boolean;
+}
+
+export interface TakenBack {
+  clientWasTold: boolean;
+  reopened: {
+    requests: number;
+    officeStep: 'reopened' | 'changed' | null;
+  };
 }
 
 export interface UploadedFile {
@@ -119,7 +130,7 @@ export async function takeBackDispatch(
   claimId: string,
   dispatchId: string,
   reason: string
-): Promise<{ clientWasTold: boolean }> {
+): Promise<TakenBack> {
   const { data } = await apiClient.post(
     `${base(claimId)}/${dispatchId}/take-back`,
     { reason }

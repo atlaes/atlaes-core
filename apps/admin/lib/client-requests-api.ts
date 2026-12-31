@@ -13,6 +13,7 @@ export interface RequestEvent {
     | 'answered'
     | 'accepted'
     | 'forwarded'
+    | 'forward_undone'
     | 'closed'
     | 'reopened'
     | 'dates_changed'

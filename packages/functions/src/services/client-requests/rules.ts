@@ -47,6 +47,7 @@ export type RequestAction =
   | 'answered'
   | 'accepted'
   | 'forwarded'
+  | 'forward_undone'
   | 'closed'
   | 'reopened'
   | 'dates_changed'

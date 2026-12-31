@@ -2,6 +2,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   text,
   timestamp,
   uniqueIndex,
@@ -10,7 +11,11 @@ import {
 } from 'drizzle-orm/pg-core';
 import { claims, claimsTable } from './claims';
 import { clientRequests } from './client-requests';
-import { clientContactLog, clientUpdateTasks } from './client-updates';
+import {
+  clientContactLog,
+  clientUpdateTasks,
+  type NextOfficeAction,
+} from './client-updates';
 import { lawFirmLetters } from './law-firm-letters';
 import { documents, users } from './shared';
 import type {
@@ -18,6 +23,15 @@ import type {
   FilePurpose,
   ItemSource,
 } from '../../services/document-dispatches/rules';
+
+/** What the record settled, as it was before (services/…/undo.ts). */
+export interface DispatchUndo {
+  officeAction: NextOfficeAction | null;
+  /** client_task_documents that became "checked" with it. */
+  files: string[];
+  /** Request id → since when the client had asked for help with it. */
+  help: Record<string, string>;
+}
 
 /**
  * Documents forwarded to the pension office, one row per dispatch (migration
@@ -57,6 +71,7 @@ export const documentDispatches = claims.table(
     draftTaskId: uuid('draft_task_id').references(() => clientUpdateTasks.id, {
       onDelete: 'set null',
     }),
+    undo: jsonb('undo').$type<DispatchUndo>(),
     recordedBy: uuid('recorded_by').references(() => users.id, {
       onDelete: 'set null',
     }),

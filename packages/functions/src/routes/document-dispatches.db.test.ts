@@ -25,9 +25,11 @@ import {
   documentDispatches,
   documentDispatchItems,
 } from '../drizzle/schema/document-dispatches';
+import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { claimCase } from '../services/client-updates/case-columns';
 import { formatLongDate } from '../services/client-updates/schedule';
 import {
+  acceptRequest,
   closeRequest,
   openRequest,
   returnRequest,
@@ -36,6 +38,7 @@ import { ClientUpdatesService } from '../services/client-updates';
 import { E2eCleanupService } from '../services/e2e-cleanup';
 import { listOwnDocuments } from '../services/own-documents';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { users } from '../drizzle/schema/shared';
 import { letterWorld } from '../test/letters';
 import { sendDraft } from '../test/send-draft';
@@ -341,6 +344,7 @@ describe('Mark as forwarded', () => {
     const bad: [string, object][] = [
       ['a day ahead', { forwardedOn: addDaysIso(today, 1) }],
       ['before the client sent it', { forwardedOn: addDaysIso(today, -1) }],
+      ['an old year', { forwardedOn: '2019-01-02' }],
       ['no document', { items: [] }],
       ['twice the same', { items: [...items, ...items] }],
       ['a file of another claim', { items: itemsOf(await get(other.id)) }],
@@ -443,6 +447,201 @@ describe('Mark as forwarded', () => {
       .nextUpdate.date;
     expect(shown).not.toBeNull();
     expect(draft.draftBody).toContain(formatLongDate(shown!));
+  });
+});
+
+describe('the day it was sent', () => {
+  const send = async (c: Case, over: object) => {
+    const { body } = await add(c.id, 'sent');
+    return mark(
+      c.id,
+      input({
+        items: [{ source: 'upload', id: body.documentId, label: 'form' }],
+        proofIds: [await proofFor(c.id)],
+        ...over,
+      })
+    );
+  };
+
+  it('is not before the application, nor in the future', async () => {
+    const c = await filed();
+    for (const forwardedOn of [
+      '2019-01-02',
+      addDaysIso(today, -31),
+      addDaysIso(today, 1),
+    ]) {
+      const res = await send(c, { forwardedOn });
+      expect(res.status, forwardedOn).toBe(400);
+      expect(res.body.error).toMatch(/before the application|in the future/);
+    }
+    await nothingSaved(c.id);
+    expect((await get(c.id)).firstDay).toBe(addDaysIso(today, -30));
+    const first = await send(c, { forwardedOn: addDaysIso(today, -30) });
+    expect(first.status).toBe(200);
+    expect((await send(c, { forwardedOn: today })).status).toBe(200);
+  });
+
+  it('is not before the letter it answers; the letter is of this claim', async () => {
+    const c = await filed();
+    const other = await filed();
+    const letter = async (of: Case) => {
+      const l = await w.clientLetter(of, of.letter);
+      const receivedDate = addDaysIso(today, -5);
+      await db
+        .update(lawFirmLetters)
+        .set({ claimId: of.id, receivedDate })
+        .where(eq(lawFirmLetters.id, l.id));
+      return l.id as string;
+    };
+    const letterId = await letter(c);
+    expect((await get(c.id)).letters).toMatchObject([
+      { id: letterId, receivedOn: addDaysIso(today, -5) },
+    ]);
+    const early = { letterId, forwardedOn: addDaysIso(today, -6) };
+    const refused = await send(c, early);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain('The letter arrived on');
+    expect((await send(c, { letterId: await letter(other) })).status).toBe(400);
+    await nothingSaved(c.id);
+    const onTheDay = { letterId, forwardedOn: addDaysIso(today, -5) };
+    expect((await send(c, onTheDay)).status).toBe(200);
+  });
+});
+
+it('the name of a file never reaches the client', async () => {
+  const c = await filed();
+  const r = await ask(c.id, { title: null });
+  await upload(c, r);
+  const page = await get(c.id);
+  const items = itemsOf(page, r);
+  expect(items[0].label).toBe('a document');
+  const proofIds = [await proofFor(c.id)];
+  const { fileName } = page.candidates[0];
+  const named = [{ ...items[0], label: fileName }];
+  expect((await mark(c.id, input({ items: named, proofIds }))).status).toBe(
+    400
+  );
+  expect((await mark(c.id, input({ items, proofIds }))).status).toBe(200);
+  const [draft] = await drafts(c.id);
+  expect(draft.draftBody).toContain('Thank you for sending a document.');
+  expect(draft.draftBody).not.toContain(fileName.replace('.pdf', ''));
+});
+
+describe('recorded in error', () => {
+  const takeBack = async (c: Case, dispatchId: string) =>
+    (
+      await call(
+        'case_manager',
+        'POST',
+        `${base(c.id)}/${dispatchId}/take-back`,
+        { reason: 'Never sent' }
+      )
+    ).body;
+  const action = () => ({
+    id: randomUUID(),
+    type: 'send_response' as const,
+    label: 'Send the requested information to the pension office',
+    dueDate: addDaysIso(today, 5),
+    owner: 'Team',
+    status: 'rescheduled' as const,
+    reason: 'More time from the office',
+  });
+  const setAction = (c: Case, nextOfficeAction: any) =>
+    db
+      .update(claimCase)
+      .set({ nextOfficeAction })
+      .where(eq(claimCase.id, c.id));
+  const actionNow = async (c: Case) =>
+    ((await w.one(claimCase, eq(claimCase.id, c.id))) as any).nextOfficeAction;
+  const checkTask = (r: string) => w.taskOf(`correction_review:${r}`);
+
+  it('opens the request, its task and the step again, as they were', async () => {
+    const c = await filed();
+    const step = action();
+    await setAction(c, step);
+    const r = await ask(c.id, { officeDeadline: addDaysIso(today, 20) });
+    await upload(c, r);
+    const moved = addDaysIso(today, 11);
+    await db
+      .update(staffTasks)
+      .set({ dueDate: moved, ownerId: w.ids.manager })
+      .where(eq(staffTasks.id, (await checkTask(r)).id));
+    const before = await requestRow(r);
+    const items = itemsOf(await get(c.id), r);
+    const { body } = await mark(
+      c.id,
+      input({
+        items,
+        proofIds: [await proofFor(c.id)],
+        officeActionId: step.id,
+      })
+    );
+    expect((await requestRow(r)).state).toBe('accepted');
+    expect((await checkTask(r)).status).toBe('done');
+    expect((await actionNow(c)).status).toBe('done');
+
+    expect((await takeBack(c, body.dispatchId)).reopened).toEqual({
+      requests: 1,
+      officeStep: 'reopened',
+    });
+    expect({ ...(await requestRow(r)), updatedAt: null }).toEqual({
+      ...before,
+      updatedAt: null,
+    });
+    expect(await checkTask(r)).toMatchObject({
+      status: 'open',
+      dueDate: moved,
+      ownerId: w.ids.manager,
+    });
+    expect(await actionNow(c)).toMatchObject(step);
+    const [file] = await db
+      .select()
+      .from(clientTaskDocuments)
+      .where(eq(clientTaskDocuments.id, items[0].id));
+    expect(file.reviewedAt).toBeNull();
+    // The right record settles it once more.
+    await mark(c.id, input({ items, proofIds: [await proofFor(c.id)] }));
+    expect((await requestRow(r)).state).toBe('accepted');
+  });
+
+  it('leaves alone what stands without the record', async () => {
+    const c = await filed();
+    const step = action();
+    await setAction(c, step);
+    const r = await ask(c.id);
+    await upload(c, r);
+    const checked = await ask(c.id);
+    await upload(c, checked);
+    await db.transaction((tx: any) =>
+      acceptRequest(tx, checked, { actorId: w.ids.manager }, 'Fine')
+    );
+    const items = itemsOf(await get(c.id));
+    const send = async (over: object = {}) =>
+      (
+        await mark(
+          c.id,
+          input({ items, proofIds: [await proofFor(c.id)], ...over })
+        )
+      ).body.dispatchId as string;
+    const first = await send({ officeActionId: step.id });
+    const second = await send({ sentAgain: true });
+    // Planned since: not replaced by the old step.
+    const next = { ...action(), type: 'follow_up' as const };
+    await setAction(c, next);
+    expect((await takeBack(c, first)).reopened).toEqual({
+      requests: 0,
+      officeStep: 'changed',
+    });
+    expect((await actionNow(c)).id).toBe(next.id);
+    // The second record still shows that it was sent.
+    expect((await requestRow(r)).state).toBe('accepted');
+    expect((await takeBack(c, second)).reopened).toEqual({
+      requests: 1,
+      officeStep: null,
+    });
+    expect((await requestRow(r)).state).toBe('received');
+    // Accepted by a person before.
+    expect((await requestRow(checked)).state).toBe('accepted');
   });
 });
 

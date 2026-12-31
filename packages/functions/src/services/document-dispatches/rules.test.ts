@@ -24,7 +24,13 @@ describe('what the client reads', () => {
 
   it('refuses names that would block the e-mail', () => {
     expect(labelProblem('passport copy')).toBeNull();
-    for (const bad of [' ', 'passport [copy]', '{{name}}', 'x'.repeat(121)])
+    for (const bad of [
+      ' ',
+      'passport [copy]',
+      '{{name}}',
+      'IMG_1.JPG',
+      'x'.repeat(121),
+    ])
       expect(labelProblem(bad), bad).not.toBeNull();
   });
 

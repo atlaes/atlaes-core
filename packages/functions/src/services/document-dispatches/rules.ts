@@ -74,6 +74,9 @@ export function labelProblem(label: string): string | null {
   if (!label.trim()) return 'Say in plain English what each document is';
   if (label.trim().length > LIMITS.label)
     return `Use at most ${LIMITS.label} characters for each document`;
+  // Uploads are often called "IMG_2041.jpg" or after somebody.
+  if (/\.(pdf|jpe?g|png|heic|docx?)$/i.test(label.trim()))
+    return 'Say what the document is, not the name of the file';
   if (/[[\]{}\n]/.test(label))
     return 'Leave brackets and line breaks out of the names of the documents';
   return null;
@@ -95,6 +98,9 @@ export function documentsPhrase(labels: string[]): string {
     ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
     : (parts[0] ?? '');
 }
+
+/** For the client, when nothing on file says what it is. */
+export const UNNAMED = 'a document';
 
 /** The client is thanked only when everything came from them. */
 export const allFromClient = (items: { source: ItemSource }[]): boolean =>

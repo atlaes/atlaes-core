@@ -22,10 +22,12 @@ import {
   candidateKey,
   candidateNote,
   dispatchInput,
+  letterOf,
   mailLine,
   mayForward,
   newForm,
   sentBefore,
+  takenBackMessage,
   toggle,
 } from '@/lib/document-dispatch-rules';
 import { claimTabQuery } from '@/lib/claim-tabs';
@@ -78,7 +80,9 @@ export function DocumentDispatchCard({
   });
   const params = useSearchParams();
   const requestId = params.get('forward');
-  const letterId = params.get('forwardLetter');
+  const letterParam = params.get('forwardLetter');
+  // Ignored when it is not a letter of this claim.
+  const letterId = query.data ? letterOf(query.data, letterParam) : null;
   const [adding, setAdding] = useState(false);
   useEffect(() => {
     if (requestId || letterId) setAdding(true);
@@ -87,7 +91,7 @@ export function DocumentDispatchCard({
   const [viewer, setViewer] = useState<ViewerDoc | null>(null);
   const close = () => {
     setAdding(false);
-    if (!requestId && !letterId) return;
+    if (!requestId && !letterParam) return;
     // So that the same link opens the form again.
     const rest = new URLSearchParams(params.toString());
     rest.delete('forward');
@@ -193,12 +197,7 @@ function DispatchRow({
   const [reason, setReason] = useState<string | null>(null);
   const takeBack = useMutation({
     mutationFn: () => takeBackDispatch(claimId, d.id, reason!.trim()),
-    onSuccess: ({ clientWasTold }) =>
-      onSaved(
-        clientWasTold
-          ? 'Taken back. The client already has the e-mail about it: write to them if it was wrong.'
-          : 'Taken back.'
-      ),
+    onSuccess: (result) => onSaved(takenBackMessage(result)),
   });
   const mail = mailLine(d);
   const file = (
@@ -294,7 +293,7 @@ function DispatchRow({
               <Field
                 label="What is wrong"
                 htmlFor={`take-back-${d.id}`}
-                hint="The record stays in the list. An e-mail draft that is not sent is dropped. Requests are not opened again."
+                hint="The record stays in the list. An e-mail draft that is not sent is dropped. The request and the step with the office that it settled are open again."
               >
                 <input
                   id={`take-back-${d.id}`}
@@ -517,6 +516,7 @@ function DispatchFields({
           <input
             id="forwarded-on"
             type="date"
+            min={page.firstDay ?? undefined}
             max={today}
             className={inputClass}
             value={form.forwardedOn}
@@ -540,6 +540,26 @@ function DispatchFields({
             ))}
           </select>
         </Field>
+        {!!page.letters.length && (
+          <Field
+            label="Answers this letter (optional)"
+            htmlFor="forwarded-letter"
+          >
+            <select
+              id="forwarded-letter"
+              className={inputClass}
+              value={form.letterId ?? ''}
+              onChange={(e) => set({ letterId: e.target.value || null })}
+            >
+              <option value="">None</option>
+              {page.letters.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label}, {formatDate(l.receivedOn)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="Office" htmlFor="forwarded-office">
           <input
             id="forwarded-office"

@@ -11,6 +11,7 @@ import type {
   DispatchInput,
   DispatchPage,
   DispatchRecord,
+  TakenBack,
   UploadedFile,
 } from './document-dispatches-api';
 
@@ -43,10 +44,19 @@ export interface DispatchForm {
 export const candidateKey = (c: Pick<DispatchCandidate, 'source' | 'id'>) =>
   `${c.source}:${c.id}`;
 
+/** The letter a link names, only when it is one of this claim. */
+export const letterOf = (
+  page: Pick<DispatchPage, 'letters'>,
+  id: string | null | undefined
+): string | null => page.letters.find((l) => l.id === id)?.id ?? null;
+
 /** A new form. From a request: with what it returned and nobody sent yet. */
 export function newForm(
   key: string,
-  page: Pick<DispatchPage, 'candidates' | 'pensionOffice' | 'people'>,
+  page: Pick<
+    DispatchPage,
+    'candidates' | 'pensionOffice' | 'people' | 'letters'
+  >,
   from: {
     requestId?: string | null;
     letterId?: string | null;
@@ -62,7 +72,7 @@ export function newForm(
     channel: '',
     pensionOffice: page.pensionOffice ?? '',
     officeReference: '',
-    letterId: from.letterId ?? null,
+    letterId: letterOf(page, from.letterId),
     submittedBy: page.people.some((p) => p.id === from.userId)
       ? from.userId!
       : '',
@@ -95,7 +105,10 @@ export const sentBefore = (
 /** What to send, or what is missing. The server checks all of it again. */
 export function dispatchInput(
   form: DispatchForm,
-  page: Pick<DispatchPage, 'candidates' | 'officeAction'>,
+  page: Pick<
+    DispatchPage,
+    'candidates' | 'officeAction' | 'letters' | 'firstDay'
+  >,
   today: string
 ): { input: DispatchInput } | { missing: string } {
   const items = [
@@ -121,18 +134,25 @@ export function dispatchInput(
           ? 'Enter the day the documents were sent.'
           : form.forwardedOn > today
             ? 'The day is in the future.'
-            : !form.channel
-              ? 'Choose how the documents were sent.'
-              : !form.pensionOffice.trim()
-                ? 'Enter the office.'
-                : !form.submittedBy
-                  ? 'Choose who sent the documents.'
-                  : !form.proofs.length
-                    ? 'Add the submission confirmation.'
-                    : sentBefore(form, page.candidates).length &&
-                        !form.sentAgain
-                      ? 'Confirm that the marked documents were sent once more.'
-                      : null;
+            : page.firstDay && form.forwardedOn < page.firstDay
+              ? 'The day is before the application was submitted.'
+              : page.letters.some(
+                    (l) =>
+                      l.id === form.letterId && l.receivedOn > form.forwardedOn
+                  )
+                ? 'The day is before the letter arrived.'
+                : !form.channel
+                  ? 'Choose how the documents were sent.'
+                  : !form.pensionOffice.trim()
+                    ? 'Enter the office.'
+                    : !form.submittedBy
+                      ? 'Choose who sent the documents.'
+                      : !form.proofs.length
+                        ? 'Add the submission confirmation.'
+                        : sentBefore(form, page.candidates).length &&
+                            !form.sentAgain
+                          ? 'Confirm that the marked documents were sent once more.'
+                          : null;
   if (missing) return { missing };
   return {
     input: {
@@ -186,6 +206,26 @@ export function mailLine(d: Pick<DispatchRecord, 'draftStatus' | 'voidedAt'>): {
     default:
       return { tone: 'neutral', text: 'No e-mail to the client' };
   }
+}
+
+/** What staff read after "Recorded in error". */
+export function takenBackMessage(r: TakenBack): string {
+  const { requests, officeStep } = r.reopened;
+  return [
+    'Taken back.',
+    requests &&
+      (requests === 1
+        ? 'The request is open for staff again.'
+        : `${requests} requests are open for staff again.`),
+    officeStep === 'reopened' &&
+      'The step with the office is open again, with its old date.',
+    officeStep === 'changed' &&
+      'The case has another step with the office by now: check whether the reply is still due.',
+    r.clientWasTold &&
+      'The client already has the e-mail about it: write to them if it was wrong.',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** Something came back for this request that an office may be waiting for. */

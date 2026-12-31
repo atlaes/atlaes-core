@@ -35,10 +35,12 @@ import {
   documentDispatches,
   documentDispatchFiles,
   documentDispatchItems,
+  type DispatchUndo,
   type DocumentDispatchRow,
 } from '../../drizzle/schema/document-dispatches';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
+import { LETTER_TYPE_LABELS } from '../law-firm-letters/extract';
 import { ClientFilesService } from '../client-files';
 import {
   acceptRequest,
@@ -66,10 +68,12 @@ import {
   documentsPhrase,
   labelProblem,
   ROLE_WORDS,
+  UNNAMED,
   type DispatchChannel,
   type FilePurpose,
   type ItemSource,
 } from './rules';
+import { reopenWork, SETTLED_NOTE, uncheckedOf, type Reopened } from './undo';
 
 export class DispatchError extends Error {
   constructor(
@@ -216,6 +220,10 @@ async function candidatesOf(
   exec: any,
   claimId: string
 ): Promise<DispatchCandidate[]> {
+  const [{ clientId }] = await exec
+    .select({ clientId: claimsTable.userId })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
   const requests: ClientRequestRow[] = await exec
     .select()
     .from(clientRequests)
@@ -275,7 +283,7 @@ async function candidatesOf(
       label:
         ROLE_WORDS[request.documentRole ?? ''] ||
         words(request.title) ||
-        words(doc.fileName),
+        UNNAMED,
       receivedOn: row.createdAt ? todayBerlin(row.createdAt) : null,
       sentOn: sent.get(docKey(doc.id)) ?? [],
     };
@@ -311,13 +319,32 @@ async function candidatesOf(
           fileName: doc.fileName,
           fileType: doc.fileType,
           answer: null,
-          label: ROLE_WORDS[row.documentRole] ?? words(doc.fileName),
-          receivedOn: null,
+          label: ROLE_WORDS[row.documentRole] ?? UNNAMED,
+          // Forms made here belong to the client too, but have no such role.
+          receivedOn:
+            ROLE_WORDS[row.documentRole] && doc.userId === clientId
+              ? todayBerlin(doc.createdAt)
+              : null,
           sentOn: sent.get(docKey(doc.id)) ?? [],
         })
       ),
   ];
 }
+
+/** Nothing can have gone to the office for this claim before this day. */
+export function firstDayOf(
+  claim: Pick<ClaimRow, 'submittedAt' | 'createdAt'>,
+  filedOn: string | null
+): string {
+  const submitted = claim.submittedAt ?? claim.createdAt;
+  const days = [filedOn, submitted && todayBerlin(submitted)].filter(
+    (d): d is string => !!d
+  );
+  return days.sort()[0] ?? todayBerlin();
+}
+
+const letterDay = (l: { receivedDate: string | null; createdAt: Date }) =>
+  l.receivedDate ?? todayBerlin(l.createdAt);
 
 const openResponse = (action: unknown): NextOfficeAction | null => {
   const a = action as NextOfficeAction | null;
@@ -333,6 +360,10 @@ export class DocumentDispatchesService {
     /** The open "send the requested information" of the case. */
     officeAction: { id: string; label: string; dueDate: string } | null;
     people: { id: string; name: string }[];
+    /** The letters of the office on this claim, newest first. */
+    letters: { id: string; label: string; receivedOn: string }[];
+    /** No dispatch can be older. */
+    firstDay: string | null;
   }> {
     const none = {
       applicable: false,
@@ -341,6 +372,8 @@ export class DocumentDispatchesService {
       pensionOffice: null,
       officeAction: null,
       people: [],
+      letters: [],
+      firstDay: null,
     };
     const [claim] = await db
       .select()
@@ -352,7 +385,7 @@ export class DocumentDispatchesService {
       return none;
     // In the minutes between a deploy and its migration: not there yet.
     return whenTableExists(async () => {
-      const [row, rows, candidates, staff] = await Promise.all([
+      const [row, rows, candidates, staff, letters] = await Promise.all([
         ClientUpdatesService.getCase(claimId),
         db
           .select({
@@ -373,6 +406,11 @@ export class DocumentDispatchesService {
           ),
         candidatesOf(db, claimId),
         StaffRolesService.list(),
+        db
+          .select()
+          .from(lawFirmLetters)
+          .where(eq(lawFirmLetters.claimId, claimId))
+          .orderBy(desc(lawFirmLetters.createdAt)),
       ]);
       const ids = rows.map((r: any) => r.d.id as string);
       const [items, proofs] = ids.length
@@ -454,6 +492,14 @@ export class DocumentDispatchesService {
         people: staff
           .filter((s) => s.role !== 'caller')
           .map((s) => ({ id: s.id, name: s.name ?? s.email })),
+        letters: letters.map((l: typeof lawFirmLetters.$inferSelect) => ({
+          id: l.id,
+          label: `${LETTER_TYPE_LABELS[l.letterType]}: ${l.fileName}`,
+          receivedOn: letterDay(l),
+        })),
+        firstDay: firstDayOf(claim, row?.submissionDate ?? null) as
+          | string
+          | null,
       };
     }, none);
   }
@@ -559,7 +605,7 @@ export class DocumentDispatchesService {
     input: DispatchInput,
     actor: DispatchActor
   ): Promise<{ dispatchId: string; repeated: boolean }> {
-    await runningClaim(claimId);
+    const claim = await runningClaim(claimId);
     const today = todayBerlin();
     if (!isIsoDate(input.forwardedOn))
       throw new DispatchError('Enter the day the documents were sent');
@@ -590,6 +636,11 @@ export class DocumentDispatchesService {
     if (!submitter) throw new DispatchError('Choose who sent the documents');
     const row = await ClientUpdatesService.getCase(claimId);
     if (!row) throw new DispatchError('Claim not found', 404);
+    const firstDay = firstDayOf(claim, row.submissionDate);
+    if (input.forwardedOn < firstDay)
+      throw new DispatchError(
+        `The day is before the application was submitted (${firstDay}). Check the date.`
+      );
 
     const labels = input.items.map((i) => i.label.trim());
     const phrase = documentsPhrase(labels);
@@ -627,12 +678,16 @@ export class DocumentDispatchesService {
       const proofs = await this.proofs(tx, claimId, input.proofIds);
       if (input.letterId) {
         const [letter] = await tx
-          .select({ claimId: lawFirmLetters.claimId })
+          .select()
           .from(lawFirmLetters)
           .where(eq(lawFirmLetters.id, input.letterId))
           .limit(1);
         if (letter?.claimId !== claimId)
           throw new DispatchError('The letter belongs to another claim');
+        if (letterDay(letter) > input.forwardedOn)
+          throw new DispatchError(
+            `The letter arrived on ${letterDay(letter)}, after the day you entered`
+          );
       }
 
       const [contact] = await tx
@@ -693,20 +748,25 @@ export class DocumentDispatchesService {
         .update(documentDispatchFiles)
         .set({ dispatchId: dispatch.id })
         .where(inArray(documentDispatchFiles.id, proofs));
-      await this.requestsForwarded(
+      const settledWith = await this.requestsForwarded(
         tx,
         chosen,
         { dispatchId: dispatch.id, forwardedOn: input.forwardedOn },
         actor
       );
-      if (input.officeActionId)
-        await this.responseSent(
-          tx,
-          claimId,
-          input.officeActionId,
-          contact.id,
-          actor
-        );
+      const officeAction = input.officeActionId
+        ? await this.responseSent(
+            tx,
+            claimId,
+            input.officeActionId,
+            contact.id,
+            actor
+          )
+        : null;
+      await tx
+        .update(documentDispatches)
+        .set({ undo: { ...settledWith, officeAction } })
+        .where(eq(documentDispatches.id, dispatch.id));
       await tx.insert(auditLogs).values({
         userId: actor.id,
         action: 'documents_forwarded',
@@ -848,16 +908,21 @@ export class DocumentDispatchesService {
     chosen: DispatchCandidate[],
     record: { dispatchId: string; forwardedOn: string },
     actor: DispatchActor
-  ): Promise<void> {
+  ): Promise<Pick<DispatchUndo, 'files' | 'help'>> {
     const by = { actorId: actor.id };
+    const undo: Pick<DispatchUndo, 'files' | 'help'> = { files: [], help: {} };
     const ids = [...new Set(chosen.flatMap((c) => c.requestId ?? []))].sort();
     for (const id of ids) {
       const mine = chosen.filter((c) => c.requestId === id);
       const request = await lockRequest(tx, id);
+      const fileIds = mine.flatMap((c) =>
+        c.source === 'client_file' ? c.id : []
+      );
+      undo.files.push(...(await uncheckedOf(tx, fileIds)));
       const allChecked = await ClientFilesService.requestForwarded(
         tx,
         request,
-        mine.flatMap((c) => (c.source === 'client_file' ? c.id : [])),
+        fileIds,
         actor.id
       );
       await addEvent(tx, request, 'forwarded', by, null, record);
@@ -884,19 +949,23 @@ export class DocumentDispatchesService {
         );
       const sent = new Set(mine.map((c) => c.id));
       const isSent = (x: { id: string }) => sent.has(x.id);
-      if ([...round, ...answers].some(isSent) && answers.every(isSent))
-        await acceptRequest(tx, id, by, 'Forwarded to the pension office');
+      if ([...round, ...answers].some(isSent) && answers.every(isSent)) {
+        if (request.helpAskedAt)
+          undo.help[id] = request.helpAskedAt.toISOString();
+        await acceptRequest(tx, id, by, SETTLED_NOTE);
+      }
     }
+    return undo;
   }
 
-  /** The case's own "send the requested information" is done with this. */
+  /** The case's own "send the requested information"; as it was before. */
   private static async responseSent(
     tx: any,
     claimId: string,
     actionId: string,
     contactLogId: string,
     actor: DispatchActor
-  ): Promise<void> {
+  ): Promise<NextOfficeAction> {
     const [now] = await tx
       .select({ action: claimCase.nextOfficeAction })
       .from(claimCase)
@@ -921,19 +990,20 @@ export class DocumentDispatchesService {
       })
       .where(eq(claimCase.id, claimId));
     await syncCallTasks(tx, claimId, { actorId: actor.id });
+    return action;
   }
 
   /**
    * Recorded in error. The record stays and says so, its contact no longer
-   * counts, and an unsent draft goes. Requests are not opened again: what
-   * they returned can be chosen for the right record.
+   * counts, and an unsent draft goes. What it had settled is open again
+   * (./undo.ts), so that the reply to the office is not forgotten.
    */
   static async takeBack(
     claimId: string,
     dispatchId: string,
     reason: string,
     actor: DispatchActor
-  ): Promise<{ clientWasTold: boolean }> {
+  ): Promise<{ clientWasTold: boolean; reopened: Reopened }> {
     await gprClaim(claimId);
     return db.transaction(async (tx: any) => {
       await lockClaim(tx, claimId);
@@ -1003,14 +1073,26 @@ export class DocumentDispatchesService {
           })
           .where(eq(clientContactLog.id, row.contactLogId));
       }
+      const sent = await sentBefore(tx, claimId);
+      const reopened = await reopenWork(
+        tx,
+        row,
+        (i) =>
+          sent.has(
+            i.documentId
+              ? docKey(i.documentId)
+              : keyOf({ source: i.source, id: i.sourceId })
+          ),
+        actor.id
+      );
       await tx.insert(auditLogs).values({
         userId: actor.id,
         action: 'documents_forwarded_taken_back',
         resource: 'claim',
         resourceId: claimId,
-        details: { dispatchId, reason, draft: draft?.status ?? null },
+        details: { dispatchId, reason, draft: draft?.status ?? null, reopened },
       });
-      return { clientWasTold: draft?.status === 'sent' };
+      return { clientWasTold: draft?.status === 'sent', reopened };
     });
   }
 

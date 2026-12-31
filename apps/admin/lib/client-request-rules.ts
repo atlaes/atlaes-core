@@ -112,6 +112,7 @@ const EVENT: Record<RequestEvent['action'], string> = {
   answered: 'Answered',
   accepted: 'Accepted',
   forwarded: 'Forwarded to the pension office',
+  forward_undone: 'Forwarding recorded in error, open again',
   closed: 'Closed',
   reopened: 'Asked again',
   dates_changed: 'Dates changed',
