@@ -104,6 +104,7 @@ const REVIEW_TYPES = [
   'letter_original',
   'rejection_review',
   'objection_deadline',
+  'complaint_decision',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -172,6 +173,12 @@ export function taskTarget(
           label: 'Open rejection',
         }
       : { path: '/letters', hash: '', label: 'Open letters' };
+  if (t.source?.type === 'complaint' && t.claim)
+    return {
+      path: `/claims/${t.claim.id}`,
+      hash: 'complaints',
+      label: 'Open complaint',
+    };
   if (t.source?.type === 'lead')
     return {
       path: `/eligibility-leads?lead=${t.source.id}`,

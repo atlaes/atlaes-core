@@ -35,6 +35,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   'bav-recipient-editor': 'documents',
   'claim-documents': 'documents',
   rejection: 'communication',
+  complaints: 'communication',
   'client-files': 'communication',
   'client-emails': 'communication',
   payout: 'payout',
