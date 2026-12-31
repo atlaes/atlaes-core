@@ -11,6 +11,7 @@ import { resolveCaseType } from '../../drizzle/schema/claims';
 import {
   childRaisingQuestionnaires as table,
   childRaisingVersions,
+  type AnswerChange,
   type ChildRaisingVersionRow,
   type ReturnedItem,
 } from '../../drizzle/schema/child-raising';
@@ -33,6 +34,8 @@ import { checkDates, goingOn, send } from '../client-requests/staff';
 import {
   acceptRequest,
   addEvent,
+  patchRequest,
+  settled,
   alreadyOpen,
   ClientRequestError,
   openRequest,
@@ -51,13 +54,16 @@ import {
   sectionsOf,
   type Change,
 } from './engine';
-import { germanText, toReview } from './forms';
+import { changesBetween } from './changes';
+import { germanText, toReview, untranslated } from './forms';
+import { acceptedText, versionAccepted } from './forwarding';
 import { EDITIONS, templates } from './official-forms';
 import { SECTIONS } from './questions';
 import { REASON_LABELS } from './supplements';
 import {
   addEvidence,
   addVersion,
+  allGerman,
   change,
   changedMeanwhile,
   contentsOf,
@@ -70,6 +76,7 @@ import {
   refuse,
   removeEvidence,
   supersedeChanged,
+  versionOf,
   type Loaded,
 } from './store';
 
@@ -99,6 +106,21 @@ async function must(claimId: string): Promise<Loaded> {
     );
   return l;
 }
+
+/**
+ * What was accepted stays as it is: the German text and the files staff
+ * forward are those. To change something, the acceptance is taken back or
+ * the questions go to the client again; both are on record.
+ */
+const mustNotBeAccepted = (l: Loaded) => {
+  if (l.request.state === 'accepted')
+    throw refuse(
+      'The answers are accepted. Take the acceptance back first, or send them back to the client.',
+      'accepted'
+    );
+  if (!isActive(l.request.state))
+    throw refuse('The questionnaire is closed. Open it again first.', 'closed');
+};
 
 export interface StartInput {
   /** Staff write it; the client reads it above the questions. */
@@ -246,6 +268,7 @@ export async function correct(
   const l = await must(claimId);
   await db.transaction(async (tx: any) => {
     const now = await lock(tx, l.request.id);
+    mustNotBeAccepted(now);
     if (now.q.revision !== input.revision) throw changedMeanwhile();
     const answers = await change(
       tx,
@@ -254,7 +277,15 @@ export async function correct(
       staff(actor),
       `Corrected by ATLAES: ${input.note}`
     );
-    await addVersion(tx, now, answers, staff(actor), input.channel, input.note);
+    await addVersion(
+      tx,
+      now,
+      answers,
+      staff(actor),
+      input.channel,
+      input.note,
+      changesBetween(now.q.answers, answers)
+    );
     await record(tx, now.claim, staff(actor), 'child_raising_corrected', {
       channel: input.channel,
       part: 'section' in input.change ? input.change.section : null,
@@ -335,6 +366,7 @@ export async function linkFile(
   const { filesOf } = await import('../identity-corrections');
   await db.transaction(async (tx: any) => {
     const now = await lock(tx, l.request.id);
+    mustNotBeAccepted(now);
     const file = (await filesOf(claimId, tx)).find(
       (f) => f.documentId === input.documentId
     );
@@ -357,6 +389,7 @@ export async function translate(
   const l = await must(claimId);
   await db.transaction(async (tx: any) => {
     const now = await lock(tx, l.request.id);
+    mustNotBeAccepted(now);
     const known = contentsOf(now).some((f) =>
       f.entries.some((e) => e.own && e.raw === input.text)
     );
@@ -372,19 +405,29 @@ export async function translate(
       staff(actor),
       'The German wording was changed'
     );
+    const before = now.q.wording[input.text] ?? null;
+    if ((german || null) !== before)
+      await addVersion(tx, now, now.q.answers, staff(actor), 'review', null, [
+        {
+          section: 'German wording',
+          label: input.text,
+          from: before,
+          to: german || null,
+        },
+      ]);
     await record(tx, now.claim, staff(actor), 'child_raising_wording');
   });
 }
 
-const allGerman = (l: Loaded) => contentsOf(l).map(germanText).join('\n\n');
-
 /**
  * Staff checked it. Only with every form authorised as it is now; the
- * German text is then ready to be forwarded as the written answer.
+ * German text is then ready to be forwarded as the written answer. Words
+ * nobody gave in German are refused once, by name: `untranslatedOk` is the
+ * tick of staff who read them.
  */
 export async function accept(
   claimId: string,
-  note: string | null,
+  input: { note: string | null; untranslatedOk: boolean },
   actor: Actor
 ): Promise<void> {
   const l = await must(claimId);
@@ -398,18 +441,66 @@ export async function accept(
         `Changed since the client confirmed it: ${open.map(formTitle).join(', ')}. Send it back to the client first.`,
         'not_authorised'
       );
+    const words = untranslated(contentsOf(now), now.q.wording);
+    if (
+      now.request.state === 'received' &&
+      words.length &&
+      !input.untranslatedOk
+    )
+      throw refuse(
+        `Not in German yet: ${words.map((e) => `${e.label}: “${e.raw}”`).join('; ')}. Write it in German, or tick that it can go out as it is.`,
+        'untranslated'
+      );
+    const version = await versionOf(tx, now);
     const r = await acceptRequest(
       tx,
       now.request.id,
       { actorId: actor.id },
-      note
+      input.note
     );
     await addEvent(tx, r, 'answered', { actorId: actor.id }, allGerman(now), {
       childRaising: true,
+      version,
     });
     await record(tx, now.claim, staff(actor), 'child_raising_accepted', {
       requestId: r.id,
+      version,
+      untranslated: words.length,
     });
+  });
+}
+
+/**
+ * Back to the check: nothing of it can be forwarded until it is accepted
+ * again. What the client confirmed stays confirmed while nothing changes.
+ */
+export async function withdrawAcceptance(
+  claimId: string,
+  reason: string,
+  actor: Actor
+): Promise<void> {
+  await goingOn(claimId);
+  const l = await must(claimId);
+  await db.transaction(async (tx: any) => {
+    const now = await lock(tx, l.request.id);
+    if (now.request.state !== 'accepted')
+      throw refuse('The answers are not accepted', 'wrong_state');
+    const by = { actorId: actor.id };
+    const r = await patchRequest(tx, now.request.id, {
+      state: 'received',
+      closedAt: null,
+      closedBy: null,
+      closeReason: null,
+    });
+    await addEvent(tx, r, 'accept_withdrawn', by, reason);
+    await settled(tx, r, by, reason);
+    await record(
+      tx,
+      now.claim,
+      staff(actor),
+      'child_raising_acceptance_withdrawn',
+      { requestId: r.id, reason }
+    );
   });
 }
 
@@ -505,6 +596,8 @@ export interface StaffView {
           by: TaskPerson | null;
           channel: string;
           note: string | null;
+          /** What a correction changed. */
+          changes: AnswerChange[];
           at: string;
         }[];
         earlierFiles: {
@@ -515,6 +608,10 @@ export interface StaffView {
           reason: string | null;
         }[];
         canAccept: boolean;
+        /** Words of the client nobody gave in German yet. */
+        untranslated: { label: string; text: string }[];
+        /** Null: not accepted. `current` false: it cannot be forwarded. */
+        accepted: { version: number | null; current: boolean } | null;
       })
     | null;
   /** Why it cannot be started or changed now. */
@@ -562,17 +659,18 @@ export async function view(claimId: string): Promise<StaffView> {
           .from(clientRequests)
           .where(inArray(clientRequests.id, parentIds))
       : []) as Promise<ClientRequestRow[]>,
-    (parentIds.length
-      ? db
-          .select()
-          .from(clientRequestEvents)
-          .where(
-            and(
-              inArray(clientRequestEvents.requestId, parentIds),
-              eq(clientRequestEvents.action, 'answered')
-            )
-          )
-      : []) as Promise<(typeof clientRequestEvents.$inferSelect)[]>,
+    db
+      .select()
+      .from(clientRequestEvents)
+      .where(
+        and(
+          inArray(clientRequestEvents.requestId, [...parentIds, l.request.id]),
+          eq(clientRequestEvents.action, 'answered')
+        )
+      )
+      .orderBy(clientRequestEvents.createdAt) as Promise<
+      (typeof clientRequestEvents.$inferSelect)[]
+    >,
     (docIds.length
       ? db
           .select({
@@ -650,6 +748,7 @@ export async function view(claimId: string): Promise<StaffView> {
   const keys = new Set(contents.map((f) => f.formKey));
   const gone = l.forms.filter((f) => !keys.has(f.formKey));
   const described = describe(l);
+  const text = acceptedText(l, answers);
   return {
     questionnaire: {
       ...described,
@@ -675,6 +774,7 @@ export async function view(claimId: string): Promise<StaffView> {
           by: v.actorId ? (who.get(v.actorId) ?? null) : null,
           channel: v.channel,
           note: v.note,
+          changes: v.changes,
           at: v.createdAt.toISOString(),
         }))
         .reverse(),
@@ -691,6 +791,14 @@ export async function view(claimId: string): Promise<StaffView> {
         !blocked &&
         l.request.state === 'received' &&
         forms.every((f) => f.status === 'confirmed'),
+      untranslated: untranslated(contents, l.q.wording).map((e) => ({
+        label: e.label,
+        text: e.raw,
+      })),
+      accepted:
+        l.request.state === 'accepted'
+          ? { version: text && versionAccepted(text), current: !!text }
+          : null,
     },
     blocked,
     files: files.map(({ documentId, fileName }) => ({ documentId, fileName })),

@@ -8,7 +8,8 @@
  *   POST /send-back           { message, items, dueDate?, mail? }
  *   POST /link-file           { childKey, kind, documentId }
  *   POST /german              { text, german }
- *   POST /accept              { note? }
+ *   POST /accept              { note?, untranslatedOk? }
+ *   POST /withdraw-acceptance { reason }
  *   GET  /files/:id           { url }
  *
  * /api/account/child-raising/:requestId, the client's own request only:
@@ -185,8 +186,18 @@ staffRoute(
 );
 staffRoute(
   'accept',
-  z.object({ note: z.string().trim().max(LIMITS.reason).nullish() }),
-  (claimId, { note }, actor) => Staff.accept(claimId, note || null, actor)
+  z.object({
+    note: z.string().trim().max(LIMITS.reason).nullish(),
+    untranslatedOk: z.boolean().default(false),
+  }),
+  (claimId, { note, untranslatedOk }, actor) =>
+    Staff.accept(claimId, { note: note || null, untranslatedOk }, actor)
+);
+staffRoute(
+  'withdraw-acceptance',
+  z.object({ reason: required('Write why', LIMITS.reason) }),
+  (claimId, { reason }, actor) =>
+    Staff.withdrawAcceptance(claimId, reason, actor)
 );
 admin.get(`${AT}/files/:id`, validateUuidParams('claimId', 'id'), may, (c) =>
   reply(c, () => Staff.fileUrl(param(c, 'claimId'), param(c, 'id'), actorOf(c)))

@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { and, asc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger } from '../../utils/logger';
 import { deleteFile, uploadFile } from '../../utils/s3';
@@ -15,6 +15,7 @@ import {
   childRaisingForms as formsTable,
   childRaisingQuestionnaires as table,
   childRaisingVersions as versionsTable,
+  type AnswerChange,
   type ChangeChannel,
   type ChildRaisingEvidenceRow,
   type ChildRaisingFormRow,
@@ -33,18 +34,22 @@ import {
   onceMigrated,
 } from '../client-requests/store';
 import { isActive } from '../client-requests/rules';
+import { todayBerlin } from '../payout-flow/deadlines';
 import type { Executor } from '../staff-tasks/store';
 import {
   AnswerError,
   applyChange,
   evidenceKey,
+  impossibleDates,
   neededEvidence,
+  sectionsOf,
   type Answers,
   type Change,
 } from './engine';
 import {
   contentHash,
   formsOf,
+  germanText,
   inGerman,
   type Applicant,
   type FormContent,
@@ -141,6 +146,10 @@ export const contentsOf = ({
   claim,
 }: Pick<Loaded, 'q' | 'claim'>): FormContent[] =>
   formsOf(q.answers, applicantOf(claim)).map((f) => inGerman(f, q.wording));
+
+/** What is copied into the portal, and forwarded once it is accepted. */
+export const allGerman = (l: Pick<Loaded, 'q' | 'claim'>): string =>
+  contentsOf(l).map(germanText).join('\n\n');
 
 /** With an official PDF the client signs the German text too. */
 export const hashOf = (f: FormContent): string =>
@@ -287,6 +296,17 @@ export async function change(
       throw new ClientRequestError(error.message, 400, 'answer');
     throw error;
   }
+  const section =
+    'section' in what && sectionsOf(answers).find((s) => s.id === what.section);
+  if (section) {
+    const [wrong] = impossibleDates(section, answers, todayBerlin());
+    if (wrong)
+      throw new ClientRequestError(
+        `${wrong.label}: ${wrong.message}`,
+        400,
+        'answer'
+      );
+  }
   await patch(tx, l, { answers });
   const needed = new Set(neededEvidence(answers).map(evidenceKey));
   await removeEvidence(
@@ -335,21 +355,30 @@ export async function addVersion(
   answers: Answers,
   by: Who,
   channel: ChangeChannel,
-  note: string | null
+  note: string | null,
+  changes: AnswerChange[] = []
 ): Promise<void> {
-  const before: { version: number }[] = await tx
-    .select({ version: versionsTable.version })
-    .from(versionsTable)
-    .where(eq(versionsTable.questionnaireId, l.q.id));
   await tx.insert(versionsTable).values({
     questionnaireId: l.q.id,
-    version: Math.max(0, ...before.map((v) => v.version)) + 1,
+    version: (await versionOf(tx, l)) + 1,
     answers,
     byClient: by.client,
     actorId: by.id,
     channel,
     note,
+    changes,
   });
+}
+
+/** Of the answers as they are now; 0: neither confirmed nor corrected yet. */
+export async function versionOf(tx: Executor, l: Loaded): Promise<number> {
+  const [last]: { version: number }[] = await tx
+    .select({ version: versionsTable.version })
+    .from(versionsTable)
+    .where(eq(versionsTable.questionnaireId, l.q.id))
+    .orderBy(desc(versionsTable.version))
+    .limit(1);
+  return last?.version ?? 0;
 }
 
 /** History and audit, without personal data: the versions hold it. */

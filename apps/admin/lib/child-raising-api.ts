@@ -98,6 +98,13 @@ export interface Questionnaire {
     by: TaskPerson | null;
     channel: string;
     note: string | null;
+    /** What a correction changed. */
+    changes: {
+      section: string;
+      label: string;
+      from: string | null;
+      to: string | null;
+    }[];
     at: string;
   }[];
   earlierFiles: {
@@ -108,6 +115,10 @@ export interface Questionnaire {
     reason: string | null;
   }[];
   canAccept: boolean;
+  /** Words of the client nobody gave in German yet. */
+  untranslated: { label: string; text: string }[];
+  /** Null: not accepted. `current` false: it cannot be forwarded. */
+  accepted: { version: number | null; current: boolean } | null;
 }
 
 export interface ChildRaisingView {
@@ -171,8 +182,10 @@ export const linkCertificate = (
 ) => post(id, 'link-file', body);
 export const saveGerman = (id: string, text: string, german: string) =>
   post(id, 'german', { text, german });
-export const acceptAnswers = (id: string, note: string) =>
-  post(id, 'accept', { note: note || null });
+export const acceptAnswers = (id: string, untranslatedOk: boolean) =>
+  post(id, 'accept', { untranslatedOk });
+export const withdrawAcceptance = (id: string, reason: string) =>
+  post(id, 'withdraw-acceptance', { reason });
 export async function childRaisingFile(
   claimId: string,
   id: string

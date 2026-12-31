@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS "claims"."child_raising_versions" (
   "actor_id" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
   "channel" varchar(10) NOT NULL,
   "note" text,
+  "changes" jsonb DEFAULT '[]'::jsonb NOT NULL,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint

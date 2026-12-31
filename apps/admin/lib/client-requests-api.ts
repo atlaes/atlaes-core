@@ -21,6 +21,7 @@ export interface RequestEvent {
     | 'file_removed'
     | 'answered'
     | 'accepted'
+    | 'accept_withdrawn'
     | 'forwarded'
     | 'forward_undone'
     | 'closed'

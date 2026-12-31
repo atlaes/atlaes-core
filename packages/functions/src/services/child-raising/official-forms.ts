@@ -3,10 +3,11 @@
  * entry of forms.ts goes where.
  *
  * GAP (launch task 89): the two official German PDFs are not here yet. Put
- * them into src/assets/gpr/ and fill OFFICIAL_FORMS below with the file name
- * and the field map; nothing else has to change. Until then the client
- * confirms the answers without a signature on a form, and staff copy the
- * German answers.
+ * both into src/assets/gpr/ and fill OFFICIAL_FORMS below with file name,
+ * sha256 and field map; nothing else has to change. The test "the official
+ * forms" then reads the edition in both files. Until both are there, the
+ * client confirms the answers without a signature on a form, and staff copy
+ * the German answers.
  */
 
 import fs from 'fs';
@@ -20,7 +21,14 @@ import {
   tick,
 } from '../drv-pack/acroform';
 import { toPdfText } from '../../utils/pdf-text';
+import { logger } from '../../utils/logger';
 import type { Entry, FormContent } from './forms';
+import {
+  missingFields,
+  pairOf,
+  problemsOfPair,
+  type OfficialForms,
+} from './official-check';
 import type { FormKind } from './questions';
 
 /** A field of the PDF, or a place on a page of a flat one (pt, from below). */
@@ -54,17 +62,21 @@ export const EDITIONS: Record<FormKind, string> = {
   v0805: '19010',
 };
 
-const OFFICIAL_FORMS: Record<FormKind, { file: string; map: FieldMap } | null> =
-  {
-    v0800: null, // GAP: { file: 'v0800-form.pdf', map: … }
-    v0805: null, // GAP: { file: 'v0805-form.pdf', map: … }
-  };
+export const OFFICIAL_FORMS: OfficialForms = {
+  v0800: null, // GAP: { file: 'v0800-form.pdf', sha256: …, map: … }
+  v0805: null, // GAP: { file: 'v0805-form.pdf', sha256: …, map: … }
+};
+
+function once<T>(make: () => T): () => T {
+  let made: { value: T } | null = null;
+  return () => (made ??= { value: make() }).value;
+}
 
 export interface TemplateSource {
   get(kind: FormKind): FormTemplate | null;
 }
 
-function read(file: string): Uint8Array {
+export function readForm(file: string): Uint8Array {
   // As drv-pack/assets.ts: next to the bundle, else in the sources.
   const bundled = path.join(__dirname, 'assets', 'gpr', file);
   return new Uint8Array(
@@ -76,15 +88,26 @@ function read(file: string): Uint8Array {
   );
 }
 
+/** Both forms or none. A wrong file is a fault of ours: named once. */
+const official = once(() => {
+  const { pair, problems } = pairOf(OFFICIAL_FORMS, EDITIONS, readForm);
+  if (problems.length)
+    logger.error('V0800 and V0805 are not used', { problems });
+  return pair;
+});
+
 /** Replaced in tests. */
 export const templates: TemplateSource = {
-  get(kind) {
-    const form = OFFICIAL_FORMS[kind];
-    return form
-      ? { edition: EDITIONS[kind], pdf: read(form.file), map: form.map }
-      : null;
-  },
+  get: (kind) => official()?.[kind] ?? null,
 };
+
+/** Before anything is put on them: the edition printed in both files. */
+export const checkOfficialForms = once(async (): Promise<void> => {
+  const problems = official()
+    ? await problemsOfPair(OFFICIAL_FORMS, EDITIONS, readForm)
+    : [];
+  if (problems.length) throw new Error(problems.join('; '));
+});
 
 /** On the V0800; more children go on additional sheets. */
 export const CHILDREN_PER_SHEET = 2;
@@ -114,18 +137,7 @@ export function sheetsOf(content: FormContent): Entry[][] {
 
 /** Wrong file or edition: every mapped field has to be in the PDF. */
 function checkFields(doc: PDFDocument, t: FormTemplate, kind: FormKind): void {
-  const there = new Set(
-    doc
-      .getForm()
-      .getFields()
-      .map((f) => f.getName())
-  );
-  const wanted = [
-    ...Object.values(t.map.text),
-    ...Object.values(t.map.choice).flatMap((c) => Object.values(c)),
-    t.map.signatureDate,
-  ].flatMap((p) => ('field' in p ? [p.field] : []));
-  const missing = [...new Set(wanted)].filter((f) => !there.has(f));
+  const missing = missingFields(doc, t.map);
   if (missing.length)
     throw new Error(
       `${kind.toUpperCase()}: the file is not the mapped edition ${t.edition}. Fields not found: ${missing.join(', ')}`

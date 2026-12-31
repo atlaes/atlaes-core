@@ -32,7 +32,7 @@ import {
   sectionsOf,
   type Change,
 } from './engine';
-import { fillForm, templates } from './official-forms';
+import { checkOfficialForms, fillForm, templates } from './official-forms';
 import type { FormContent } from './forms';
 import { FORM_LABELS, KNOWN_FIELDS, SECTIONS, type Field } from './questions';
 import {
@@ -100,9 +100,13 @@ async function edit(
 export const formTitle = (f: Pick<FormContent, 'kind' | 'childName'>) =>
   FORM_LABELS[f.kind] + (f.childName ? ` for ${f.childName}` : '');
 
-/** The German wording is a draft for staff: not in the account. */
+/** The German wording is for staff: not in the account. */
 const english = (fields: readonly Field[]): Omit<Field, 'de'>[] =>
-  JSON.parse(JSON.stringify(fields, (k, v) => (k === 'de' ? undefined : v)));
+  JSON.parse(
+    JSON.stringify(fields, (k, v) =>
+      k === 'de' || k === 'words' ? undefined : v
+    )
+  );
 
 /** Questions, answers and progress: the same for the client and for staff. */
 export function describe(l: Loaded) {
@@ -306,6 +310,7 @@ export async function prepare(
   mustBeComplete(l);
   const wanted = contentsOf(l).filter((f) => !currentVersion(l, f));
   if (!wanted.length) return view(userId, requestId);
+  await checkOfficialForms();
   const files = new Map<string, Uint8Array>();
   const notPlaced = new Map<string, string[]>();
   for (const f of wanted) {

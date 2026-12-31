@@ -1,6 +1,7 @@
 /** What the staff card of the V0800 questionnaire says (apps/admin). */
 import { describe, expect, it } from 'vitest';
 import {
+  changeLine,
   childRaisingLink,
   datesReadable,
   formVersionLine,
@@ -23,18 +24,27 @@ it('a letter leads to the card on its tab', () => {
 });
 
 it('says whose turn it is', () => {
-  const q = (state: string, status = 'confirmed') =>
+  const q = (
+    state: string,
+    status = 'confirmed',
+    accepted: object | null = null
+  ) =>
     questionnaireStatus({
       state,
       done: 2,
       total: 9,
-      canAccept: false,
+      accepted,
       forms: [{ status }],
     } as never).text;
   expect(q('open')).toBe('With the client: 2 of 9 parts done');
   expect(q('received')).toContain('Please check');
   expect(q('received', 'changed')).toContain('Send it back');
-  expect(q('accepted')).toContain('Ready to be forwarded');
+  expect(q('accepted', 'confirmed', { version: 3, current: true })).toBe(
+    'Accepted (version 3). Ready to be forwarded.'
+  );
+  expect(
+    q('accepted', 'confirmed', { version: null, current: false })
+  ).toContain('cannot be forwarded');
 });
 
 describe('the other parent', () => {
@@ -84,13 +94,22 @@ it('names version, edition and dates of a form', () => {
 });
 
 it('the history names who and how, with the note', () => {
-  const h = { version: 1, by: null, at: '2027-01-02T10:00:00Z' };
+  const h = { version: 1, by: null, at: '2027-01-02T10:00:00Z', changes: [] };
   expect(
     historyLine({ ...h, byClient: true, channel: 'account', note: null }, date)
-  ).toBe('2027-01-02: Sent by the client in the account');
+  ).toBe('Version 1, 2027-01-02: Sent by the client in the account');
   expect(
     historyLine({ ...h, byClient: false, channel: 'phone', note: 'Call' }, date)
-  ).toBe('2027-01-02: Corrected by ATLAES by phone. Call');
+  ).toBe('Version 1, 2027-01-02: Corrected by ATLAES by phone. Call');
+});
+
+it('a change shows old and new', () => {
+  const c = { section: 'The child (Kim)', label: 'First name(s)' };
+  const line = changeLine({ ...c, from: 'Kim', to: null });
+  expect(line).toContain('The child (Kim)');
+  expect(line).toContain('First name(s)');
+  expect(line).toContain('Kim');
+  expect(changeLine({ ...c, from: 'Kim', to: 'Kai' })).toMatch(/Kim.*Kai/);
 });
 
 it('sends back a question, a part or a certificate', () => {

@@ -36,6 +36,11 @@ export interface Field {
   optional?: true;
   /** Offers "I don't know"; choices name it among their options. */
   mayBeUnknown?: true;
+  /**
+   * Not a name or a number, but words in the client's language: staff give
+   * the German. So is every 'long' text.
+   */
+  words?: true;
 }
 
 export type SectionKind =
@@ -125,6 +130,7 @@ const list = (
 
 const yes = (field: string) => ({ when: [{ field, is: ['yes'] }] });
 const OPEN = { mayBeUnknown: true as const };
+const WORDS = { words: true as const };
 const FROM = date('from', 'From', 'von');
 const TO = date('to', 'To', 'bis', {
   optional: true,
@@ -240,7 +246,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
         'otherCitizenships',
         'Other citizenships you have now',
         'Weitere Staatsangehörigkeiten',
-        { optional: true }
+        { ...WORDS, optional: true }
       ),
       date('movedToGermany', 'When did you move to Germany?', 'Zuzug am', {
         hint: 'If you were born in Germany, enter your date of birth.',
@@ -275,7 +281,10 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       date('birthDate', 'Date of birth', 'Geburtsdatum'),
       text('birthPlace', 'Place of birth', 'Geburtsort', OPEN),
       country('birthCountry', 'Country of birth', 'Geburtsland'),
-      text('citizenship', 'Citizenship(s)', 'Staatsangehörigkeit', OPEN),
+      text('citizenship', 'Citizenship(s)', 'Staatsangehörigkeit', {
+        ...OPEN,
+        ...WORDS,
+      }),
       choice('relation', 'What is the child to you?', 'Kindschaftsverhältnis', [
         o('biological', 'My biological child', 'leibliches Kind'),
         o('adopted', 'My adopted child', 'Adoptivkind'),
@@ -504,7 +513,11 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
         'Earlier citizenships',
         'Frühere Staatsangehörigkeiten',
         'Add another citizenship',
-        [text('citizenship', 'Citizenship', 'Staatsangehörigkeit'), FROM, TO],
+        [
+          text('citizenship', 'Citizenship', 'Staatsangehörigkeit', WORDS),
+          FROM,
+          TO,
+        ],
         yes('changed')
       ),
       ask(
@@ -518,7 +531,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
         'Aufenthaltstitel',
         'Add another permit',
         [
-          text('kind', 'Kind of permit', 'Art', OPEN),
+          text('kind', 'Kind of permit', 'Art', { ...OPEN, ...WORDS }),
           date('issued', 'Issued on', 'erteilt am'),
           date('until', 'Valid until', 'gültig bis', { optional: true }),
         ],
@@ -668,7 +681,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
         'When and why?',
         'Unterbrechungen',
         'Add another period',
-        [FROM, TO, text('reason', 'Reason', 'Grund')],
+        [FROM, TO, text('reason', 'Reason', 'Grund', WORDS)],
         yes('interrupted')
       ),
       list(
@@ -716,7 +729,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
         'authority',
         'Which court or office arranged it?',
         'Zuständige Stelle (Gericht / Jugendamt)',
-        OPEN
+        { ...OPEN, ...WORDS }
       ),
       // Left out for the biological or adoptive mother herself.
       choice(
@@ -771,7 +784,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
         'details',
         'Which form, for example large print or audio?',
         'Gewünschte Form',
-        yes('needed')
+        { ...WORDS, ...yes('needed') }
       ),
     ],
   },

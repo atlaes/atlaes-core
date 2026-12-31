@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'crypto';
-import { countryNameDe } from '../law-firm-pack';
+import { countryIso, countryNameDe } from '../law-firm-pack';
 import {
   branches,
   childName,
@@ -83,7 +83,7 @@ const countryEn = (v: string): string =>
     ? (new Intl.DisplayNames(['en'], { type: 'region' }).of(v) ?? v)
     : v;
 
-function shown(
+export function shown(
   f: Field,
   raw: string
 ): Pick<Entry, 'value' | 'valueDe' | 'own'> {
@@ -91,12 +91,15 @@ function shown(
   const option = f.options?.find((x) => x.value === raw);
   if (option) return { value: option.label, valueDe: option.de };
   if (f.type === 'date') return { value: dateEn(raw), valueDe: dateDe(raw) };
-  if (f.type === 'country')
+  if (f.type === 'country' && countryIso(raw))
     return { value: countryEn(raw), valueDe: countryNameDe(raw) ?? raw };
+  // A country we do not know is in the client's words too.
   return {
     value: raw,
     valueDe: raw,
-    ...(f.type === 'long' || f.key === 'reason' ? { own: true as const } : {}),
+    ...(f.words || f.type === 'long' || f.type === 'country'
+      ? { own: true as const }
+      : {}),
   };
 }
 
@@ -280,6 +283,14 @@ export const inGerman = (f: FormContent, wording: Row): FormContent => ({
       : e
   ),
 });
+
+/** The client's own words that nobody has given or checked in German. */
+export const untranslated = (forms: FormContent[], wording: Row): Entry[] => {
+  const open = forms
+    .flatMap((f) => f.entries)
+    .filter((e) => e.own && !Object.hasOwn(wording, e.raw));
+  return open.filter((e, i) => open.findIndex((x) => x.raw === e.raw) === i);
+};
 
 /** The German text of a form, to copy into the portal of the office. */
 export function germanText(f: FormContent): string {

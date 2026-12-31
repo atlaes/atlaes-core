@@ -75,9 +75,9 @@ import {
 } from './rules';
 import {
   ANSWERS_LABEL,
-  answersToForward,
   fileLabels,
-  mayForwardFile,
+  offerOf,
+  versionAccepted,
 } from '../child-raising/forwarding';
 import { reopenWork, SETTLED_NOTE, uncheckedOf, type Reopened } from './undo';
 
@@ -132,6 +132,8 @@ export interface DispatchCandidate {
   answer: string | null;
   /** For the client. Empty when nothing says what it is: staff name it. */
   label: string;
+  /** Of a child-raising form or its answers. */
+  version: number | null;
   receivedOn: string | null;
   sentOn: string[];
 }
@@ -157,6 +159,7 @@ export interface DispatchView {
     documentId: string | null;
     fileType: string | null;
     answer: string | null;
+    version: number | null;
     requestId: string | null;
   }[];
   proofs: { documentId: string; fileName: string; fileType: string }[];
@@ -289,8 +292,9 @@ async function candidatesOf(
       )
       .map((f: any) => f.doc.id)
   );
+  const offer = await offerOf(exec, requests, answers);
   const ready = files.filter((f: any) =>
-    mayForwardFile(byId.get(f.row.customerTaskId)!)
+    offer.mayForwardFile(byId.get(f.row.customerTaskId)!)
   );
 
   const fromClient: DispatchCandidate[] = ready.map(({ row, doc }: any) => {
@@ -305,9 +309,10 @@ async function candidatesOf(
       fileType: doc.fileType,
       answer: null,
       label:
-        labels.get(doc.id) ||
+        labels.get(doc.id)?.label ||
         ROLE_WORDS[request.documentRole ?? ''] ||
         words(request.title),
+      version: labels.get(doc.id)?.version ?? null,
       receivedOn: row.createdAt ? todayBerlin(row.createdAt) : null,
       sentOn: sent.get(docKey(doc.id)) ?? [],
     };
@@ -315,7 +320,7 @@ async function candidatesOf(
   const known = new Set(fromClient.map((f) => f.documentId));
   return [
     ...fromClient,
-    ...answersToForward<any>(byId, answers).map((e): DispatchCandidate => {
+    ...offer.answersToForward(answers).map((e): DispatchCandidate => {
       const request = byId.get(e.requestId)!;
       return {
         source: 'answer',
@@ -330,6 +335,7 @@ async function candidatesOf(
           request.accepts === 'children'
             ? ANSWERS_LABEL
             : words(request.title) || 'your written answer',
+        version: request.accepts === 'children' ? versionAccepted(e) : null,
         receivedOn: todayBerlin(e.createdAt),
         sentOn: sent.get(keyOf({ source: 'answer', id: e.id })) ?? [],
       };
@@ -347,6 +353,7 @@ async function candidatesOf(
           fileType: doc.fileType,
           answer: null,
           label: ROLE_WORDS[row.documentRole] ?? '',
+          version: null,
           // Forms made here belong to the client too, but have no such role.
           receivedOn:
             ROLE_WORDS[row.documentRole] && doc.userId === clientId
@@ -505,6 +512,7 @@ export class DocumentDispatchesService {
                 documentId: i.documentId,
                 fileType: type,
                 answer: i.answerText,
+                version: i.version,
                 requestId: i.requestId,
               })),
             proofs: proofs
@@ -781,6 +789,7 @@ export class DocumentDispatchesService {
           label: labels[position],
           fileName: c.fileName,
           answerText: c.answer,
+          version: c.version,
         }))
       );
       await tx
@@ -865,6 +874,7 @@ export class DocumentDispatchesService {
           fileType: doc.fileType,
           answer: null,
           label: '',
+          version: null,
           receivedOn: null,
           sentOn: sent.get(docKey(doc.id)) ?? [],
         });

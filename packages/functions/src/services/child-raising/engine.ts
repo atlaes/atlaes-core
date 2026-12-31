@@ -257,7 +257,6 @@ const MISSING = 'Please answer this question.';
 function rowProblems(
   fields: readonly Field[],
   values: Values | Row,
-  today: string,
   path = ''
 ): Problem[] {
   const out: Problem[] = [];
@@ -269,35 +268,100 @@ function rowProblems(
       if (!rows.length && !f.optional)
         out.push({ field, message: 'Please add at least one entry.' });
       rows.forEach((r, i) =>
-        out.push(...rowProblems(f.fields!, r, today, `${field}.${i}.`))
+        out.push(...rowProblems(f.fields!, r, `${field}.${i}.`))
       );
       continue;
     }
-    if (!v) {
-      if (!f.optional) out.push({ field, message: MISSING });
-    } else if (
-      f.type === 'date' &&
-      f.key !== 'until' &&
-      v !== UNKNOWN &&
-      isBefore(today, String(v))
-    )
-      out.push({ field, message: 'This date is in the future.' });
+    if (!v && !f.optional) out.push({ field, message: MISSING });
   }
-  const from = values.from ?? values.householdFrom;
-  const to = values.to ?? values.householdTo;
-  if (
-    typeof from === 'string' &&
-    typeof to === 'string' &&
-    from &&
-    to &&
-    from !== UNKNOWN &&
-    to !== UNKNOWN &&
-    isBefore(to, from)
-  )
-    out.push({
-      field: path + (values.to !== undefined ? 'to' : 'householdTo'),
-      message: 'The end is before the start.',
-    });
+  return out;
+}
+
+const known = (v: unknown): string | null =>
+  typeof v === 'string' && v && v !== UNKNOWN ? v : null;
+
+/** Start and end within one part or row. */
+const SPANS = [
+  ['from', 'to', 'The end is before the start.'],
+  ['householdFrom', 'householdTo', 'The end is before the start.'],
+  ['issued', 'until', 'The end is before the start.'],
+  [
+    'movedToGermany',
+    'leftGermany',
+    'This is before the day you moved to Germany.',
+  ],
+  ['birthDate', 'deathDate', 'This is before the date of birth.'],
+] as const;
+/** Only while the child lives; in § 12 of all children together. */
+const IN_LIFE = [
+  'raised',
+  'care',
+  'interruptions',
+  'periods',
+  'householdFrom',
+  'householdTo',
+  'relationSince',
+];
+
+/**
+ * Dates that cannot be true, as far as they are known. Never stored, by the
+ * client or by staff; a change of another part can still lead to one.
+ */
+export function impossibleDates(
+  section: Section,
+  a: Answers,
+  today: string
+): (Problem & { label: string })[] {
+  const out: (Problem & { label: string })[] = [];
+  const children = section.childKey
+    ? [section.childKey]
+    : section.kind === 'carers'
+      ? a.children
+      : [];
+  const births = children.map((k) =>
+    known(valueOf(a, `child:${k}`, 'birthDate'))
+  );
+  const death = section.childKey
+    ? known(valueOf(a, `child:${section.childKey}`, 'deathDate'))
+    : null;
+  const problem = (
+    f: Field,
+    values: Values | Row,
+    inLife: boolean
+  ): string | null => {
+    const v = known(values[f.key])!;
+    if (f.key !== 'until' && isBefore(today, v))
+      return 'This date is in the future.';
+    const span = SPANS.find(([, to]) => to === f.key);
+    const start = span && known(values[span[0]]);
+    if (start && isBefore(v, start)) return span[2];
+    if (!inLife || !births.length) return null;
+    if (births.every((b) => b && isBefore(v, b)))
+      return births.length > 1
+        ? 'This is before the first child was born.'
+        : 'This is before the child was born.';
+    return death && isBefore(death, v) ? 'This is after the child died.' : null;
+  };
+  const check = (
+    fields: readonly Field[],
+    values: Values | Row,
+    path: string,
+    inLife: boolean
+  ): void => {
+    for (const f of visible(fields, values)) {
+      const lives = inLife || IN_LIFE.includes(f.key);
+      const v = values[f.key];
+      if (Array.isArray(v))
+        v.forEach((row, i) =>
+          check(f.fields!, row, `${path}${f.key}.${i}.`, lives)
+        );
+      else if (f.type === 'date' && known(v)) {
+        const message = problem(f, values, lives);
+        if (message) out.push({ field: path + f.key, label: f.label, message });
+      }
+    }
+  };
+  check(section.fields, a.sections[section.id] ?? {}, '', false);
   return out;
 }
 
@@ -306,8 +370,13 @@ export const problemsOf = (
   section: Section,
   a: Answers,
   today: string
-): Problem[] =>
-  rowProblems(section.fields, a.sections[section.id] ?? {}, today);
+): Problem[] => [
+  ...rowProblems(section.fields, a.sections[section.id] ?? {}),
+  ...impossibleDates(section, a, today).map(({ field, message }) => ({
+    field,
+    message,
+  })),
+];
 
 export interface NeededEvidence {
   childKey: string;

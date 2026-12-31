@@ -12,6 +12,7 @@ import {
   saveGerman,
   sendBack,
   startQuestionnaire,
+  withdrawAcceptance,
   type Changed,
   type ChildRaisingView,
   type CorrectBody,
@@ -27,6 +28,7 @@ import {
 } from '@/lib/child-raising-api';
 import {
   UNKNOWN,
+  changeLine,
   datesReadable,
   formStatus,
   formVersionLine,
@@ -80,9 +82,9 @@ export function ChildRaisingCard({
     queryFn: () => getChildRaising(claimId),
   });
   const letterId = useSearchParams().get('childRaisingLetter');
-  const [form, setForm] = useState<'start' | 'correct' | 'return' | null>(
-    letterId ? 'start' : null
-  );
+  const [form, setForm] = useState<
+    'start' | 'correct' | 'return' | 'withdraw' | null
+  >(letterId ? 'start' : null);
   const change = useMutation({
     mutationFn: (work: () => Promise<Changed>) => work(),
     onSuccess: ({ view }) => {
@@ -110,6 +112,9 @@ export function ChildRaisingCard({
   };
   const mayStart =
     !view.blocked && (!q || ['accepted', 'closed'].includes(q.state));
+  // What was accepted stays as it is.
+  const mayChange =
+    !view.blocked && !!q && ['open', 'received'].includes(q.state);
   const toggle = (name: typeof form) => {
     change.reset();
     setForm(form === name ? null : name);
@@ -126,20 +131,16 @@ export function ChildRaisingCard({
       )}
       {q && <Overview q={q} view={view} work={work} />}
 
+      {q?.canAccept && <Accept key={q.revision} q={q} work={work} />}
       <div className="flex flex-wrap gap-2">
-        {q?.canAccept && (
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={change.isPending}
-            onClick={() => work.run(() => acceptAnswers(claimId, ''))}
-          >
-            Accept the answers
-          </Button>
-        )}
-        {q && !view.blocked && (
+        {q && mayChange && (
           <Button size="sm" onClick={() => toggle('correct')}>
             Correct an answer
+          </Button>
+        )}
+        {q?.state === 'accepted' && !view.blocked && (
+          <Button size="sm" onClick={() => toggle('withdraw')}>
+            Take the acceptance back
           </Button>
         )}
         {q && !view.blocked && q.state !== 'open' && (
@@ -160,8 +161,11 @@ export function ChildRaisingCard({
       {form === 'start' && mayStart && (
         <StartForm work={work} letterId={letterId} again={!!q} />
       )}
-      {form === 'correct' && q && !view.blocked && (
+      {form === 'correct' && q && mayChange && (
         <CorrectForm key={q.revision} q={q} work={work} />
+      )}
+      {form === 'withdraw' && q?.state === 'accepted' && (
+        <WithdrawForm work={work} />
       )}
       {form === 'return' && q && q.state !== 'open' && (
         <ReturnForm q={q} work={work} />
@@ -177,6 +181,83 @@ export function ChildRaisingCard({
       )}
       {q && <History q={q} work={work} />}
     </div>
+  );
+}
+
+/** Words nobody gave in German are named; a tick lets them go out as is. */
+function Accept({ q, work }: { q: Questionnaire; work: Work }) {
+  const [asItIs, setAsItIs] = useState(false);
+  const open = q.untranslated;
+  return (
+    <div className="space-y-2">
+      {open.length > 0 && (
+        <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+          <p className="font-medium">
+            In the German text, but still in the client’s own words:
+          </p>
+          <ul className="list-disc pl-5">
+            {open.map((u) => (
+              <li key={u.text} className="break-words">
+                {u.label}: “{u.text}”
+              </li>
+            ))}
+          </ul>
+          <p>
+            Open “Check the answers” and choose “Write it in German”. If the
+            words are German already, save them as they are.
+          </p>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={asItIs}
+              onChange={(e) => setAsItIs(e.target.checked)}
+            />
+            I have read these words. They can go to the pension office as they
+            are.
+          </label>
+        </div>
+      )}
+      <Button
+        size="sm"
+        variant="primary"
+        disabled={work.busy || (open.length > 0 && !asItIs)}
+        onClick={() => work.run(() => acceptAnswers(work.claimId, asItIs))}
+      >
+        Accept the answers
+      </Button>
+    </div>
+  );
+}
+
+function WithdrawForm({ work }: { work: Work }) {
+  const [reason, setReason] = useState('');
+  const ready = !!reason.trim() && !work.busy;
+  return (
+    <form
+      className={formClass}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready)
+          work.run(() => withdrawAcceptance(work.claimId, reason.trim()));
+      }}
+    >
+      <p>
+        The answers go back to our check. They can be corrected then, and cannot
+        be forwarded until they are accepted again. The client gets no e-mail.
+      </p>
+      <Field label="Why?">
+        <input
+          maxLength={1000}
+          className={inputClass}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </Field>
+      <Button type="submit" size="sm" disabled={!ready}>
+        {work.busy ? 'Saving…' : 'Take it back'}
+      </Button>
+    </form>
   );
 }
 
@@ -242,6 +323,7 @@ function Overview({
   work: Work;
 }) {
   const status = questionnaireStatus(q);
+  const mayChange = !view.blocked && ['open', 'received'].includes(q.state);
   return (
     <>
       <div>
@@ -277,7 +359,7 @@ function Overview({
       <ul className="divide-y divide-gray-100">
         {q.forms.map((f) => (
           <li key={f.key} className="space-y-2 py-3">
-            <FormRow form={f} work={work} />
+            <FormRow form={f} work={work} mayChange={mayChange} />
           </li>
         ))}
       </ul>
@@ -301,7 +383,15 @@ function Overview({
   );
 }
 
-function FormRow({ form: f, work }: { form: QuestionnaireForm; work: Work }) {
+function FormRow({
+  form: f,
+  work,
+  mayChange,
+}: {
+  form: QuestionnaireForm;
+  work: Work;
+  mayChange: boolean;
+}) {
   const status = formStatus(f);
   const parent = parentLine(f);
   const missing = f.versions[0]?.notPlaced ?? [];
@@ -339,6 +429,7 @@ function FormRow({ form: f, work }: { form: QuestionnaireForm; work: Work }) {
                 e.section !== f.entries[i - 1]?.section ? e.section : null
               }
               work={work}
+              mayChange={mayChange}
             />
           ))}
         </ul>
@@ -373,10 +464,12 @@ function Entry({
   e,
   heading,
   work,
+  mayChange,
 }: {
   e: FormEntry;
   heading: string | null;
   work: Work;
+  mayChange: boolean;
 }) {
   const [german, setGerman] = useState<string | null>(null);
   return (
@@ -390,7 +483,7 @@ function Entry({
           {e.de}: {e.german}
         </p>
         <span className="flex gap-2">
-          {e.own && german === null && (
+          {e.own && mayChange && german === null && (
             <Button size="sm" onClick={() => setGerman(e.german)}>
               Write it in German
             </Button>
@@ -911,6 +1004,15 @@ function History({ q, work }: { q: Questionnaire; work: Work }) {
         {q.history.map((h) => (
           <li key={h.version}>
             {historyLine(h, (iso) => formatDate(iso, true))}
+            {h.changes.length > 0 && (
+              <ul className="list-disc pl-5">
+                {h.changes.map((c, i) => (
+                  <li key={i} className="break-words">
+                    {changeLine(c)}
+                  </li>
+                ))}
+              </ul>
+            )}
           </li>
         ))}
         {q.earlierFiles.map((f) => (

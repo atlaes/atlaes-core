@@ -20,14 +20,17 @@ import { PDFDocument } from 'pdf-lib';
 import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
 import * as mail from '../services/email';
-import { documents, signatures } from '../drizzle/schema/shared';
+import { auditLogs, documents, signatures } from '../drizzle/schema/shared';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
 import {
   childRaisingForms,
   childRaisingQuestionnaires,
   childRaisingVersions,
 } from '../drizzle/schema/child-raising';
-import { clientRequests } from '../drizzle/schema/client-requests';
+import {
+  clientRequestEvents,
+  clientRequests,
+} from '../drizzle/schema/client-requests';
 import {
   clientContactLog,
   clientTaskDocuments,
@@ -39,6 +42,13 @@ import {
 } from '../drizzle/schema/document-dispatches';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { letterActions } from '../drizzle/schema/letter-actions';
+import { officeItems } from '../services/client-reminders/office-requests';
+import {
+  mayBeReminded,
+  REMIND_OF_CHILD_RAISING,
+} from '../services/client-reminders/request-kinds';
+import { openRequest } from '../services/client-requests/store';
+import { DEFAULT_DOCUMENT_REMINDERS } from '../services/ops-settings';
 import { claimCase } from '../services/client-updates/case-columns';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import {
@@ -213,6 +223,41 @@ const confirmAll = async (requestId: string) => {
     })
   ).questionnaire;
 };
+/** A letter that asks for the questionnaire. */
+async function newLetter(id: string) {
+  const [letter] = await db
+    .insert(lawFirmLetters)
+    .values({
+      claimId: id,
+      knownClaimId: id,
+      lawFirmId: w.firmId(),
+      fileName: 'letter.pdf',
+      s3Key: `test/${id}/letter.pdf`,
+      fileType: 'application/pdf',
+      fileSize: 1,
+      fileSha256: randomUUID(),
+      status: 'filed',
+      ocrStatus: 'done',
+      matchReason: 'Test',
+    } as any)
+    .returning();
+  const [action] = await db
+    .insert(letterActions)
+    .values({
+      letterId: letter.id,
+      claimId: id,
+      kind: 'start_child_periods',
+      title: 'Child-raising periods',
+      position: 0,
+    } as any)
+    .returning();
+  return {
+    letterId: letter.id as string,
+    action: () => w.one(letterActions, eq(letterActions.id, action.id)),
+  };
+}
+/** The answers here are all "Specimen": read, and good as they are. */
+const accept = (id: string) => staff(id, 'accept', { untranslatedOk: true });
 const requestsOf = (claimId: string): Promise<any[]> =>
   db.select().from(clientRequests).where(eq(clientRequests.claimId, claimId));
 const DISPATCH = '/admin/document-dispatches/claims';
@@ -261,8 +306,10 @@ afterAll(async () => {
   await db
     .update(claimsTable)
     .set({ signatureId: null })
-    .where(eq(claimsTable.userId, w.ids.client));
-  await db.delete(signatures).where(eq(signatures.userId, w.ids.client));
+    .where(inArray(claimsTable.userId, [w.ids.client, w.ids.firm]));
+  await db
+    .delete(signatures)
+    .where(inArray(signatures.userId, [w.ids.client, w.ids.firm]));
   await w.stop();
 });
 beforeEach(() => {
@@ -286,21 +333,54 @@ afterEach(() => {
 });
 
 describe('the migrations', () => {
-  it('run twice, and keep what the check allowed before', async () => {
-    for (const name of ['0141_child_raising', '0142_child_raising_request'])
-      for (const part of readFileSync(
-        `src/drizzle/migrations/${name}.sql`,
-        'utf8'
-      ).split('--> statement-breakpoint'))
-        await db.execute(sql.raw(part));
+  const ALL = ['files', 'text', 'both', 'signature', 'questions', 'children'];
+  const run = async (name: string) => {
+    for (const part of readFileSync(
+      `src/drizzle/migrations/${name}.sql`,
+      'utf8'
+    ).split('--> statement-breakpoint'))
+      await db.execute(sql.raw(part));
+  };
+  const allowed = async (): Promise<string[]> => {
     const found = (await db.execute(
-      sql`select pg_get_constraintdef(c.oid) as def from pg_constraint c join pg_class t on t.oid = c.conrelid where t.relname = 'client_requests' and c.contype = 'c' and pg_get_constraintdef(c.oid) like '%signature%'`
+      sql`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'client_requests_accepts_check'`
     )) as any;
-    const [{ def }] = found.rows ?? found;
-    for (const v of ['files', 'text', 'both', 'signature', 'children'])
-      expect(def).toContain(`'${v}'`);
-    expect(def.match(/children/g)).toHaveLength(1);
+    const rows = found.rows ?? found;
+    expect(rows).toHaveLength(1);
+    return [...rows[0].def.matchAll(/'(\w+)'/g)].map((m: any) => m[1]);
+  };
+
+  it('run twice', async () => {
+    for (const name of [
+      '0141_child_raising',
+      '0142_child_raising_request',
+      '0143_dispatch_item_version',
+    ]) {
+      await run(name);
+      await run(name);
+    }
+    expect(await allowed()).toEqual(ALL);
   });
+
+  // The list of today, and the one of the clarification requests (0138).
+  it.each([[ALL.slice(0, 4)], [ALL.slice(0, 5)]])(
+    'after a check for %j the same six are allowed',
+    async (before) => {
+      const list = before.map((v) => `'${v}'`).join(', ');
+      await db.execute(
+        sql.raw(
+          'ALTER TABLE claims.client_requests DROP CONSTRAINT client_requests_accepts_check'
+        )
+      );
+      await db.execute(
+        sql.raw(
+          `ALTER TABLE claims.client_requests ADD CONSTRAINT client_requests_accepts_check CHECK (accepts IN (${list})) NOT VALID`
+        )
+      );
+      await run('0142_child_raising_request');
+      expect(await allowed()).toEqual(ALL);
+    }
+  );
 });
 
 describe('starting it', () => {
@@ -348,45 +428,19 @@ describe('starting it', () => {
 
   it('settles the action of the letter when it is accepted', async () => {
     const id = await newClaim();
-    const [letter] = await db
-      .insert(lawFirmLetters)
-      .values({
-        claimId: id,
-        knownClaimId: id,
-        lawFirmId: w.firmId(),
-        fileName: 'letter.pdf',
-        s3Key: `test/${id}/letter.pdf`,
-        fileType: 'application/pdf',
-        fileSize: 1,
-        fileSha256: randomUUID(),
-        status: 'filed',
-        ocrStatus: 'done',
-        matchReason: 'Test',
-      } as any)
-      .returning();
-    const [action] = await db
-      .insert(letterActions)
-      .values({
-        letterId: letter.id,
-        claimId: id,
-        kind: 'start_child_periods',
-        title: 'Child-raising periods',
-        position: 0,
-      } as any)
-      .returning();
-    const stateOf = () => w.one(letterActions, eq(letterActions.id, action.id));
-    const requestId = await start(id, { letterId: letter.id });
+    const { letterId, action: stateOf } = await newLetter(id);
+    const requestId = await start(id, { letterId });
     expect(await stateOf()).toMatchObject({
       status: 'open',
       clientRequestId: requestId,
     });
     await fill(requestId, 'mother', ['biological'], SOLE);
     await confirmAll(requestId);
-    good(await staff(id, 'accept'));
+    good(await accept(id));
     expect((await stateOf()).status).toBe('done');
     const wrong = await staff(await newClaim(), 'start', {
       message: 'x',
-      letterId: letter.id,
+      letterId,
     });
     expect(wrong.status).toBe(400);
   });
@@ -446,7 +500,7 @@ describe('without the official PDFs', () => {
       {}
     );
     expect(generic.status).not.toBe(200);
-    good(await staff(id, 'accept'));
+    good(await accept(id));
     const list = await offered(id);
     expect(list.map((c) => c.label).sort()).toEqual([
       'answers about raising your children',
@@ -529,7 +583,7 @@ describe('corrections', () => {
     const input = {
       change: {
         section: section.id,
-        values: { ...section.values, householdFrom: '2009-02' },
+        values: { ...section.values, householdFrom: '2010-05-15' },
       },
       revision: before.revision,
       channel: 'phone',
@@ -587,7 +641,7 @@ describe('corrections', () => {
       'superseded',
     ]);
     expect(after.earlierFiles).toHaveLength(1);
-    good(await staff(id, 'accept'));
+    good(await accept(id));
     // The unreadable scan is kept, and not offered for forwarding.
     expect(
       (await offered(id)).filter((c) => c.source === 'client_file')
@@ -670,7 +724,7 @@ describe('with an official PDF', () => {
       state: 'received',
       answers: ['I cannot obtain this signature: We have no contact'],
     });
-    good(await staff(id, 'accept'));
+    good(await accept(id));
   });
 
   it('a changed form takes both signatures back and keeps the files', async () => {
@@ -729,7 +783,7 @@ describe('with an official PDF', () => {
     const requestId = await start(id);
     await fill(requestId, 'mother', ['biological', 'foster', 'foster'], SOLE);
     await confirmAll(requestId);
-    good(await staff(id, 'accept'));
+    good(await accept(id));
     const items = (await offered(id))
       .filter((c) => /^(V08|birth)/.test(c.label))
       .map(({ source, id: item, label }) => ({ source, id: item, label }));
@@ -790,5 +844,454 @@ describe('with an official PDF', () => {
     );
     const [f] = (await cardOf(id)).forms;
     expect(f.versions[0].forwardedOn).toEqual([today]);
+    const [d] = good(
+      await w.call('case_manager', 'GET', `${DISPATCH}/${id}`)
+    ).dispatches;
+    const of = (label: RegExp) =>
+      d.items.filter((i: any) => label.test(i.label));
+    expect(of(/^V08/).map((i: any) => i.version)).toEqual([1, 1, 1]);
+    expect(of(/^birth/)[0].version).toBeNull();
+  });
+});
+
+/** Answered, confirmed and accepted: a mother with one child. */
+async function accepted(over: Record<string, Over> = {}, letterId?: string) {
+  const id = await newClaim();
+  return { id, ...(await acceptedOn(id, over, letterId)) };
+}
+async function acceptedOn(
+  id: string,
+  over: Record<string, Over> = {},
+  letterId?: string
+) {
+  const requestId = await start(id, letterId ? { letterId } : {});
+  const [key] = await fill(requestId, 'mother', ['biological'], {
+    ...SOLE,
+    ...over,
+  });
+  await confirmAll(requestId);
+  good(await accept(id));
+  return { requestId, key };
+}
+const texts = async (id: string) =>
+  (await offered(id)).filter((c) => c.source === 'answer');
+/** What is offered of the questionnaire, texts and files. */
+const ofRequest = async (id: string) =>
+  (await offered(id)).filter((c) => c.requestId);
+const correctChild = async (id: string, key: string, values: object) => {
+  const q = await cardOf(id);
+  const s = q.sections.find((x: any) => x.id === `child:${key}`);
+  return staff(id, 'correct', {
+    change: { section: s.id, values: { ...s.values, ...values } },
+    revision: q.revision,
+    channel: 'phone',
+    note: 'Client called',
+  });
+};
+const recordSent = async (id: string, items: any[]) => {
+  const proof = new FormData();
+  proof.append('file', w.pdf(null));
+  proof.append('purpose', 'proof');
+  const { documentId } = good(
+    await w.call('case_manager', 'POST', `${DISPATCH}/${id}/files`, proof)
+  );
+  return w.call('case_manager', 'POST', `${DISPATCH}/${id}`, {
+    key: randomUUID(),
+    forwardedOn: today,
+    channel: 'portal',
+    pensionOffice: 'DRV Nord',
+    submittedBy: w.ids.case_manager,
+    items: items.map(({ source, id: item, label }) => ({
+      source,
+      id: item,
+      label,
+    })),
+    proofIds: [documentId],
+  });
+};
+
+describe('somebody else', () => {
+  it('another client finds nothing, also not through their own request', async () => {
+    const id = await newClaim();
+    const requestId = await start(id);
+    const [key] = await fill(requestId, 'mother', ['biological'], SOLE);
+    const v = good(await post(requestId, 'prepare')).questionnaire;
+    const form = v.forms[0].id;
+    const file = v.evidence[0].file.id;
+    const scan = new FormData();
+    scan.set('file', w.pdf(null));
+    scan.set('childKey', key);
+    scan.set('kind', 'birth_certificate');
+    const own = await newClaim({ userId: w.ids.firm });
+    const ownRequest = await start(own);
+    const go = (method: 'GET' | 'POST', path: string, body?: any) =>
+      w.call('firm', method, `/account/child-raising/${path}`, body);
+    expect((await go('GET', ownRequest)).status).toBe(200);
+    const tries: ['GET' | 'POST', string, any?][] = [
+      ['GET', ''],
+      ['POST', '/answers', { change: { addChild: true }, revision: 1 }],
+      ['POST', '/evidence', scan],
+      ['POST', `/evidence/${file}/remove`, {}],
+      ['POST', '/prepare', {}],
+      ['POST', '/confirm', { forms: [form] }],
+      ['POST', '/no-signature', { form, explanation: 'x' }],
+    ];
+    for (const [method, path, body] of tries) {
+      const r = await go(method, `${requestId}${path}`, body);
+      expect(r.status, path).toBe(404);
+      expect(JSON.stringify(r.body)).not.toContain('Kim1');
+    }
+    // Ids of the other client through a request of one's own.
+    const mixed: [string, any][] = [
+      [`/evidence/${file}/remove`, {}],
+      ['/confirm', { forms: [form] }],
+      ['/no-signature', { form, explanation: 'x' }],
+    ];
+    for (const [path, body] of mixed)
+      expect(
+        (await go('POST', `${ownRequest}${path}`, body)).status
+      ).toBeGreaterThanOrEqual(400);
+    const after = await look(requestId);
+    expect(after.revision).toBe(v.revision);
+    expect(after.evidence).toEqual(v.evidence);
+  });
+
+  it('the caller role reads neither the card nor the text', async () => {
+    const { id } = await accepted();
+    for (const path of [
+      `${ADMIN}/${id}`,
+      `/admin/client-requests/claims/${id}`,
+      `${DISPATCH}/${id}`,
+    ])
+      expect((await w.call('caller', 'GET', path)).status, path).toBe(403);
+    const back = { reason: 'x' };
+    expect(
+      (await staff(id, 'withdraw-acceptance', back, 'caller')).status
+    ).toBe(403);
+  });
+});
+
+describe('after the acceptance', () => {
+  it('the client cannot change anything', async () => {
+    const { requestId, key } = await accepted();
+    const v = await look(requestId);
+    const change = { addChild: true };
+    for (const r of [
+      await post(requestId, 'answers', { change, revision: v.revision }),
+      await upload(requestId, key),
+      await post(requestId, 'prepare'),
+      await post(requestId, 'confirm', { forms: [v.forms[0].id] }),
+    ])
+      expect(r.status).toBe(409);
+    expect((await look(requestId)).revision).toBe(v.revision);
+  });
+
+  it('staff cannot either, until they take the acceptance back', async () => {
+    const { id, key } = await accepted({
+      service: { international: 'yes', internationalDetails: 'At a school' },
+    });
+    const before = await texts(id);
+    expect(before).toHaveLength(1);
+    expect(before[0].answer).toContain('Kim1');
+    const file = (await offered(id)).find((c) => c.source === 'client_file');
+    for (const r of [
+      await correctChild(id, key, { firstName: 'Corrected' }),
+      await staff(id, 'german', { text: 'At a school', german: 'Schule' }),
+      await staff(id, 'link-file', {
+        childKey: key,
+        kind: 'birth_certificate',
+        documentId: file.documentId,
+      }),
+    ])
+      expect(r).toMatchObject({ status: 409, body: { code: 'accepted' } });
+    expect(await texts(id)).toEqual(before);
+    expect(before[0].version).toBe(1);
+    expect((await cardOf(id)).accepted).toEqual({ version: 1, current: true });
+
+    expect((await staff(id, 'withdraw-acceptance')).status).toBe(400);
+    const { view } = good(
+      await staff(id, 'withdraw-acceptance', { reason: 'A name is wrong' })
+    );
+    expect(view.questionnaire).toMatchObject({
+      state: 'received',
+      accepted: null,
+      canAccept: true,
+    });
+    expect(await ofRequest(id)).toEqual([]);
+    const again = await staff(id, 'withdraw-acceptance', { reason: 'x' });
+    expect(again.status).toBe(409);
+    const [request] = await requestsOf(id);
+    expect(request).toMatchObject({ closedAt: null, closeReason: null });
+    const events: any[] = await db
+      .select()
+      .from(clientRequestEvents)
+      .where(eq(clientRequestEvents.requestId, request.id));
+    expect(events.find((e) => e.action === 'accept_withdrawn')).toMatchObject({
+      text: 'A name is wrong',
+      actorId: w.ids.case_manager,
+    });
+    const logged: any[] = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, id),
+          eq(auditLogs.action, 'child_raising_acceptance_withdrawn')
+        )
+      );
+    expect(logged).toHaveLength(1);
+    // The text of the first acceptance cannot be recorded any more.
+    expect((await recordSent(id, before)).status).toBe(409);
+  });
+
+  it('the record names the text and the version that went out', async () => {
+    const { id, requestId, key } = await accepted();
+    good(await staff(id, 'withdraw-acceptance', { reason: 'A name is wrong' }));
+    good(await correctChild(id, key, { firstName: 'Corrected' }));
+    expect(await texts(id)).toEqual([]);
+    const back = { message: 'Please confirm.', items: [] };
+    good(await staff(id, 'send-back', back));
+    await confirmAll(requestId);
+    good(await accept(id));
+    const [text] = await texts(id);
+    // 1 confirmed, 2 corrected, 3 confirmed again.
+    expect(text.version).toBe(3);
+    expect(text.answer).toContain('Corrected');
+    expect(text.answer).not.toContain('Kim1');
+    good(await recordSent(id, [text]));
+    const [{ i }]: any[] = await db
+      .select({ i: documentDispatchItems })
+      .from(documentDispatchItems)
+      .innerJoin(
+        documentDispatches,
+        eq(documentDispatches.id, documentDispatchItems.dispatchId)
+      )
+      .where(eq(documentDispatches.claimId, id));
+    expect(i).toMatchObject({ version: 3, answerText: text.answer });
+    expect((await correctChild(id, key, { firstName: 'Kai' })).status).toBe(
+      409
+    );
+  });
+
+  it('sending it back takes the acceptance back too', async () => {
+    const { id, requestId } = await accepted();
+    good(await staff(id, 'send-back', { message: 'One more.', items: [] }));
+    expect(await ofRequest(id)).toEqual([]);
+    expect((await look(requestId)).state).toBe('open');
+  });
+
+  it('another address on the claim: not offered, and the card says so', async () => {
+    const { id } = await accepted();
+    await db
+      .update(claimsTable)
+      .set({ currentCity: 'Mumbai' })
+      .where(eq(claimsTable.id, id));
+    expect(await ofRequest(id)).toEqual([]);
+    expect((await cardOf(id)).accepted).toEqual({
+      version: null,
+      current: false,
+    });
+  });
+
+  it('taken back, the action of the letter is open again', async () => {
+    const id = await newClaim();
+    const { letterId, action } = await newLetter(id);
+    await acceptedOn(id, {}, letterId);
+    expect((await action()).status).toBe('done');
+    good(await staff(id, 'withdraw-acceptance', { reason: 'Wrong' }));
+    expect((await action()).status).toBe('open');
+  });
+});
+
+describe('words that are not German yet', () => {
+  it('are named, and need a tick or a German wording', async () => {
+    const id = await newClaim();
+    const requestId = await start(id);
+    const [key] = await fill(requestId, 'mother', ['biological'], {
+      ...SOLE,
+      support: { needed: 'yes', details: 'Large print' },
+    });
+    const { sections } = await look(requestId);
+    // The page of the client is told nothing of this.
+    expect(JSON.stringify(sections)).not.toContain('"words"');
+    const s = sections.find((x: any) => x.id === `child:${key}`);
+    await save(requestId, {
+      section: s.id,
+      values: { ...s.values, citizenship: 'British and Indian' },
+    });
+    const you = sections.find((x: any) => x.id === 'applicant');
+    await save(requestId, {
+      section: you.id,
+      values: { ...you.values, otherCitizenships: '' },
+    });
+    await confirmAll(requestId);
+    expect((await cardOf(id)).untranslated).toEqual([
+      { label: 'Citizenship(s)', text: 'British and Indian' },
+      {
+        label: 'Which form, for example large print or audio?',
+        text: 'Large print',
+      },
+    ]);
+    const refused = await staff(id, 'accept');
+    expect(refused).toMatchObject({
+      status: 409,
+      body: { code: 'untranslated' },
+    });
+    expect(refused.body.error).toContain('British and Indian');
+    expect((await requestsOf(id))[0].state).toBe('received');
+
+    const german = (text: string, to: string) =>
+      staff(id, 'german', { text, german: to });
+    good(await german('British and Indian', 'britisch und indisch'));
+    // Good as it is: saved without a change.
+    good(await german('Large print', 'Large print'));
+    const q = await cardOf(id);
+    expect(q.untranslated).toEqual([]);
+    expect(q.history[1].changes).toEqual([
+      {
+        section: 'German wording',
+        label: 'British and Indian',
+        from: null,
+        to: 'britisch und indisch',
+      },
+    ]);
+    good(await staff(id, 'accept'));
+    expect((await texts(id))[0].answer).toContain('britisch und indisch');
+  });
+});
+
+describe('dates that cannot be', () => {
+  it('are refused for the client and for staff', async () => {
+    const id = await newClaim();
+    const requestId = await start(id);
+    const [key] = await fill(requestId, 'mother', ['biological'], SOLE);
+    const v = await look(requestId);
+    const s = v.sections.find((x: any) => x.id === `child:${key}`);
+    const period = (from: string, to: string) => ({
+      raised: [{ from, to, country: 'DE' }],
+    });
+    const cases: [object, RegExp][] = [
+      [period('2001-01', '2015-01'), /before the child was born/],
+      [period('2012', '2011'), /end is before the start/],
+      [{ birthDate: addDaysIso(today, 1), raised: [] }, /in the future/],
+      [{ deathDate: '2009-01' }, /before the date of birth/],
+      [
+        { deathDate: '2012-01', ...period('2010-05', '2014') },
+        /after the child died/,
+      ],
+    ];
+    for (const [values, says] of cases) {
+      const r = await post(requestId, 'answers', {
+        change: { section: s.id, values: { ...s.values, ...values } },
+        revision: v.revision,
+      });
+      expect(r, JSON.stringify(values)).toMatchObject({
+        status: 400,
+        body: { code: 'answer' },
+      });
+      expect(r.body.error).toMatch(says);
+    }
+    expect((await look(requestId)).revision).toBe(v.revision);
+    await confirmAll(requestId);
+    for (const [values, says] of cases) {
+      const r = await correctChild(id, key, values);
+      expect(r.status).toBe(400);
+      expect(r.body.error).toMatch(says);
+    }
+    expect((await cardOf(id)).canAccept).toBe(true);
+  });
+});
+
+describe('a correction', () => {
+  it('shows old and new, by whom and when; the confirmed version stays', async () => {
+    const id = await newClaim();
+    const requestId = await start(id);
+    const [key] = await fill(requestId, 'mother', ['biological'], SOLE);
+    await confirmAll(requestId);
+    const versions = (): Promise<any[]> =>
+      db
+        .select({ v: childRaisingVersions })
+        .from(childRaisingVersions)
+        .innerJoin(
+          childRaisingQuestionnaires,
+          eq(
+            childRaisingQuestionnaires.id,
+            childRaisingVersions.questionnaireId
+          )
+        )
+        .where(eq(childRaisingQuestionnaires.claimId, id))
+        .orderBy(childRaisingVersions.version);
+    const [confirmed] = await versions();
+    good(
+      await correctChild(id, key, {
+        firstName: 'Kai',
+        raised: [{ from: '2010-06', to: '', country: 'Germany' }],
+      })
+    );
+    const { history } = await cardOf(id);
+    expect(history[0]).toMatchObject({
+      version: 2,
+      byClient: false,
+      by: { id: w.ids.case_manager },
+      at: expect.stringMatching(/^20/),
+      changes: [
+        { label: 'First name(s)', from: 'Kim1', to: 'Kai' },
+        {
+          label: 'When did you raise this child? (1)',
+          from: expect.stringContaining('From: May 2010'),
+          to: expect.stringContaining('From: June 2010'),
+        },
+      ],
+    });
+    expect(history[1]).toMatchObject({
+      version: 1,
+      byClient: true,
+      changes: [],
+    });
+    expect((await versions())[0]).toEqual(confirmed);
+    expect(confirmed.v.answers.sections[`child:${key}`].firstName).toBe('Kim1');
+  });
+});
+
+describe('reminders', () => {
+  it('no reminder e-mail about the questionnaire', async () => {
+    const id = await newClaim();
+    const dates = {
+      dueDate: addDaysIso(today, 14),
+      officeDeadline: addDaysIso(today, 40),
+    };
+    const requestId = await start(id, dates);
+    const other = await db.transaction((tx: any) =>
+      openRequest(
+        tx,
+        {
+          claimId: id,
+          kind: 'evidence',
+          text: 'A payslip',
+          accepts: 'files',
+          ...dates,
+        },
+        { actorId: w.ids.case_manager }
+      )
+    );
+    await db
+      .update(clientRequests)
+      .set({ emailedRound: 1 })
+      .where(eq(clientRequests.claimId, id));
+    const items = await officeItems(
+      db,
+      { ...DEFAULT_DOCUMENT_REMINDERS.officeRequests, startsOn: today },
+      new Date(),
+      id
+    );
+    const of = (r: string) => items.find((i) => i.requestId === r);
+    // Another request with the same dates is reminded of.
+    expect(of(other.request.id)?.mailable).toBe(true);
+    expect(of(requestId)?.mailable).toBe(false);
+    // Staff still follow up.
+    expect(of(requestId)?.plan.followUpOn).toBeTruthy();
+    expect(REMIND_OF_CHILD_RAISING).toBe(false);
+    expect(mayBeReminded({ accepts: 'children' }, true)).toBe(true);
+    expect(mayBeReminded({ accepts: 'both' })).toBe(true);
   });
 });

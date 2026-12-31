@@ -13,6 +13,7 @@ import {
   cleanSection,
   emptyAnswers,
   isBefore,
+  impossibleDates,
   isPartialDate,
   neededEvidence,
   problemsOf,
@@ -35,6 +36,7 @@ import {
   templates,
   type FormTemplate,
 } from './official-forms';
+import { changesBetween } from './changes';
 import { SECTIONS } from './questions';
 import { branchesOf, childConfirmation } from './supplements';
 
@@ -398,8 +400,9 @@ describe('answers', () => {
     b.sections['child:c1'].birthPlace = '';
     b.sections['child:c1'].birthDate = '2030';
     expect(problemsOf(first, b, TODAY).map((p) => p.field)).toEqual([
-      'birthDate',
       'birthPlace',
+      'birthDate',
+      'raised.0.from',
       'raised.0.to',
     ]);
     expect(problemsOf(first, a, TODAY)).toEqual([]);
@@ -509,6 +512,111 @@ describe('forms and German text', () => {
         (e) => e.key === 'child1.birthPlace'
       )
     ).toMatchObject({ value: 'Not known', valueDe: 'nicht bekannt' });
+  });
+});
+
+describe('dates that cannot be true', () => {
+  const at = (id: string, values: Values) => {
+    const a = make('father', ['foster', 'biological']);
+    a.sections[id] = { ...a.sections[id], ...values };
+    const section = sectionsOf(a).find((s) => s.id === id)!;
+    return impossibleDates(section, a, TODAY).map((p) => p.field);
+  };
+  it.each<[string, Values, string[]]>([
+    ['child:c1', { raised: [{ from: '2010-04', to: '' }] }, ['raised.0.from']],
+    // No more exact than it is known.
+    ['child:c1', { raised: [{ from: '2010', to: '' }] }, []],
+    ['child:c1', { birthDate: 'unknown', raised: [{ from: '1999' }] }, []],
+    ['child:c1', { birthDate: '2028' }, ['birthDate', 'raised.0.from']],
+    ['child:c1', { deathDate: '2010-05-03' }, ['deathDate']],
+    ['applicant', { leftGermany: '2004' }, ['leftGermany']],
+    ['supplement:c1', { householdFrom: '2009' }, ['householdFrom']],
+    [
+      'supplement:c1',
+      { householdFrom: '2012', householdTo: '2011' },
+      ['householdTo'],
+    ],
+    ['supplement:c1', { relationSince: '2009-12' }, ['relationSince']],
+    [
+      'supplement:c1',
+      { care: [{ from: '2011', to: '2027-02', who: 'me_alone' }] },
+      ['care.0.to'],
+    ],
+    ['residence', { periods: [{ from: '1999', to: '2001' }] }, []],
+    [
+      'residence',
+      { periods: [{ from: '2001', to: '1999' }] },
+      ['periods.0.to'],
+    ],
+  ])('%s %j', (id, values, wrong) => {
+    expect(at(id, values)).toEqual(wrong);
+  });
+
+  it('a permit can end in the future, but not before it was issued', () => {
+    const permit = (until: string) =>
+      at('nationality', {
+        permit: 'yes',
+        permits: [{ kind: 'EU', issued: '2020', until }],
+      });
+    expect(permit('2030')).toEqual([]);
+    expect(permit('2019')).toEqual(['permits.0.until']);
+  });
+
+  it('care in § 12 counts from the first child', () => {
+    const a = make('mother', ['biological', 'biological'], {
+      arrangement: 'joint',
+      interrupted: 'no',
+      otherPrimary: 'no',
+    });
+    a.sections['child:c2'].birthDate = '2013';
+    const wrong = (from: string) => {
+      a.sections.carers = { periods: [{ from, to: '2012', who: 'me' }] };
+      const section = sectionsOf(a).find((s) => s.id === 'carers')!;
+      return impossibleDates(section, a, TODAY);
+    };
+    expect(wrong('2011')).toEqual([]);
+    expect(wrong('2009')).toMatchObject([
+      { field: 'periods.0.from', label: 'From' },
+    ]);
+  });
+});
+
+describe('what a correction changed', () => {
+  it('questions, rows, children and reasons, old and new', () => {
+    const before = make('mother', ['biological', 'biological']);
+    const after = structuredClone(before);
+    after.sections['child:c1'].relation = 'adopted';
+    after.sections['child:c1'].raised = [];
+    after.noEvidence['c1:birth_certificate'] = 'Lost';
+    after.children = ['c1'];
+    delete after.sections['child:c2'];
+    expect(changesBetween(before, before)).toEqual([]);
+    expect(changesBetween(before, after)).toEqual([
+      {
+        section: 'Children',
+        label: 'Child in this request',
+        from: 'Kim2 Specimen',
+        to: null,
+      },
+      {
+        section: 'The child (Kim1 Specimen)',
+        label: 'What is the child to you?',
+        from: 'My biological child',
+        to: 'My adopted child',
+      },
+      {
+        section: 'The child (Kim1 Specimen)',
+        label: 'When did you raise this child? (1)',
+        from: 'From: May 2010; Where did you live with the child?: Germany',
+        to: null,
+      },
+      {
+        section: 'Certificates (Kim1 Specimen)',
+        label: expect.stringContaining('why it cannot be sent'),
+        from: null,
+        to: 'Lost',
+      },
+    ]);
   });
 });
 

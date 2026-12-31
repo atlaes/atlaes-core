@@ -22,8 +22,11 @@ export const UNKNOWN = 'unknown';
 export const childRaisingLink = (claimId: string, letterId: string): string =>
   `/claims/${claimId}?childRaisingLetter=${letterId}#child-raising`;
 
+const versionOf = (version: number | null | undefined): string =>
+  version ? ` (version ${version})` : '';
+
 export function questionnaireStatus(
-  q: Pick<Questionnaire, 'state' | 'done' | 'total' | 'canAccept' | 'forms'>
+  q: Pick<Questionnaire, 'state' | 'done' | 'total' | 'accepted' | 'forms'>
 ): { tone: Tone; text: string } {
   if (q.state === 'open')
     return {
@@ -31,7 +34,15 @@ export function questionnaireStatus(
       text: `With the client: ${q.done} of ${q.total} parts done`,
     };
   if (q.state === 'accepted')
-    return { tone: 'good', text: 'Accepted. Ready to be forwarded.' };
+    return q.accepted?.current
+      ? {
+          tone: 'good',
+          text: `Accepted${versionOf(q.accepted.version)}. Ready to be forwarded.`,
+        }
+      : {
+          tone: 'bad',
+          text: 'Accepted, but the claim says something else now, for example another address. It cannot be forwarded: take the acceptance back and check it again.',
+        };
   if (q.state === 'closed') return { tone: 'neutral', text: 'Closed' };
   return q.forms.every((f) => f.status === 'confirmed')
     ? { tone: 'wait', text: 'Received. Please check the answers.' }
@@ -96,7 +107,13 @@ export const historyLine = (
   h: Questionnaire['history'][number],
   date: FormatDate
 ): string =>
-  `${date(h.at)}: ${h.byClient ? 'Sent by the client' : `Corrected by ${h.by?.name ?? 'ATLAES'}`} ${CHANNELS[h.channel] ?? h.channel}${h.note ? `. ${h.note}` : ''}`;
+  `Version ${h.version}, ${date(h.at)}: ${h.byClient ? 'Sent by the client' : `Corrected by ${h.by?.name ?? 'ATLAES'}`} ${CHANNELS[h.channel] ?? h.channel}${h.note ? `. ${h.note}` : ''}`;
+
+/** One answer a correction changed: "Children, First name: Kim → Kai". */
+export const changeLine = (
+  c: Questionnaire['history'][number]['changes'][number]
+): string =>
+  `${c.section}, ${c.label}: ${c.from ?? 'no answer'} → ${c.to ?? 'no answer'}`;
 
 /** To send back: a question, a whole part, or a certificate. */
 export function returnChoices(

@@ -14,6 +14,7 @@ import { claims, claimsTable } from './claims';
 import { clientRequests } from './client-requests';
 import { lawFirmLetters } from './law-firm-letters';
 import { documents, signatures, users } from './shared';
+import type { AnswerChange } from '../../services/child-raising/changes';
 import type { Answers } from '../../services/child-raising/engine';
 import type { FormContent } from '../../services/child-raising/forms';
 import type {
@@ -73,6 +74,7 @@ export const childRaisingQuestionnaires = claims.table(
   })
 );
 
+export type { AnswerChange };
 export type ChangeChannel = 'account' | 'phone' | 'email' | 'review';
 
 /**
@@ -94,6 +96,8 @@ export const childRaisingVersions = claims.table(
       .notNull()
       .$type<ChangeChannel>(),
     note: text('note'),
+    /** Of a correction by staff: what was there before, and what is now. */
+    changes: jsonb('changes').notNull().default([]).$type<AnswerChange[]>(),
     createdAt: at('created_at').notNull().defaultNow(),
   },
   (t) => ({

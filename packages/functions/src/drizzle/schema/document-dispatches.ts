@@ -122,6 +122,8 @@ export const documentDispatchItems = claims.table(
     label: varchar('label', { length: 120 }).notNull(),
     fileName: varchar('file_name', { length: 255 }),
     answerText: text('answer_text'),
+    /** Of a child-raising form or its answers (services/child-raising). */
+    version: integer('version'),
   },
   (t) => ({
     dispatchIdx: index('document_dispatch_items_dispatch_idx').on(
