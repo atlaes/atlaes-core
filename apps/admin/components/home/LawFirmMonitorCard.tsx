@@ -13,6 +13,7 @@ import {
   shortFirmName,
   uploadAgeText,
 } from '@/lib/law-firm-monitor-rules';
+import { monthLabel } from '@/lib/management-rules';
 import { ErrorText, Spinner, formatDate } from '@/components/ui';
 
 const TONE = {
@@ -23,12 +24,14 @@ const TONE = {
 
 function Figure({
   list,
+  month,
   label,
   value,
   note,
   tone = 'none',
 }: {
   list: MonitorList;
+  month?: string;
   label: string;
   value: string | number;
   note?: string;
@@ -36,7 +39,7 @@ function Figure({
 }) {
   return (
     <Link
-      href={monitorHref(list)}
+      href={monitorHref(list, month)}
       className={`block rounded-lg border p-4 hover:border-gray-400 ${TONE[tone]}`}
     >
       <span className="block text-2xl font-semibold text-gray-900">
@@ -48,16 +51,20 @@ function Figure({
   );
 }
 
-/** Home → Management: GPR applications and uploads of the law firm. */
-export function LawFirmMonitorCard() {
+/**
+ * Home → Management: GPR applications and uploads of the law firm.
+ * `month`: another month than this one, for the first two figures.
+ */
+export function LawFirmMonitorCard({ month }: { month?: string }) {
   const q = useQuery({
-    queryKey: LAW_FIRM_MONITOR_KEY,
-    queryFn: getLawFirmMonitor,
+    queryKey: [...LAW_FIRM_MONITOR_KEY, 'overview', month ?? null],
+    queryFn: () => getLawFirmMonitor(month),
     refetchInterval: 60_000,
   });
   const o = q.data;
   const firm = shortFirmName(o?.firm.name ?? null);
-  const label = (list: MonitorList) => monitorLabel(list, firm, o!.thresholds);
+  const label = (list: MonitorList) =>
+    monitorLabel(list, firm, o!.thresholds, month && monthLabel(month));
   return (
     <section>
       <h2 className="text-base font-semibold text-gray-900">
@@ -65,7 +72,7 @@ export function LawFirmMonitorCard() {
       </h2>
       <p className="mb-3 text-sm text-gray-500">
         German pension refunds only. Days are calendar days; the limits are
-        under Settings.
+        under Settings. Only the first two figures belong to the month.
       </p>
       {q.isLoading ? (
         <Spinner />
@@ -77,11 +84,13 @@ export function LawFirmMonitorCard() {
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Figure
             list="released"
+            month={month}
             label={label('released')}
             value={o.counts.released}
           />
           <Figure
             list="submitted"
+            month={month}
             label={label('submitted')}
             value={o.counts.submitted}
           />

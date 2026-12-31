@@ -4,15 +4,16 @@ import { useQuery } from '@tanstack/react-query';
 import { getInterventions } from '@/lib/staff-home-api';
 import type { QueueContext } from '@/lib/staff-home-rules';
 import { ErrorText, Spinner } from '@/components/ui';
+import { ManagementDashboard } from '@/components/management/Dashboard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 import { FirmExceptions } from './FirmExceptions';
-import { LawFirmMonitorCard } from './LawFirmMonitorCard';
 import { OverviewPanel } from './OverviewPanel';
 import { TaskQueue } from './TaskQueue';
 
 /**
  * Managers: the GPR work that needs a decision, the same list for all of
- * them, and the overview of all services. Nothing here creates a task or
+ * them, the figures by service and month (components/management), and the
+ * overview of all services. Nothing here creates a task or
  * moves one to the person looking.
  */
 export function ManagementPanel({ ctx }: { ctx: QueueContext }) {
@@ -53,7 +54,7 @@ export function ManagementPanel({ ctx }: { ctx: QueueContext }) {
           <ErrorText error={list.error} fallback="Could not load the list" />
         )}
       </section>
-      <LawFirmMonitorCard />
+      <ManagementDashboard />
       <section>
         <h2 className="mb-3 text-base font-semibold text-gray-900">
           All services

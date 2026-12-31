@@ -38,7 +38,7 @@ const GPR: MenuGroup[] = [
         label: 'Home',
         href: '/home',
         needs: 'calls.work',
-        also: ['/law-firm-monitor'],
+        also: ['/law-firm-monitor', '/management-records'],
       },
     ],
   },

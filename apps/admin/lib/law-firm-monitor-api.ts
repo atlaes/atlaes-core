@@ -85,14 +85,22 @@ export interface FirmExceptions {
 
 export const LAW_FIRM_MONITOR_KEY = ['law-firm-monitor'];
 
-export async function getLawFirmMonitor(): Promise<MonitorOverview | null> {
-  const { data } = await apiClient.get('/admin/law-firm-monitor');
+/** `month`: YYYY-MM for the first two figures; default: this month. */
+export async function getLawFirmMonitor(
+  month?: string
+): Promise<MonitorOverview | null> {
+  const { data } = await apiClient.get('/admin/law-firm-monitor', {
+    params: { month },
+  });
   return data.overview;
 }
 
 export async function getMonitorRecords(
-  list: MonitorList
+  list: MonitorList,
+  month?: string
 ): Promise<MonitorRecords> {
-  const { data } = await apiClient.get(`/admin/law-firm-monitor/${list}`);
+  const { data } = await apiClient.get(`/admin/law-firm-monitor/${list}`, {
+    params: { month },
+  });
   return data;
 }

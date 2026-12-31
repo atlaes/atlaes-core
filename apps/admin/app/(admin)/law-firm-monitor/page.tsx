@@ -18,6 +18,7 @@ import {
   monitorState,
   shortFirmName,
 } from '@/lib/law-firm-monitor-rules';
+import { monthLabel } from '@/lib/management-rules';
 import {
   EmptyState,
   ErrorText,
@@ -46,16 +47,23 @@ export default function LawFirmMonitorPage() {
 }
 
 function Records() {
-  const asked = useSearchParams().get('list') as MonitorList;
+  const params = useSearchParams();
+  const asked = params.get('list') as MonitorList;
+  const month = params.get('month') ?? undefined;
   const list = MONITOR_LISTS.includes(asked) ? asked : 'awaiting';
   const q = useQuery({
-    queryKey: [...LAW_FIRM_MONITOR_KEY, list],
-    queryFn: () => getMonitorRecords(list),
+    queryKey: [...LAW_FIRM_MONITOR_KEY, list, month ?? null],
+    queryFn: () => getMonitorRecords(list, month),
   });
   const files = list === 'letters' || list === 'statements';
   const label = (l: MonitorList) =>
     q.data
-      ? monitorLabel(l, shortFirmName(q.data.firm), q.data.thresholds)
+      ? monitorLabel(
+          l,
+          shortFirmName(q.data.firm),
+          q.data.thresholds,
+          month && monthLabel(month)
+        )
       : '…';
   const rows = q.data ? (files ? q.data.uploads : q.data.cases).length : 0;
   return (
@@ -72,7 +80,7 @@ function Records() {
         {MONITOR_LISTS.map((l) => (
           <Link
             key={l}
-            href={monitorHref(l)}
+            href={monitorHref(l, month)}
             aria-current={l === list ? 'page' : undefined}
             className={`rounded-md px-3 py-1.5 ${
               l === list

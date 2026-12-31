@@ -20,18 +20,21 @@ export const MONITOR_LISTS: MonitorList[] = [
   'statements',
 ];
 
-export const monitorHref = (list: MonitorList) =>
-  `/law-firm-monitor?list=${list}`;
+/** `month`: YYYY-MM when it is not the current one. */
+export const monitorHref = (list: MonitorList, month?: string) =>
+  `/law-firm-monitor?list=${list}${month ? `&month=${month}` : ''}`;
 
 /** `firm`: its short name, "Vividius". */
 export function monitorLabel(
   list: MonitorList,
   firm: string,
-  t: MonitorThresholds
+  t: MonitorThresholds,
+  /** Another reporting month, "November 2026". */
+  month?: string
 ): string {
   switch (list) {
     case 'released':
-      return `Released to ${firm} this month`;
+      return `Released to ${firm} ${month ? `in ${month}` : 'this month'}`;
     case 'submitted':
       return 'Of those, submitted to DRV';
     case 'awaiting':
