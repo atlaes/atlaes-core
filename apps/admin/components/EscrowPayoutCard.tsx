@@ -52,6 +52,7 @@ import { releaseAnchor } from '@/lib/claim-tabs';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
 import { PayoutReleaseDetail } from './PayoutReleaseDetail';
+import { mayComplete, taskNoteHint } from '@/lib/payout-task-rules';
 import { useCan } from '@/contexts/AuthContext';
 import { ReviewInvitationPanel } from './ReviewInvitationPanel';
 import { DelayNote, TransferProgress } from './TransferProgress';
@@ -463,19 +464,24 @@ export function EscrowPayoutCard({
                       Record a follow-up
                     </Link>
                   ) : (
-                    <>
+                    <ManagerOnly
+                      capability={t.managerCapability ?? 'cases.work'}
+                      text="A manager completes this task."
+                    >
                       <input
                         aria-label="Resolution note"
                         value={taskNote[t.id] ?? ''}
                         onChange={(e) =>
                           setTaskNote({ ...taskNote, [t.id]: e.target.value })
                         }
-                        placeholder="Note (optional)"
+                        placeholder={taskNoteHint(t)}
                         className={`${inputClass} max-w-xs`}
                       />
                       <Button
                         size="sm"
-                        disabled={act.isPending}
+                        disabled={
+                          act.isPending || !mayComplete(t, taskNote[t.id] ?? '')
+                        }
                         onClick={() =>
                           act.mutate(() =>
                             resolvePayoutTask(
@@ -487,7 +493,7 @@ export function EscrowPayoutCard({
                       >
                         Mark done
                       </Button>
-                    </>
+                    </ManagerOnly>
                   )}
                   <span className="text-xs text-gray-400">
                     opened {formatDate(t.createdAt, true)}

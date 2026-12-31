@@ -19,6 +19,7 @@ import {
   desc,
   eq,
   inArray,
+  isNull,
   isNotNull,
   notInArray,
   sql,
@@ -43,7 +44,9 @@ import {
   accountEnding,
   PayoutEmailService,
   PAYOUT_TASK_LABELS,
+  taskCapability,
 } from '../payout-emails';
+import { payoutReturns } from '../../drizzle/schema/payout-holds';
 import {
   caseFiles,
   dayReceived,
@@ -1202,6 +1205,19 @@ export class PayoutEscrowService {
       .from(payoutReleases)
       .where(eq(payoutReleases.claimId, claimId))
       .orderBy(desc(payoutReleases.createdAt));
+    const returnsOpen = new Set(
+      (
+        await db
+          .select({ id: payoutReturns.releaseId })
+          .from(payoutReturns)
+          .where(
+            and(
+              eq(payoutReturns.claimId, claimId),
+              isNull(payoutReturns.closedAt)
+            )
+          )
+      ).map((r) => r.id)
+    );
     // Latest Lexware invoice per release (through its funds receipt).
     const invoiceRows = releases.length
       ? await db
@@ -1617,6 +1633,11 @@ export class PayoutEscrowService {
         // Ends with the missing item, not by hand.
         closesItself:
           gated && (REFUND_TASK_KINDS as readonly string[]).includes(task.kind),
+        // Settles money: who may do it, and a note is required.
+        managerCapability: taskCapability(
+          task.kind,
+          !!task.releaseId && returnsOpen.has(task.releaseId)
+        ),
         detail: task.detail,
         status: task.status,
         createdAt: iso(task.createdAt),

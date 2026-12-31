@@ -10,7 +10,8 @@
  *    `resume`: a manager, when the assignment was right after all.
  *    `moneyBack`: a manager, when the payout had been sent and all of it is
  *    back with the law firm: ends the return and takes the assignment back
- *    in one step. The payout is never opened again for that.
+ *    in one step. The payout is never opened again for that. A fee that was
+ *    already transferred is owed back: one task, the invoice stays as it is.
  *
  * A transfer that comes back stops the payout the same way when the sender
  * paid a refund of the case twice (`stopReturned`).
@@ -67,7 +68,7 @@ import { lockRelease } from './bank-change';
 import { todayBerlin } from './deadlines';
 import { isStoppedByAssignment, readinessGated } from './readiness';
 import { executionStage } from './release-holds';
-import { shortfallCents } from './return-rules';
+import { missingCents, notBackProblem, shortfallCents } from './return-rules';
 import { claimantName, PayoutFlowError, PayoutFlowService } from '.';
 
 type Actor = { id: string; email?: string };
@@ -83,6 +84,7 @@ export const STOP_TEXT: Record<AssignmentStopKind, string> = {
 
 const euro = (v: string | number) => `EUR ${Number(v).toFixed(2)}`;
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null;
+const feeKey = (releaseId: string) => `fee_owed_back:${releaseId}`;
 const stopKey = (releaseId: string) => `assignment_stopped:${releaseId}`;
 
 const required = (text: string | null | undefined, message: string) => {
@@ -193,7 +195,7 @@ export function moneyBackProblem(
     paidTwice: boolean;
     /** The return that is still worked on. */
     back: MoneyBackReturn | null;
-    /** Everything of this payout that is recorded as paid now. */
+    /** What is recorded as paid to the client now, not the fee. */
     paidEur: number;
   }
 ): { code: string; text: string } | null {
@@ -215,20 +217,13 @@ export function moneyBackProblem(
       code: 'no_return',
       text: 'No returned payment is open on this payout.',
     };
-  if (!s.back.checkedAt || s.back.location !== 'law_firm')
-    return {
-      code: 'return_unchecked',
-      text:
-        s.back.checkedAt && s.back.location === 'summitfx'
-          ? 'The money is with SummitFX. It has to be back with the law firm first.'
-          : 'Record first under “Returned payment” where the money is and how much came back.',
-    };
+  const notBack = notBackProblem(s.back);
+  if (notBack) return { code: 'return_unchecked', text: notBack };
   // ATLAES covering a difference does not bring that money back, and what
   // is still recorded as paid has not come back either.
   const cent = (v: string | number | null) => Math.round(Number(v ?? 0) * 100);
   const missing =
-    cent(s.back.sentEur) -
-    cent(s.back.returnedAmount) +
+    missingCents(s.back) +
     (cent(s.returnShortfallEur) - shortfallCents(s.back)) +
     cent(s.paidEur);
   if (missing > 0)
@@ -236,7 +231,50 @@ export function moneyBackProblem(
       code: 'return_short',
       text: `${euro(missing / 100)} of what was sent is still missing at the law firm, so this payout cannot be taken off the case. Everything stays stopped.`,
     };
-  return undoProblem({ ...s, returnOpen: false, returnShortfallEur: null });
+  // A transferred fee and its paid invoice are settled by a task (`feeOf`).
+  return undoProblem({
+    ...s,
+    paidLines: 0,
+    returnOpen: false,
+    returnShortfallEur: null,
+    invoicePaid: false,
+  });
+}
+
+interface FeeTaken {
+  /** Transferred to ATLAES as the law firm recorded it. */
+  amountEur: string;
+  invoices: { id: string; number: string | null; status: string }[];
+}
+
+/** The fee was transferred, or its invoice counts as paid; else null. */
+function feeOf(
+  lines: Locked['lines'],
+  issued: (typeof invoices.$inferSelect)[]
+): FeeTaken | null {
+  const paid = lines.filter((l) => l.kind === 'atlaes' && l.status === 'paid');
+  if (!paid.length && !issued.some((i) => i.status === 'paid')) return null;
+  return {
+    amountEur: paid.reduce((n, l) => n + Number(l.amount), 0).toFixed(2),
+    invoices: issued
+      .filter((i) => i.status !== 'cancelled')
+      .map((i) => ({
+        id: i.id,
+        number: i.invoiceNumber,
+        status: i.status,
+      })),
+  };
+}
+
+export function feeText(f: FeeTaken): string {
+  const names = f.invoices
+    .map((i) => `${i.number ?? '(no number yet)'} (${i.status})`)
+    .join(', ');
+  return `${
+    Number(f.amountEur) > 0
+      ? `The fee of ${euro(f.amountEur)} was already transferred to ATLAES and is owed back to the law firm.`
+      : 'The invoice counts as paid, but no transfer of the fee is recorded now.'
+  } ${names ? `Invoice: ${names}. It was not changed.` : 'No invoice is on file.'}`;
 }
 
 /**
@@ -339,6 +377,7 @@ async function facts(tx: any, s: Locked) {
         .limit(1)
     : [];
   const paid = lines.filter((l) => l.status === 'paid');
+  const fee = feeOf(lines, issued);
   const back = returns.find((x) => !x.closedAt) ?? null;
   const known: UndoFacts = {
     status: release.status,
@@ -357,6 +396,7 @@ async function facts(tx: any, s: Locked) {
     issued,
     returns: returns.length,
     back,
+    fee,
     problem: undoProblem(known),
     /** The same for `moneyBack`. */
     moneyBackProblem: async () =>
@@ -366,7 +406,9 @@ async function facts(tx: any, s: Locked) {
         oldProcess: await oldProcessBlock(tx, release.claimId),
         paidTwice: await recordedTwice(tx, release.id),
         back,
-        paidEur: paid.reduce((n, l) => n + Number(l.amount), 0),
+        paidEur: paid
+          .filter((l) => l.kind === 'client')
+          .reduce((n, l) => n + Number(l.amount), 0),
       }),
   };
 }
@@ -446,6 +488,7 @@ async function snapshotOf(
       id: l.id,
       kind: l.kind,
       amount: l.amount,
+      ...(l.status === 'paid' ? { paidOn: l.paidOn } : {}),
     })),
     clientTold: !!r.invitedAt || !!r.signedAt || mails.length > 0,
   };
@@ -507,7 +550,11 @@ export interface AssignmentView {
    * "The money is back: take it off this case", while a returned payment is
    * open on the stopped payout; `problem` says why it is not possible yet.
    */
-  moneyBack: { problem: string | null } | null;
+  moneyBack: {
+    problem: string | null;
+    /** The fee that was already transferred, in words for staff. */
+    fee: string | null;
+  } | null;
   /** A manager has to confirm that no transfer is under way. */
   confirmNothingSent: boolean;
   correction: { at: string; by: string | null; reason: string } | null;
@@ -574,7 +621,10 @@ export class WrongAssignmentService {
           f.back &&
           release.status !== 'cancelled' &&
           release.assignmentStoppedAt
-            ? { problem: (await f.moneyBackProblem())?.text ?? null }
+            ? {
+                problem: (await f.moneyBackProblem())?.text ?? null,
+                fee: f.fee && feeText(f.fee),
+              }
             : null,
         confirmNothingSent: mustConfirmNothingSent(
           release,
@@ -901,6 +951,7 @@ export class WrongAssignmentService {
           'confirm_nothing_sent'
         );
       const back = moneyBack ? f.back : null;
+      const fee = moneyBack ? f.fee : null;
       const evidence =
         blankBankDetails((back?.evidence ?? input.evidence)?.trim() ?? '') ||
         null;
@@ -1013,9 +1064,20 @@ export class WrongAssignmentService {
           clientTold: snapshot.clientTold,
           signedInstruction: release.zeDocumentNumber,
           statementLinesReopened: reopened,
+          ...(fee ? { feeOwedBack: fee } : {}),
         },
         tx
       );
+      const feeTask = fee
+        ? await openStaffTask(tx, {
+            claimId,
+            releaseId,
+            kind: 'fee_owed_back',
+            dedupeKey: feeKey(releaseId),
+            urgent: true,
+            detail: `${feeText(fee)} The payment of ${euro(release.amountReceivedEur)} was taken off this case. A manager corrects the invoice in Lexware and arranges with the law firm how the fee goes back, then completes this task with a note.`,
+          })
+        : null;
       const task = snapshot.clientTold
         ? await openStaffTask(tx, {
             claimId,
@@ -1026,9 +1088,17 @@ export class WrongAssignmentService {
             detail: `The client was told about ${euro(release.amountReceivedEur)} that was taken back from this case. Explain it to them. ${startedText(snapshot).slice(1).join(' ')}`,
           })
         : null;
-      return { task, clientTold: snapshot.clientTold, returnId: back?.id };
+      return {
+        task,
+        feeTask,
+        clientTold: snapshot.clientTold,
+        returnId: back?.id,
+      };
     });
-    if (done) await showTask(done.task);
+    if (done) {
+      await showTask(done.task);
+      await showTask(done.feeTask);
+    }
     if (done?.returnId) await ReturnedPaymentService.settle(done.returnId);
     const invoiceErrors = await this.correctInvoices(
       claimId,
@@ -1140,6 +1210,12 @@ export class WrongAssignmentService {
       );
     const errors: string[] = [];
     if (!open.length) return errors;
+    // The fee was paid with it: a manager corrects this one by hand.
+    const [byHand] = await db
+      .select({ id: payoutTasks.id })
+      .from(payoutTasks)
+      .where(eq(payoutTasks.dedupeKey, feeKey(releaseId)));
+    if (byHand) return errors;
     const { InvoicingService } = await import('../invoicing');
     for (const { id } of open) {
       try {

@@ -93,6 +93,12 @@ export function AssignmentPanel({
             : v.problem?.text}
         </p>
       )}
+      {v.moneyBack?.fee && (
+        <p className="text-xs text-gray-900">
+          {v.moneyBack.fee} When the payout is taken off this case, a manager
+          gets a task for it.
+        </p>
+      )}
       {step === 'old_process' && (
         <p className="text-xs text-gray-900">
           A manager decides under Funds received → Old process whether this

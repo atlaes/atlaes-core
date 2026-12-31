@@ -16,7 +16,8 @@ import { payoutReturns } from '../../drizzle/schema/payout-holds';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
-import { payoutLines } from '../../drizzle/schema/payout-queue';
+import { invoices, payoutLines } from '../../drizzle/schema/payout-queue';
+import { PayoutEscrowService } from './escrow';
 import { PayoutQueueService } from '../payout-queue';
 import { StatementImportService } from '../statement-import';
 import { todayBerlin } from './deadlines';
@@ -534,90 +535,270 @@ describe('the money of a wrong case is back', () => {
   });
 });
 
+describe('the fee was already transferred when the money of a wrong case is back', () => {
+  const setUp = async (amount: number) => {
+    const { c, r, credit } = await sent(amount);
+    const [fee] = await db
+      .select()
+      .from(payoutLines)
+      .where(
+        and(
+          eq(payoutLines.payoutReleaseId, r.id),
+          eq(payoutLines.kind, 'atlaes')
+        )
+      );
+    const paid = await PayoutQueueService.markLinePaid({
+      firmId: w.firmId(),
+      lineId: fee.id,
+      confirmOverrun: true,
+      actorId: w.ids.manager,
+    });
+    expect(paid.invoicePaid).toBe(true);
+    await stop(c, r.id);
+    await comesBack(c, r.id);
+    await check(c, r.id, Number((await clientLine(r.id)).amount));
+    return { c, r, credit, fee };
+  };
+  const takeOff = (c: MoneyCase, releaseId: string) =>
+    WrongAssignmentService.moneyBack(
+      c.id,
+      releaseId,
+      { reason: 'The letter names another person', nothingSent: true },
+      w.actor()
+    );
+  const invoicesOf = (c: MoneyCase) =>
+    db.select().from(invoices).where(eq(invoices.claimId, c.id));
+  const feeTasks = async (c: MoneyCase) =>
+    db
+      .select()
+      .from(payoutTasks)
+      .where(
+        and(
+          eq(payoutTasks.claimId, c.id),
+          eq(payoutTasks.kind, 'fee_owed_back')
+        )
+      );
+
+  it('is taken off, and one manager task holds the fee; the invoice stays', async () => {
+    const { c, r, credit, fee } = await setUp(4401);
+    const before = await invoicesOf(c);
+    const amount = `EUR ${Number(fee.amount).toFixed(2)}`;
+    expect(
+      (await WrongAssignmentService.view(c.id, r.id)).moneyBack
+    ).toMatchObject({ problem: null, fee: expect.stringContaining(amount) });
+
+    expect(await takeOff(c, r.id)).toMatchObject({
+      undone: true,
+      invoiceErrors: [],
+    });
+    expect(await release(r.id)).toMatchObject({
+      status: 'cancelled',
+      assignmentStoppedAt: expect.any(Date),
+    });
+    expect((await w.line(credit)).status).toBe('unmatched');
+    const [task, ...more] = await feeTasks(c);
+    expect(more).toEqual([]);
+    expect(task).toMatchObject({ status: 'open', releaseId: r.id });
+    expect(task.detail).toContain(amount);
+    expect(task.detail).toContain(before[0].invoiceNumber ?? '(no number yet)');
+    const [kept] = await db
+      .select()
+      .from(assignmentCorrections)
+      .where(eq(assignmentCorrections.releaseId, r.id));
+    expect(kept.snapshot.removedLines).toContainEqual({
+      id: fee.id,
+      kind: 'atlaes',
+      amount: fee.amount,
+      paidOn: expect.any(String),
+    });
+
+    // Repeated: no second task, no cancelled invoice, no new document.
+    expect((await takeOff(c, r.id)).undone).toBe(false);
+    expect((await undo(c, r.id, true)).invoiceErrors).toEqual([]);
+    expect(await feeTasks(c)).toHaveLength(1);
+    expect(await invoicesOf(c)).toEqual(before);
+
+    const complete = (who: 'manager' | 'case_manager', note: string | null) =>
+      w.call(who, 'POST', `/admin/payout/tasks/${task.id}/resolve`, { note });
+    expect((await complete('case_manager', 'Corrected')).status).toBe(403);
+    expect((await complete('manager', null)).status).toBe(400);
+    expect((await complete('manager', 'Corrected in Lexware')).status).toBe(
+      200
+    );
+  });
+
+  it('also when the law firm took the fee back but the invoice counts as paid', async () => {
+    const { c, r, fee } = await setUp(4402);
+    await PayoutQueueService.correctLine({
+      firmId: w.firmId(),
+      lineId: fee.id,
+      paidOn: null,
+      reason: 'Fee taken back',
+      actorId: w.ids.manager,
+    });
+    expect((await takeOff(c, r.id)).undone).toBe(true);
+    const [task] = await feeTasks(c);
+    expect(task.detail).toMatch(/counts as paid/);
+    expect(
+      (await invoicesOf(c)).map((i: { status: string }) => i.status)
+    ).toEqual(['paid']);
+  });
+});
+
 describe('money paid twice that went back to the sender', () => {
   const taskOf = async (c: MoneyCase, kind: string) =>
     (
       await db.select().from(payoutTasks).where(eq(payoutTasks.claimId, c.id))
     ).filter((t: { kind: string }) => t.kind === kind);
-  const complete = (id: string, note: string | null) =>
-    w.call('manager', 'POST', `/admin/payout/tasks/${id}/resolve`, { note });
+  const complete = (
+    id: string,
+    note: string | null,
+    who: 'manager' | 'case_manager' = 'manager'
+  ) => w.call(who, 'POST', `/admin/payout/tasks/${id}/resolve`, { note });
+  const NOTE = 'Sent back to the sender on the 30th';
+  const stillOpen = async (c: MoneyCase, releaseId: string) => {
+    expect((await taskOf(c, 'return_to_sender'))[0].status).toBe('open');
+    expect((await view(c, releaseId)).open).not.toBeNull();
+    await staysStopped(releaseId);
+  };
 
-  it.each([
-    ['checked', 4301],
-    ['not checked yet', 4302],
-  ])(
-    'ends the return (%s) with the task, and nothing can be paid out',
-    async (state, amount) => {
-      const { c, r, credit } = await sent(amount as number);
-      await paidTwice(c, { releaseId: r.id });
-      await comesBack(c, r.id);
-      if (state === 'checked')
-        await check(c, r.id, Number((await clientLine(r.id)).amount));
-      const [task] = await taskOf(c, 'return_to_sender');
-      const { open } = await view(c, r.id);
-
-      // Without a note neither of them ends.
-      expect((await complete(task.id, null)).status).toBe(400);
-      expect((await taskOf(c, 'return_to_sender'))[0].status).toBe('open');
-      expect((await view(c, r.id)).open).not.toBeNull();
-
-      const note = 'Sent back to the sender on the 30th';
-      expect((await complete(task.id, note)).status).toBe(200);
-      expect(await taskOf(c, 'return_to_sender')).toMatchObject([
-        { status: 'done', resolutionNote: note },
-      ]);
-      const steps = await taskOf(c, 'payment_returned');
-      expect(steps.length).toBeGreaterThan(0);
-      for (const t of steps) expect(t.status).toBe('done');
-      const v = await view(c, r.id);
-      expect(v.open).toBeNull();
-      expect(v.history[0]).toMatchObject({ outcome: 'to_sender', note });
-      expect((await complete(task.id, note)).status).toBe(409);
-
-      await staysStopped(r.id);
-      await expect(
-        ReturnedPaymentService.authorise(
-          c.id,
-          r.id,
-          {
-            note: 'Checked',
-            bankDetailsChecked: true,
-            seen: {
-              returnId: open!.id,
-              instructionVersion: v.instructionVersion,
-              retryEur: open!.sentEur,
-            },
-          },
-          w.actor()
-        )
-      ).rejects.toMatchObject({ code: 'authorise_not_possible' });
-      await expect(resume(c, r.id)).rejects.toMatchObject({
-        code: 'return_to_sender',
-      });
-      await expect(undo(c, r.id, true)).rejects.toMatchObject({
-        code: 'return_to_sender',
-      });
-      expect((await w.line(credit)).status).not.toBe('unmatched');
-
-      // Also when a manager decides differently later: the money is gone.
-      const [entry] = await db
-        .select()
-        .from(oldProcessPayments)
-        .where(eq(oldProcessPayments.reference, `${w.tag} ${c.az}`));
-      const again = await w.call(
-        'manager',
-        'POST',
-        `/admin/funds/old-process/${entry.id}/decide`,
-        {
-          claimId: c.id,
-          reason: 'Two refunds after all',
-          decision: 'separate',
-        }
+  it('is a manager’s decision while a return is open', async () => {
+    const { c, r } = await sent(4303);
+    await paidTwice(c, { releaseId: r.id });
+    const [task] = await taskOf(c, 'return_to_sender');
+    const shown = async () =>
+      (await PayoutEscrowService.adminView(c.id)).tasks.find(
+        (t) => t.id === task.id
       );
-      expect(again.status).toBe(200);
-      await staysStopped(r.id);
-      await expect(pay(r.id)).rejects.toBeTruthy();
-      expect((await clientLine(r.id)).status).toBe('open');
-    }
-  );
+    expect((await shown())?.managerCapability).toBeNull();
+    await comesBack(c, r.id);
+    await check(c, r.id, Number((await clientLine(r.id)).amount));
+    // The page asks for the note and shows the form to managers only.
+    expect((await shown())?.managerCapability).toBe('payout_hold.release');
+    expect((await complete(task.id, NOTE, 'case_manager')).status).toBe(403);
+    await stillOpen(c, r.id);
+    expect((await complete(task.id, NOTE)).status).toBe(200);
+  });
+
+  it('is refused while the return is not checked or a part is missing', async () => {
+    const { c, r } = await sent(4304);
+    await paidTwice(c, { releaseId: r.id });
+    await comesBack(c, r.id);
+    const [task] = await taskOf(c, 'return_to_sender');
+    const unchecked = await complete(task.id, NOTE);
+    expect(unchecked.status).toBe(409);
+    expect(JSON.stringify(unchecked.body)).toContain('Record first');
+    await stillOpen(c, r.id);
+
+    const whole = Number((await clientLine(r.id)).amount);
+    await check(c, r.id, whole - 100);
+    const short = await complete(task.id, NOTE);
+    expect(short.status).toBe(409);
+    expect(JSON.stringify(short.body)).toContain('EUR 100.00');
+    await stillOpen(c, r.id);
+    expect((await release(r.id)).returnShortfallEur).toBe('100.00');
+
+    // The rest arrives.
+    await check(c, r.id, whole);
+    expect((await complete(task.id, NOTE)).status).toBe(200);
+    expect((await view(c, r.id)).open).toBeNull();
+  });
+
+  it('opens its task again when the money comes back after it was completed', async () => {
+    const { c, r } = await sent(4305);
+    await paidTwice(c, { releaseId: r.id });
+    const [task] = await taskOf(c, 'return_to_sender');
+    // Nothing is back yet: the note is free, and a case manager may do it.
+    expect((await complete(task.id, 'Paid by us', 'case_manager')).status).toBe(
+      200
+    );
+    await comesBack(c, r.id);
+    const [again] = await taskOf(c, 'return_to_sender');
+    expect(again).toMatchObject({ id: task.id, status: 'open' });
+    expect(again.detail).toContain('Paid by us');
+    await staysStopped(r.id);
+    await check(c, r.id, Number((await clientLine(r.id)).amount));
+    expect((await taskOf(c, 'return_to_sender'))[0].detail).toBe(again.detail);
+
+    expect((await complete(task.id, NOTE)).status).toBe(200);
+    expect((await view(c, r.id)).history[0].outcome).toBe('to_sender');
+    await ReturnedPaymentService.settleAll();
+    expect((await taskOf(c, 'return_to_sender'))[0].status).toBe('done');
+    await staysStopped(r.id);
+    await expect(resume(c, r.id)).rejects.toMatchObject({
+      code: 'return_to_sender',
+    });
+  });
+
+  it('ends the return with the task, and nothing can be paid out', async () => {
+    const { c, r, credit } = await sent(4301);
+    await paidTwice(c, { releaseId: r.id });
+    await comesBack(c, r.id);
+    await check(c, r.id, Number((await clientLine(r.id)).amount));
+    const [task] = await taskOf(c, 'return_to_sender');
+    const { open } = await view(c, r.id);
+
+    // Without a note neither of them ends.
+    expect((await complete(task.id, null)).status).toBe(400);
+    expect((await taskOf(c, 'return_to_sender'))[0].status).toBe('open');
+    expect((await view(c, r.id)).open).not.toBeNull();
+
+    const note = NOTE;
+    expect((await complete(task.id, note)).status).toBe(200);
+    expect(await taskOf(c, 'return_to_sender')).toMatchObject([
+      { status: 'done', resolutionNote: note },
+    ]);
+    const steps = await taskOf(c, 'payment_returned');
+    expect(steps.length).toBeGreaterThan(0);
+    for (const t of steps) expect(t.status).toBe('done');
+    const v = await view(c, r.id);
+    expect(v.open).toBeNull();
+    expect(v.history[0]).toMatchObject({ outcome: 'to_sender', note });
+    expect((await complete(task.id, note)).status).toBe(409);
+
+    await staysStopped(r.id);
+    await expect(
+      ReturnedPaymentService.authorise(
+        c.id,
+        r.id,
+        {
+          note: 'Checked',
+          bankDetailsChecked: true,
+          seen: {
+            returnId: open!.id,
+            instructionVersion: v.instructionVersion,
+            retryEur: open!.sentEur,
+          },
+        },
+        w.actor()
+      )
+    ).rejects.toMatchObject({ code: 'authorise_not_possible' });
+    await expect(resume(c, r.id)).rejects.toMatchObject({
+      code: 'return_to_sender',
+    });
+    await expect(undo(c, r.id, true)).rejects.toMatchObject({
+      code: 'return_to_sender',
+    });
+    expect((await w.line(credit)).status).not.toBe('unmatched');
+
+    // Also when a manager decides differently later: the money is gone.
+    const [entry] = await db
+      .select()
+      .from(oldProcessPayments)
+      .where(eq(oldProcessPayments.reference, `${w.tag} ${c.az}`));
+    const again = await w.call(
+      'manager',
+      'POST',
+      `/admin/funds/old-process/${entry.id}/decide`,
+      {
+        claimId: c.id,
+        reason: 'Two refunds after all',
+        decision: 'separate',
+      }
+    );
+    expect(again.status).toBe(200);
+    await staysStopped(r.id);
+    await expect(pay(r.id)).rejects.toBeTruthy();
+    expect((await clientLine(r.id)).status).toBe('open');
+  });
 });
