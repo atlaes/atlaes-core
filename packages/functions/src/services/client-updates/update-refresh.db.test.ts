@@ -56,6 +56,7 @@ vi.mock('./emails/send', async (original) => ({
 import { db } from '../../utils/db';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { claimsTable, claimWorkflowStates } from '../../drizzle/schema/claims';
+import { claimFilings } from '../../drizzle/schema/claim-filings';
 import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { sendDraft } from '../../test/send-draft';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
@@ -72,6 +73,8 @@ import {
   todayIso,
 } from './schedule';
 import { draftVersion, historyOf } from './draft-version';
+import { updateLimit } from './interim';
+import { untoldNews } from './told';
 import { ClientUpdatesService } from '.';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -1139,5 +1142,118 @@ describe('drafts from before this release', () => {
       draftBody: t.draftBody,
     });
     expect(now.variables!.__outdated).toBeTruthy();
+  });
+});
+
+describe('an application that was filed again', () => {
+  /** Filed again 28 days ago; everything before that was about the first. */
+  async function refiled() {
+    const id = await claim({ submissionDate: addDays(today, -28) });
+    const old = (days: number) => ({ createdAt: later(-days) });
+    await db.insert(clientUpdateTasks).values([
+      ...['M1', 'M2', 'M6A', 'R1_ROUTINE', 'F1_FUNDS'].map(
+        (templateKey, i) => ({
+          claimId: id,
+          kind: 'client_update_draft',
+          trigger: 'scheduled',
+          templateKey,
+          assignedTo: 'Team',
+          dueDate: today,
+          status: 'sent',
+          sentAt: later(-200 + i),
+          ...old(200 - i),
+        })
+      ),
+      // About a contact of then, and still open.
+      {
+        claimId: id,
+        kind: 'client_update_draft',
+        trigger: 'contact',
+        templateKey: 'E1',
+        assignedTo: 'Team',
+        dueDate: today,
+        status: 'open',
+        draftSubject: 'Your refund application',
+        draftBody: 'We are still waiting for the decision.',
+        variables: { __chosenBy: 'staff' },
+        ...old(100),
+      },
+    ]);
+    await db.insert(claimWorkflowStates).values({
+      claimId: id,
+      state: 'processing',
+      triggeredBy: 'admin',
+      metadata: { type: 'client_message', __tellsNews: 'funds' },
+      ...old(90),
+    });
+    await db.insert(claimFilings).values([
+      {
+        claimId: id,
+        number: 1,
+        filedOn: addDays(today, -300),
+        ...recorded(300),
+      },
+      { claimId: id, number: 2, filedOn: addDays(today, -28), ...recorded(28) },
+    ]);
+    return id;
+  }
+  const recorded = (days: number) => ({ recordedAt: later(-days) });
+  const scheduled = async (id: string) =>
+    (await open(id)).filter((t) => t.trigger === 'scheduled');
+  const dropContactDraft = (id: string) =>
+    db
+      .delete(clientUpdateTasks)
+      .where(
+        and(
+          eq(clientUpdateTasks.claimId, id),
+          eq(clientUpdateTasks.trigger, 'contact')
+        )
+      );
+
+  it('starts again at the first text, in the usual rhythm', async () => {
+    const id = await refiled();
+    // After M6A it was two weeks; that was the first application.
+    expect(await updateLimit(await row(id))).toBeNull();
+    await dropContactDraft(id);
+    await ClientUpdatesService.runDaily();
+    expect((await scheduled(id)).map((t) => t.templateKey)).toEqual(['M1']);
+    // Read again, it stays the first one.
+    await missed(id);
+    await ClientUpdatesService.refreshOpenDrafts(id, { missedCall: true });
+    expect((await scheduled(id)).map((t) => t.templateKey)).toEqual([
+      'CALL_MISSED',
+    ]);
+  });
+
+  it('old news is no news about this one; the open contact draft is marked', async () => {
+    const id = await refiled();
+    await funds(id);
+    const [contact] = await open(id);
+    expect(contact).toMatchObject({ trigger: 'contact', templateKey: 'E1' });
+    expect(contact.variables!.__outdatedKey).toBe('funds');
+    expect(await untoldNews(await row(id))).toBe('funds');
+    await dropContactDraft(id);
+    await ClientUpdatesService.runDaily();
+    expect((await scheduled(id)).map((t) => t.templateKey)).toEqual([
+      'F1_FUNDS',
+    ]);
+    // Not said, so the account does not drop the step because of it.
+    await db
+      .update(claimCase)
+      .set({
+        nextOfficeAction: {
+          type: 'status_enquiry',
+          label: nextScheduledOfficeAction(today, today)!.label,
+          dueDate: addDays(today, 9),
+          owner: 'Team',
+          status: 'open',
+        },
+      })
+      .where(eq(claimCase.id, id));
+    const { userId } = await row(id);
+    expect(
+      (await ClientUpdatesService.getAccountCase(userId!, id))!
+        .whatWeAreDoingNext.action
+    ).toBeTruthy();
   });
 });

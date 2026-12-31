@@ -946,6 +946,52 @@ describe('what must wait', () => {
     expect(entry.details).toMatchObject({ reason: 'Settled by phone' });
   });
 
+  it('letting them go on does not send a text that is out of date', async () => {
+    const c = await atFirm();
+    await db
+      .update(claimsTable)
+      .set({ drvOffice: 'DRV Bund' })
+      .where(eq(claimsTable.id, c.id));
+    await objection('objection_submitted')(c);
+    await firmPosted(c.id);
+    await objection('no_objection')(c);
+    // Written before the reply of the office came.
+    const [text] = await db
+      .insert(clientUpdateTasks)
+      .values({
+        claimId: c.id,
+        kind: 'client_update_draft',
+        trigger: 'contact',
+        templateKey: 'M4',
+        assignedTo: 'Team',
+        dueDate: today,
+        status: 'open',
+        draftSubject: 'Your refund application',
+        draftBody: "We haven't received any further correspondence.",
+        variables: { __chosenBy: 'staff' },
+      })
+      .returning();
+    const actor = { id: w.ids.manager } as never;
+    await ClientUpdatesService.logContact(
+      c.id,
+      {
+        contactDate: today,
+        channel: 'email',
+        type: 'office_reply',
+        outcome: 'Still being processed',
+        summaryEn: 'it is being processed',
+      } as never,
+      actor
+    );
+    expect((await goOn(c.id)).status).toBe(200);
+    const due = (await ClientUpdatesService.getCase(c.id))!.nextClientUpdateDue;
+    const r = await ClientUpdatesService.sendTask(text.id, actor, {
+      promisedUpdateDate: due,
+    });
+    expect(r.sent).toBe(false);
+    expect(r.problems.join()).toMatch(/says that none did/);
+  });
+
   it('letting them go on needs a reason', async () => {
     const c = await atFirm();
     await objection('under_review')(c);
