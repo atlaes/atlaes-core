@@ -106,6 +106,7 @@ const REVIEW_TYPES = [
   'objection_deadline',
   'complaint_decision',
   'friend_reward',
+  'partner_conflict',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -224,6 +225,8 @@ export function taskTarget(
     return { path, hash: 'order', label: 'Open upload' };
   if (t.source?.type === 'claim_identity')
     return { path, hash: 'identity', label: 'Open identity step' };
+  if (t.source?.type === 'partner_hold')
+    return { path, hash: 'partner', label: 'Open partner conflict' };
   if (t.source?.type === 'drv_objection')
     return { path, hash: 'rejection', label: 'Open objection' };
   if (t.source?.type === 'client_request')

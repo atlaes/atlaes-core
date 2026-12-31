@@ -24,6 +24,8 @@ import {
 } from '../../utils/friend-referral-rules';
 import { isMissingTable } from '../../utils/missing-table';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
+import { flagClaimsOfFriend, flagFriendsDaily } from '../partner-friend-join';
+import { refreshPartnerRegister } from '../partner-register-store';
 import { recordServiceEvent } from '../service-events';
 import { guarded } from '../staff-tasks/guarded';
 import {
@@ -298,9 +300,12 @@ export async function runFriendReferralsDaily(
   problem: (part: string, error: unknown) => void
 ): Promise<{ linked: number; opened: number } | null> {
   try {
+    // The tasks name the partners.
+    await refreshPartnerRegister();
     const linked = await linkFriends();
     const { opened, failed } = await evaluateRewards();
     if (failed) problem('Friend referrals', `${failed} not checked`);
+    await flagFriendsDaily();
     return { linked, opened };
   } catch (error) {
     // Deployed before its migration: nothing to do yet.
@@ -401,9 +406,10 @@ async function change(
   allowed: (r: FriendReward) => string | null,
   setOf: Partial<FriendReward> | ((r: FriendReward) => Partial<FriendReward>),
   /** Only while the approval stands; otherwise the reward is held now. */
-  needsApproval = false
+  needsApproval = false,
+  exec: Executor = db
 ): Promise<void> {
-  const ended = await db.transaction(async (tx) => {
+  const ended: boolean = await exec.transaction(async (tx: Executor) => {
     const r = await lockReward(tx, id);
     if (!r) throw new FriendReferralError('Reward not found', 404);
     const refused = allowed(r);
@@ -427,7 +433,12 @@ async function change(
 }
 
 /** Also takes an approval back, until the reward is recorded as paid. */
-export const declineReward = (id: string, note: string, actorId: string) =>
+export const declineReward = (
+  id: string,
+  note: string,
+  actorId: string,
+  exec: Executor = db
+) =>
   change(
     id,
     actorId,
@@ -445,7 +456,9 @@ export const declineReward = (id: string, note: string, actorId: string) =>
       decidedBy: actorId,
       decisionNote: note,
       ...(r.status === 'approved' ? { endedApproval: endOf(r) } : {}),
-    })
+    }),
+    false,
+    exec
   );
 
 /** A refusal was a mistake: checked again from the records. */
@@ -468,6 +481,7 @@ export async function reopenReward(
       note,
       before: r.decisionNote,
     });
+    await flagClaimsOfFriend(tx, r.friendUserId);
   });
 }
 
@@ -589,6 +603,7 @@ export async function recordLatePayment(
       decisionBefore: r.decisionNote,
     });
     await syncRewardTask(tx, id, actorId);
+    await flagClaimsOfFriend(tx, r.friendUserId);
   });
 }
 
@@ -723,9 +738,10 @@ export async function recordByStaff(
 export async function voidIntroduction(
   id: string,
   reason: string,
-  actorId: string
+  actorId: string,
+  exec: Executor = db
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  await exec.transaction(async (tx: Executor) => {
     const [row] = await tx
       .select()
       .from(friendReferrals)

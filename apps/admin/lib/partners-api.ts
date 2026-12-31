@@ -48,6 +48,8 @@ export interface StaffRecord {
   actorId: string;
   at: string;
   previous: { partner: string | null; placement: string | null };
+  /** The claims changed; absent on older records: all of them. */
+  claimIds?: string[];
 }
 
 export interface ClaimAttribution {
@@ -66,6 +68,52 @@ export interface ClaimAttribution {
     resolution?: AttributionResolution;
     staff?: StaffRecord[];
   } | null;
+  conflicts: PartnerConflictView[];
+  friend: FriendOnClaim | null;
+  introduction: IntroductionFacts & {
+    signals: Array<IntroductionFacts & { key: string; result: string }>;
+    changes: Array<{
+      previous: IntroductionFacts;
+      next: IntroductionFacts;
+      reason: string;
+      evidence: string | null;
+      at: string;
+    }>;
+  };
+  milestones: Array<{
+    milestone: string;
+    reachedOn: string;
+    grossEur: string | null;
+    now: { reachedOn: string; grossEur: string | null } | null;
+  }>;
+}
+
+/** The one introduction of a refund (backend refund-introductions.ts). */
+export interface IntroductionFacts {
+  partner: string | null;
+  placement: string | null;
+  introducedAt: string | null;
+  origin: 'visit' | 'introduction' | 'import' | 'staff';
+  matchedBy: string | null;
+  reference: string | null;
+}
+
+export interface PartnerConflictView {
+  reasons: string[];
+  openedAt: string;
+  resolvedAt: string | null;
+  /** Managers only. */
+  resolution: string | null;
+  /** Who counts, when a friend's referral was on record too. */
+  counts: 'partner' | 'friend' | null;
+}
+
+/** A friend's referral of this client (backend friend-referrals/on-record). */
+export interface FriendOnClaim {
+  state: 'running' | 'no_reward' | 'undecided' | 'approved' | 'declined';
+  /** The refund cannot count for a partner. */
+  blocksPartner: boolean;
+  settledOn: string | null;
 }
 
 export interface StaffAttributionInput {
@@ -108,6 +156,8 @@ export type ApplyOutcome =
   | 'applied'
   | 'no_account'
   | 'already_credited'
+  | 'replaced'
+  | 'after_order'
   | 'conflict';
 
 export interface Introduction {
@@ -153,6 +203,15 @@ export interface LegacyImportResult {
   imported: number;
   byPartner: Record<string, number>;
   accounts: Record<ApplyOutcome, number>;
+  /** Claims whose partner changes, or that a manager has to decide on. */
+  claims: Array<{
+    row: number;
+    email: string;
+    claimId: string;
+    from: string | null;
+    to: string | null;
+    result: string;
+  }>;
   skipped: Array<{ row: number; reason: string }>;
   /** Kept rows (first 200) to check before importing. */
   rows: LegacyPreviewRow[];

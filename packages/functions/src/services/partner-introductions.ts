@@ -7,6 +7,7 @@ import {
   partnerIntroductions,
   users,
 } from '../drizzle/schema/shared';
+import type { IntroductionFacts } from '../drizzle/schema/partners';
 import { parseCsv } from './statement-import/csv';
 import {
   knownPartnerId,
@@ -14,7 +15,13 @@ import {
   resolveAttribution,
   type AttributionTouch,
 } from './partner-attribution';
-import { adoptUserPartner, type StoredAttribution } from './partners';
+import type { StoredAttribution } from './partners';
+import {
+  previewForPerson,
+  weighForPerson,
+  type ClaimEffect,
+  type IntroductionResult,
+} from './refund-introductions';
 
 /**
  * Partner introductions known apart from a visit to the site (Johannes,
@@ -23,7 +30,7 @@ import { adoptUserPartner, type StoredAttribution } from './partners';
  * - Staff record an introduction by e-mail address: an All About Berlin
  *   e-mail (gets a shared reference AAB-E-001 …), an Afarly case ID, any
  *   other documented introduction. If an account with that address exists
- *   and has no partner it takes the credit now; otherwise it does when the
+ *   it is weighed now (./refund-introductions.ts); otherwise when the
  *   account is created (services/partners.ts partnerFromLeads: the earliest
  *   of leads and introductions wins).
  * - The Wix-era sheets (Leads, V0900, Wegzug; gpr-lead-endpoint-v7.3.gs)
@@ -70,6 +77,10 @@ export type ApplyOutcome =
   | 'applied'
   | 'no_account'
   | 'already_credited'
+  /** Earlier than the partner the account had, and documented. */
+  | 'replaced'
+  /** The client had ordered before this introduction. */
+  | 'after_order'
   | 'conflict';
 
 function introductionCredit(
@@ -96,27 +107,61 @@ function introductionCredit(
   };
 }
 
-/** Give an existing account the credit, or say why not. */
+/**
+ * Give an existing account and its refund the credit, or say why not
+ * (rules: services/refund-introductions.ts). `introductionId` null: only
+ * says what would happen.
+ */
 async function applyToAccount(
   email: string,
   partner: string,
   placement: string | null,
-  attribution: StoredAttribution
-): Promise<{ outcome: ApplyOutcome; userId: string | null; current?: string }> {
+  attribution: StoredAttribution,
+  introductionId: string | null,
+  actorId: string
+): Promise<{
+  outcome: ApplyOutcome;
+  userId: string | null;
+  current?: string;
+  claims: ClaimEffect[];
+}> {
   const [user] = await db
-    .select({ id: users.id, partner: users.partner })
+    .select({ id: users.id })
     .from(users)
     .where(sql`lower(${users.email}) = ${email}`)
     .limit(1);
-  if (!user) return { outcome: 'no_account', userId: null };
-  if (user.partner === partner) {
-    return { outcome: 'already_credited', userId: user.id };
-  }
-  if (user.partner) {
-    return { outcome: 'conflict', userId: user.id, current: user.partner };
-  }
-  await adoptUserPartner(user.id, { partner, placement, attribution });
-  return { outcome: 'applied', userId: user.id };
+  if (!user) return { outcome: 'no_account', userId: null, claims: [] };
+  const intro = attribution.introduction!;
+  const candidate: IntroductionFacts = {
+    partner,
+    placement,
+    introducedAt: intro.introducedAt,
+    origin: intro.source === 'staff' ? 'introduction' : 'import',
+    matchedBy: attribution.resolution.matchedBy,
+    reference: intro.reference ?? null,
+  };
+  const { result, current, claims } = introductionId
+    ? await weighForPerson(
+        user.id,
+        introductionId,
+        candidate,
+        attribution,
+        actorId
+      )
+    : await previewForPerson(user.id, candidate);
+  return {
+    outcome: outcomeOf(result, current === partner),
+    userId: user.id,
+    ...(current && current !== partner ? { current } : {}),
+    claims,
+  };
+}
+
+function outcomeOf(result: IntroductionResult, same: boolean): ApplyOutcome {
+  if (same || result === 'same' || result === 'earlier_date')
+    return 'already_credited';
+  // An imported row that knows only the website never replaces a partner.
+  return result === 'later' || result === 'website_only' ? 'conflict' : result;
 }
 
 /** Next All About Berlin e-mail reference: AAB-E-001, AAB-E-002 … */
@@ -187,7 +232,9 @@ export async function recordIntroduction(
     input.email,
     input.partner,
     placement,
-    attribution
+    attribution,
+    row.id,
+    actorId
   );
   if (applied.userId) {
     await db
@@ -545,9 +592,19 @@ export interface LegacyImportResult {
   imported: number;
   byPartner: Record<string, number>;
   accounts: Record<ApplyOutcome, number>;
+  /**
+   * Claims whose partner changes, or that a manager has to decide on. In a
+   * dry run: what the import would do.
+   */
+  claims: LegacyClaimEffect[];
   skipped: LegacyParse['skipped'];
   /** The kept rows, first PREVIEW_ROWS of them, for a check before import. */
   rows: LegacyPreviewRow[];
+}
+
+export interface LegacyClaimEffect extends ClaimEffect {
+  row: number;
+  email: string;
 }
 
 export interface LegacyPreviewRow {
@@ -599,6 +656,8 @@ export async function importLegacySheet(
     applied: 0,
     no_account: 0,
     already_credited: 0,
+    replaced: 0,
+    after_order: 0,
     conflict: 0,
   };
   const result: LegacyImportResult = {
@@ -610,6 +669,7 @@ export async function importLegacySheet(
     imported: 0,
     byPartner,
     accounts,
+    claims: [],
     skipped: parsed.skipped,
     rows: parsed.rows.slice(0, PREVIEW_ROWS).map((r) => ({
       row: r.row,
@@ -621,7 +681,7 @@ export async function importLegacySheet(
       alreadyImported: existing.has(r.legacyId),
     })),
   };
-  if (opts.dryRun || !fresh.length) return result;
+  if (!fresh.length) return result;
 
   // Earliest row per e-mail decides an account's credit.
   const firstByEmail = new Map<string, LegacyRow>();
@@ -631,6 +691,18 @@ export async function importLegacySheet(
       firstByEmail.set(r.email, r);
     }
   }
+  const noteEffect = (
+    r: LegacyRow,
+    { outcome, claims }: Awaited<ReturnType<typeof applyToAccount>>
+  ) => {
+    accounts[outcome] += 1;
+    for (const c of claims) {
+      const changes =
+        (c.result === 'applied' || c.result === 'replaced') && c.from !== c.to;
+      if (changes || c.result === 'conflict')
+        result.claims.push({ row: r.row, email: r.email, ...c });
+    }
+  };
   for (const r of fresh) {
     const note = `Wix-era ${SHEET_LABEL[sheet]} sheet lead (${r.introducedAt.slice(0, 10)}) matched by e-mail: confirm identity before settlement`;
     const attribution = introductionCredit(
@@ -646,6 +718,21 @@ export async function importLegacySheet(
       [note]
     );
     if (!r.partner) attribution.resolution.partner = null;
+    if (opts.dryRun) {
+      if (r.partner && firstByEmail.get(r.email) === r)
+        noteEffect(
+          r,
+          await applyToAccount(
+            r.email,
+            r.partner,
+            r.placement,
+            attribution,
+            null,
+            opts.actorId
+          )
+        );
+      continue;
+    }
     const inserted = await db
       .insert(partnerIntroductions)
       .values({
@@ -667,17 +754,19 @@ export async function importLegacySheet(
     }
     result.imported += 1;
     if (r.partner && firstByEmail.get(r.email) === r) {
-      const applied = await applyToAccount(
+      const done = await applyToAccount(
         r.email,
         r.partner,
         r.placement,
-        attribution
+        attribution,
+        inserted[0].id,
+        opts.actorId
       );
-      accounts[applied.outcome] += 1;
-      if (applied.userId) {
+      noteEffect(r, done);
+      if (done.userId) {
         await db
           .update(partnerIntroductions)
-          .set({ userId: applied.userId, appliedAt: new Date() })
+          .set({ userId: done.userId, appliedAt: new Date() })
           .where(
             and(
               eq(partnerIntroductions.email, r.email),
@@ -687,6 +776,7 @@ export async function importLegacySheet(
       }
     }
   }
+  if (opts.dryRun) return result;
   await db.insert(auditLogs).values({
     userId: opts.actorId,
     action: LEGACY_IMPORTED_ACTION,
@@ -699,6 +789,7 @@ export async function importLegacySheet(
       alreadyImported: result.alreadyImported,
       byPartner,
       accounts,
+      claims: result.claims.map(({ email: _email, ...c }) => c),
       skipped: result.skipped.length,
     },
   });

@@ -66,6 +66,7 @@ import {
   rewardBankDetails,
 } from '../services/friend-referrals/views';
 import { OpsSettingsService } from '../services/ops-settings';
+import { withPartnerRegister } from '../services/partner-register-store';
 import { PayoutFlowError } from '../services/payout-flow';
 import { HOLD_REASONS, type HoldReason } from '../utils/friend-referral-rules';
 import { logger, toErrorMeta } from '../utils/logger';
@@ -115,7 +116,8 @@ publicFriends.get(
 // ------------------------------------------------------------- the client
 
 export const accountFriends = new Hono();
-accountFriends.use('*', authMiddleware);
+// The register, as a conflict with a partner is reported by name.
+accountFriends.use('*', authMiddleware, withPartnerRegister);
 
 accountFriends.get(
   '/',
@@ -167,6 +169,7 @@ adminFriends.use(
   authMiddleware,
   requireRole('admin'),
   requireCapability('cases.work'),
+  withPartnerRegister,
   blankTypedText
 );
 const manager = requireCapability('friend_rewards.decide');

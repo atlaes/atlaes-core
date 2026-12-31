@@ -2,12 +2,11 @@ import {
   and,
   asc,
   eq,
-  gte,
   inArray,
   isNotNull,
   isNull,
-  lt,
-  ne,
+  notExists,
+  or,
   sql,
 } from 'drizzle-orm';
 import { z } from 'zod';
@@ -20,16 +19,29 @@ import {
 } from '../drizzle/schema/shared';
 import { leads } from '../drizzle/schema/leads';
 import { claimsTable } from '../drizzle/schema/claims';
-import { payoutReleases } from '../drizzle/schema/payout';
 
 import {
-  PARTNER_IDS,
+  isWebsiteOnly,
   knownPartnerId,
   resolveAttribution,
   touchesOf,
   type AttributionResolution,
   type AttributionTouch,
 } from './partner-attribution';
+import type { ConflictWinner } from '../drizzle/schema/partners';
+import {
+  friendIntroductionOfClaim,
+  type FriendOnRecord,
+} from './friend-referrals/on-record';
+import { holdsOf } from './partner-holds';
+import { refreshPartnerRegister } from './partner-register-store';
+import {
+  correctIntroduction,
+  dayTime,
+  introductionView,
+  type IntroductionView,
+} from './refund-introductions';
+import { milestonesView, type MilestoneView } from './refund-milestones';
 
 /**
  * Referral partners: storage side of services/partner-attribution.ts
@@ -39,10 +51,10 @@ import {
  * and `attribution` = { touches, resolution }: the visits the site saw and
  * how the partner was decided. An account takes the credit of its first
  * partner-credited record and keeps it (first valid introduction); a claim
- * takes the account's. Only an audited staff correction changes it
- * (setPartnerByStaff).
+ * takes the account's. Each refund then keeps one introduction
+ * (./refund-introductions.ts): an earlier documented one or a staff
+ * correction (setPartnerByStaff) changes it, and both are logged.
  */
-export const PARTNERS = PARTNER_IDS;
 export type Partner = string;
 
 export function normalizePartner(value: unknown): Partner | null {
@@ -123,6 +135,8 @@ export interface StoredAttribution {
     sheet?: string;
     introducedAt: string;
   };
+  /** When the enquiry with this credit reached us (ISO). */
+  recordedAt?: string;
 }
 
 export interface PartnerCredit {
@@ -182,6 +196,22 @@ export async function adoptUserPartner(
 ): Promise<void> {
   if (!credit) return;
   if (credit.partner) {
+    // The website alone gives way to a link or tag until the first order.
+    const website = and(
+      sql`${users.attribution}->'resolution'->>'matchedBy' = 'referrer_domain'`,
+      sql`${users.attribution}->'staff' is null`,
+      notExists(
+        db
+          .select({ id: claimsTable.id })
+          .from(claimsTable)
+          .where(
+            and(
+              eq(claimsTable.userId, users.id),
+              isNotNull(claimsTable.submittedAt)
+            )
+          )
+      )
+    );
     await db
       .update(users)
       .set({
@@ -189,7 +219,14 @@ export async function adoptUserPartner(
         placement: credit.placement,
         attribution: credit.attribution,
       })
-      .where(and(eq(users.id, userId), isNull(users.partner)));
+      .where(
+        and(
+          eq(users.id, userId),
+          isWebsiteOnly(credit.attribution.resolution.matchedBy)
+            ? isNull(users.partner)
+            : or(isNull(users.partner), website)
+        )
+      );
     return;
   }
   if (!credit.attribution.touches.length) return;
@@ -209,7 +246,8 @@ export async function adoptUserPartner(
  * The first valid introduction for this e-mail: the earliest of its
  * partner-credited leads (eligibility check, contact form, capture box)
  * and its partner introductions (staff records, imported Wix-era sheet
- * rows). How an account created later inherits the introduction.
+ * rows). One known from the website alone only if there is no other.
+ * How an account created later inherits the introduction.
  */
 export async function partnerFromLeads(
   email: string
@@ -224,7 +262,10 @@ export async function partnerFromLeads(
     })
     .from(leads)
     .where(and(eq(leads.email, address), isNotNull(leads.partner)))
-    .orderBy(asc(leads.createdAt))
+    .orderBy(
+      sql`coalesce(${leads.attribution}->'resolution'->>'matchedBy', '') = 'referrer_domain'`,
+      asc(leads.createdAt)
+    )
     .limit(1);
   const [intro] = await db
     .select({
@@ -241,21 +282,40 @@ export async function partnerFromLeads(
         isNotNull(partnerIntroductions.partner)
       )
     )
-    .orderBy(asc(partnerIntroductions.introducedAt))
+    .orderBy(
+      sql`coalesce(${partnerIntroductions.attribution}->'resolution'->>'matchedBy', '') = 'referrer_domain'`,
+      asc(partnerIntroductions.introducedAt)
+    )
     .limit(1);
 
   const leadAt = lead?.at ? new Date(lead.at).getTime() : Infinity;
   const introAt = intro?.at ? new Date(intro.at).getTime() : Infinity;
-  const row = introAt < leadAt ? intro : lead;
+  const website = (r?: { attribution: unknown }) =>
+    isWebsiteOnly(
+      (r?.attribution as StoredAttribution | null)?.resolution?.matchedBy
+    );
+  const row =
+    lead && intro && website(lead) !== website(intro)
+      ? website(lead)
+        ? intro
+        : lead
+      : introAt < leadAt
+        ? intro
+        : lead;
   const partner = normalizePartner(row?.partner);
   if (!row || !partner) return null;
   const stored = row.attribution as StoredAttribution | null;
+  const recorded =
+    row === lead && row.at
+      ? { recordedAt: new Date(row.at).toISOString() }
+      : {};
   return {
     partner,
     placement: row.placement ?? null,
     attribution: stored?.resolution
-      ? stored
+      ? { ...stored, ...recorded }
       : {
+          ...recorded,
           touches: [],
           resolution: {
             ...resolveAttribution([]),
@@ -301,6 +361,7 @@ export async function inheritPartnerFromLeads(
   email: string
 ): Promise<void> {
   try {
+    await refreshPartnerRegister();
     await adoptUserPartner(userId, await partnerFromLeads(email));
     // Link the e-mail's introductions to the account (for the admin view).
     await db
@@ -333,6 +394,22 @@ export interface ClaimAttributionView {
   claimAttribution: unknown;
   /** The account's evidence, including any staff record. */
   accountAttribution: unknown;
+  /** Disputed introduction, newest first (services/partner-holds.ts). */
+  conflicts: ConflictView[];
+  /** Whether a friend introduced the client, and where that stands. */
+  friend: Pick<FriendOnRecord, 'state' | 'blocksPartner' | 'settledOn'> | null;
+  /** The one introduction of this refund (refund-introductions.ts). */
+  introduction: IntroductionView;
+  milestones: MilestoneView[];
+}
+
+export interface ConflictView {
+  reasons: string[];
+  openedAt: Date;
+  resolvedAt: Date | null;
+  /** Managers only. */
+  resolution: string | null;
+  counts: ConflictWinner | null;
 }
 
 export async function claimAttribution(
@@ -346,12 +423,52 @@ export async function claimAttribution(
       placement: claimsTable.placement,
       claimAttribution: claimsTable.attribution,
       accountAttribution: users.attribution,
+      createdAt: claimsTable.createdAt,
+      accountPartner: users.partner,
+      accountPlacement: users.placement,
     })
     .from(claimsTable)
     .innerJoin(users, eq(users.id, claimsTable.userId))
     .where(eq(claimsTable.id, claimId))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  const { createdAt, accountPartner, accountPlacement, ...view } = row;
+  const [holds, friend, introduction, milestones] = await Promise.all([
+    holdsOf(claimId),
+    friendIntroductionOfClaim(claimId),
+    introductionView(
+      {
+        id: claimId,
+        partner: row.partner,
+        placement: row.placement,
+        attribution: row.claimAttribution,
+        createdAt,
+      },
+      {
+        partner: accountPartner,
+        placement: accountPlacement,
+        attribution: row.accountAttribution,
+      }
+    ),
+    milestonesView(claimId),
+  ]);
+  return {
+    ...view,
+    introduction,
+    milestones,
+    friend: friend && {
+      state: friend.state,
+      blocksPartner: friend.blocksPartner,
+      settledOn: friend.settledOn,
+    },
+    conflicts: holds.map((h) => ({
+      reasons: h.reason.split('\n'),
+      openedAt: h.openedAt,
+      resolvedAt: h.resolvedAt,
+      resolution: h.resolution,
+      counts: h.counts,
+    })),
+  };
 }
 
 export const staffAttributionSchema = z.object({
@@ -380,10 +497,11 @@ export const staffAttributionSchema = z.object({
 export type StaffAttribution = z.infer<typeof staffAttributionSchema>;
 
 /**
- * Staff record or correct the partner of the person behind a claim (a
- * direct e-mail introduction, a wrong automatic match). The account and
- * all its claims change; the automatic result stays in the stored
- * attribution, and the change is audited with actor, reason and evidence.
+ * Staff record or correct the partner of a refund (a direct e-mail
+ * introduction, a wrong automatic match): this claim and the person's other
+ * own GPR claims. A widow's or widower's claim and the other services keep
+ * theirs. The automatic result stays in the stored attribution, and the
+ * change is audited with actor, reason and evidence.
  */
 export async function setPartnerByStaff(
   claimId: string,
@@ -408,160 +526,42 @@ export async function setPartnerByStaff(
       .select({ attribution: users.attribution })
       .from(users)
       .where(eq(users.id, current.userId))
-      .limit(1);
+      .for('update');
+    const changed = await correctIntroduction(
+      tx,
+      claimId,
+      current.userId,
+      {
+        partner: input.partner,
+        placement: input.placement ?? null,
+        introducedAt: input.introducedOn ? dayTime(input.introducedOn) : null,
+        origin: 'staff',
+        matchedBy: 'staff',
+        reference: input.evidence ?? null,
+      },
+      { reason: input.reason, evidence: input.evidence ?? null, actorId }
+    );
     const prior = (account?.attribution ?? {}) as Record<string, unknown>;
     const history = Array.isArray(prior.staff) ? prior.staff : [];
     await tx
       .update(users)
       .set({
-        partner: input.partner,
-        placement: input.placement ?? null,
-        attribution: { ...prior, staff: [...history, staff] },
+        ...(changed.accountFollows
+          ? { partner: input.partner, placement: input.placement ?? null }
+          : {}),
+        attribution: {
+          ...prior,
+          staff: [...history, { ...staff, ...changed }],
+        },
       })
       .where(eq(users.id, current.userId));
-    await tx
-      .update(claimsTable)
-      .set({ partner: input.partner, placement: input.placement ?? null })
-      .where(eq(claimsTable.userId, current.userId));
     await tx.insert(auditLogs).values({
       userId: actorId,
       action: PARTNER_CORRECTED_ACTION,
       resource: 'user',
       resourceId: current.userId,
-      details: { claimId, ...staff },
+      details: { claimId, ...staff, ...changed },
     });
   });
   return claimAttribution(claimId);
-}
-
-// ------------------------------------------------------------------ report
-
-export interface QuarterRange {
-  /** `2026-Q4` */
-  quarter: string;
-  /** First instant of the quarter (UTC). */
-  from: Date;
-  /** First instant of the next quarter (UTC), exclusive. */
-  to: Date;
-}
-
-/** `2026-Q4` → [2026-10-01, 2027-01-01). Null when malformed. */
-export function parseQuarter(value: string): QuarterRange | null {
-  const m = /^(\d{4})-Q([1-4])$/i.exec(value.trim());
-  if (!m) return null;
-  const year = Number(m[1]);
-  const q = Number(m[2]);
-  return {
-    quarter: `${year}-Q${q}`,
-    from: new Date(Date.UTC(year, (q - 1) * 3, 1)),
-    to: new Date(Date.UTC(year, q * 3, 1)),
-  };
-}
-
-export function currentQuarter(now = new Date()): string {
-  return `${now.getUTCFullYear()}-Q${Math.floor(now.getUTCMonth() / 3) + 1}`;
-}
-
-export interface PartnerQuarterRow {
-  partner: Partner;
-  quarter: string;
-  /** Distinct people (e-mail) with a tagged lead or account created in the quarter. */
-  referredPersons: number;
-  /** Tagged claims submitted (agreement signed) in the quarter. */
-  signedAgreements: number;
-  /** Tagged claims submitted by the quarter's end and still open today. */
-  pendingCases: number;
-  /** Tagged claims whose refund reached escrow (funds recorded) in the quarter. */
-  completedRefunds: number;
-  /** Our fee on those refunds (payout release fee incl. VAT), EUR. */
-  serviceFeeEur: number;
-}
-
-/**
- * Counts per partner for one quarter (brief § 3.5). Each figure is dated
- * by its own event: lead/account creation, claim submission, funds
- * recorded on the payout release (cancelled releases excluded).
- */
-export async function partnerQuarterReport(
-  range: QuarterRange
-): Promise<PartnerQuarterRow[]> {
-  const { from, to } = range;
-
-  // Raw SQL takes ISO strings (postgres.js does not bind Date here).
-  const fromIso = from.toISOString();
-  const toIso = to.toISOString();
-  const people = await db.execute(sql`
-    select partner, count(distinct email)::int as n from (
-      select ${leads.partner} as partner, lower(${leads.email}) as email
-        from ${leads}
-       where ${leads.partner} is not null
-         and ${leads.createdAt} >= ${fromIso} and ${leads.createdAt} < ${toIso}
-      union
-      select ${users.partner} as partner, lower(${users.email}) as email
-        from ${users}
-       where ${users.partner} is not null
-         and ${users.createdAt} >= ${fromIso} and ${users.createdAt} < ${toIso}
-    ) p group by partner
-  `);
-
-  const signed = await db
-    .select({ partner: claimsTable.partner, n: sql<number>`count(*)::int` })
-    .from(claimsTable)
-    .where(
-      and(
-        isNotNull(claimsTable.partner),
-        gte(claimsTable.submittedAt, from),
-        lt(claimsTable.submittedAt, to)
-      )
-    )
-    .groupBy(claimsTable.partner);
-
-  const pending = await db
-    .select({ partner: claimsTable.partner, n: sql<number>`count(*)::int` })
-    .from(claimsTable)
-    .where(
-      and(
-        isNotNull(claimsTable.partner),
-        lt(claimsTable.submittedAt, to),
-        inArray(claimsTable.status, ['submitted', 'processing'])
-      )
-    )
-    .groupBy(claimsTable.partner);
-
-  const completed = await db
-    .select({
-      partner: claimsTable.partner,
-      n: sql<number>`count(distinct ${payoutReleases.claimId})::int`,
-      fee: sql<string>`coalesce(sum(${payoutReleases.feeEur}), 0)::text`,
-    })
-    .from(payoutReleases)
-    .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
-    .where(
-      and(
-        isNotNull(claimsTable.partner),
-        ne(payoutReleases.status, 'cancelled'),
-        gte(payoutReleases.fundsRecordedAt, from),
-        lt(payoutReleases.fundsRecordedAt, to)
-      )
-    )
-    .groupBy(claimsTable.partner);
-
-  const peopleRows = (
-    Array.isArray(people) ? people : ((people as any).rows ?? [])
-  ) as Array<{ partner: string; n: number }>;
-  const pick = <T extends { partner: string | null }>(rows: T[], p: string) =>
-    rows.find((r) => r.partner === p);
-
-  return PARTNERS.map((partner) => {
-    const done = pick(completed, partner);
-    return {
-      partner,
-      quarter: range.quarter,
-      referredPersons: Number(pick(peopleRows, partner)?.n ?? 0),
-      signedAgreements: Number(pick(signed, partner)?.n ?? 0),
-      pendingCases: Number(pick(pending, partner)?.n ?? 0),
-      completedRefunds: Number(done?.n ?? 0),
-      serviceFeeEur: Math.round(Number(done?.fee ?? 0) * 100) / 100,
-    };
-  });
 }

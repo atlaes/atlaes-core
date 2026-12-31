@@ -3,7 +3,8 @@
  * and invoice statements", § 1 and § 5; legacy source map
  * gpr-legacy-source-map-2026-12-16.csv; Wix redirect export).
  *
- * Pure: the partner register and the rules that turn what the site
+ * Pure: the rules that, with the partner register (./partner-register.ts,
+ * edited by managers), turn what the site
  * captured (one or more visits, "touches") into the one partner credited
  * for a person. The DB side lives in services/partners.ts.
  *
@@ -12,7 +13,8 @@
  *   utm source alone, a partner landing page (/creet …), then the
  *   external referring hostname.
  * - Across touches the first touch that names a partner is credited
- *   (first valid introduction; a later paid ad never replaces it). Touches
+ *   (first valid introduction; a later paid ad never replaces it). A match
+ *   by the referring website alone gives way to a later link or tag. Touches
  *   naming other partners, domain-only matches and unknown referring sites
  *   are listed under `review` without blocking anything.
  * - Test traffic is excluded; our own hostnames are ignored.
@@ -22,50 +24,40 @@
  * captured.
  */
 
-export const ATTRIBUTION_RULES_VERSION = 'GPR-ATTR-2026-12-16';
+import {
+  cleanPath,
+  normaliseHost,
+  normaliseKey,
+  partnerRegister,
+  placementKey,
+  type MatchType,
+  type PartnerDef,
+  type PartnerLink,
+} from './partner-register';
+
+export const ATTRIBUTION_RULES_VERSION = 'GPR-ATTR-2027-01-01';
 
 /**
- * paid: earns under its agreement · track: counted, never paid ·
- * manual: credited by staff (no automatic signal yet).
+ * Only the website the visitor came from is known, no link, tag or
+ * placement of the partner. Credited so that staff see it, never paid, and
+ * anything documented takes its place (launch task 140).
  */
-export type PartnerTerms = 'paid' | 'track' | 'manual';
+export const isWebsiteOnly = (matchedBy: string | null | undefined): boolean =>
+  matchedBy === 'referrer_domain';
 
-export interface PartnerDef {
-  id: string;
-  label: string;
-  terms: PartnerTerms;
-}
-
-/** Ids are stored in leads/users/claims.partner (varchar 40); never rename. */
-export const PARTNER_REGISTER: PartnerDef[] = [
-  { id: 'simplegermany', label: 'Simple Germany', terms: 'paid' },
-  { id: 'allaboutberlin', label: 'All About Berlin', terms: 'paid' },
-  { id: 'globepravasi', label: 'Globe Pravasi', terms: 'paid' },
-  { id: 'vanakkamgermany', label: 'Vanakkam Germany', terms: 'paid' },
-  { id: 'mylifeingermany', label: 'My Life in Germany', terms: 'track' },
-  { id: 'phoebe', label: 'Phoebe', terms: 'paid' },
-  { id: 'creet', label: 'Creet', terms: 'paid' },
-  { id: 'settleinberlin', label: 'Settle In Berlin', terms: 'paid' },
-  { id: 'expatsnetwork', label: 'Expats network', terms: 'paid' },
-  {
-    id: 'philippinenurses',
-    label: 'Philippine Nurses Germany',
-    terms: 'paid',
-  },
-  { id: 'afarly', label: 'Afarly', terms: 'paid' },
-  { id: 'dvag', label: 'Valladolid (DVAG)', terms: 'manual' },
-  { id: 'expatica', label: 'Expatica', terms: 'track' },
-  { id: 'iamexpat', label: 'IamExpat', terms: 'track' },
-  { id: 'projektnjemacka', label: 'Projekt Njemačka', terms: 'track' },
-];
-
-export const PARTNER_IDS: string[] = PARTNER_REGISTER.map((p) => p.id);
+export {
+  normaliseHost,
+  normaliseKey,
+  type MatchType,
+  type PartnerDef,
+  type PartnerTerms,
+} from './partner-register';
 
 /** Earlier stored values that now mean another id. */
 const LEGACY_IDS: Record<string, string> = { refundsib: 'settleinberlin' };
 
 export function partnerDef(id: string | null | undefined): PartnerDef | null {
-  return PARTNER_REGISTER.find((p) => p.id === id) ?? null;
+  return (id && partnerRegister().byId.get(id)) || null;
 }
 
 /** A known partner id (legacy ids mapped), else null. */
@@ -73,7 +65,7 @@ export function knownPartnerId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const v = value.trim().toLowerCase();
   const id = LEGACY_IDS[v] ?? v;
-  return PARTNER_IDS.includes(id) ? id : null;
+  return partnerRegister().byId.has(id) ? id : null;
 }
 
 // ------------------------------------------------------------------ input
@@ -100,14 +92,6 @@ export interface AttributionTouch {
   utmId?: string | null;
 }
 
-export type MatchType =
-  | 'entry_path'
-  | 'placement'
-  | 'utm_source_medium'
-  | 'utm_source'
-  | 'landing_page'
-  | 'referrer_domain';
-
 export interface TouchMatch {
   partner: string;
   placement: string;
@@ -131,38 +115,6 @@ export interface AttributionResolution {
 
 // ---------------------------------------------------------- normalising
 
-function safeDecode(v: string): string {
-  try {
-    return decodeURIComponent(v.replace(/\+/g, ' '));
-  } catch {
-    return v;
-  }
-}
-
-/** Lookup key for utm source / medium (raw value is stored separately). */
-export function normaliseKey(value: string | null | undefined): string {
-  if (!value) return '';
-  let v = safeDecode(value).trim().toLowerCase();
-  const q = v.indexOf('?');
-  if (q >= 0) v = v.slice(0, q);
-  return v.replace(/[\s_]+/g, '');
-}
-
-/** Hostname of a referrer (URL or bare host): lowercase, no www, no dot. */
-export function normaliseHost(value: string | null | undefined): string {
-  if (!value) return '';
-  let v = value.trim().toLowerCase();
-  if (!v) return '';
-  try {
-    if (/^[a-z][a-z0-9+.-]*:\/\//.test(v)) v = new URL(v).hostname;
-  } catch {
-    return '';
-  }
-  v = v.split('/')[0].split('?')[0].split(':')[0];
-  v = v.replace(/\.$/, '').replace(/^www\./, '');
-  return v;
-}
-
 /**
  * A referrer as stored: no query string or fragment (they can carry
  * personal data), at most 500 characters.
@@ -175,94 +127,7 @@ export function referrerWithoutQuery(
   return v ? v.slice(0, 500) : null;
 }
 
-function cleanPath(value: string | null | undefined): string {
-  if (!value) return '';
-  const p = value.trim().split('?')[0].split('#')[0];
-  if (!p) return '';
-  const withSlash = p.charAt(0) === '/' ? p : `/${p}`;
-  return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') : withSlash;
-}
-
 // ---------------------------------------------------------------- rules
-
-/** Partner entry routes (Wix redirects); exact case first, then any case. */
-const ENTRY_PATHS: Record<string, [string, string]> = {
-  '/Simple_Germany': ['simplegermany', 'simplegermany-cpc'],
-  '/simple_germany_blog': ['simplegermany', 'simplegermany-blog'],
-  '/simple_germany_youtube': ['simplegermany', 'simplegermany-youtube'],
-  '/globepravasi': ['globepravasi', 'globepravasi'],
-  '/vg': ['vanakkamgermany', 'vg-youtube'],
-  '/mlg': ['mylifeingermany', 'mlg-blog'],
-  '/phoebe-ig': ['phoebe', 'phoebe-instagram'],
-  '/phoebe-yt': ['phoebe', 'phoebe-youtube'],
-  '/expats': ['expatsnetwork', 'berlinexpats'],
-};
-
-/** Partner landing pages on the new site. */
-const LANDING_PAGES: Record<string, [string, string]> = {
-  '/phoebe': ['phoebe', 'phoebe-page'],
-  '/creet': ['creet', 'creet-page'],
-  '/refundsib': ['settleinberlin', 'refundsib-page'],
-};
-
-/** Normalised utm_source → partner + placement (medium-specific below). */
-const UTM_SOURCES: Record<string, [string, string]> = {
-  simplegermany: ['simplegermany', 'simplegermany-cpc'],
-  allaboutberlin: ['allaboutberlin', 'aab'],
-  aab: ['allaboutberlin', 'aab'],
-  globepravasi: ['globepravasi', 'globepravasi'],
-  pravasi: ['globepravasi', 'globepravasi'],
-  vg: ['vanakkamgermany', 'vg-youtube'],
-  vanakkamgermany: ['vanakkamgermany', 'vg-youtube'],
-  mlg: ['mylifeingermany', 'mlg-blog'],
-  phoebe: ['phoebe', 'phoebe'],
-  creet: ['creet', 'creet'],
-  creed: ['creet', 'creet'],
-  berlinexpats: ['expatsnetwork', 'berlinexpats'],
-  stuttgartexpats: ['expatsnetwork', 'stuttgartexpats'],
-  png: ['philippinenurses', 'png'],
-  settleinberlin: ['settleinberlin', 'settleinberlin'],
-  sib: ['settleinberlin', 'settleinberlin'],
-  afarly: ['afarly', 'afarly'],
-  expatica: ['expatica', 'expatica'],
-  iamexpat: ['iamexpat', 'iamexpat'],
-  projektnjemacka: ['projektnjemacka', 'projektnjemacka'],
-};
-
-/** Placement by medium for sources with several channels. */
-const MEDIUM_PLACEMENTS: Record<string, Record<string, string>> = {
-  simplegermany: {
-    cpc: 'simplegermany-cpc',
-    blog: 'simplegermany-blog',
-    youtube: 'simplegermany-youtube',
-  },
-  phoebe: { instagram: 'phoebe-instagram', youtube: 'phoebe-youtube' },
-};
-
-/** Referring hostnames; `review` = credit only after a person checks it. */
-const REFERRER_HOSTS: Record<
-  string,
-  { partner: string | null; placement: string; review: string | null }
-> = {
-  'simplegermany.com': {
-    partner: 'simplegermany',
-    placement: 'simplegermany-untagged',
-    review: 'Untagged link from simplegermany.com',
-  },
-  'allaboutberlin.com': {
-    partner: 'allaboutberlin',
-    placement: 'aab-untagged',
-    review: 'Untagged link from allaboutberlin.com',
-  },
-  'iamexpat.de': { partner: 'iamexpat', placement: 'iamexpat', review: null },
-  'iamexpat.com': { partner: 'iamexpat', placement: 'iamexpat', review: null },
-  'projektnjemacka.com': {
-    partner: 'projektnjemacka',
-    placement: 'projektnjemacka',
-    review: null,
-  },
-  'expatica.com': { partner: 'expatica', placement: 'expatica', review: null },
-};
 
 /** Referring sites to look at; nothing is credited from them. */
 const REVIEW_HOSTS = ['terrayou.com', 'atlaswealth.com', 'expatwoman.com'];
@@ -284,29 +149,18 @@ const OWN_PLACEMENTS = [
   'contact',
 ];
 
-/** Widget placements (CSV placement ids) → partner. */
+/** Expats network: one site per city (berlinexpats, munichexpats …). */
+const EXPATS_NETWORK = 'expatsnetwork';
+const cityExpats = (key: string) =>
+  /^[a-z]+expats$/.test(key) && partnerRegister().byId.has(EXPATS_NETWORK);
+
+/** Widget placement → partner. */
 function placementPartner(placement: string): string | null {
-  const p = normaliseKey(placement).replace(/-/g, '');
+  const p = placementKey(placement);
   if (!p) return null;
-  const prefixes: Array<[string, string]> = [
-    ['simplegermany', 'simplegermany'],
-    ['aab', 'allaboutberlin'],
-    ['allaboutberlin', 'allaboutberlin'],
-    ['globepravasi', 'globepravasi'],
-    ['vg', 'vanakkamgermany'],
-    ['mlg', 'mylifeingermany'],
-    ['phoebe', 'phoebe'],
-    ['creet', 'creet'],
-    ['refundsib', 'settleinberlin'],
-    ['settleinberlin', 'settleinberlin'],
-    ['png', 'philippinenurses'],
-    ['afarly', 'afarly'],
-  ];
-  for (const [prefix, partner] of prefixes) {
-    if (p.indexOf(prefix) === 0) return partner;
-  }
-  if (/^[a-z]+expats$/.test(p)) return 'expatsnetwork';
-  return null;
+  const known = partnerRegister().placement(p);
+  if (known) return known.partner;
+  return cityExpats(p) ? EXPATS_NETWORK : null;
 }
 
 // -------------------------------------------------------------- matching
@@ -319,22 +173,16 @@ export function isTestTouch(t: AttributionTouch): boolean {
 /** The most specific partner evidence in one touch, or null. */
 export function matchTouch(t: AttributionTouch): TouchMatch | null {
   // 1. Exact route the visitor arrived on, then a widget placement.
+  const register = partnerRegister();
+  const from = (l: PartnerLink): TouchMatch => ({
+    partner: l.partner,
+    placement: l.placement,
+    matchedBy: l.kind,
+    review: l.review,
+  });
   const entry = cleanPath(t.entryPath);
-  if (entry) {
-    const hit =
-      ENTRY_PATHS[entry] ??
-      Object.entries(ENTRY_PATHS).find(
-        ([k]) => k.toLowerCase() === entry.toLowerCase()
-      )?.[1];
-    if (hit) {
-      return {
-        partner: hit[0],
-        placement: hit[1],
-        matchedBy: 'entry_path',
-        review: null,
-      };
-    }
-  }
+  const route = entry ? register.find('entry_path', entry) : null;
+  if (route) return from(route);
   if (t.placement) {
     const partner = placementPartner(t.placement);
     if (partner) {
@@ -351,20 +199,14 @@ export function matchTouch(t: AttributionTouch): TouchMatch | null {
   const source = normaliseKey(t.utmSource);
   if (source) {
     const medium = normaliseKey(t.utmMedium);
-    const hit = UTM_SOURCES[source];
-    if (hit) {
-      const byMedium = MEDIUM_PLACEMENTS[source]?.[medium];
-      return {
-        partner: hit[0],
-        placement: byMedium ?? hit[1],
-        matchedBy: byMedium ? 'utm_source_medium' : 'utm_source',
-        review: null,
-      };
-    }
+    const hit =
+      (medium && register.find('utm_source_medium', source, medium)) ||
+      register.find('utm_source', source);
+    if (hit) return from(hit);
     // Expats network: one site per city (berlinexpats, munichexpats …).
-    if (/^[a-z]+expats$/.test(source)) {
+    if (cityExpats(source)) {
       return {
-        partner: 'expatsnetwork',
+        partner: EXPATS_NETWORK,
         placement: source,
         matchedBy: 'utm_source',
         review: `Expats city site not confirmed yet: ${source}`,
@@ -374,20 +216,16 @@ export function matchTouch(t: AttributionTouch): TouchMatch | null {
 
   // 3. Partner landing page (also the page hint the site sends).
   const hinted = knownPartnerId(t.partner);
-  const landing = LANDING_PAGES[cleanPath(t.landingPage).toLowerCase()];
-  if (landing) {
-    return {
-      partner: landing[0],
-      placement: landing[1],
-      matchedBy: 'landing_page',
-      review: null,
-    };
-  }
+  const page = cleanPath(t.landingPage).toLowerCase();
+  const landing = page ? register.find('landing_page', page) : null;
+  if (landing) return from(landing);
   if (hinted) {
-    const page = Object.values(LANDING_PAGES).find((v) => v[0] === hinted);
+    const own = register.links.find(
+      (l) => l.kind === 'landing_page' && l.partner === hinted
+    );
     return {
       partner: hinted,
-      placement: page ? page[1] : hinted,
+      placement: own?.placement ?? hinted,
       matchedBy: 'landing_page',
       review: null,
     };
@@ -395,16 +233,18 @@ export function matchTouch(t: AttributionTouch): TouchMatch | null {
 
   // 4. External referring hostname.
   const host = normaliseHost(t.referrer);
-  const ref = host ? REFERRER_HOSTS[host] : undefined;
-  if (ref?.partner) {
-    return {
-      partner: ref.partner,
-      placement: ref.placement,
-      matchedBy: 'referrer_domain',
-      review: ref.review,
-    };
-  }
-  return null;
+  const ref = host ? register.find('referrer_domain', host) : null;
+  return ref ? from(ref) : null;
+}
+
+/** No longer a partner on the day of this visit: noted, not credited. */
+function endedBefore(partner: string, t: AttributionTouch): boolean {
+  const since = partnerRegister().byId.get(partner)?.inactiveSince;
+  if (!since) return false;
+  const at = t.at ? Date.parse(t.at) : NaN;
+  const now = Date.now();
+  // A visit cannot be later than now; without a date it is this one.
+  return Math.min(Number.isNaN(at) ? now : at, now) >= Date.parse(since);
 }
 
 /** Review notes a touch raises even without a partner match. */
@@ -451,6 +291,7 @@ export function resolveAttribution(
     rulesVersion: ATTRIBUTION_RULES_VERSION,
   };
   const others = new Set<string>();
+  let overtook = false;
   touches.forEach((raw, i) => {
     const t = withoutOwnReferrer(raw);
     if (isTestTouch(t)) {
@@ -462,7 +303,19 @@ export function resolveAttribution(
     });
     const m = matchTouch(t);
     if (!m) return;
-    if (!out.partner) {
+    if (endedBefore(m.partner, t)) {
+      const note = `No longer an active partner: ${partnerDef(m.partner)?.label ?? m.partner}`;
+      if (!out.review.includes(note)) out.review.push(note);
+      return;
+    }
+    const overWebsite =
+      isWebsiteOnly(out.matchedBy) && !isWebsiteOnly(m.matchedBy);
+    if (overWebsite && m.partner !== out.partner) {
+      others.add(out.partner!);
+      overtook = true;
+    }
+    if (!out.partner || overWebsite) {
+      others.delete(m.partner);
       out.partner = m.partner;
       out.placement = m.placement;
       out.matchedBy = m.matchedBy;
@@ -483,7 +336,7 @@ export function resolveAttribution(
   }
   if (others.size) {
     out.review.push(
-      `Also came through ${[...others].join(', ')}; credited ${out.partner} (first introduction)`
+      `Also came through ${[...others].join(', ')}; credited ${out.partner} (${overtook ? 'link or tag before a website alone' : 'first introduction'})`
     );
   }
   return out;

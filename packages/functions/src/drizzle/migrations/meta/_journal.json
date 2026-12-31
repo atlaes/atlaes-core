@@ -869,6 +869,27 @@
       "when": 1799009300000,
       "tag": "0151_friend_referrals",
       "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1799009500000,
+      "tag": "0153_partners",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1799009600000,
+      "tag": "0154_refund_introductions",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1799009700000,
+      "tag": "0155_partner_terms_reason",
+      "breakpoints": true
     }
   ]
 }

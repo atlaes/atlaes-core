@@ -24,6 +24,7 @@ import { runFriendReferralsDaily } from './services/friend-referrals/rewards';
 import { LawFirmService } from './services/law-firm';
 import { sendIdentityInvitations } from './services/identity-window';
 import { runPaperOriginalsDaily } from './services/paper-originals/daily';
+import { runMilestonesDaily } from './services/refund-milestones';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
@@ -91,6 +92,8 @@ async function run(problem: NoteProblem) {
   try {
     const result = await ClientUpdatesService.runDaily();
     const staffTasks = await runTasksDaily(problem);
+    // Last: it reads every claim, and may not hold up the others.
+    const milestones = await runMilestonesDaily(problem);
     return {
       statusCode: 200,
       body: JSON.stringify({
@@ -101,6 +104,7 @@ async function run(problem: NoteProblem) {
         identityInvitations,
         paperOriginals,
         friendReferrals,
+        milestones,
         staffTasks,
       }),
     };
@@ -108,6 +112,7 @@ async function run(problem: NoteProblem) {
     logger.error('Client updates cron failed', toErrorMeta(error));
     problem('Client updates', error);
     const staffTasks = await runTasksDaily(problem);
+    const milestones = await runMilestonesDaily(problem);
     return {
       statusCode: 500,
       body: JSON.stringify({
@@ -117,6 +122,7 @@ async function run(problem: NoteProblem) {
         identityInvitations,
         paperOriginals,
         friendReferrals,
+        milestones,
         staffTasks,
       }),
     };

@@ -1,5 +1,5 @@
 /** Friend referrals (0151) through the routes, against PostgreSQL. */
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
@@ -28,7 +28,6 @@ import {
   friendIntroductionOfClaim,
   friendIntroductionsOfClaims,
 } from '../services/friend-referrals/on-record';
-import * as partnerJoin from '../services/friend-referrals/partner-join';
 import { PrivacyRequestsService } from '../services/privacy/requests';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import { clearOpsSettingsCache } from '../services/ops-settings';
@@ -1157,40 +1156,6 @@ describe('a friend on record, for the partner side', () => {
       Object.fromEntries([...all.found].map(([id, f]) => [id, f.state]))
     ).toEqual({ [ids[0]]: 'no_reward', [ids[1]]: 'running' });
     expect((await friendIntroductionsOfClaims([])).size).toBe(0);
-  });
-
-  it('is reported when the code comes after the partner', async () => {
-    const told = vi.spyOn(partnerJoin, 'reportToPartners');
-    const r = await referrer();
-    const own = await t.draft();
-    const other = await t.draft();
-    await db
-      .update(claimsTable)
-      .set({ partner: 'phoebe' })
-      .where(eq(claimsTable.id, own.claimId));
-    // Only the address: it claims nothing yet.
-    await introduceByCode({
-      code: r.code,
-      email: own.user.email,
-      entry: 'reminder',
-    });
-    expect(told).not.toHaveBeenCalled();
-    for (const p of [own.user, own.user, other.user])
-      await call(p, 'POST', '/account/code', { code: r.code });
-    expect(told.mock.calls.map(([, hold]) => hold)).toEqual([
-      {
-        claimId: own.claimId,
-        reason: expect.stringMatching(/^A friend's referral .* has PHOEBE/i),
-      },
-    ]);
-    // A problem there does not stop the introduction.
-    told.mockRejectedValueOnce(new Error('down'));
-    const second = await referrer();
-    expect(
-      (await call(own.user, 'POST', '/account/code', { code: second.code }))
-        .status
-    ).toBe(200);
-    told.mockRestore();
   });
 });
 
