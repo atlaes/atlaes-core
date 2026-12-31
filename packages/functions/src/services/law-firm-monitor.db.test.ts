@@ -520,6 +520,30 @@ describe('the intervention list of the managers', () => {
   });
 });
 
+describe('another month', () => {
+  it('moves the first two figures and their lists only', async () => {
+    const [nov, dec] = await Promise.all(
+      ['2026-11', '2026-12'].map((m) => LawFirmMonitorService.overview(now, m))
+    );
+    expect(dec!.counts).toEqual((await overview()).counts);
+    expect(nov!.counts.released).not.toBe(dec!.counts.released);
+    expect(nov!.counts).toMatchObject({
+      awaiting: dec!.counts.awaiting,
+      overdue: dec!.counts.overdue,
+    });
+    const res = await call('manager', '/released?month=2026-11');
+    const { cases } = await res.json();
+    expect(cases).toHaveLength(nov!.counts.released);
+    for (const c of cases) expect(c.releasedOn).toMatch(/^2026-11-/);
+    // A month to come is no month: this one.
+    const wrong = await (
+      await call('manager', '/released?month=2099-01')
+    ).json();
+    const plain = await (await call('manager', '/released')).json();
+    expect(wrong.cases).toEqual(plain.cases);
+  });
+});
+
 describe('access', () => {
   it('is for managers', async () => {
     expect((await call('manager', '')).status).toBe(200);

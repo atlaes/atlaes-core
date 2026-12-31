@@ -100,11 +100,12 @@ const ageOf = (
 export function casesOf(
   cases: MonitorCase[],
   list: Exclude<MonitorList, 'letters' | 'statements'>,
-  today: IsoDate
+  today: IsoDate,
+  /** YYYY-MM, for `released` and `submitted`; the others are as of today. */
+  month: string = today.slice(0, 7)
 ): MonitorCase[] {
   if (list === 'released' || list === 'submitted') {
-    const month = today.slice(0, 7);
-    // The same applications in both: those handed over this month.
+    // The same applications in both: those handed over in the month.
     return cases.filter(
       (c) =>
         c.releasedOn.startsWith(month) && (list === 'released' || !!c.postedOn)
@@ -453,7 +454,7 @@ export class LawFirmMonitorService {
   }
 
   /** The figures; null without an active law firm. */
-  static async overview(now: Date = new Date()) {
+  static async overview(now: Date = new Date(), month?: string) {
     const firm = await LawFirmService.getDefaultFirm();
     if (!firm) return null;
     const today = todayBerlin(now);
@@ -464,7 +465,7 @@ export class LawFirmMonitorService {
       this.statements(firm.id),
     ]);
     const count = (list: Parameters<typeof casesOf>[1]) =>
-      casesOf(cases, list, today).length;
+      casesOf(cases, list, today, month).length;
     return {
       firm: { id: firm.id, name: firm.name },
       today,
@@ -524,7 +525,11 @@ export class LawFirmMonitorService {
   }
 
   /** The records behind one figure. */
-  static async records(list: MonitorList, now: Date = new Date()) {
+  static async records(
+    list: MonitorList,
+    now: Date = new Date(),
+    month?: string
+  ) {
     const firm = await LawFirmService.getDefaultFirm();
     const today = todayBerlin(now);
     const thresholds = await OpsSettingsService.lawFirmMonitor();
@@ -539,6 +544,6 @@ export class LawFirmMonitorService {
       today,
       thresholds.postingDays
     );
-    return { ...base, cases: casesOf(cases, list, today), uploads: [] };
+    return { ...base, cases: casesOf(cases, list, today, month), uploads: [] };
   }
 }
