@@ -18,6 +18,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   notInArray,
   notLike,
   or,
@@ -47,6 +48,7 @@ import { formatLongDate } from '../client-updates/schedule';
 import { sendTaskNoticeEmail } from '../client-updates/emails/send';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { PayoutAccountsService } from '../payout-accounts';
+import { escalateTask } from '../staff-tasks/escalation';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { OpsSettingsService } from '../ops-settings';
 import {
@@ -54,7 +56,11 @@ import {
   todayBerlin,
   type IsoDate,
 } from '../payout-flow/deadlines';
-import { isContactPaused, readinessGated } from '../payout-flow/readiness';
+import {
+  isContactPaused,
+  isStoppedByAssignment,
+  readinessGated,
+} from '../payout-flow/readiness';
 import {
   caseReference,
   REFUND_TASK_KINDS,
@@ -180,6 +186,9 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   transfer_reported: 'Law firm reports a stopped transfer as sent',
   payment_returned: 'Payment came back: check it before it is sent again',
   confirmation_failed: 'Confirmation document not saved',
+  assignment_stopped: 'Payment may belong to another case: payout stopped',
+  wrong_payment_told: 'Tell the client: the payment was not theirs',
+  return_to_sender: 'Paid twice by the sender: give the money back',
 };
 
 /** Shown in the platform only; no staff e-mail when they open. */
@@ -218,6 +227,24 @@ interface Snapshot {
   figureProblems: Map<string, string[]>;
 }
 
+const isStopped = (r: Pick<ReleaseRow, 'status' | 'assignmentStoppedAt'>) =>
+  r.status !== 'cancelled' && isStoppedByAssignment(r);
+
+async function stoppedNow(claimId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: payoutReleases.id })
+    .from(payoutReleases)
+    .where(
+      and(
+        eq(payoutReleases.claimId, claimId),
+        ne(payoutReleases.status, 'cancelled'),
+        isNotNull(payoutReleases.assignmentStoppedAt)
+      )
+    )
+    .limit(1);
+  return !!row;
+}
+
 export class PayoutEmailService {
   /** Plan and execute for one case. Never throws. */
   static async run(
@@ -230,9 +257,14 @@ export class PayoutEmailService {
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
+      // The payment may belong to somebody else: the client hears nothing
+      // and only the deadlines of the decision go on.
+      const stopped =
+        snap.plan.gated && snap.releases.some((r) => isStopped(r));
       // About to be invited (GPR): give the client a current review date.
       if (
         snap.plan.gated &&
+        !stopped &&
         snap.decision &&
         snap.plan.releases.some(
           (r) => r.status === 'open' && r.matched && !r.invitedOn
@@ -245,6 +277,14 @@ export class PayoutEmailService {
       await this.syncFigureTasks(snap);
       const thanks: PlannedAction[] = [];
       for (const a of actions) {
+        if (
+          stopped &&
+          !(
+            a.kind === 'task' &&
+            (DEADLINE_TASK_KINDS as readonly string[]).includes(a.task)
+          )
+        )
+          continue;
         try {
           if (a.kind === 'email' && a.unlessInvited) {
             thanks.push(a);
@@ -747,15 +787,25 @@ export class PayoutEmailService {
     justOpened: boolean
   ): Promise<void> {
     const { teamLead } = await OpsSettingsService.refundDocuments();
+    // The mail goes out also when the task could not be handed over.
+    const owner = await escalateTask(a.key).catch((error) => {
+      logger.error('Payout: escalated task kept its owner', {
+        key: a.key,
+        ...toErrorMeta(error),
+      });
+      return null;
+    });
+    const to = owner?.email ?? teamLead?.email ?? null;
     // Found late: the same mailbox has just had the notice.
-    if (justOpened && (teamLead?.email ?? null) === (snap.managerEmail || null))
-      return;
-    await sendTaskNoticeEmail({
-      to: teamLead?.email,
+    if (justOpened && to === (snap.managerEmail || null)) return;
+    const sent = await sendTaskNoticeEmail({
+      to,
       subject: `Escalated: ${a.title ?? PAYOUT_TASK_LABELS[a.task]}`,
       lines: [a.detail],
       caseUrl: adminClaimUrl(snap.claim.id),
     }).catch(() => false);
+    if (!sent)
+      logger.error('Payout: escalation notice not delivered', { key: a.key });
   }
 
   /** Open an admin task once per dedupe key; notify ops on creation. */
@@ -860,6 +910,9 @@ export class PayoutEmailService {
       });
       return false;
     }
+
+    // Stopped since this run read the case.
+    if (snap.plan.gated && (await stoppedNow(claim.id))) return false;
 
     // Claim the event key before sending: a parallel run or a repeated
     // event finds it taken.

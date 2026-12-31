@@ -46,6 +46,8 @@ export interface PayoutDecisionPeriod {
 export const DECISION_RECIPIENTS = ['law_firm', 'client', 'atlaes'] as const;
 export type DecisionRecipient = (typeof DECISION_RECIPIENTS)[number];
 
+export type AssignmentStopKind = 'wrong_case' | 'old_process' | 'returned';
+
 export const PAYOUT_REVIEW_OUTCOMES = ['confirmed', 'disputed'] as const;
 export type PayoutReviewOutcome = (typeof PAYOUT_REVIEW_OUTCOMES)[number];
 
@@ -407,6 +409,20 @@ export const payoutReleases = claims.table(
     // Migration 0086 (payout-flow/bank-change.ts). Set while a release hold
     // is open: no transfer, whatever the release's status.
     heldAt: timestamp('held_at', { withTimezone: true }),
+    // Migration 0109 (payout-flow/wrong-assignment.ts). The credit may belong
+    // to somebody else, or was paid before: closed to the client, no
+    // invitation, invoice, signature or transfer until a manager decided.
+    assignmentStoppedAt: timestamp('assignment_stopped_at', {
+      withTimezone: true,
+    }),
+    assignmentStopKind: varchar('assignment_stop_kind', {
+      length: 20,
+    }).$type<AssignmentStopKind>(),
+    assignmentStopReason: text('assignment_stop_reason'),
+    /** A transfer may be under way without a record. */
+    assignmentStopUncertain: boolean('assignment_stop_uncertain')
+      .notNull()
+      .default(false),
     // Signed instructions so far plus the current one; above 1 the earlier
     // ones are in payout_instructions.
     instructionVersion: integer('instruction_version').notNull().default(1),

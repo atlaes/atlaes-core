@@ -1,0 +1,952 @@
+/**
+ * A payment was booked to the wrong case (launch handover ch. 07, GPR).
+ *
+ * 1. `stop`: anyone who works on cases, at once. The release is closed to
+ *    the client; no e-mail, invoice, signature or transfer from here on.
+ * 2. `undo`: a manager, with a reason. Refused with what has to happen first
+ *    when money may have left; the stop stays. Otherwise the release is
+ *    cancelled, a signed instruction is filed as replaced, the credit waits
+ *    for a case again and the invoice is corrected once.
+ *    `resume`: a manager, when the assignment was right after all.
+ *
+ * A transfer that comes back stops the payout the same way when the sender
+ * paid a refund of the case twice (`stopReturned`).
+ *
+ * What was started, and how the credit came to the case, is kept in
+ * `assignment_corrections`. Everything here can be repeated.
+ */
+
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { db } from '../../utils/db';
+import { logger, toErrorMeta } from '../../utils/logger';
+import { auditLogs, users } from '../../drizzle/schema/shared';
+import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
+import {
+  payoutReleases,
+  type AssignmentStopKind,
+} from '../../drizzle/schema/payout';
+import {
+  payoutEmailLog,
+  payoutTasks,
+} from '../../drizzle/schema/payout-emails';
+import {
+  payoutInstructions,
+  payoutReleaseHolds,
+} from '../../drizzle/schema/payout-holds';
+import {
+  fundsReceipts,
+  invoices,
+  payoutLines,
+  smallRefundSettlements,
+  statementLines,
+} from '../../drizzle/schema/payout-queue';
+import {
+  assignmentCorrections,
+  type AssignmentSnapshot,
+} from '../../drizzle/schema/money-corrections';
+import { adminCaseUrl } from '../client-updates';
+import { claimCase } from '../client-updates/case-columns';
+import { initialNextUpdateDue } from '../client-updates/schedule';
+import { sendOpsClaimAttentionEmail } from '../email';
+import { mailBrandForClaim } from '../mail-brand';
+import { blankBankDetails } from '../old-process/bank-details';
+import {
+  oldProcessBlock,
+  recordedTwice,
+  twiceInForce,
+} from '../old-process/blocks';
+import { PAYOUT_TASK_LABELS, PayoutEmailService } from '../payout-emails';
+import { lockSettlements } from '../small-refunds';
+import { StaffTaskSources } from '../staff-tasks/sources';
+import { lockRelease } from './bank-change';
+import { todayBerlin } from './deadlines';
+import { readinessGated } from './readiness';
+import { executionStage } from './release-holds';
+import { claimantName, PayoutFlowError, PayoutFlowService } from '.';
+
+type Actor = { id: string; email?: string };
+type Locked = Awaited<ReturnType<typeof lockRelease>>;
+type Receipt = typeof fundsReceipts.$inferSelect;
+
+export const STOP_TEXT: Record<AssignmentStopKind, string> = {
+  wrong_case: 'The payment may belong to another case.',
+  old_process: 'The refund may have been paid by the old process already.',
+  returned:
+    'A transfer to the client came back, and the sender paid a refund of this case twice.',
+};
+
+const euro = (v: string | number) => `EUR ${Number(v).toFixed(2)}`;
+const iso = (d: Date | null | undefined) => d?.toISOString() ?? null;
+const stopKey = (releaseId: string) => `assignment_stopped:${releaseId}`;
+
+const required = (text: string | null | undefined, message: string) => {
+  const t = text?.trim();
+  if (!t) throw new PayoutFlowError(message, 400, 'reason_required');
+  return blankBankDetails(t);
+};
+
+/** Why the assignment cannot be taken back now; the code is for the screen. */
+export interface UndoProblem {
+  code:
+    | 'already_undone'
+    | 'transfer_open'
+    | 'execution_begun'
+    | 'later_payout'
+    | 'invoice_paid'
+    | 'small_refund_settled';
+  text: string;
+}
+
+export function undoProblem(s: {
+  status: string;
+  /** Lines of the release the bank account of the firm already paid. */
+  paidLines: number;
+  onwardTransferDate: string | null;
+  /** `doublePaymentRisk`: a report or a replaced transfer is open. */
+  risk: string | null;
+  laterPayout: boolean;
+  invoicePaid: boolean;
+  smallRefundSettled: boolean;
+}): UndoProblem | null {
+  if (s.status === 'cancelled')
+    return {
+      code: 'already_undone',
+      text: 'This assignment was already taken back.',
+    };
+  if (s.risk) return { code: 'transfer_open', text: s.risk };
+  if (s.paidLines || s.onwardTransferDate)
+    return {
+      code: 'execution_begun',
+      text: 'Money of this payout has already been sent. Everything that is left stays stopped. Settle with the law firm, and with SummitFX where they have the money, what became of it; if it comes back, record that on the payout first.',
+    };
+  if (s.smallRefundSettled)
+    return {
+      code: 'small_refund_settled',
+      text: 'This small refund is settled on an invoice of the law firm. Reopen it under Funds received → Small refunds first, and tell the firm that it is not owed for this case.',
+    };
+  if (s.laterPayout)
+    return {
+      code: 'later_payout',
+      text: 'A later payout of this case was calculated on top of this one. Take that one back first.',
+    };
+  if (s.invoicePaid)
+    return {
+      code: 'invoice_paid',
+      text: 'The invoice of this payout is marked as paid. Correct that in the invoices first.',
+    };
+  return null;
+}
+
+/** Whether a transfer might be under way that nobody has recorded. */
+export const mustConfirmNothingSent = (
+  r: { status: string; assignmentStopUncertain: boolean },
+  lines: number
+): boolean => r.status === 'signed' || lines > 0 || r.assignmentStopUncertain;
+
+export async function openStaffTask(
+  tx: any,
+  values: typeof payoutTasks.$inferInsert & {
+    kind: keyof typeof PAYOUT_TASK_LABELS;
+  }
+): Promise<typeof payoutTasks.$inferSelect | null> {
+  const [task] = await tx
+    .insert(payoutTasks)
+    .values(values)
+    .onConflictDoNothing({ target: payoutTasks.dedupeKey })
+    .returning();
+  return task ?? null;
+}
+
+export const showTask = async (
+  task: typeof payoutTasks.$inferSelect | null
+) => {
+  if (task)
+    await StaffTaskSources.payoutAlertOpened(
+      db,
+      task,
+      PAYOUT_TASK_LABELS[task.kind as keyof typeof PAYOUT_TASK_LABELS]
+    );
+};
+
+/** What `undoProblem` looks at. The caller holds the locks, or only reads. */
+async function facts(tx: any, s: Locked) {
+  const { release, lines, risk } = s;
+  const receipts: Receipt[] = await tx
+    .select()
+    .from(fundsReceipts)
+    .where(eq(fundsReceipts.payoutReleaseId, release.id));
+  const issued: (typeof invoices.$inferSelect)[] = receipts.length
+    ? await tx
+        .select()
+        .from(invoices)
+        .where(
+          and(
+            inArray(
+              invoices.fundsReceiptId,
+              receipts.map((r) => r.id)
+            ),
+            eq(invoices.kind, 'invoice')
+          )
+        )
+        .orderBy(asc(invoices.createdAt))
+    : [];
+  const [later] = await tx
+    .select({ id: payoutReleases.id })
+    .from(payoutReleases)
+    .where(
+      and(
+        eq(payoutReleases.previousReleaseId, release.id),
+        ne(payoutReleases.status, 'cancelled')
+      )
+    )
+    .limit(1);
+  // The settlement belongs to the first small payout of the case.
+  const [settled] = await tx
+    .select({ id: smallRefundSettlements.id })
+    .from(smallRefundSettlements)
+    .where(eq(smallRefundSettlements.claimId, release.claimId))
+    .limit(1);
+  const [firstSmall] = settled
+    ? await tx
+        .select({ releaseId: fundsReceipts.payoutReleaseId })
+        .from(fundsReceipts)
+        .leftJoin(
+          payoutReleases,
+          eq(payoutReleases.id, fundsReceipts.payoutReleaseId)
+        )
+        .where(
+          and(
+            eq(fundsReceipts.claimId, release.claimId),
+            eq(fundsReceipts.smallRefund, true),
+            sql`${payoutReleases.status} is distinct from 'cancelled'`
+          )
+        )
+        .orderBy(asc(fundsReceipts.valueDate), asc(fundsReceipts.createdAt))
+        .limit(1)
+    : [];
+  return {
+    receipts,
+    issued,
+    problem: undoProblem({
+      status: release.status,
+      paidLines: lines.filter((l) => l.status === 'paid').length,
+      onwardTransferDate: release.onwardTransferDate,
+      risk,
+      laterPayout: !!later,
+      invoicePaid: issued.some((i) => i.status === 'paid'),
+      smallRefundSettled: firstSmall?.releaseId === release.id,
+    }),
+  };
+}
+
+/** How the credit came to the case and what was started from it. */
+async function snapshotOf(
+  tx: any,
+  s: Locked,
+  receipts: Receipt[],
+  issued: (typeof invoices.$inferSelect)[]
+): Promise<AssignmentSnapshot> {
+  const { release: r, lines } = s;
+  const lineId = receipts.find((x) => x.statementLineId)?.statementLineId;
+  const [line] = lineId
+    ? await tx
+        .select()
+        .from(statementLines)
+        .where(eq(statementLines.id, lineId))
+    : [];
+  const mails = await tx
+    .select()
+    .from(payoutEmailLog)
+    .where(eq(payoutEmailLog.releaseId, r.id))
+    .orderBy(asc(payoutEmailLog.createdAt));
+  const logged = await tx
+    .select({
+      action: auditLogs.action,
+      at: auditLogs.createdAt,
+      by: auditLogs.userId,
+    })
+    .from(auditLogs)
+    .where(
+      and(
+        inArray(auditLogs.resourceId, [r.claimId, r.id]),
+        sql`(${auditLogs.resourceId} = ${r.id} or ${auditLogs.details}->>'releaseId' = ${r.id} or ${auditLogs.details}->>'payoutReleaseId' = ${r.id})`
+      )
+    )
+    .orderBy(asc(auditLogs.createdAt))
+    .limit(200);
+  const byPerson = line?.status === 'assigned';
+  return {
+    amountEur: r.amountReceivedEur,
+    valueDate: r.valueDate,
+    assignment: {
+      how: !line ? 'by_hand' : byPerson ? 'person' : 'rule',
+      by: (byPerson ? line.resolvedBy : receipts[0]?.recordedBy) ?? null,
+      at: iso((byPerson && line.resolvedAt) || receipts[0]?.createdAt),
+      matchReason: line?.matchReason ?? null,
+      evidence: line?.matchEvidence ?? null,
+      note: line?.resolutionNote ?? null,
+    },
+    release: {
+      status: r.status,
+      matchedAt: iso(r.matchedAt),
+      invitedAt: iso(r.invitedAt),
+      signedAt: iso(r.signedAt),
+      zeDocumentNumber: r.zeDocumentNumber,
+      instructionVersion: r.instructionVersion,
+    },
+    invoices: issued.map((i) => ({
+      id: i.id,
+      number: i.invoiceNumber,
+      status: i.status,
+    })),
+    emails: mails.map((m: typeof payoutEmailLog.$inferSelect) => ({
+      template: m.template,
+      at: iso(m.sentAt ?? m.createdAt),
+    })),
+    history: logged.map(
+      (l: { action: string; at: Date; by: string | null }) => ({
+        action: l.action,
+        at: iso(l.at),
+        by: l.by,
+      })
+    ),
+    removedLines: lines.map((l) => ({
+      id: l.id,
+      kind: l.kind,
+      amount: l.amount,
+    })),
+    clientTold: !!r.invitedAt || !!r.signedAt || mails.length > 0,
+  };
+}
+
+/** In words for staff, for the panel and the task. */
+export function startedText(s: AssignmentSnapshot): string[] {
+  const day = (at: string | null) => (at ? at.slice(0, 10) : 'an unknown day');
+  return [
+    s.assignment.how === 'by_hand'
+      ? 'Recorded by hand.'
+      : s.assignment.how === 'person'
+        ? `Assigned by a person${s.assignment.note ? `: ${s.assignment.note}` : '.'}`
+        : 'Assigned by a matching rule.',
+    ...(s.release.matchedAt
+      ? [`Matched to a decision on ${day(s.release.matchedAt)}.`]
+      : []),
+    ...s.invoices.map(
+      (i) => `Invoice ${i.number ?? '(no number yet)'}: ${i.status}.`
+    ),
+    ...(s.release.invitedAt
+      ? [`The client was invited on ${day(s.release.invitedAt)}.`]
+      : []),
+    ...(s.emails.length
+      ? [
+          `E-mails to the client: ${s.emails.map((e) => `${e.template} on ${day(e.at)}`).join(', ')}.`,
+        ]
+      : []),
+    ...(s.release.signedAt
+      ? [
+          `The client signed the payment instruction ${s.release.zeDocumentNumber ?? ''} on ${day(s.release.signedAt)}.`.replace(
+            '  ',
+            ' '
+          ),
+        ]
+      : []),
+    ...(s.removedLines.length
+      ? [
+          `The law firm has ${s.removedLines.length} ${s.removedLines.length === 1 ? 'transfer' : 'transfers'} in its queue.`,
+        ]
+      : []),
+  ];
+}
+
+export interface AssignmentView {
+  /** The payout is stopped. */
+  stopped: {
+    at: string;
+    kind: AssignmentStopKind;
+    reason: string | null;
+    uncertain: boolean;
+  } | null;
+  /** What the assignment has set off so far. */
+  started: string[];
+  clientTold: boolean;
+  /** Why it cannot be taken back now, else null. */
+  problem: UndoProblem | null;
+  /** A manager has to confirm that no transfer is under way. */
+  confirmNothingSent: boolean;
+  correction: { at: string; by: string | null; reason: string } | null;
+}
+
+export class WrongAssignmentService {
+  /** Reading only, for the panel on the payout. */
+  static async view(
+    claimId: string,
+    releaseId: string
+  ): Promise<AssignmentView> {
+    return db.transaction(async (tx: any) => {
+      const s = await lockRelease(tx, claimId, releaseId);
+      const { release } = s;
+      const { receipts, issued, problem } = await facts(tx, s);
+      const [done] = await tx
+        .select({ row: assignmentCorrections, by: users.email })
+        .from(assignmentCorrections)
+        .leftJoin(users, eq(users.id, assignmentCorrections.correctedBy))
+        .where(eq(assignmentCorrections.releaseId, releaseId));
+      const now: AssignmentSnapshot =
+        done?.row.snapshot ?? (await snapshotOf(tx, s, receipts, issued));
+      return {
+        stopped: release.assignmentStoppedAt && {
+          at: release.assignmentStoppedAt.toISOString(),
+          // Decided meanwhile: a manager lets it go on here.
+          kind:
+            release.assignmentStopKind === 'old_process' &&
+            (await oldProcessBlock(tx, claimId))
+              ? 'old_process'
+              : 'wrong_case',
+          reason: release.assignmentStopReason,
+          uncertain: release.assignmentStopUncertain,
+        },
+        started: startedText(now),
+        clientTold: now.clientTold,
+        problem,
+        confirmNothingSent: mustConfirmNothingSent(release, s.lines.length),
+        correction: done
+          ? {
+              at: done.row.correctedAt.toISOString(),
+              by: done.by,
+              reason: done.row.reason,
+            }
+          : null,
+      };
+    });
+  }
+
+  /** Stops everything that has not happened yet. Repeating changes nothing. */
+  static async stop(
+    claimId: string,
+    releaseId: string,
+    input: {
+      reason: string;
+      kind?: AssignmentStopKind;
+      /** A transfer may be under way that is not recorded. */
+      uncertain?: boolean;
+    },
+    /** Null: the daily check. */
+    actor: Actor | null
+  ): Promise<{ stopped: boolean }> {
+    const reason = required(input.reason, 'Enter why the payout is stopped');
+    const task = await db.transaction((tx: any) =>
+      this.stopIn(tx, claimId, releaseId, { ...input, reason }, actor)
+    );
+    if (!task) return { stopped: false };
+    await showTask(task);
+    await PayoutEmailService.run(claimId);
+    return { stopped: true };
+  }
+
+  /**
+   * The same inside a transaction; the task, or null when the payout is
+   * stopped already. The caller shows the task (`showTask`) afterwards.
+   */
+  static async stopIn(
+    tx: any,
+    claimId: string,
+    releaseId: string,
+    input: { reason: string; kind?: AssignmentStopKind; uncertain?: boolean },
+    actor: Actor | null
+  ): Promise<typeof payoutTasks.$inferSelect | null> {
+    const { release, lines } = await lockRelease(tx, claimId, releaseId);
+    if (release.status === 'cancelled')
+      throw new PayoutFlowError('This payout is cancelled already', 409);
+    const uncertain = !!input.uncertain;
+    if (release.assignmentStoppedAt) {
+      // Doubt is added, never taken away here.
+      if (uncertain && !release.assignmentStopUncertain)
+        await tx
+          .update(payoutReleases)
+          .set({ assignmentStopUncertain: true, updatedAt: new Date() })
+          .where(eq(payoutReleases.id, releaseId));
+      return null;
+    }
+    const kind = input.kind ?? 'wrong_case';
+    const now = new Date();
+    await tx
+      .update(payoutReleases)
+      .set({
+        assignmentStoppedAt: now,
+        assignmentStopKind: kind,
+        assignmentStopReason: input.reason,
+        assignmentStopUncertain: uncertain,
+        heldAt: release.heldAt ?? now,
+        // A signature or an e-mail that is under way finds a changed row.
+        updatedAt: now,
+      })
+      .where(eq(payoutReleases.id, releaseId));
+    await PayoutFlowService.audit(
+      actor,
+      'payout_assignment_stopped',
+      claimId,
+      {
+        releaseId,
+        kind,
+        reason: input.reason,
+        uncertain,
+        stage: executionStage(release, lines),
+      },
+      tx
+    );
+    return openStaffTask(tx, {
+      claimId,
+      releaseId,
+      kind: 'assignment_stopped',
+      dedupeKey: `${stopKey(releaseId)}:${now.getTime()}`,
+      urgent: true,
+      detail: `${STOP_TEXT[kind]} ${euro(release.amountReceivedEur)}, value date ${release.valueDate}. Reason: ${input.reason} The payout is stopped. A manager takes the assignment back or lets the payout go on.`,
+    });
+  }
+
+  /**
+   * A transfer to the client came back. Where the sender paid a refund of
+   * the case twice, or a manager still has to decide that, nothing is sent
+   * again until a manager lets this payout go on with a reason. What can go
+   * then is only the transfer that came back; the payout of the second
+   * payment itself never goes on (`resume`). Call it in the transaction that
+   * records the return, before the line changes; show the task afterwards.
+   */
+  static async stopReturned(
+    tx: any,
+    claimId: string,
+    releaseId: string,
+    actor: Actor
+  ): Promise<typeof payoutTasks.$inferSelect | null> {
+    const { release, claim } = await lockRelease(tx, claimId, releaseId);
+    if (release.status === 'cancelled' || !readinessGated(claim)) return null;
+    const open = await oldProcessBlock(tx, claimId);
+    if (open)
+      return this.stopIn(
+        tx,
+        claimId,
+        releaseId,
+        { kind: 'old_process', reason: open },
+        actor
+      );
+    if (!(await twiceInForce(tx, claimId)).length) return null;
+    return this.stopIn(
+      tx,
+      claimId,
+      releaseId,
+      {
+        kind: 'returned',
+        reason:
+          'The second payment belongs to the sender. Only what came back of this payout may be sent again: check first what the client still holds.',
+      },
+      actor
+    );
+  }
+
+  /** The assignment was right: the payout goes on where it stood. */
+  static async resume(
+    claimId: string,
+    releaseId: string,
+    input: { reason: string },
+    actor: Actor
+  ): Promise<{ resumed: boolean }> {
+    const reason = required(input.reason, 'Enter why the payout may go on');
+    const resumed = await db.transaction(async (tx: any) => {
+      const { release } = await lockRelease(tx, claimId, releaseId);
+      const listed =
+        release.assignmentStoppedAt && (await oldProcessBlock(tx, claimId));
+      if (listed) throw new PayoutFlowError(listed, 409, 'old_process_open');
+      if (await recordedTwice(tx, releaseId))
+        throw new PayoutFlowError(
+          'The sender paid this refund twice, and this payout is the second one: it does not go on. If that was wrong, decide again under Funds received → Old process.',
+          409,
+          'paid_twice'
+        );
+      return this.resumeIn(tx, claimId, releaseId, reason, actor);
+    });
+    if (resumed) await this.afterResume(claimId, releaseId, actor);
+    return { resumed };
+  }
+
+  static async resumeIn(
+    tx: any,
+    claimId: string,
+    releaseId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<boolean> {
+    const { release, holds } = await lockRelease(tx, claimId, releaseId);
+    if (!release.assignmentStoppedAt || release.status === 'cancelled')
+      return false;
+    const now = new Date();
+    await tx
+      .update(payoutReleases)
+      .set({
+        assignmentStoppedAt: null,
+        assignmentStopKind: null,
+        assignmentStopReason: null,
+        assignmentStopUncertain: false,
+        // A bank change keeps its own hold.
+        heldAt: holds.some((h) => !h.liftedAt) ? release.heldAt : null,
+        updatedAt: now,
+      })
+      .where(eq(payoutReleases.id, releaseId));
+    await this.closeStopTask(tx, releaseId, actor, 'The payout goes on');
+    await PayoutFlowService.audit(
+      actor,
+      'payout_assignment_confirmed',
+      claimId,
+      {
+        releaseId,
+        reason,
+        stoppedAt: iso(release.assignmentStoppedAt),
+        stopReason: release.assignmentStopReason,
+      },
+      tx
+    );
+    return true;
+  }
+
+  static async afterResume(
+    claimId: string,
+    releaseId: string,
+    actor: Actor
+  ): Promise<void> {
+    try {
+      const { PayoutQueueService } = await import('../payout-queue');
+      // Checks every other block itself and never adds a line twice.
+      await PayoutQueueService.onReleased(releaseId);
+      await PayoutFlowService.matchReleases(claimId, actor);
+    } catch (error) {
+      logger.error('Payout: going on after the stop failed', {
+        claimId,
+        releaseId,
+        ...toErrorMeta(error),
+      });
+    }
+    await PayoutEmailService.run(claimId);
+  }
+
+  static async closeStopTask(
+    tx: any,
+    releaseId: string,
+    actor: Actor,
+    note: string
+  ): Promise<void> {
+    await tx
+      .update(payoutTasks)
+      .set({
+        status: 'done',
+        resolvedAt: new Date(),
+        resolvedBy: actor.id,
+        resolutionNote: note,
+      })
+      .where(
+        and(
+          eq(payoutTasks.releaseId, releaseId),
+          eq(payoutTasks.kind, 'assignment_stopped'),
+          eq(payoutTasks.status, 'open')
+        )
+      );
+  }
+
+  /**
+   * Takes the assignment back. A refusal says what has to happen first; a
+   * stop that is in force stays. Repeating it only finishes an invoice that
+   * could not be corrected the first time.
+   */
+  static async undo(
+    claimId: string,
+    releaseId: string,
+    input: {
+      reason: string;
+      evidence?: string | null;
+      /** Checked with the law firm (and SummitFX): no transfer is under way. */
+      nothingSent?: boolean;
+    },
+    actor: Actor
+  ): Promise<{
+    undone: boolean;
+    clientTold: boolean;
+    invoiceErrors: string[];
+  }> {
+    const reason = required(
+      input.reason,
+      'Give the reason for taking this payment back'
+    );
+    const evidence = blankBankDetails(input.evidence?.trim() ?? '') || null;
+    const done = await db.transaction(async (tx: any) => {
+      // Before the release: marking small refunds as settled takes it first.
+      await lockSettlements(tx);
+      const s = await lockRelease(tx, claimId, releaseId);
+      const { release, claim, lines } = s;
+      const { receipts, issued, problem } = await facts(tx, s);
+      if (problem?.code === 'already_undone') return null;
+      if (problem) throw new PayoutFlowError(problem.text, 409, problem.code);
+      if (mustConfirmNothingSent(release, lines.length) && !input.nothingSent)
+        throw new PayoutFlowError(
+          'The client has signed, so the law firm may already be sending this payout. Check with the firm (and with SummitFX, if they convert it) and confirm that nothing was sent. Until then everything stays stopped.',
+          409,
+          'confirm_nothing_sent'
+        );
+      const snapshot = await snapshotOf(tx, s, receipts, issued);
+      const now = new Date();
+      if (release.signedAt)
+        await tx.insert(payoutInstructions).values({
+          claimId,
+          releaseId,
+          version: release.instructionVersion,
+          zeDocumentNumber: release.zeDocumentNumber,
+          zeDocumentId: release.zeDocumentId,
+          zeS3Key: release.zeS3Key,
+          zeSha256: release.zeSha256,
+          route: release.route,
+          account: release.account,
+          routeChoice: release.routeChoice,
+          signedAt: release.signedAt,
+          signerIp: release.signerIp,
+          auditRecord: release.auditRecord,
+          providerListedAt: release.providerListedAt,
+          supersededAt: now,
+          supersededBy: actor.id,
+        });
+      if (release.zeDocumentId)
+        await tx
+          .update(claimDocuments)
+          .set({ documentRole: 'zahlungserklaerung_superseded' })
+          .where(
+            and(
+              eq(claimDocuments.claimId, claimId),
+              eq(claimDocuments.documentId, release.zeDocumentId)
+            )
+          );
+      if (lines.length)
+        await tx
+          .delete(payoutLines)
+          .where(eq(payoutLines.payoutReleaseId, releaseId));
+      await tx
+        .update(payoutReleaseHolds)
+        .set({
+          liftedAt: now,
+          liftedBy: actor.id,
+          liftNote: 'The payment was taken back from this case.',
+        })
+        .where(
+          and(
+            eq(payoutReleaseHolds.releaseId, releaseId),
+            isNull(payoutReleaseHolds.liftedAt)
+          )
+        );
+      await tx
+        .update(payoutReleases)
+        .set({ status: 'cancelled', updatedAt: now })
+        .where(eq(payoutReleases.id, releaseId));
+      await this.resetClaim(tx, claim, releaseId);
+      const reopened: string[] = [];
+      for (const { id, statementLineId } of receipts) {
+        if (!statementLineId) continue;
+        await tx
+          .update(fundsReceipts)
+          .set({ statementLineId: null })
+          .where(eq(fundsReceipts.id, id));
+        await tx
+          .update(statementLines)
+          .set({
+            status: 'unmatched',
+            // No case: a repeated upload must not book it again by itself.
+            claimId: null,
+            resolvedBy: null,
+            resolvedAt: null,
+          })
+          .where(eq(statementLines.id, statementLineId));
+        reopened.push(statementLineId);
+      }
+      await tx.insert(assignmentCorrections).values({
+        claimId,
+        releaseId,
+        statementLineId: reopened[0] ?? null,
+        reason,
+        evidence,
+        snapshot,
+        correctedBy: actor.id,
+      });
+      await this.closeStopTask(
+        tx,
+        releaseId,
+        actor,
+        'The payment was taken back'
+      );
+      // The key the statement import finds taken-back credits by.
+      await PayoutFlowService.audit(
+        actor,
+        'payout_release_cancelled',
+        claimId,
+        {
+          releaseId,
+          reason,
+          evidence,
+          amountReceivedEur: release.amountReceivedEur,
+          valueDate: release.valueDate,
+          invoices: issued.map((i) => i.id),
+          clientTold: snapshot.clientTold,
+          signedInstruction: release.zeDocumentNumber,
+          statementLinesReopened: reopened,
+        },
+        tx
+      );
+      const task = snapshot.clientTold
+        ? await openStaffTask(tx, {
+            claimId,
+            releaseId,
+            kind: 'wrong_payment_told',
+            dedupeKey: `wrong_payment_told:${releaseId}`,
+            urgent: true,
+            detail: `The client was told about ${euro(release.amountReceivedEur)} that was taken back from this case. Explain it to them. ${startedText(snapshot).slice(1).join(' ')}`,
+          })
+        : null;
+      return { task, clientTold: snapshot.clientTold };
+    });
+    if (done) await showTask(done.task);
+    const invoiceErrors = await this.correctInvoices(
+      claimId,
+      releaseId,
+      reason,
+      actor
+    );
+    if (done) {
+      // With this credit gone the decision can agree with what still waits,
+      // or differ from it.
+      await PayoutFlowService.checkAmountMismatch(claimId)
+        .then(() => PayoutFlowService.matchReleases(claimId, actor))
+        .catch((error) =>
+          logger.error('Payout: release match failed', {
+            claimId,
+            ...toErrorMeta(error),
+          })
+        );
+      await PayoutEmailService.run(claimId);
+    }
+    return {
+      undone: !!done,
+      clientTold: !!done?.clientTold,
+      invoiceErrors,
+    };
+  }
+
+  /** The claim as it was without this payout; another live one stays. */
+  private static async resetClaim(
+    tx: any,
+    claim: Locked['claim'],
+    releaseId: string
+  ): Promise<void> {
+    const others: Locked['release'][] = await tx
+      .select()
+      .from(payoutReleases)
+      .where(
+        and(
+          eq(payoutReleases.claimId, claim.id),
+          ne(payoutReleases.id, releaseId),
+          ne(payoutReleases.status, 'cancelled')
+        )
+      )
+      .orderBy(desc(payoutReleases.signedAt));
+    const latest = others
+      .filter((r) => r.status === 'signed' && r.signedAt)
+      .sort((a, b) => b.signedAt!.getTime() - a.signedAt!.getTime())[0];
+    await tx
+      .update(claimsTable)
+      .set({
+        ...(claim.payoutReleaseId === releaseId
+          ? {
+              payoutReleasedAt: latest?.signedAt ?? null,
+              payoutReleaseId: latest?.id ?? null,
+              payoutZeDocumentId: latest?.zeDocumentId ?? null,
+              payoutZeS3Key: latest?.zeS3Key ?? null,
+            }
+          : {}),
+        payoutDetailsReviewRequired: others.some(
+          (r) => r.reviewRequired && !r.reviewClearedAt
+        ),
+        // Compared this credit too; `undo` compares what is left again.
+        payoutAmountMismatch: false,
+        updatedAt: new Date(),
+      })
+      .where(eq(claimsTable.id, claim.id));
+    if (others.length) return;
+    // No money on this case any more; the waiting client hears from us again.
+    const [row] = await tx
+      .select()
+      .from(claimCase)
+      .where(eq(claimCase.id, claim.id));
+    const stoppedByPayout = row?.clientUpdateStopReason === 'payout_invitation';
+    await tx
+      .update(claimCase)
+      .set({
+        fundsReceivedAt: null,
+        fundsBeforeDecision: false,
+        ...(stoppedByPayout
+          ? {
+              clientUpdateStoppedAt: null,
+              clientUpdateStopReason: null,
+              ...(row.submissionDate && !row.nextClientUpdateDue
+                ? { nextClientUpdateDue: initialNextUpdateDue(todayBerlin()) }
+                : {}),
+            }
+          : {}),
+      })
+      .where(eq(claimCase.id, claim.id));
+  }
+
+  /** One correction per invoice; none where nothing was issued. */
+  private static async correctInvoices(
+    claimId: string,
+    releaseId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<string[]> {
+    const open = await db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .innerJoin(fundsReceipts, eq(fundsReceipts.id, invoices.fundsReceiptId))
+      .where(
+        and(
+          eq(fundsReceipts.payoutReleaseId, releaseId),
+          eq(invoices.kind, 'invoice'),
+          ne(invoices.status, 'cancelled')
+        )
+      );
+    const errors: string[] = [];
+    if (!open.length) return errors;
+    const { InvoicingService } = await import('../invoicing');
+    for (const { id } of open) {
+      try {
+        await InvoicingService.cancel(id, {
+          reissue: false,
+          actorId: actor.id,
+          reason: `Release cancelled: ${reason}`,
+        });
+      } catch (error) {
+        // Corrected by the same step in another window: nothing is open.
+        const [now] = await db
+          .select({ status: invoices.status })
+          .from(invoices)
+          .where(eq(invoices.id, id));
+        if (now?.status === 'cancelled') continue;
+        // An invoice that may exist in Lexware stays pending and is listed
+        // on the case until staff settle it.
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (errors.length) {
+      const claim = await PayoutFlowService.getClaim(claimId);
+      await sendOpsClaimAttentionEmail({
+        brand: mailBrandForClaim(claim),
+        subject: `Invoice of a cancelled release is open: ${claimantName(claim)}`,
+        summary: `The release for ${claimantName(claim)} was cancelled, but its invoice was not.`,
+        detailLines: errors,
+        claimUrl: adminCaseUrl(claimId),
+      }).catch(() => false);
+    }
+    return errors;
+  }
+}

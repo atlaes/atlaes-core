@@ -14,6 +14,7 @@ import { z } from 'zod';
 import type { Context, Next } from 'hono';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
+import { blankTypedText } from '../middleware/typed-text';
 import {
   denyWithout,
   requireCapability,
@@ -402,6 +403,7 @@ export const adminPayouts = new Hono();
 
 adminPayouts.use('*', authMiddleware, requireRole('admin'));
 adminPayouts.use('/small-refunds.csv', requireCapability('finance.view'));
+adminPayouts.use('/reconciliation/*', blankTypedText);
 adminPayouts.route('/', outsidePayments);
 
 /** "Priority payout requested" for one payout; reason null clears it. */

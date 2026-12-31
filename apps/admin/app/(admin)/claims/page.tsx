@@ -172,6 +172,9 @@ export default function ClaimsPage() {
             </button>
           );
         })}
+        <Link href="/claims/missing-documents" className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-gray-600 hover:text-gray-900">
+          Payout: missing funds or Bescheid
+        </Link>
       </div>
 
       {/* Filters */}

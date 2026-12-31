@@ -90,6 +90,12 @@ export const PAYOUT_TASK_KINDS = [
   'payment_returned',
   // Launch ch. 08: the confirmation document could not be written.
   'confirmation_failed',
+  // Launch handover ch. 07 (payout-flow/wrong-assignment.ts): a manager
+  // decides, and the client who was told wrongly hears from us.
+  'assignment_stopped',
+  'wrong_payment_told',
+  // Ch. 13 (old-process): the sender paid a refund a second time.
+  'return_to_sender',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

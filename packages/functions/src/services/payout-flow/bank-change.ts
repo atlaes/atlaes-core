@@ -37,7 +37,7 @@ import { users } from '../../drizzle/schema/shared';
 import { PayoutEmailService } from '../payout-emails';
 import { todayBerlin } from './deadlines';
 import { clientDueEur } from './due';
-import { readinessGated } from './readiness';
+import { isStoppedByAssignment, readinessGated } from './readiness';
 import {
   doublePaymentRisk,
   executionStage,
@@ -691,7 +691,11 @@ export class BankChangeService {
       if (!others)
         await tx
           .update(payoutReleases)
-          .set({ heldAt: null, updatedAt: now })
+          .set({
+            // Also stopped as a wrong assignment: that ends by itself.
+            heldAt: isStoppedByAssignment(release) ? release.heldAt : null,
+            updatedAt: now,
+          })
           .where(eq(payoutReleases.id, releaseId));
       await PayoutFlowService.audit(
         actor,

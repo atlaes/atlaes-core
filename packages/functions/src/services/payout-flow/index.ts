@@ -761,6 +761,7 @@ async function signingBlockers(
   if (c.payoutHoldAt) out.push('payout_hold');
   // A payment that came back: how much is paid out has to be known first.
   if (await returnUnchecked(r.id)) out.push('return_check');
+  if (r.assignmentStoppedAt) out.push('assignment_stopped');
   // Rejected or withdrawn, and no manager decided "Invite anyway".
   if ((await endedCauses(c, r.id)).length) out.push('ended_claim');
   if (await OpsSettingsService.signingPaused()) out.push('signing_paused');
@@ -1301,6 +1302,29 @@ export class PayoutFlowService {
       })
     );
     await PayoutEmailService.run(claimId);
+    await this.recheckCredits(claimId, actor);
+  }
+
+  /** A credit that waits for a case may have waited for this decision. */
+  private static async recheckCredits(
+    claimId: string,
+    actor: Actor | null
+  ): Promise<void> {
+    try {
+      const claim = await this.getClaim(claimId);
+      if (!claim.lawFirmId || !readinessGated(claim)) return;
+      const { StatementImportService } = await import('../statement-import');
+      await StatementImportService.recheckOpenLines(
+        claim.lawFirmId,
+        actor?.id ?? null,
+        claimId
+      );
+    } catch (error) {
+      logger.error('Payout: open credits not checked again', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
   }
 
   /**
@@ -1482,7 +1506,7 @@ export class PayoutFlowService {
   }
 
   /** OCR amount ≠ received amount → non-blocking admin flag. */
-  private static async checkAmountMismatch(claimId: string): Promise<void> {
+  static async checkAmountMismatch(claimId: string): Promise<void> {
     const decision = await this.latestDecision(claimId);
     const rows = (await this.releases(claimId)).filter(
       (r) => r.status !== 'cancelled'
@@ -1559,7 +1583,8 @@ export class PayoutFlowService {
           eq(payoutReleases.status, 'open'),
           isNull(payoutReleases.matchedAt),
           // Held by another request meanwhile.
-          isNull(payoutReleases.matchHeldAt)
+          isNull(payoutReleases.matchHeldAt),
+          isNull(payoutReleases.assignmentStoppedAt)
         )
       )
       .returning();
@@ -1642,6 +1667,7 @@ export class PayoutFlowService {
           eq(payoutReleases.status, 'open'),
           // Under match hold = not matched: never in here.
           lt(payoutReleases.matchedAt, before),
+          isNull(payoutReleases.assignmentStoppedAt),
           notExists(
             db
               .select({ id: invoices.id })
@@ -1785,6 +1811,12 @@ export class PayoutFlowService {
       throw new PayoutFlowError('This release is no longer open', 409);
     if (r.matchedAt)
       throw new PayoutFlowError('This release is already matched', 409);
+    if (r.assignmentStoppedAt)
+      throw new PayoutFlowError(
+        'This payout is stopped until a manager has decided whether the payment belongs to this case',
+        409,
+        'assignment_stopped'
+      );
     const decision = await this.latestDecision(r.claimId, true);
     if (!decision)
       throw new PayoutFlowError(
@@ -2431,6 +2463,8 @@ export class PayoutFlowService {
     if (row.publishedAt) {
       await this.flagPeriods(claim, row);
       await PayoutEmailService.run(claimId);
+      if (awardTouched || patch.refundAmountEur !== undefined)
+        await this.recheckCredits(claimId, actor);
     }
     return decisionView(row, claim);
   }
@@ -3137,6 +3171,18 @@ export class PayoutFlowService {
         'The client signed this payout before and is giving a new account; it cannot be cancelled here',
         409
       );
+    if (readinessGated(await this.getClaim(r.claimId))) {
+      const { WrongAssignmentService } = await import('./wrong-assignment');
+      const { undone } = await WrongAssignmentService.undo(
+        r.claimId,
+        releaseId,
+        { reason },
+        actor
+      );
+      if (!undone)
+        throw new PayoutFlowError('The release changed meanwhile; reload', 409);
+      return;
+    }
 
     const [updated] = await db
       .update(payoutReleases)

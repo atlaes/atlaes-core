@@ -7,12 +7,17 @@ import {
   saveOpsSetting,
   type RefundDocumentsSetting,
 } from '@/lib/ops-settings-api';
+import { getTaskAssignees } from '@/lib/staff-tasks-api';
 import { Button, ErrorText, Field, Spinner, inputClass } from '@/components/ui';
 
 const QUERY_KEY = ['admin-ops-settings'];
 const ROWS = [
   ['missingDecision', 'Payment is here, Bescheid missing'],
   ['missingPayment', 'Bescheid is here, payment missing'],
+] as const;
+const PEOPLE = [
+  ['first', 'Escalated task goes to'],
+  ['second', 'If that person already has it, to'],
 ] as const;
 
 /**
@@ -25,6 +30,14 @@ export function RefundDocumentsCard() {
   const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
   const value = settings.data?.find((s) => s.key === 'refund_documents')
     ?.value as RefundDocumentsSetting | undefined;
+  const people = useQuery({
+    queryKey: ['staff-task-assignees', 'payout_alert'],
+    queryFn: () => getTaskAssignees('payout_alert'),
+  });
+  const nameOf = (id: string | null) => {
+    const p = people.data?.find((x) => x.id === id);
+    return !id ? 'nobody' : p ? (p.name ?? p.email) : 'no longer available';
+  };
   const [draft, setDraft] = useState<RefundDocumentsSetting | null>(null);
   const [lead, setLead] = useState({ name: '', email: '' });
   const save = useMutation({
@@ -45,7 +58,9 @@ export function RefundDocumentsCard() {
       </h2>
       <p className="mt-0.5 text-xs text-gray-500">
         Working days after the first item arrived. The case owner gets a task on
-        the alert day; the team lead gets one e-mail on the escalation day.
+        the alert day. On the escalation day the same task becomes urgent and
+        goes to the person chosen here, who gets one e-mail; without a person
+        the team lead gets it.
       </p>
       {settings.isLoading ? (
         <Spinner />
@@ -70,6 +85,11 @@ export function RefundDocumentsCard() {
               ? `${value.teamLead.name} (${value.teamLead.email})`
               : 'not set, escalations go to the ops mailbox'}
           </p>
+          {PEOPLE.map(([key, label]) => (
+            <p key={key}>
+              {label}: {nameOf(value.escalateTo[key])}
+            </p>
+          ))}
           <Button
             size="sm"
             onClick={() => {
@@ -145,6 +165,45 @@ export function RefundDocumentsCard() {
               />
             </Field>
           </div>
+          <div className="grid max-w-lg grid-cols-1 gap-3 sm:grid-cols-2">
+            {PEOPLE.map(([key, label]) => {
+              const current = draft.escalateTo[key];
+              return (
+                <Field key={key} label={label} htmlFor={`escalate-${key}`}>
+                  <select
+                    id={`escalate-${key}`}
+                    className={inputClass}
+                    value={current ?? ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        escalateTo: {
+                          ...draft.escalateTo,
+                          [key]: e.target.value || null,
+                        },
+                      })
+                    }
+                  >
+                    <option value="">Nobody (the owner stays)</option>
+                    {current && !people.data?.some((p) => p.id === current) && (
+                      <option value={current}>{nameOf(current)}</option>
+                    )}
+                    {people.data?.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name ?? p.email}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              );
+            })}
+          </div>
+          {people.isError && (
+            <ErrorText
+              error={people.error}
+              fallback="Could not load the staff"
+            />
+          )}
           {save.isError && (
             <ErrorText error={save.error} fallback="Could not save" />
           )}

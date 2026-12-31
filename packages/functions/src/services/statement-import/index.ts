@@ -1,9 +1,10 @@
 /**
  * Account-statement upload (platform brief Part 2, E1). The firm uploads
  * its escrow-account export (.xlsx or CSV); each credit line is matched to
- * a case by VSNR/name in the payment reference. A match records "funds
- * received" (amount and value date authoritative) via FundsService;
- * unmatched credits go to the ATLAES reconciliation queue.
+ * a case by the payment reference (./gpr-match.ts, other services ./match.ts).
+ * A match records "funds received" (amount and value date authoritative) via
+ * FundsService; unmatched credits go to the ATLAES reconciliation queue and
+ * are looked at again when a decision is published or corrected.
  *
  * Receiving a file (./receive.ts) comes before processing it: the uploader
  * gets a receipt, and only ATLAES sees what became of the rows.
@@ -37,7 +38,11 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
-import { claimsTable, isBavCashout } from '../../drizzle/schema/claims';
+import {
+  claimsTable,
+  isBavCashout,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
@@ -73,12 +78,9 @@ import {
   type StatementColumnMap,
   type StatementRow,
 } from './columns';
-import {
-  matchStatementLine,
-  MATCH_REASON_TEXT,
-  type MatchCandidate,
-  type MatchReason,
-} from './match';
+import { MATCH_REASON_TEXT, type MatchReason } from './match';
+import { matchGprCredit, type GprMatch } from './gpr-match';
+import { matchCandidates } from './gpr-candidates';
 import type { DirectionQuestion } from './direction';
 import { checkFile, type FileSummary } from './confirm';
 import type { LayoutEffect } from './effect';
@@ -138,6 +140,8 @@ export interface StatementLineView {
   status: StatementLineStatus;
   matchReason: MatchReason | null;
   matchReasonText: string | null;
+  /** GPR: what the rule found or missed, in a sentence. */
+  matchWhy?: string | null;
   matchedCase: { claimId: string; name: string; vsnr: string | null } | null;
   firmSuggestion: string | null;
   resolutionNote: string | null;
@@ -221,6 +225,22 @@ const notAllowed = (capability: MoneyRight, found?: string) =>
     403,
     'role_forbidden'
   );
+
+/** Nothing is booked yet, so this is not about money that moves. */
+export const MANAGER_CONFIRMS =
+  'Only a manager can confirm this bank statement. Please ask a manager to check the summary.';
+
+export const MANAGER_BOOKS_REFUSED =
+  'Only a manager can book a file that was refused. Please ask a manager to compare it with the bank statement.';
+
+/** The line as the matching rules read it. */
+const creditOf = (
+  l: Pick<StatementLineRow, 'reference' | 'payer' | 'amount'>
+) => ({
+  reference: l.reference ?? '',
+  payer: l.payer ?? '',
+  amountCents: Math.round(Number(l.amount) * 100),
+});
 
 async function assertMay(
   adminId: string,
@@ -389,22 +409,6 @@ export class StatementImportService {
     return row;
   }
 
-  private static async candidates(firmId: string): Promise<MatchCandidate[]> {
-    const rows = await db
-      .select({
-        claimId: claimsTable.id,
-        firstName: claimsTable.firstName,
-        lastName: claimsTable.lastName,
-        vsnr: claimsTable.vsnr,
-        lawFirmRef: claimsTable.lawFirmRef,
-      })
-      .from(claimsTable)
-      .where(
-        and(eq(claimsTable.lawFirmId, firmId), isNotNull(claimsTable.lastName))
-      );
-    return rows;
-  }
-
   /** Stores the file and processes it; fails only if it is not stored. */
   static async importStatement(input: {
     firmId: string;
@@ -462,7 +466,11 @@ export class StatementImportService {
       confirm?: string | null;
     } = {}
   ): Promise<string | null> {
-    if (given.override) await assertMay(actorId, 'money.reassign');
+    if (
+      given.override &&
+      !(await StaffRolesService.staffCan(actorId, 'money.reassign'))
+    )
+      throw new PayoutFlowError(MANAGER_BOOKS_REFUSED, 403, 'role_forbidden');
     if (given.confirm) await assertMay(actorId, 'cases.work');
     const imp = await this.importRow(importId);
     if (imp.state === 'done') {
@@ -550,9 +558,10 @@ export class StatementImportService {
         'money.reassign'
       );
       if (everyFile && summary.confirmBy === 'manager' && !manager) {
-        denied = notAllowed(
-          'money.reassign',
-          ['Nothing was booked.', ...summary.why].join(' ')
+        denied = new PayoutFlowError(
+          ['Nothing was booked.', ...summary.why, MANAGER_CONFIRMS].join(' '),
+          403,
+          'role_forbidden'
         );
         throw denied;
       }
@@ -685,7 +694,7 @@ export class StatementImportService {
   } | null> {
     const importId = imp.id;
     const firmId = imp.lawFirmId;
-    const candidates = await this.candidates(firmId);
+    const candidates = await matchCandidates(firmId);
     const hashes = parsedRows.map((r) => statementLineHash(firmId, r));
     const uploadDay = todayBerlin(imp.createdAt ?? new Date());
     const booked = rowPeriod(
@@ -780,7 +789,7 @@ export class StatementImportService {
       const values = parsedRows.map((r, i) => {
         const hash = hashes[i];
         let status: StatementLineStatus;
-        let match: ReturnType<typeof matchStatementLine> | null = null;
+        let match: GprMatch | null = null;
         let claimId: string | null = null;
         let suggestions: string[] = [];
         let note: string | null = null;
@@ -800,7 +809,14 @@ export class StatementImportService {
           if (nth <= (seen.get(hash) ?? 0)) status = 'duplicate';
           else {
             status = 'unmatched';
-            match = matchStatementLine(r.reference, candidates, r.payer);
+            match = matchGprCredit(
+              {
+                reference: r.reference,
+                payer: r.payer,
+                amountCents: Math.round(r.amount * 100),
+              },
+              candidates
+            );
             suggestions = match.claimId ? [match.claimId] : match.suggestions;
             // Staff decide on a second one; nothing is booked for it.
             if (nth > 1) note = POSSIBLE_DUPLICATE;
@@ -821,6 +837,7 @@ export class StatementImportService {
           raw: r.raw,
           status,
           matchReason: match?.reason ?? null,
+          matchEvidence: match?.evidence ?? null,
           claimId,
           suggestedClaimIds: suggestions.length ? suggestions : null,
           resolutionNote: note,
@@ -875,13 +892,30 @@ export class StatementImportService {
    * be the same money by hand, it goes to them instead. On failure it stays
    * in the queue with the reason: for good when the booking was refused,
    * until the next upload when it failed technically.
+   *
+   * The match may be older than the booking (an interrupted import, two
+   * credits for one case in a file), so it has to hold now as well.
    */
   private static async bookLine(
     line: StatementLineRow,
-    actorId: string
+    actorId: string | null
   ): Promise<void> {
     let forStaff: string | null = null;
     try {
+      const now = matchGprCredit(
+        creditOf(line),
+        await matchCandidates(line.lawFirmId)
+      );
+      if (now.claimId !== line.claimId) {
+        const hand = await this.handRecorded(line, line.claimId);
+        await this.leaveToStaff(
+          line,
+          hand.length
+            ? unbookedNote(hand)
+            : `Not booked: ${now.evidence?.why ?? MATCH_REASON_TEXT[now.reason]} A person has to check it.`
+        );
+        return;
+      }
       await FundsService.recordFundsReceived({
         claimId: line.claimId!,
         amountEur: Number(line.amount),
@@ -915,6 +949,22 @@ export class StatementImportService {
             else if (similar.length) forStaff = similarNote(similar);
           }
           if (forStaff) throw new PayoutFlowError(forStaff, 409);
+        },
+        onBooked: async (tx, releaseId) => {
+          if (now.evidence)
+            await tx.insert(auditLogs).values({
+              userId: actorId,
+              action: 'statement_line_matched',
+              resource: 'claim',
+              resourceId: line.claimId,
+              details: {
+                lineId: line.id,
+                releaseId,
+                amount: line.amount,
+                rule: now.reason,
+                evidence: now.evidence,
+              },
+            });
         },
       });
     } catch (error) {
@@ -1131,6 +1181,93 @@ export class StatementImportService {
     }
   }
 
+  /**
+   * A decision was published or corrected: looks again at the credits of the
+   * firm that wait for a case, and books those the rules now settle. Left
+   * alone are credits staff have to decide on (refused, possibly recorded by
+   * hand, taken back) and those of files nobody confirmed. Where the credit
+   * was seen to differ from the decision, a corrected amount settles it only
+   * when a manager corrected that decision.
+   */
+  static async recheckOpenLines(
+    firmId: string,
+    actorId: string | null,
+    /** The case whose decision changed. */
+    changedClaimId: string | null = null
+  ): Promise<number> {
+    const rows: { line: StatementLineRow }[] = await db
+      .select({ line: statementLines })
+      .from(statementLines)
+      .innerJoin(
+        statementImports,
+        eq(statementImports.id, statementLines.importId)
+      )
+      .where(
+        and(
+          eq(statementLines.lawFirmId, firmId),
+          eq(statementLines.status, 'unmatched'),
+          isNull(statementLines.claimId),
+          isNull(statementLines.resolutionNote),
+          isNotNull(statementLines.amount),
+          isNotNull(statementLines.valueDate),
+          eq(statementImports.state, 'done'),
+          isNotNull(statementImports.confirmedAt)
+        )
+      )
+      .orderBy(asc(statementLines.createdAt), asc(statementLines.lineNo));
+    if (!rows.length) return 0;
+    const before = await this.bookedBefore(rows.map((r) => r.line.id));
+    const mayDecide =
+      !!actorId &&
+      (await StaffRolesService.staffCan(actorId, 'money.approve_difference'));
+    const candidates = await matchCandidates(firmId);
+    let booked = 0;
+    for (const { line } of rows) {
+      if (before.includes(line.id)) continue;
+      const found = matchGprCredit(creditOf(line), candidates);
+      if (!found.evidence) continue;
+      const book =
+        found.claimId &&
+        (line.matchReason !== 'name_other_amount' ||
+          (mayDecide && found.claimId === changedClaimId));
+      if (!book && found.claimId) continue;
+      // Still as it was read: staff or another run may have been faster.
+      const [taken]: StatementLineRow[] = await db
+        .update(statementLines)
+        .set({
+          matchReason: found.reason,
+          matchEvidence: found.evidence,
+          suggestedClaimIds: found.claimId
+            ? [found.claimId]
+            : found.suggestions.length
+              ? found.suggestions
+              : null,
+          ...(book
+            ? {
+                claimId: found.claimId,
+                resolutionNote: NOT_BOOKED,
+                bookingStartedAt: new Date(),
+              }
+            : {}),
+        })
+        .where(
+          and(
+            eq(statementLines.id, line.id),
+            eq(statementLines.status, 'unmatched'),
+            isNull(statementLines.claimId),
+            isNull(statementLines.resolutionNote)
+          )
+        )
+        .returning();
+      if (!taken || !book) continue;
+      await this.bookLine(taken, actorId);
+      await this.refreshCounts(taken.importId);
+      booked++;
+    }
+    if (booked) await syncDuplicateTasks(actorId);
+    return booked;
+  }
+
   private static isRunning(line: StatementLineRow): boolean {
     const since = line.resolvedAt ?? line.createdAt;
     return !!since && Date.now() - since.getTime() < 10 * 60_000;
@@ -1145,6 +1282,7 @@ export class StatementImportService {
       (l) => l.status === 'matched' || l.status === 'assigned'
     );
     const unmatched = lines.filter((l) => l.status === 'unmatched');
+    // Money of the statement that is accounted for on a case.
     const total = matched.reduce((s, l) => s + Number(l.amount ?? 0), 0);
     await tx
       .update(statementImports)
@@ -1188,6 +1326,7 @@ export class StatementImportService {
           status: l.status as StatementLineStatus,
           matchReason: reason,
           matchReasonText: reason ? MATCH_REASON_TEXT[reason] : null,
+          matchWhy: l.matchEvidence?.why ?? null,
           matchedCase: c
             ? { claimId: c.id, name: nameOf(c), vsnr: c.vsnr }
             : null,
@@ -1393,7 +1532,7 @@ export class StatementImportService {
     if (line.status !== 'unmatched')
       throw new Error('Invalid state: line is not in the reconciliation queue');
     const [claim] = await db
-      .select({ id: claimsTable.id, lawFirmId: claimsTable.lawFirmId })
+      .select()
       .from(claimsTable)
       .where(eq(claimsTable.id, input.claimId))
       .limit(1);
@@ -1403,6 +1542,7 @@ export class StatementImportService {
         'Invalid claim: the case is not handled by the firm whose account received the funds'
       );
     }
+    const why = input.note?.trim() || separate || reason;
     if (separate) await assertMay(input.adminId, 'money.approve_difference');
     if (input.confirmOtherCase)
       await assertMay(input.adminId, 'money.reassign');
@@ -1469,6 +1609,12 @@ export class StatementImportService {
           'possible_duplicate'
         );
       }
+      if (!why && resolveCaseType(claim) === 'drv_refund')
+        throw new PayoutFlowError(
+          'Give the reason for assigning this payment to this case',
+          400,
+          'reason_required'
+        );
     };
     try {
       await FundsService.recordFundsReceived({
@@ -1511,6 +1657,21 @@ export class StatementImportService {
               reason: reason!,
               actorId: input.adminId,
             });
+          await tx.insert(auditLogs).values({
+            userId: input.adminId,
+            action: 'statement_line_assigned',
+            resource: 'claim',
+            resourceId: claim.id,
+            details: {
+              lineId: line.id,
+              releaseId: toReleaseId,
+              amount: line.amount,
+              reason: why,
+              suggested: line.suggestedClaimIds?.includes(claim.id) ?? false,
+              rule: line.matchReason,
+              evidence: line.matchEvidence,
+            },
+          });
           if (separate || other.length)
             await tx.insert(auditLogs).values({
               userId: input.adminId,

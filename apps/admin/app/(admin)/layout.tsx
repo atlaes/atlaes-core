@@ -4,6 +4,7 @@ import { Suspense, useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { homeForRole, useAuth, useCan } from '@/contexts/AuthContext';
 import { isCallerPage } from '@/lib/admin-menu';
+import { AccountNumberNotice } from '@/components/AccountNumberNotice';
 import { AdminShell } from '@/components/AdminShell';
 import { QueueBar } from '@/components/home/QueueBar';
 import { EmptyState, LinkButton, Spinner } from '@/components/ui';
@@ -37,6 +38,7 @@ export default function AdminLayout({
       <Suspense fallback={null}>
         <QueueBar />
       </Suspense>
+      <AccountNumberNotice />
       {callsOnly && !forCaller ? (
         <div className="text-center">
           <EmptyState
