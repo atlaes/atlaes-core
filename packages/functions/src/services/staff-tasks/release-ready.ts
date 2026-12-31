@@ -15,6 +15,7 @@ import { claimsTable } from '../../drizzle/schema/claims';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
 import { isoToday } from '../claim-review-rules';
+import { packNotByHand } from '../survivor-pack';
 import { guarded } from './guarded';
 import { closeForSource, openForSource, type Executor } from './store';
 
@@ -43,7 +44,7 @@ const ready = (today: string) =>
     isNull(claimsTable.lawFirmSubmittedAt),
     isNull(claimsTable.submissionHold),
     // Prepared by hand, not released here.
-    sql`${claimsTable.claimType} is distinct from 'surviving_spouse'`,
+    packNotByHand,
     or(isNull(claimsTable.fileFrom), lte(claimsTable.fileFrom, today)),
     sql`${endedState} is null`
   );

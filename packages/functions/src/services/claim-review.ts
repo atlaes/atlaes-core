@@ -83,6 +83,7 @@ import {
 } from './claim-review-rules';
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
+import { packByHand, withSurvivorPack } from './survivor-pack';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import {
@@ -311,7 +312,7 @@ export class ClaimReviewService {
             : null,
       },
       canResetPack: !!row.submissionPackS3Key && !row.lawFirmSubmittedAt,
-      packByHand: survivor,
+      packByHand: packByHand(await withSurvivorPack(row)),
       order: order
         ? { placedAt: order.placedAt, earlyStart: order.earlyStart }
         : null,

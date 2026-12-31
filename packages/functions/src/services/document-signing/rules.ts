@@ -230,11 +230,16 @@ export function sameContent(
 
 /** The documents the client signs online on this route. */
 export const papersOnRoute = (
-  claim: PaperDetails & { handlingRoute?: string | null }
+  claim: PaperDetails & {
+    handlingRoute?: string | null;
+    claimType?: string | null;
+  }
 ): SignablePaper[] =>
   claim.handlingRoute === 'direct'
     ? ['direct_forms']
-    : hasReply(
+    : // A survivor pack has no reply form.
+      claim.claimType !== 'surviving_spouse' &&
+        hasReply(
           (claim.nationality as string | null) ?? null,
           (claim.germanContributionMonths as number | null) ?? null
         )

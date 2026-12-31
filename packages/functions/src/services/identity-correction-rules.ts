@@ -105,7 +105,7 @@ const PAPER_LABELS: Record<string, string> = {
   reply: 'Reply form (Rückantwort or Willenserklärung)',
   a1002: 'A1002 certificate of life and nationality',
   direct_forms: 'Signed application forms (direct route)',
-  survivor_pack: 'Survivor pack (prepared by hand)',
+  survivor_pack: 'Survivor pack (V0901 1.2)',
 };
 export const paperLabel = (key: string): string => PAPER_LABELS[key] ?? key;
 

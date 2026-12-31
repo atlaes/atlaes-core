@@ -23,6 +23,11 @@ import {
 import type { DocumentAuthorisationRow } from '../drizzle/schema/document-authorisations';
 import { documents, signatures } from '../drizzle/schema/shared';
 import { papersOnRoute, sameContent } from './document-signing/rules';
+import {
+  packByHand,
+  withSurvivorPacks,
+  type SurvivorPackFlag,
+} from './survivor-pack';
 import { contentOf, versionsOf, versionsOfAll } from './document-signing/store';
 import { hasReply, signedPapers } from './identity-correction-rules';
 import { postedPapersOf } from './paper-originals/state';
@@ -89,7 +94,12 @@ async function papersToRenewOfAll(
         eq(claimDocuments.documentRole, 'certified_id_form')
       )
     );
-  for (const claim of claims) {
+  const rows = await withSurvivorPacks(
+    claims.map((c) => c.row),
+    exec
+  );
+  for (const [i, { signedAt }] of claims.entries()) {
+    const claim = { row: rows[i], signedAt };
     const own = (r: { claimId: string | null }) => r.claimId === claim.row.id;
     all.set(
       claim.row.id,
@@ -105,7 +115,10 @@ async function papersToRenewOfAll(
 }
 
 interface Signed {
-  claim: { row: typeof claimsTable.$inferSelect; signedAt: Date | null };
+  claim: {
+    row: typeof claimsTable.$inferSelect & SurvivorPackFlag;
+    signedAt: Date | null;
+  };
   rows: IdentityCorrectionRow[];
   versions: DocumentAuthorisationRow[];
   certified: { at: Date | null }[];
@@ -161,8 +174,7 @@ async function renewals({
       });
     }
   }
-  // The survivor pack is prepared and signed by hand.
-  if (row.claimType !== 'surviving_spouse') {
+  if (!packByHand(row)) {
     const now = await contentOf<typeof row>(row);
     for (const v of current) {
       if (!papersOnRoute(row).includes(v.paper)) continue;
@@ -180,7 +192,8 @@ async function renewals({
         if (!out.has(paper) && !current.some((v) => v.paper === paper))
           out.set(paper, { correctionId: null, evidenceDocumentId: null });
   }
-  if (!hasReply(claim.nationality, claim.months)) out.delete('reply');
+  if (row.survivorPack || !hasReply(claim.nationality, claim.months))
+    out.delete('reply');
   return out;
 }
 

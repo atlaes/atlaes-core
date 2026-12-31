@@ -624,6 +624,13 @@ export type IntakeChecksSetting = z.output<typeof intakeChecksSettingSchema>;
 export const DEFAULT_INTAKE_CHECKS: IntakeChecksSetting =
   intakeChecksSettingSchema.parse({});
 
+/** The DRV pack of a surviving spouse (services/survivor-pack.ts). */
+export const survivorPacksSettingSchema = z.object({
+  /** Off: prepared by hand, and nothing goes to the law firm. */
+  enabled: z.boolean().default(false),
+});
+export const DEFAULT_SURVIVOR_PACKS = survivorPacksSettingSchema.parse({});
+
 /** How long a certified A1002 can be filed (services/claim-check-rules.ts). */
 export const a1002ValiditySettingSchema = z.object({
   /** Whole calendar months after the certification, that day included. */
@@ -1039,6 +1046,11 @@ const SETTINGS = {
     label: 'Second application after a rejection (GPR)',
     schema: refilingSettingSchema,
     fallback: DEFAULT_REFILING as unknown,
+  },
+  survivor_packs: {
+    label: 'DRV packs for surviving spouses (GPR)',
+    schema: survivorPacksSettingSchema,
+    fallback: DEFAULT_SURVIVOR_PACKS as unknown,
   },
 } as const;
 

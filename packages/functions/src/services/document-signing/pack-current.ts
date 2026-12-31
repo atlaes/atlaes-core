@@ -38,6 +38,8 @@ import { claimCase } from '../client-updates/case-columns';
 import { heldAsPosted } from '../correction-hold-state';
 import { claimsMissingSignatures } from '../identity-correction-state';
 import { DEFAULT_POSTAL_AGENT } from '../ops-settings';
+import { survivorContent } from '../drv-pack/survivor';
+import { survivorPacksSwitchedOff } from '../survivor-pack';
 import { DETAIL_CHANGES } from './contents';
 import { detailsOf, type PaperDetails } from './rules';
 import { contentOf, versionsOfAll } from './store';
@@ -68,6 +70,7 @@ function hashes(claim: ClaimRow & PaperDetails): Content {
     ),
     ...Object.fromEntries(PACK_ONLY.map((f) => [f, claim[f] ?? null])),
     v0901Answers: claim.v0901Answers ?? null,
+    ...survivorContent(claim),
   };
   return Object.fromEntries(
     Object.entries(values).map(([field, value]) => [
@@ -221,6 +224,7 @@ export async function packsOutOfDate(
   const ids = claims.map((c) => c.id);
   const unsigned = await claimsMissingSignatures(ids, exec);
   const versions = await versionsOfAll(ids, exec);
+  const switchedOff = await survivorPacksSwitchedOff(claims, exec);
   for (const claim of claims) {
     const m = claim.submissionPackManifest as Manifest;
     // A direct pack can be built with empty signature lines, for reading.
@@ -228,6 +232,7 @@ export async function packsOutOfDate(
     const builtAt = claim.submissionPackGeneratedAt;
     if (
       (!forReading && unsigned.has(claim.id)) ||
+      switchedOff.has(claim.id) ||
       (claim.submissionPackS3Key &&
         builtAt &&
         (!(await sameAsBuilt(m?.content, claim)) ||

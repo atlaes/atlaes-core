@@ -732,6 +732,8 @@ export interface DrvPackDataState {
   frozen: boolean;
   frozenReason: string | null;
   values: DrvPackDataValues;
+  /** Survivor pack: all but the sex is about the late spouse. */
+  lateSpouseIsInsured?: boolean;
   intake: { svNummer: string | null; gender: string | null };
   missing: string[];
   /** When ops allowed the pack without a VSNR, or null. */
@@ -810,6 +812,8 @@ export interface LateSpouseField {
 }
 
 export interface LateSpouseState {
+  /** False: the survivor pack is built by the system. */
+  packByHand?: boolean;
   /** False for every claim that is not a surviving-spouse claim. */
   applicable: boolean;
   fields: LateSpouseField[];

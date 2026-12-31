@@ -25,6 +25,7 @@ import {
 } from '@/lib/admin-api';
 import { V0901AnswersCard } from '@/components/V0901AnswersCard';
 import { DrvPackDataCard } from '@/components/DrvPackDataCard';
+import { SurvivorPackCard } from '@/components/SurvivorPackCard';
 import { LateSpouseCard } from '@/components/LateSpouseCard';
 import { employersShown } from '@/lib/claim-employer-rules';
 import { ClientDetailsCard } from '@/components/ClientDetailsCard';
@@ -857,6 +858,7 @@ export default function ClaimDetailPage() {
               wrap={(body) => <Section title="DRV pack data"><ClosedCaseLock control="packData" note>{body}</ClosedCaseLock></Section>}
               onChanged={invalidate}
             />
+            {claim.claimType === 'surviving_spouse' && <SurvivorPackCard claimId={claim.id} wrap={(body) => <Section title="V0901: surviving spouse"><ClosedCaseLock control="packData" note>{body}</ClosedCaseLock></Section>} onChanged={invalidate} />}
 
             <V0901AnswersCard
               claimId={claim.id}

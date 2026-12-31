@@ -11,6 +11,7 @@ import {
   type DrvPackDataValues,
   type DrvPackSex,
 } from '@/lib/admin-api';
+import { packDataWords } from '@/lib/survivor-pack-rules';
 import { chargeKey } from '@/lib/deregistration-surcharge-api';
 import {
   DeregistrationChargeNotice,
@@ -255,6 +256,7 @@ export function DrvPackDataCard({
   const s = q.data;
   if (!s?.applicable || !form) return null;
   const locked = s.frozen || save.isPending;
+  const words = packDataWords(s.lateSpouseIsInsured);
   const set = (patch: Partial<Form>) => {
     setSaved(false);
     setForm({ ...form, ...patch });
@@ -277,6 +279,7 @@ export function DrvPackDataCard({
           onChanged?.();
         }}
       />
+      {words.note && <p className="mb-3 text-xs text-gray-600">{words.note}</p>}
       {s.missing.length > 0 ? (
         <p className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
           The pack cannot be built yet. Missing: {s.missing.join(', ')}.
@@ -294,11 +297,11 @@ export function DrvPackDataCard({
       <fieldset disabled={locked} className="grid gap-3 sm:grid-cols-2">
         <div>
           <Field
-            label="Insurance number (VSNR)"
+            label={words.vsnr}
             hint={
               s.intake.svNummer
-                ? `Client typed: ${s.intake.svNummer}`
-                : 'The client did not give one'
+                ? `${words.typed}: ${s.intake.svNummer}`
+                : words.notTyped
             }
           >
             <input
@@ -333,7 +336,7 @@ export function DrvPackDataCard({
           )}
         </div>
         <Field
-          label="Sex (V0901)"
+          label={words.sex}
           hint={
             s.intake.gender
               ? `Passport step: ${s.intake.gender}`
@@ -380,7 +383,7 @@ export function DrvPackDataCard({
             />
           </div>
         </Field>
-        <Field label="Left Germany on">
+        <Field label={words.leftGermany}>
           <input
             className={inputClass}
             type="date"
@@ -388,7 +391,7 @@ export function DrvPackDataCard({
             onChange={(e) => set({ moveOutDate: e.target.value })}
           />
         </Field>
-        <Field label="Last German street">
+        <Field label={words.street}>
           <input
             className={inputClass}
             value={form.germanStreet}

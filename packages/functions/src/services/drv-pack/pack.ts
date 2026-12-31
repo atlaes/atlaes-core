@@ -34,6 +34,8 @@ import {
 import { formatDateDe } from './acroform';
 import { CONTRACTING_STATES, formatVsnr } from './register';
 import type { CarrierResolution } from './resolve-carrier';
+import { survivorCoverIntro } from './survivor-texts';
+import { survivorWarnings, type SurvivorInsured } from './v0901-survivor';
 import {
   appendRueckantwort,
   renderPoa,
@@ -106,6 +108,11 @@ export interface PackClient {
   signedAt?: Date | null;
   /** Per-case V0901 answer overrides set by ops (v0901-answers.ts). */
   v0901Answers?: Partial<V0901Defaults> | null;
+  /**
+   * Surviving spouse: the late spouse, who is the insured person. `vsnr`,
+   * `dateLeftGermany` and `lastGermanAddress` are then theirs.
+   */
+  survivor?: SurvivorInsured | null;
 }
 
 /** A1002 Part B I/II from the pack client's passport data. */
@@ -296,6 +303,8 @@ export async function buildSubmissionPack(
     input.a1002Language ?? a1002LanguageForResidence(c.residenceIso);
   const replyType =
     input.replyType ??
+    // No reply form in a survivor pack (Johannes, 17 Dec 2026).
+    (c.survivor ? 'none' : undefined) ??
     replyTypeFor(c.citizenshipIso, c.germanContributionMonths);
   const includeLeben = input.includeLebensbescheinigung ?? true;
 
@@ -338,8 +347,17 @@ export async function buildSubmissionPack(
     date: input.date,
     client: { lastName: c.lastName, firstName: c.firstName },
     vsnr: formatVsnr(c.vsnr),
-    dateOfBirth: formatDateDe(c.dateOfBirth),
+    dateOfBirth: formatDateDe((c.survivor ?? c).dateOfBirth),
     anlagen,
+    intro: c.survivor
+      ? survivorCoverIntro({
+          client: c,
+          insured: c.survivor,
+          dateOfBirth: formatDateDe(c.survivor.dateOfBirth),
+          dateOfDeath: formatDateDe(c.survivor.dateOfDeath),
+          vsnr: formatVsnr(c.vsnr),
+        })
+      : undefined,
   };
   await renderCoverLetter(out, cover);
   await add('cover', 1);
@@ -352,6 +370,13 @@ export async function buildSubmissionPack(
     ).complete
   )
     warnings.push(AKTENZEICHEN_CUT_WARNING);
+  if (c.survivor)
+    warnings.push(
+      ...survivorWarnings(
+        c.survivor,
+        out.embedStandardFont(StandardFonts.Helvetica)
+      )
+    );
   const v0901 = await fillV0901({
     vsnr: c.vsnr,
     lastName: c.lastName,
@@ -375,6 +400,7 @@ export async function buildSubmissionPack(
     aktenzeichen: input.aktenzeichen,
     date: input.date,
     defaults: v0901DefaultsFor(input),
+    survivor: c.survivor,
   });
   await add('v0901', await appendDoc(out, v0901));
 

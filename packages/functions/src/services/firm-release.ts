@@ -32,6 +32,7 @@ import { endStop, isStopped } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, officeOf, releaseBlockOf } from './law-firm';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { withSurvivorPack } from './survivor-pack';
 import { closeReleaseTask } from './staff-tasks/release-ready';
 import type { Executor } from './staff-tasks/store';
 
@@ -103,13 +104,14 @@ export async function gprGateOf(
       'files_changed',
       'a file changed after the approval; check and approve the claim again'
     );
-  const { missing } = drvPackClientFromClaim(row);
+  const claim = await withSurvivorPack(row, opts.tx ?? db);
+  const { missing } = drvPackClientFromClaim(claim);
   if (missing.length)
     return no(
       'pack_data_missing',
       `the pack cannot be built yet; missing: ${missing.join(', ')}`
     );
-  const office = officeOf(row);
+  const office = officeOf(claim);
   if (!office.name || !office.address)
     return no(
       'office_unknown',
@@ -239,7 +241,7 @@ export async function releaseByPerson(
         resumed,
         approvedAt: row.reviewStatusAt?.toISOString() ?? null,
         approvedBy: row.reviewApprovedBy,
-        office: officeOf(row).name,
+        office: officeOf(await withSurvivorPack(row, tx)).name,
         documents: gate.checks.documentVersion,
         a1002: {
           basis: gate.checks.a1002.basis,

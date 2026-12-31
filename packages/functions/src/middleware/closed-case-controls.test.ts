@@ -64,7 +64,11 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   documentSigning: ['ask', 'scan'].map(
     (a) => `POST /api/admin/document-signing/claims/c1/${a}`
   ),
-  packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
+  packData: [
+    `PUT ${CLAIM}/drv-pack-data`,
+    `POST ${CLAIM}/abmeldung`,
+    'PUT /api/admin/survivor-pack/claims/c1',
+  ],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
   directSubmission: [
     'POST /api/admin/direct-submission/claims/c1/generate',

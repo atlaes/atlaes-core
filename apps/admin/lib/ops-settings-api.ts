@@ -31,7 +31,13 @@ export type OpsSettingKey =
   | 'statement_import'
   | 'letter_translation'
   | 'paper_originals'
-  | 'refiling';
+  | 'refiling'
+  | 'survivor_packs';
+
+/** DRV packs of surviving spouses are built here; off by default. */
+export interface SurvivorPacksSetting {
+  enabled: boolean;
+}
 
 /** A second application after a rejection; empty and off by default. */
 export interface RefilingSetting {
@@ -451,6 +457,10 @@ export async function saveOpsSetting(
   value: RefilingSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'survivor_packs',
+  value: SurvivorPacksSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_warning',
   value: StatementWarningSetting
 ): Promise<OpsSetting>;
@@ -485,6 +495,7 @@ export async function saveOpsSetting(
     | LetterTranslationSetting
     | PaperOriginalsSetting
     | RefilingSetting
+    | SurvivorPacksSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

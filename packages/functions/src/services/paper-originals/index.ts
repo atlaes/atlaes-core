@@ -56,6 +56,7 @@ import { originalPlaceholders, printSet } from '../drv-pack/originals';
 import type { PackClient, PackInput } from '../drv-pack/pack';
 import { addFirmTask } from '../firm-task';
 import { drvPackClientFromClaim } from '../law-firm-pack';
+import { withSurvivorPack } from '../survivor-pack';
 import { MAIL_BRANDS } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
 import { sendRawPayoutEmail } from '../payout-emails/send';
@@ -749,7 +750,7 @@ export async function askClient(
       const papers = PAPERS.filter((k) => view.papers[k] !== 'received');
       if (!papers.length)
         throw new PaperOriginalsError('Both originals are already here');
-      if (!drvPackClientFromClaim(claim).client)
+      if (!drvPackClientFromClaim(await withSurvivorPack(claim, tx)).client)
         throw new PaperOriginalsError(
           'The forms cannot be filled yet: complete the data for the DRV pack first'
         );
@@ -986,7 +987,7 @@ export async function clientOriginals(
     receivedOn: view.receivedOn,
     address: flow.address,
     reference: originalsReference(claimId),
-    formsReady: !!drvPackClientFromClaim(claim).client,
+    formsReady: !!drvPackClientFromClaim(await withSurvivorPack(claim)).client,
   };
 }
 
@@ -999,7 +1000,7 @@ export async function clientForms(
   const papers = view ? papersToPost(view.papers) : [];
   if (!papers.length)
     throw new PaperOriginalsError('There is nothing to print for this claim.');
-  const { client } = drvPackClientFromClaim(claim);
+  const { client } = drvPackClientFromClaim(await withSurvivorPack(claim));
   if (!client)
     throw new PaperOriginalsError(
       'We are still preparing your forms. Please try again later.'

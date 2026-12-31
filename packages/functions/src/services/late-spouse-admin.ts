@@ -1,8 +1,8 @@
 /**
  * The late spouse on the admin claim page (surviving-spouse claims).
  *
- * Ops prepare the survivor pack by hand (V0901 1.2, sections 3 and 9), so
- * they need the late spouse's confirmed details, what the documents say
+ * For the survivor pack (V0901 1.2, sections 3 and 9) ops
+ * need the late spouse's confirmed details, what the documents say
  * next to them, and the review notes of Johannes' survivor handover
  * (17 Dec 2026, §05). Read-only: nothing here changes a confirmed value.
  */
@@ -10,6 +10,7 @@ import { desc, eq } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
 import { documents } from '../drizzle/schema/shared';
+import { packByHand, withSurvivorPack } from './survivor-pack';
 import {
   isSurvivorClaim,
   readingsDiffer,
@@ -33,6 +34,8 @@ export interface LateSpouseField {
 }
 
 export interface LateSpouseState {
+  /** The survivor pack is not built here (survivor-pack.ts). */
+  packByHand: boolean;
   /** False for every claim that is not a surviving-spouse claim. */
   applicable: boolean;
   fields: LateSpouseField[];
@@ -97,6 +100,7 @@ const FIELDS: {
 ];
 
 const EMPTY: LateSpouseState = {
+  packByHand: false,
   applicable: false,
   fields: [],
   causeUnknown: false,
@@ -115,6 +119,7 @@ export async function getLateSpouse(claimId: string): Promise<LateSpouseState> {
   const [claim] = await db
     .select({
       claimType: claimsTable.claimType,
+      handlingRoute: claimsTable.handlingRoute,
       lateSpouse: claimsTable.lateSpouse,
       marriageCertificateIssueDate: claimsTable.marriageCertificateIssueDate,
     })
@@ -144,6 +149,7 @@ export async function getLateSpouse(claimId: string): Promise<LateSpouseState> {
   const ls = claim.lateSpouse ?? {};
 
   return {
+    packByHand: packByHand(await withSurvivorPack(claim)),
     applicable: true,
     fields: FIELDS.map(({ key, label, compare }) => {
       const confirmed = (ls[key] as string | undefined) || null;

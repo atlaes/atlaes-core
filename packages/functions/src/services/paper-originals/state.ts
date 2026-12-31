@@ -38,7 +38,11 @@ import { signedPapers } from '../identity-correction-rules';
 import { countryIso, drvPackClientFromClaim } from '../law-firm-pack';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
-import { isSurvivorClaim } from '../survivor-claim';
+import {
+  packByHand,
+  withSurvivorPacks,
+  type SurvivorPackFlag,
+} from '../survivor-pack';
 
 export type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -93,7 +97,7 @@ export async function originalsFlow(
   };
 }
 
-function officeOf(claim: ClaimRow): {
+function officeOf(claim: ClaimRow & SurvivorPackFlag): {
   need: OriginalsNeed;
   office: string | null;
   facts: DecisionFacts;
@@ -102,7 +106,7 @@ function officeOf(claim: ClaimRow): {
     resolveCaseType(claim) === 'drv_refund' &&
     // Not decided yet: a DRV refund goes to the law firm by default.
     (claim.handlingRoute ?? 'law_firm') === 'law_firm' &&
-    !isSurvivorClaim(claim);
+    !packByHand(claim);
   const { citizenshipIso, residenceIso } = drvPackClientFromClaim(claim);
   const vsnr = claim.vsnr?.trim() || null;
   // As on the cover letter: no office before the number is known or waived.
@@ -189,7 +193,7 @@ export async function originalsOf(
   flow?: OriginalsFlow
 ): Promise<Map<string, OriginalsView>> {
   const out = new Map<string, OriginalsView>();
-  const offices = claims
+  const offices = (await withSurvivorPacks(claims, exec))
     .map((claim) => ({ claim, ...officeOf(claim) }))
     .filter((o) => o.need !== 'none');
   if (!offices.length) return out;

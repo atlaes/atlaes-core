@@ -24,6 +24,7 @@ import {
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { withSurvivorPack, type SurvivorPackFlag } from './survivor-pack';
 import { officeFactsChanged } from './paper-originals/exits';
 import { syncSignatureTask } from './identity-signature-task';
 
@@ -96,6 +97,8 @@ export interface DrvPackDataState {
   frozen: boolean;
   frozenReason: string | null;
   values: Record<Field, string | number | null>;
+  /** Survivor pack: all but the sex is about the late spouse. */
+  lateSpouseIsInsured: boolean;
   /** What the client typed, for reference next to the pack values. */
   intake: { svNummer: string | null; gender: string | null };
   /** Labels the pack builder still reports as missing. */
@@ -137,7 +140,7 @@ export function frozenReason(claim: {
   return null;
 }
 
-function stateOf(claim: ClaimRow): DrvPackDataState {
+function stateOf(claim: ClaimRow & SurvivorPackFlag): DrvPackDataState {
   const applicable = resolveCaseType(claim) === 'drv_refund';
   const reason = frozenReason(claim);
   const values = Object.fromEntries(
@@ -148,7 +151,13 @@ function stateOf(claim: ClaimRow): DrvPackDataState {
     frozen: reason !== null,
     frozenReason: reason,
     values,
-    intake: { svNummer: claim.svNummer, gender: claim.gender },
+    intake: {
+      svNummer: claim.survivorPack
+        ? (claim.lateSpouse?.svNummer ?? null)
+        : claim.svNummer,
+      gender: claim.gender,
+    },
+    lateSpouseIsInsured: claim.survivorPack === true,
     missing: applicable ? drvPackClientFromClaim(claim).missing : [],
     vsnrWaivedAt: claim.vsnrWaivedAt
       ? new Date(claim.vsnrWaivedAt).toISOString()
@@ -158,7 +167,7 @@ function stateOf(claim: ClaimRow): DrvPackDataState {
 
 export class DrvPackDataService {
   static async get(claimId: string): Promise<DrvPackDataState> {
-    return stateOf(await loadClaim(claimId));
+    return stateOf(await withSurvivorPack(await loadClaim(claimId)));
   }
 
   static async update(
@@ -166,7 +175,7 @@ export class DrvPackDataService {
     adminUserId: string,
     input: DrvPackDataInput
   ): Promise<DrvPackDataState> {
-    const claim = await loadClaim(claimId);
+    const claim = await withSurvivorPack(await loadClaim(claimId));
     if (resolveCaseType(claim) !== 'drv_refund')
       throw new DrvPackDataError('Only DRV refund cases have a DRV pack', 409);
     const reason = frozenReason(claim);

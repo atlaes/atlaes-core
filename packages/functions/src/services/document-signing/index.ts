@@ -50,7 +50,11 @@ import { postedPapers } from '../paper-originals/state';
 import { syncSignatureTask } from '../identity-signature-task';
 import { attachmentUsable } from '../law-firm-pack';
 import { people, type TaskPerson } from '../staff-tasks';
-import { isSurvivorClaim } from '../survivor-claim';
+import {
+  packByHand,
+  withSurvivorPack,
+  type SurvivorPackFlag,
+} from '../survivor-pack';
 import { catchUp, isNewerThanChange } from './contents';
 import { isPosted } from './pack-current';
 import { missingData, officeOf, renderDocuments } from './render';
@@ -93,13 +97,16 @@ function mustBeAble(actor: TaskViewer, capability: Capability): void {
     throw refuse(forbiddenMessage(capability), 'role_forbidden');
 }
 
-async function claimRow(claimId: string, exec: any = db): Promise<ClaimRow> {
+async function claimRow(
+  claimId: string,
+  exec: any = db
+): Promise<ClaimRow & SurvivorPackFlag> {
   const [row] = await exec
     .select()
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
   if (!row) throw new ClientRequestError('Claim not found', 404);
-  return row;
+  return withSurvivorPack<ClaimRow>(row, exec);
 }
 
 /** The signed documents the client has not authorised as they are now. */
@@ -152,7 +159,7 @@ async function blockedReason(claim: ClaimRow): Promise<string | null> {
     return 'The claim is not open.';
   if (await isPosted(claim))
     return 'The application was posted. Nothing is signed again for it.';
-  if (isSurvivorClaim(claim))
+  if (packByHand(claim))
     return 'The survivor pack is prepared and signed by hand.';
   if (!claim.signatureId)
     return 'The client has no online signature on this claim.';

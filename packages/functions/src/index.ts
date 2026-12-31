@@ -67,6 +67,7 @@ import {
 import internalReviewsAdmin from './routes/internal-reviews-admin';
 import privacyAdmin from './routes/privacy-admin';
 import packVersionsAdmin from './routes/pack-versions-admin';
+import survivorPackAdmin from './routes/survivor-pack-admin';
 import eligibilityDecisionsAdmin from './routes/eligibility-decisions-admin';
 import identityWindowAdmin from './routes/identity-window-admin';
 import applicationReminders, {
@@ -170,6 +171,7 @@ app.route('/api/admin/internal-reviews', internalReviewsAdmin);
 app.route('/api/admin/employers', employersAdmin);
 app.route('/api/admin/privacy', privacyAdmin);
 app.route('/api/admin/pack-versions', packVersionsAdmin);
+app.route('/api/admin/survivor-pack', survivorPackAdmin);
 app.route('/api/admin/eligibility-decisions', eligibilityDecisionsAdmin);
 app.route('/api/admin/correction-holds', correctionHoldsAdmin);
 app.route('/api/admin/identity-corrections', identityCorrectionsAdmin);
