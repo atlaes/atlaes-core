@@ -34,6 +34,7 @@ import {
   OWN_FORM_WARNING,
   recipientFromResolution,
   replyTypeFor,
+  type ApplicationForm,
   type PackAttachment,
   type PackClient,
   type PackDocument,
@@ -71,8 +72,8 @@ export interface DirectPackInput {
   includeLebensbescheinigung?: boolean;
   /** Client's certified A1002 upload; see PackInput.certifiedA1002Pdf. */
   certifiedA1002Pdf?: Uint8Array | null;
-  /** See PackInput.applicationPdf. Signed by the client already. */
-  applicationPdf?: Uint8Array | null;
+  /** See PackInput.applicationForm. Signed by the client already. */
+  applicationForm?: ApplicationForm | null;
   abmeldebestaetigungPdf?: Uint8Array | null;
   payslipPdf?: Uint8Array | null;
   idCopyPdf?: Uint8Array | null;
@@ -120,7 +121,7 @@ export class DirectPackIncompleteError extends Error {
 
 export const DIRECT_DOC_LABELS = {
   v0901: 'Antrag auf Beitragserstattung (V0901)',
-  ownForm: 'Antrag auf Beitragserstattung',
+  ownForm: (name: string) => `Antrag auf Beitragserstattung (${name})`,
   postalAuthority: (agent: string) => `Postempfangsvollmacht für ${agent}`,
   a1002: 'Lebensbescheinigung (A1002)',
   rueckantwort: 'Rückantwort zur Beitragserstattung',
@@ -221,14 +222,14 @@ export async function buildDirectSubmissionPack(
   };
 
   // 2 V0901, or the form prepared by hand
-  if (input.applicationPdf) warnings.push(OWN_FORM_WARNING);
+  if (input.applicationForm) warnings.push(OWN_FORM_WARNING);
   parts.push({
     key: 'v0901',
-    label: input.applicationPdf
-      ? DIRECT_DOC_LABELS.ownForm
+    label: input.applicationForm
+      ? DIRECT_DOC_LABELS.ownForm(input.applicationForm.name)
       : DIRECT_DOC_LABELS.v0901,
-    doc: input.applicationPdf
-      ? await formByHand(input.applicationPdf)
+    doc: input.applicationForm
+      ? await formByHand(input.applicationForm.pdf)
       : await fillV0901({
           vsnr: c.vsnr,
           lastName: c.lastName,
@@ -365,7 +366,11 @@ export async function buildDirectSubmissionPack(
   // 1 Cover letter
   const coverPages = await renderDirectCoverLetter(
     out,
-    { ...fields, attachmentList: anlagen },
+    {
+      ...fields,
+      attachmentList: anlagen,
+      formName: input.applicationForm?.name,
+    },
     c.signaturePng
   );
   documents.push({ key: 'cover', label: 'Anschreiben', pages: coverPages });

@@ -55,6 +55,12 @@ export const AKTENZEICHEN_CUT_WARNING =
 export const OWN_FORM_WARNING =
   'The application form was prepared by hand and is enclosed as it was uploaded. Check that it carries the Aktenzeichen and every signature it needs.';
 
+/** The application form prepared by hand, with its short name. */
+export interface ApplicationForm {
+  name: string;
+  pdf: Uint8Array;
+}
+
 export async function formByHand(pdf: Uint8Array): Promise<PDFDocument> {
   const doc = await PDFDocument.create();
   await appendPdfNormalizedToA4(doc, pdf);
@@ -159,7 +165,7 @@ export interface PackInput {
    */
   certifiedA1002Pdf?: Uint8Array | null;
   /** Prepared by hand; takes the place of the V0901 (manual-application). */
-  applicationPdf?: Uint8Array | null;
+  applicationForm?: ApplicationForm | null;
   /**
    * Papers signed again after a correction of the client's identity
    * (services/identity-correction-state.ts). They replace the generated
@@ -254,6 +260,8 @@ export interface PackContents {
   idCopy: boolean;
   /** Another form than the V0901, prepared by hand. */
   ownForm?: boolean;
+  /** Its short name; not known while it is still to be prepared. */
+  ownFormName?: string;
   extras?: string[];
 }
 
@@ -268,7 +276,12 @@ export function packDocumentsFor(
     { key: 'cover', label: 'Anschreiben' },
     {
       key: 'v0901',
-      label: `${c.ownForm ? '' : 'V0901 '}Antrag auf Beitragserstattung`,
+      label: [
+        c.ownForm ? c.ownFormName : 'V0901',
+        'Antrag auf Beitragserstattung',
+      ]
+        .filter(Boolean)
+        .join(' '),
     },
     { key: 'a1310', label: 'A1310 Zahlungserklärung' },
     { key: 'poa', label: 'Vollmacht' },
@@ -341,7 +354,8 @@ export async function buildSubmissionPack(
     abmeldung: !!input.abmeldebestaetigungPdf,
     payslip: !!input.payslipPdf,
     idCopy: !!input.idCopyPdf,
-    ownForm: !!input.applicationPdf,
+    ownForm: !!input.applicationForm,
+    ownFormName: input.applicationForm?.name,
     extras: input.extraDocuments?.map((d) => d.label),
   });
   const add = async (key: string, pages: number) => {
@@ -359,22 +373,23 @@ export async function buildSubmissionPack(
     vsnr: formatVsnr(c.vsnr),
     dateOfBirth: formatDateDe(c.dateOfBirth),
     anlagen,
+    formName: input.applicationForm?.name,
   };
   await renderCoverLetter(out, cover);
   await add('cover', 1);
 
   // 2 V0901, or the form prepared by hand
   if (
-    !input.applicationPdf &&
+    !input.applicationForm &&
     !v0901Representative(
       input.aktenzeichen,
       out.embedStandardFont(StandardFonts.Helvetica)
     ).complete
   )
     warnings.push(AKTENZEICHEN_CUT_WARNING);
-  if (input.applicationPdf) warnings.push(OWN_FORM_WARNING);
-  const v0901 = input.applicationPdf
-    ? await formByHand(input.applicationPdf)
+  if (input.applicationForm) warnings.push(OWN_FORM_WARNING);
+  const v0901 = input.applicationForm
+    ? await formByHand(input.applicationForm.pdf)
     : await fillV0901({
         vsnr: c.vsnr,
         lastName: c.lastName,

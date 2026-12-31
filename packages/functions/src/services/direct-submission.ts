@@ -620,7 +620,7 @@ export class DirectSubmissionService {
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
         certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
-        applicationPdf: ownForm?.pdf,
+        applicationForm: ownForm,
       });
     } catch (error) {
       if (error instanceof DirectPackIncompleteError)

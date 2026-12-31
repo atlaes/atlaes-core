@@ -30,7 +30,7 @@ export function ManualApplicationSettingsCard() {
         They apply on another form than the V0901. While this is on, no pack is
         built and no claim is released with the V0901; a manager records the
         form prepared by hand on the claim. Packs that exist already stay as
-        they are.
+        they are. A recorded form stays in its pack when this is switched off.
       </p>
       {settings.isLoading ? (
         <Spinner />

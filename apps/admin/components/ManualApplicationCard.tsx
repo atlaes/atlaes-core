@@ -21,7 +21,9 @@ import {
 const OUTCOME: Record<ManualOutcome, string> = {
   by_hand: 'The application was prepared by hand',
   ordinary_form: 'The V0901 is the right form for this claim',
+  taken_back: 'The decision for the V0901 was taken back',
 };
+const CHOICES: ManualOutcome[] = ['by_hand', 'ordinary_form'];
 
 function summary(a: ManualApplication): {
   tone: 'good' | 'wait' | 'neutral';
@@ -30,7 +32,7 @@ function summary(a: ManualApplication): {
   if (a.state === 'by_hand')
     return {
       tone: 'good',
-      text: 'Prepared by hand. The form is enclosed instead of the V0901.',
+      text: `Prepared by hand. The pack encloses the form ${a.record?.formName ?? ''} instead of the V0901, and the cover letter names it.`,
     };
   if (a.state === 'ordinary_form')
     return { tone: 'good', text: 'A manager decided that the V0901 is right.' };
@@ -71,6 +73,7 @@ export function ManualApplicationCard({
     queryFn: () => getManualApplication(claimId),
   });
   const [outcome, setOutcome] = useState<ManualOutcome>('by_hand');
+  const [formName, setFormName] = useState('');
   const [reason, setReason] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const save = useMutation({
@@ -78,10 +81,12 @@ export function ManualApplicationCard({
       recordManualApplication(claimId, {
         outcome,
         reason: reason.trim(),
+        formName: formName.trim(),
         file,
       }),
     onSuccess: (next) => {
       setReason('');
+      setFormName('');
       setFile(null);
       queryClient.setQueryData(key, next);
       onChanged();
@@ -98,7 +103,9 @@ export function ManualApplicationCard({
   if (!a?.needed) return null;
   const { tone, text } = summary(a);
   const complete =
-    !!reason.trim() && (outcome === 'ordinary_form' || !!file) && !a.locked;
+    !!reason.trim() &&
+    (outcome === 'ordinary_form' || (!!file && !!formName.trim())) &&
+    !a.locked;
 
   return wrap(
     <div className="space-y-3 text-sm text-gray-700">
@@ -114,15 +121,33 @@ export function ManualApplicationCard({
         <p className="break-words">
           {OUTCOME[a.record.outcome]} · {formatDate(a.record.at, true)}
           {a.record.by ? ` · ${a.record.by}` : ''}
+          {a.record.formName ? ` · ${a.record.formName}` : ''}
           {a.record.fileName ? ` · ${a.record.fileName}` : ''}:{' '}
           {a.record.reason}
-          {!a.record.counts && (
+          {!a.record.counts && a.record.outcome !== 'taken_back' && (
             <strong className="block font-medium">
               This no longer counts: the claim’s details or the route changed
               since. Prepare and record it again.
+              {a.route === 'direct' &&
+                ' After that, ask the client under “Sign again” to sign the other documents if they changed.'}
             </strong>
           )}
         </p>
+      )}
+      {a.warning && (
+        <p className="rounded border border-amber-200 bg-amber-50 p-2 text-amber-900">
+          {a.warning}
+        </p>
+      )}
+      {a.takeBack && can('applications.by_hand') && (
+        <TakeBack
+          claimId={claimId}
+          locked={a.takeBack.locked}
+          onSaved={(next) => {
+            queryClient.setQueryData(key, next);
+            onChanged();
+          }}
+        />
       )}
       {a.state !== 'off' &&
         (a.locked ? (
@@ -144,13 +169,28 @@ export function ManualApplicationCard({
                 value={outcome}
                 onChange={(e) => setOutcome(e.target.value as ManualOutcome)}
               >
-                {(Object.keys(OUTCOME) as ManualOutcome[]).map((o) => (
+                {CHOICES.map((o) => (
                   <option key={o} value={o}>
                     {OUTCOME[o]}
                   </option>
                 ))}
               </select>
             </Field>
+            {outcome === 'by_hand' && (
+              <Field
+                label="Short name of the form"
+                htmlFor="by-hand-name"
+                hint="For example E5816. The cover letter names the form by it instead of the V0901."
+              >
+                <input
+                  id="by-hand-name"
+                  className={inputClass}
+                  maxLength={30}
+                  value={formName}
+                  onChange={(e) => setFormName(e.target.value)}
+                />
+              </Field>
+            )}
             {outcome === 'by_hand' && (
               <Field
                 label="Finished form (PDF)"
@@ -192,5 +232,61 @@ export function ManualApplicationCard({
           </form>
         ))}
     </div>
+  );
+}
+
+/** Managers: "the V0901 is right" was wrong. Until the pack is posted. */
+function TakeBack({
+  claimId,
+  locked,
+  onSaved,
+}: {
+  claimId: string;
+  locked: string | null;
+  onSaved: (next: ManualApplication) => void;
+}) {
+  const [reason, setReason] = useState('');
+  const save = useMutation({
+    mutationFn: () =>
+      recordManualApplication(claimId, {
+        outcome: 'taken_back',
+        reason: reason.trim(),
+      }),
+    onSuccess: onSaved,
+  });
+  if (locked) return <p>{locked}</p>;
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (reason.trim()) save.mutate();
+      }}
+    >
+      <Field
+        label="Take the decision for the V0901 back: reason"
+        htmlFor="by-hand-take-back"
+        hint="The claim then waits for the form prepared by hand. A pack that was built with the V0901 is discarded; nobody writes to the law firm."
+      >
+        <textarea
+          id="by-hand-take-back"
+          className={inputClass}
+          rows={2}
+          maxLength={2000}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </Field>
+      {save.isError && (
+        <ErrorText error={save.error} fallback="Could not save" />
+      )}
+      <Button
+        type="submit"
+        size="sm"
+        disabled={!reason.trim() || save.isPending}
+      >
+        {save.isPending ? 'Saving…' : 'Take back'}
+      </Button>
+    </form>
   );
 }

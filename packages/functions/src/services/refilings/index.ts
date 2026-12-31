@@ -201,6 +201,7 @@ async function fullApplication(
       aktenzeichen: claim.lawFirmRef ?? '',
       date: new Date(),
       preview: true,
+      again: true,
     });
     if (pack) return pack.bytes;
   } catch (error) {

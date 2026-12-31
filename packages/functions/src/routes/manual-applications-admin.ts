@@ -5,7 +5,8 @@
  *   GET  /claims/:id   does this claim need another form than the V0901,
  *                      and what was recorded
  *   POST /claims/:id   managers; multipart: outcome (by_hand |
- *                      ordinary_form), reason, file (PDF, with by_hand)
+ *                      ordinary_form | taken_back), reason; with by_hand also
+ *                      formName and file (PDF)
  */
 
 import { Hono, type Context } from 'hono';
@@ -37,6 +38,7 @@ function fail(c: Context, error: unknown) {
 const body = z.object({
   outcome: z.enum(MANUAL_OUTCOMES),
   reason: z.string().trim().min(1).max(2000),
+  formName: z.string().trim().nullish(),
 });
 
 router.get('/claims/:id', validateUuidParams('id'), async (c) => {
@@ -59,6 +61,7 @@ router.post(
     const parsed = body.safeParse({
       outcome: form?.get('outcome'),
       reason: form?.get('reason'),
+      formName: form?.get('formName'),
     });
     if (!parsed.success)
       return c.json(

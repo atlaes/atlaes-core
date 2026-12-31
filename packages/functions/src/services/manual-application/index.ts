@@ -1,7 +1,8 @@
 /**
  * A manager records what became of an application that needs another form
  * than the V0901 (./state.ts): the finished form, or that the V0901 is right
- * after all. Always with a reason. Nobody is written to.
+ * after all, which can be taken back until the application is posted. Always
+ * with a reason. Nobody outside ATLAES is written to.
  */
 
 import { randomUUID } from 'crypto';
@@ -19,8 +20,12 @@ import {
 import { manualApplications } from '../../drizzle/schema/manual-applications';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
+import { allPagesA4 } from '../claim-pdf/normalize-a4';
+import { withdrawOutdated } from '../document-signing/outdated';
 import { isPosted, packContent } from '../document-signing/pack-current';
-import { needsOtherForm, type ManualOutcome } from './rules';
+import { OWN_FORM_WARNING } from '../drv-pack/pack';
+import { syncSignatureTask } from '../identity-signature-task';
+import { formNameProblem, needsOtherForm, type ManualOutcome } from './rules';
 import {
   formStateOf,
   held,
@@ -46,7 +51,7 @@ export class ManualApplicationError extends Error {
 export interface ManualApplicationView {
   /** False: the V0901 is the form for this client; nothing to show. */
   needed: boolean;
-  /** Without a record no pack is built. Off: the setting is off. */
+  /** Open: no pack is built. Off: the setting is off, no form recorded. */
   state: 'open' | 'by_hand' | 'ordinary_form' | 'off';
   /** Release and pack are stopped right now. */
   held: boolean;
@@ -54,8 +59,13 @@ export interface ManualApplicationView {
   survivor: boolean;
   /** Why nothing can be recorded now, or null. */
   locked: string | null;
+  /** Only for "the V0901 is right": why it cannot be taken back, or null. */
+  takeBack: { locked: string | null } | null;
+  /** What nobody but staff can check on the recorded form. */
+  warning: string | null;
   record: {
     outcome: ManualOutcome;
+    formName: string | null;
     reason: string;
     fileName: string | null;
     at: string;
@@ -98,6 +108,16 @@ async function lockedReason(
   return null;
 }
 
+/** A built pack is no obstacle: it is put aside with it. */
+async function takeBackLocked(
+  claim: ClaimRow,
+  exec: any = db
+): Promise<string | null> {
+  if (await isPosted(claim, exec))
+    return 'The application was posted. The decision cannot be taken back.';
+  return lockedReason({ ...claim, submissionPackS3Key: null }, exec);
+}
+
 export async function getManualApplication(
   claimId: string
 ): Promise<ManualApplicationView> {
@@ -107,6 +127,7 @@ export async function getManualApplication(
   const record = needed ? await latestRecord(claimId) : null;
   const counts = !!record && (await stillFits(record, claim));
   const form = await formStateOf(claim);
+  const ordinary = counts && record!.outcome === 'ordinary_form';
   const [extra] = record
     ? await db
         .select({ by: users.email, fileName: documents.fileName })
@@ -118,17 +139,23 @@ export async function getManualApplication(
   return {
     needed,
     state:
-      form.kind !== 'ordinary'
-        ? form.kind
-        : counts && record!.outcome === 'ordinary_form'
-          ? 'ordinary_form'
-          : 'off',
+      form.kind !== 'ordinary' ? form.kind : ordinary ? 'ordinary_form' : 'off',
     held: needed && (await held(claim)),
     route: routeOf(claim),
     survivor: claim.claimType === 'surviving_spouse',
     locked: needed ? await lockedReason(claim) : null,
+    takeBack: ordinary ? { locked: await takeBackLocked(claim) } : null,
+    warning:
+      form.kind !== 'by_hand'
+        ? null
+        : routeOf(claim) === 'direct'
+          ? 'The client has to have signed the form by hand: the platform adds no signature to it.'
+          : claim.lawFirmRef
+            ? `${OWN_FORM_WARNING} The law firm’s Aktenzeichen is ${claim.lawFirmRef}.`
+            : `${OWN_FORM_WARNING} The law firm has not entered its Aktenzeichen yet; once it does, the form has to carry it.`,
     record: record && {
       outcome: record.outcome,
+      formName: record.formName,
       reason: record.reason,
       fileName: extra?.fileName ?? null,
       at: record.recordedAt.toISOString(),
@@ -146,8 +173,15 @@ async function readForm(file: File | null): Promise<Buffer> {
   const bytes = Buffer.from(await file.arrayBuffer());
   try {
     const pdf = await PDFDocument.load(new Uint8Array(bytes));
-    if (pdf.getPageCount() > 0) return bytes;
-  } catch {
+    if (pdf.getPageCount() > 0) {
+      if (pdf.getForm().getFields().length && !allPagesA4(pdf))
+        throw new ManualApplicationError(
+          'The PDF still has form fields and its pages are not A4: what was typed in would be missing in the pack. Print it to a PDF in A4 and add that file.'
+        );
+      return bytes;
+    }
+  } catch (error) {
+    if (error instanceof ManualApplicationError) throw error;
     // Not a PDF, damaged, or protected with a password.
   }
   throw new ManualApplicationError(
@@ -158,11 +192,21 @@ async function readForm(file: File | null): Promise<Buffer> {
 export async function recordManualApplication(
   claimId: string,
   actorId: string,
-  input: { outcome: ManualOutcome; reason: string; file?: File | null }
+  input: {
+    outcome: ManualOutcome;
+    reason: string;
+    /** by_hand: what the cover letter calls the form. */
+    formName?: string | null;
+    file?: File | null;
+  }
 ): Promise<void> {
   const reason = input.reason.trim();
   if (!reason) throw new ManualApplicationError('Write down the reason.');
+  if (input.outcome === 'taken_back') return takeBack(claimId, actorId, reason);
   const byHand = input.outcome === 'by_hand';
+  const formName = byHand ? (input.formName ?? '').trim() : null;
+  const wrongName = byHand && formNameProblem(formName!);
+  if (wrongName) throw new ManualApplicationError(wrongName);
   const bytes = byHand ? await readForm(input.file ?? null) : null;
   const s3Key = `claims/${claimId}/manual-application/${randomUUID()}.pdf`;
   // Before anything is stored; asked again under the lock.
@@ -172,7 +216,6 @@ export async function recordManualApplication(
     await db.transaction(async (tx: any) => {
       const claim = await claimRow(claimId, tx, true);
       await mayRecord(claim, tx);
-      const now = new Date();
       let documentId: string | null = null;
       if (bytes) {
         const [doc] = await tx
@@ -191,59 +234,12 @@ export async function recordManualApplication(
           .returning({ id: documents.id });
         documentId = doc.id;
       }
-      const all = await packContent(claim);
-      const [row] = await tx
-        .insert(manualApplications)
-        .values({
-          claimId,
-          outcome: input.outcome,
-          reason,
-          documentId,
-          route: routeOf(claim),
-          // That the V0901 is right depends on these two only.
-          content: byHand
-            ? all
-            : {
-                nationality: all.nationality,
-                currentCountry: all.currentCountry,
-              },
-          recordedBy: actorId,
-          recordedAt: now,
-        })
-        .returning({ id: manualApplications.id });
-      // A direct pack generated before has to be generated again.
-      await tx
-        .update(claimsTable)
-        .set({ updatedAt: now })
-        .where(eq(claimsTable.id, claimId));
-      const details = {
-        recordId: row.id,
-        outcome: input.outcome,
+      await save(tx, claim, actorId, {
+        outcome: byHand ? 'by_hand' : 'ordinary_form',
         reason,
         documentId,
-      };
-      const state = claim.workflowState ?? claim.status ?? 'submitted';
-      await tx.insert(claimWorkflowStates).values({
-        claimId,
-        state,
-        previousState: state,
-        triggeredBy: 'admin',
-        metadata: {
-          action: 'manual_application_recorded',
-          adminUserId: actorId,
-          ...details,
-        },
-      });
-      await tx.insert(auditLogs).values({
-        userId: actorId,
-        action: 'manual_application_recorded',
-        resource: 'claim',
-        resourceId: claimId,
-        details,
-      });
-      await syncManualTask(tx, claimId, {
-        actorId,
-        reason: byHand
+        formName,
+        closes: byHand
           ? 'The form prepared by hand is on the claim'
           : 'The V0901 is the right form',
       });
@@ -260,6 +256,138 @@ export async function recordManualApplication(
       );
     throw error;
   }
+}
+
+/** The record, the case history, and the tasks that depend on it. */
+async function save(
+  tx: any,
+  claim: ClaimRow,
+  actorId: string,
+  r: {
+    outcome: ManualOutcome;
+    reason: string;
+    documentId: string | null;
+    formName: string | null;
+    /** Why the task "Prepare the application by hand" closes. */
+    closes: string;
+  }
+): Promise<void> {
+  const claimId = claim.id;
+  const now = new Date();
+  const all = await packContent(claim);
+  const [row] = await tx
+    .insert(manualApplications)
+    .values({
+      claimId,
+      outcome: r.outcome,
+      formName: r.formName,
+      reason: r.reason,
+      documentId: r.documentId,
+      route: routeOf(claim),
+      // That the V0901 is right depends on these two only.
+      content:
+        r.outcome === 'by_hand'
+          ? all
+          : {
+              nationality: all.nationality,
+              currentCountry: all.currentCountry,
+            },
+      recordedBy: actorId,
+      recordedAt: now,
+    })
+    .returning({ id: manualApplications.id });
+  // A direct pack generated before has to be generated again.
+  await tx
+    .update(claimsTable)
+    .set({ updatedAt: now })
+    .where(eq(claimsTable.id, claimId));
+  const details = {
+    recordId: row.id,
+    outcome: r.outcome,
+    reason: r.reason,
+    documentId: r.documentId,
+    ...(r.formName ? { formName: r.formName } : {}),
+  };
+  const state = claim.workflowState ?? claim.status ?? 'submitted';
+  await tx.insert(claimWorkflowStates).values({
+    claimId,
+    state,
+    previousState: state,
+    triggeredBy: 'admin',
+    metadata: {
+      action: 'manual_application_recorded',
+      adminUserId: actorId,
+      ...details,
+    },
+  });
+  await tx.insert(auditLogs).values({
+    userId: actorId,
+    action: 'manual_application_recorded',
+    resource: 'claim',
+    resourceId: claimId,
+    details,
+  });
+  await syncManualTask(tx, claimId, { actorId, reason: r.closes });
+  if (routeOf(claim) === 'direct') {
+    // What the client was asked to sign names another form than the pack.
+    await withdrawOutdated(tx, claimId, [], actorId, false);
+    await syncSignatureTask(tx, claimId, actorId);
+  }
+}
+
+/**
+ * "The V0901 is right" was wrong: the claim waits for the form again. A pack
+ * the law firm could still fetch goes with it, as when staff discard it.
+ */
+async function takeBack(
+  claimId: string,
+  actorId: string,
+  reason: string
+): Promise<void> {
+  const claim = await claimRow(claimId);
+  const packToo = routeOf(claim) !== 'direct' && !!claim.submissionPackS3Key;
+  const write = async (tx: any) => {
+    const now = await claimRow(claimId, tx, true);
+    const record = await latestRecord(claimId, tx);
+    if (record?.outcome !== 'ordinary_form' || !(await stillFits(record, now)))
+      throw new ManualApplicationError(
+        'There is no decision for the V0901 to take back. Reload the page.',
+        409
+      );
+    const locked = await takeBackLocked(now, tx);
+    if (locked) throw new ManualApplicationError(locked, 409);
+    // Built at the same moment.
+    if (routeOf(now) !== 'direct' && now.submissionPackS3Key)
+      throw new ManualApplicationError(
+        'The claim was changed in the meantime. Reload the page.',
+        409
+      );
+    await save(tx, now, actorId, {
+      outcome: 'taken_back',
+      reason,
+      documentId: null,
+      formName: null,
+      closes: 'Nothing to prepare by hand any more',
+    });
+  };
+  // Before the pack is touched, for a readable answer; asked again above.
+  const locked = await takeBackLocked(claim);
+  if (locked) throw new ManualApplicationError(locked, 409);
+  if (!packToo) return db.transaction(write);
+  // Loaded on use: that file imports this folder.
+  const { LawFirmService } = await import('../law-firm');
+  const { reset } = await LawFirmService.resetSubmissionPack(
+    claimId,
+    actorId,
+    `The V0901 is not the right form: ${reason}`,
+    write
+  );
+  // Put aside by somebody else at the same moment: nothing was recorded.
+  if (!reset)
+    throw new ManualApplicationError(
+      'The claim was changed in the meantime. Reload the page.',
+      409
+    );
 }
 
 async function mayRecord(claim: ClaimRow, exec: any = db): Promise<void> {

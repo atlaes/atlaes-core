@@ -23,8 +23,10 @@ export const manualApplications = claims.table(
       .notNull()
       .references(() => claimsTable.id, { onDelete: 'cascade' }),
     outcome: varchar('outcome', { length: 20 })
-      .$type<'by_hand' | 'ordinary_form'>()
+      .$type<'by_hand' | 'ordinary_form' | 'taken_back'>()
       .notNull(),
+    /** by_hand: what the cover letter calls the form, as "E5816". */
+    formName: varchar('form_name', { length: 40 }),
     reason: text('reason').notNull(),
     /** by_hand: the finished form. */
     documentId: uuid('document_id').references(() => documents.id, {

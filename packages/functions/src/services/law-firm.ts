@@ -106,7 +106,7 @@ import {
 } from './drv-pack/pack';
 import {
   firmStop,
-  formStateOf,
+  formNameFor,
   heldById,
   ownFormFor,
   refuseOtherForm,
@@ -1966,7 +1966,7 @@ export class LawFirmService {
       abmeldung: has('abmeldung'),
       payslip: has('payslip'),
       idCopy: has('passport'),
-      ownForm: (await formStateOf(claim)).kind === 'by_hand',
+      ...(await formNameFor(claim)),
     });
   }
 
@@ -2307,7 +2307,13 @@ export class LawFirmService {
   static async buildPack(
     claim: ClaimRow,
     userId: string,
-    opts: { aktenzeichen: string; date: Date; preview: boolean }
+    opts: {
+      aktenzeichen: string;
+      date: Date;
+      preview: boolean;
+      /** A full second application (services/refilings). */
+      again?: boolean;
+    }
   ): Promise<{
     bytes: Uint8Array;
     manifest: PackManifest | Record<string, unknown>;
@@ -2391,7 +2397,8 @@ export class LawFirmService {
         residence: mapping.residenceIso!,
       });
       const ownForm = await ownFormFor(claim, {
-        packExists: opts.preview && !!claim.submissionPackS3Key,
+        preview: opts.preview,
+        again: opts.again,
       });
       const docs = await this.loadClaimAttachments(claim.id);
       // The client signs the PoA, A1310 and reply slip online (owner,
@@ -2419,7 +2426,7 @@ export class LawFirmService {
         // The crossed-out pages last: they replace whatever is signed.
         renewed: { ...renewed.papers, ...originals?.papers },
         signedOn,
-        applicationPdf: ownForm?.pdf,
+        applicationForm: ownForm,
       });
       bytes = pack.pdf;
       manifest = {
@@ -2961,7 +2968,9 @@ export class LawFirmService {
   static async resetSubmissionPack(
     claimId: string,
     actorId: string | null,
-    reason: string
+    reason: string,
+    /** Saved together with it (manual-application). */
+    also?: (tx: any) => Promise<void>
   ): Promise<{ reset: boolean }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
@@ -3001,6 +3010,7 @@ export class LawFirmService {
         resourceId: claimId,
         details: { firmId: claim.lawFirmId, reason },
       });
+      await also?.(tx);
       if (resolveCaseType(claim) === 'drv_refund')
         await syncSignatureTask(tx, claimId, actorId);
     });

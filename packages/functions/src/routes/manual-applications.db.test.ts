@@ -16,11 +16,19 @@ import {
 } from 'vitest';
 import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { PDFDocument } from 'pdf-lib';
+import {
+  decodePDFRawStream,
+  PDFArray,
+  PDFDocument,
+  PDFRawStream,
+  PDFRef,
+} from 'pdf-lib';
 import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
 import { AuthService } from '../utils/auth';
+import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimsTable } from '../drizzle/schema/claims';
+import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { manualApplications } from '../drizzle/schema/manual-applications';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import {
@@ -35,14 +43,23 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimReviewService } from '../services/claim-review';
 import { DirectSubmissionService } from '../services/direct-submission';
-import { state as signingState } from '../services/document-signing';
+import { ClientDetailsService } from '../services/client-details-admin';
+import {
+  ask,
+  confirm,
+  signingFor,
+  state as signingState,
+} from '../services/document-signing';
+import { recordOrderSignature } from '../services/document-signing/store';
 import { LawFirmService } from '../services/law-firm';
 import { PREPARED_BY_HAND } from '../services/manual-application/rules';
 import {
   formOpen,
   syncManualTasks,
 } from '../services/manual-application/state';
+import { OpsSettingsService } from '../services/ops-settings';
 import { listOwnDocuments } from '../services/own-documents';
+import { RefilingsService } from '../services/refilings';
 import { blockedReasons } from '../services/refilings/blocked';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
@@ -176,12 +193,19 @@ const view = async (id: string) =>
     .body.application;
 function record(
   id: string,
-  fields: { outcome?: string; reason?: string; file?: Buffer | null } = {},
+  fields: {
+    outcome?: string;
+    reason?: string;
+    formName?: string | null;
+    file?: Buffer | null;
+  } = {},
   who: Name = 'manager'
 ) {
   const form = new FormData();
   form.append('outcome', fields.outcome ?? 'by_hand');
   form.append('reason', fields.reason ?? 'Prepared on the other form');
+  if (fields.formName !== null)
+    form.append('formName', fields.formName ?? 'E5816');
   const file = fields.file === undefined ? ownForm : fields.file;
   if (file)
     form.append(
@@ -428,6 +452,7 @@ describe('the record', () => {
       held: false,
       record: {
         reason: 'Prepared on the other form',
+        formName: 'E5816',
         fileName: 'form.pdf',
         by: `${tag}-manager@example.com`,
         counts: true,
@@ -448,7 +473,7 @@ describe('the record', () => {
     expect((await download(id)).status).toBe(200);
     expect(await form(id)).toEqual({
       key: 'v0901',
-      label: 'Antrag auf Beitragserstattung',
+      label: 'E5816 Antrag auf Beitragserstattung',
       pages: 3,
     });
     expect((await manifest(id)).ownFormId).toBeTruthy();
@@ -575,6 +600,412 @@ describe('what exists when this goes live', () => {
   });
 });
 
+/** What a page of a PDF says, without line breaks. */
+async function textOf(bytes: Uint8Array | Buffer, page = 0): Promise<string> {
+  const doc = await PDFDocument.load(new Uint8Array(bytes));
+  const contents = doc.getPage(page).node.Contents();
+  const parts =
+    contents instanceof PDFArray
+      ? contents.asArray().map((r) => doc.context.lookup(r as PDFRef))
+      : [contents];
+  const code = parts
+    .map((s) =>
+      Buffer.from(decodePDFRawStream(s as PDFRawStream).decode()).toString(
+        'latin1'
+      )
+    )
+    .join('\n');
+  return [...code.matchAll(/<([0-9A-Fa-f]*)> Tj/g)]
+    .map((m) => Buffer.from(m[1], 'hex').toString('latin1'))
+    .join(' ');
+}
+const packText = async (id: string) =>
+  textOf(stored.get((await row(id)).submissionPackS3Key!)!);
+const releaseTasks = (id: string) =>
+  db
+    .select()
+    .from(staffTasks)
+    .where(
+      and(eq(staffTasks.claimId, id), eq(staffTasks.type, 'firm_release'))
+    );
+
+describe('the cover letter names the form that is enclosed', () => {
+  it('needs its short name with the record', async () => {
+    const id = await approved();
+    for (const formName of [null, ' ', 'V0901', 'x'.repeat(31), 'E\n5816'])
+      expect((await record(id, { formName })).status, `${formName}`).toBe(400);
+    expect(await formOpen(await row(id))).toBe(true);
+  });
+
+  it('law firm route', async () => {
+    const id = await released();
+    await record(id);
+    expect((await download(id)).status).toBe(200);
+    const text = await packText(id);
+    expect(text).toContain('(E5816)');
+    expect(text).not.toContain('V0901');
+  });
+
+  it('direct route, and the V0901 where that is enclosed', async () => {
+    const id = await makeClaim(direct);
+    await record(id);
+    await DirectSubmissionService.generate(id, { id: ids.manager });
+    const text = await packText(id);
+    expect(text).toContain('Antrag E5816');
+    expect(text).toContain('im E5816');
+    expect(text).not.toContain('V0901');
+    const other = await makeClaim({ ...direct, currentCountry: 'CH' });
+    await DirectSubmissionService.generate(other, { id: ids.manager });
+    expect(await packText(other)).toContain('Antrag V0901');
+  });
+});
+
+describe('direct route: a correction after the form was recorded', () => {
+  const viewer = { id: '', role: 'manager', email: 'x@example.com' } as const;
+  const staff = () => ({ ...viewer, id: ids.manager });
+  const askToSign = (id: string) =>
+    ask(id, { message: 'Please sign' }, staff());
+
+  /** With the signature of the order on record. */
+  const signed = async () => {
+    const id = await makeClaim(direct);
+    const claim = await row(id);
+    await db.transaction((tx: any) =>
+      recordOrderSignature(tx, claim, new Date(Date.now() - 60_000))
+    );
+    return id;
+  };
+
+  it('goes round: by hand again, sign again, generate, release', async () => {
+    const id = await signed();
+    const actor = { id: ids.manager };
+    await record(id);
+    await DirectSubmissionService.generate(id, actor);
+    expect(await tasks(id)).toEqual([]);
+
+    await ClientDetailsService.update(id, ids.manager, {
+      currentAddressLine1: '2 Example Caddesi',
+    });
+    // At once, not with the next daily run; and the page says why.
+    expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+    expect(await view(id)).toMatchObject({
+      state: 'open',
+      held: true,
+      locked: null,
+      record: { counts: false },
+    });
+    expect(
+      (await DirectSubmissionService.getState(id)).releaseBlockers
+    ).toContain(`Not possible yet: ${PREPARED_BY_HAND}.`);
+    expect((await signingState(id, staff())).blocked).toMatch(/by hand first/);
+    await expect(askToSign(id)).rejects.toThrow(/by hand first/);
+
+    expect((await record(id, { formName: 'E5816 neu' })).status).toBe(200);
+    expect(await tasks(id)).toMatchObject([{ status: 'done' }]);
+    expect(await signingState(id, staff())).toMatchObject({
+      blocked: null,
+      allowed: { ask: true },
+    });
+    const { requestId } = await askToSign(id);
+    const shown = await signingFor(ids.client, requestId);
+    expect(shown.state).toBe('open');
+    // The client reads the letter with the new name, and no V0901.
+    const [read] = [...stored]
+      .filter(([k]) => k.startsWith(`claims/${id}/signing/`))
+      .map(([, bytes]) => bytes);
+    expect(await textOf(read)).toContain('E5816 neu');
+    const pages = (await PDFDocument.load(new Uint8Array(read))).getPageCount();
+    expect(pages).toBeLessThan(5);
+
+    await confirm(
+      ids.client,
+      requestId,
+      shown.documents.map((d) => d.id)
+    );
+    await DirectSubmissionService.generate(id, actor);
+    expect(await packText(id)).toContain('E5816 neu');
+    expect(
+      (await DirectSubmissionService.release(id, actor)).release
+    ).toBeTruthy();
+  });
+
+  it('another form in between: the client is asked again', async () => {
+    const id = await signed();
+    await record(id);
+    await ClientDetailsService.update(id, ids.manager, {
+      currentAddressLine1: '3 Example Caddesi',
+    });
+    await record(id);
+    const { requestId } = await askToSign(id);
+    const before = await signingFor(ids.client, requestId);
+    expect(before.state).toBe('open');
+    await record(id, { formName: 'E5817' });
+    expect((await signingFor(ids.client, requestId)).state).toBe('outdated');
+    await expect(
+      confirm(
+        ids.client,
+        requestId,
+        before.documents.map((d) => d.id)
+      )
+    ).rejects.toThrow();
+    const again = await askToSign(id);
+    expect((await signingFor(ids.client, again.requestId)).state).toBe('open');
+  });
+
+  it('a V0901 pack from before that must be made anew opens the task', async () => {
+    const id = await signed();
+    await setSwitch(false);
+    await DirectSubmissionService.generate(id, { id: ids.manager });
+    await setSwitch(true);
+    await syncManualTasks();
+    expect(await tasks(id)).toEqual([]);
+    await ClientDetailsService.update(id, ids.manager, {
+      currentAddressLine1: '4 Example Caddesi',
+    });
+    expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+    await expect(
+      DirectSubmissionService.generate(id, { id: ids.manager })
+    ).rejects.toThrow(PREPARED_BY_HAND);
+    expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+  });
+});
+
+describe('the setting never removes a recorded form', () => {
+  it('off after the record: the form is in the pack', async () => {
+    const id = await released();
+    await record(id);
+    await setSwitch(false);
+    expect((await view(id)).state).toBe('by_hand');
+    expect((await download(id)).status).toBe(200);
+    expect(await form(id)).toMatchObject({ pages: 3 });
+    expect((await manifest(id)).ownFormId).toBeTruthy();
+  });
+
+  it('off, and the details change: the form is prepared again', async () => {
+    const id = await released();
+    await record(id);
+    await setSwitch(false);
+    await db
+      .update(claimsTable)
+      .set({ currentCity: 'Ankara' })
+      .where(eq(claimsTable.id, id));
+    expect((await view(id)).state).toBe('open');
+    expect((await download(id)).status).toBe(400);
+  });
+});
+
+describe('the release task', () => {
+  it('closes while the form is awaited and comes back as the same task', async () => {
+    const id = await approved();
+    await setSwitch(false);
+    await ClaimReviewService.runDaily();
+    const [first] = await releaseTasks(id);
+    expect(first.status).toBe('open');
+    await setSwitch(true);
+    await ClaimReviewService.runDaily();
+    await StaffTaskSources.closeStale();
+    await syncManualTasks();
+    expect(await releaseTasks(id)).toMatchObject([
+      { id: first.id, status: 'done' },
+    ]);
+    expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+
+    await record(id);
+    expect(await tasks(id)).toMatchObject([{ status: 'done' }]);
+    // With what has to be checked on the form before the release.
+    expect(await releaseTasks(id)).toMatchObject([
+      {
+        id: first.id,
+        status: 'open',
+        detail: expect.stringMatching(/Aktenzeichen and every signature/),
+      },
+    ]);
+  });
+});
+
+describe('what staff read about the form', () => {
+  it('Aktenzeichen and signature, on the page and in the task', async () => {
+    const id = await approved();
+    await syncManualTasks();
+    expect((await tasks(id))[0].detail).toMatch(
+      /neither the Aktenzeichen of the law firm nor a signature/
+    );
+    expect((await view(id)).warning).toBeNull();
+    await record(id);
+    expect((await view(id)).warning).toMatch(
+      new RegExp(`every signature.*${(await row(id)).lawFirmRef}`)
+    );
+    const noRef = await approved({ lawFirmRef: null });
+    await record(noRef);
+    expect((await view(noRef)).warning).toMatch(/not entered its Aktenzeichen/);
+  });
+});
+
+describe('"the V0901 is right", taken back', () => {
+  const ordinary = (id: string) =>
+    record(id, { outcome: 'ordinary_form', file: null, formName: null });
+  const takeBack = (id: string, who: Name = 'manager', reason = 'A mistake') =>
+    record(
+      id,
+      { outcome: 'taken_back', reason, file: null, formName: null },
+      who
+    );
+
+  it('by a manager, with a reason; the claim waits again', async () => {
+    const id = await approved();
+    expect((await takeBack(id)).status).toBe(409);
+    await ordinary(id);
+    expect((await view(id)).takeBack).toEqual({ locked: null });
+    expect((await takeBack(id, 'case_manager')).status).toBe(403);
+    expect((await takeBack(id, 'manager', ' ')).status).toBe(400);
+    const r = await takeBack(id);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.application).toMatchObject({
+      state: 'open',
+      held: true,
+      takeBack: null,
+      record: { outcome: 'taken_back', reason: 'A mistake' },
+    });
+    expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+    expect((await release(id)).body.block).toBe('manual_application');
+    await record(id);
+    expect((await release(id)).body.released).toBe(true);
+  });
+
+  it('a pack built with the V0901 is put aside with it', async () => {
+    const id = await released();
+    await ordinary(id);
+    expect((await download(id)).status).toBe(200);
+    expect((await takeBack(id)).status).toBe(200);
+    const now = await row(id);
+    expect(now.submissionPackS3Key).toBeNull();
+    expect(now.lawFirmReleasedAt).toBeTruthy();
+    expect((await download(id)).status).toBe(400);
+    expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+  });
+
+  it('nor does a new Aktenzeichen bring that V0901 back', async () => {
+    const id = await released();
+    await ordinary(id);
+    await download(id);
+    await LawFirmService.setFirmReference(firmId, id, ids.firm, 'N-1/27');
+    expect((await takeBack(id)).status).toBe(200);
+    expect((await download(id)).status).toBe(400);
+  });
+
+  it('direct route: the generated V0901 pack is not released', async () => {
+    const id = await makeClaim(direct);
+    const actor = { id: ids.manager };
+    await ordinary(id);
+    await DirectSubmissionService.generate(id, actor);
+    await takeBack(id);
+    expect(
+      (await DirectSubmissionService.getState(id)).releaseBlockers
+    ).toContain(`Not possible yet: ${PREPARED_BY_HAND}.`);
+    expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+  });
+
+  it('not once the application is posted', async () => {
+    const id = await released();
+    await ordinary(id);
+    await download(id);
+    await db
+      .update(claimsTable)
+      .set({ lawFirmSubmittedAt: new Date() })
+      .where(eq(claimsTable.id, id));
+    expect((await view(id)).takeBack.locked).toMatch(/posted/);
+    expect((await takeBack(id)).status).toBe(409);
+    expect((await row(id)).submissionPackS3Key).toBeTruthy();
+  });
+});
+
+describe('a new Aktenzeichen', () => {
+  const withOldPack = async () => {
+    const id = await released();
+    await setSwitch(false);
+    expect((await download(id)).status).toBe(200);
+    await setSwitch(true);
+    return id;
+  };
+  const newRef = (id: string) =>
+    LawFirmService.setFirmReference(
+      firmId,
+      id,
+      ids.firm,
+      `N-${id.slice(0, 4)}`
+    );
+
+  it('does not take away the pack the firm could download', async () => {
+    const id = await withOldPack();
+    await newRef(id);
+    expect((await row(id)).submissionPackS3Key).toBeNull();
+    const page = await call('firm', 'GET', `/law-firm/claims/${id}`);
+    expect(page.body.claim.download.allowed).toBe(true);
+    await syncManualTasks();
+    expect(await tasks(id)).toEqual([]);
+    expect((await download(id)).status).toBe(200);
+    expect((await form(id))!.label).toMatch(/^V0901/);
+  });
+
+  it('but does not let the V0901 out with other details', async () => {
+    const id = await withOldPack();
+    await newRef(id);
+    await db
+      .update(claimsTable)
+      .set({ currentCity: 'Ankara' })
+      .where(eq(claimsTable.id, id));
+    expect((await download(id)).status).toBe(400);
+  });
+
+  it('nor after the release was withdrawn', async () => {
+    const id = await withOldPack();
+    await newRef(id);
+    await db
+      .update(claimsTable)
+      .set({ lawFirmReleasedAt: null, status: 'submitted' })
+      .where(eq(claimsTable.id, id));
+    expect((await view(id)).held).toBe(true);
+  });
+});
+
+describe('small points', () => {
+  it('a posting date and no pack: the page says what the download says', async () => {
+    const id = await released({ submissionDate: '2026-12-20' } as never);
+    const page = await call('firm', 'GET', `/law-firm/claims/${id}`);
+    expect(page.body.claim.download.allowed).toBe(false);
+    expect((await download(id)).status).toBe(400);
+  });
+
+  it('the list of a waiting pack does not name the V0901', async () => {
+    const id = await released();
+    const labels = async () =>
+      JSON.stringify(
+        (await call('firm', 'GET', `/law-firm/claims/${id}`)).body.claim
+      );
+    expect(await labels()).not.toContain('V0901 Antrag');
+    await record(id);
+    expect(await labels()).toContain('E5816 Antrag auf Beitragserstattung');
+  });
+
+  it('typed-in values that would get lost are refused', async () => {
+    const fillable = async (size: [number, number]) => {
+      const doc = await PDFDocument.create();
+      const page = doc.addPage(size);
+      const field = doc.getForm().createTextField('name');
+      field.setText('Deniz');
+      field.addToPage(page);
+      return Buffer.from(await doc.save());
+    };
+    const id = await approved();
+    const letter = await record(id, { file: await fillable([612, 792]) });
+    expect(letter.status).toBe(400);
+    expect(letter.body.error).toMatch(/not A4/);
+    expect(
+      (await record(id, { file: await fillable([595.28, 841.89]) })).status
+    ).toBe(200);
+  });
+});
+
 describe('direct route', () => {
   it('no pack before the record; then the form is in it', async () => {
     const id = await makeClaim(direct);
@@ -593,7 +1024,7 @@ describe('direct route', () => {
     const s = await DirectSubmissionService.generate(id, actor);
     expect(s.pack!.documents.find((d) => d.key === 'v0901')).toEqual({
       key: 'v0901',
-      label: 'Antrag auf Beitragserstattung',
+      label: 'Antrag auf Beitragserstattung (E5816)',
       pages: 3,
     });
     expect(s.pack!.anlagen).not.toContain(
@@ -618,7 +1049,7 @@ describe('direct route', () => {
     const id = await makeClaim(direct);
     const viewer = { id: ids.manager, role: 'manager' } as const;
     expect((await signingState(id, viewer)).blocked).toMatch(
-      /prepared and signed by hand/
+      /prepared by hand first/
     );
   });
 });
@@ -643,5 +1074,48 @@ describe('a full second application', () => {
     expect(await reasons()).toContain(text);
     expect((await record(id)).status).toBe(200);
     expect(await reasons()).not.toContain(text);
+  });
+
+  it('staff get no file with the V0901 either, but a task', async () => {
+    const id = await released();
+    await setSwitch(false);
+    expect((await download(id)).status).toBe(200);
+    await setSwitch(true);
+    await db
+      .update(claimsTable)
+      .set({ lawFirmSubmittedAt: new Date('2026-01-05T12:00:00Z') })
+      .where(eq(claimsTable.id, id));
+    const [rejection] = await db
+      .insert(drvRejections)
+      .values({
+        claimId: id,
+        state: 'recorded',
+        nextAction: 'schedule_resubmission',
+        resubmitFrom: '2026-06-01',
+      } as never)
+      .returning();
+    await db.insert(claimRefilings).values({
+      claimId: id,
+      rejectionId: rejection.id,
+      fullPackReason: 'Nothing on file',
+    });
+    await OpsSettingsService.set(
+      'refiling',
+      { releaseEnabled: true, letterText: 'TEST {{attachments}}' },
+      { id: ids.manager }
+    );
+    const file = () =>
+      RefilingsService.file(id, { id: ids.manager, role: 'manager' });
+    try {
+      await expect(file()).rejects.toThrow(
+        `The full application: ${PREPARED_BY_HAND}`
+      );
+      expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
+      expect((await record(id)).status).toBe(200);
+      expect(await tasks(id)).toMatchObject([{ status: 'done' }]);
+      expect((await file()).length).toBeGreaterThan(0);
+    } finally {
+      await db.delete(opsSettings).where(eq(opsSettings.key, 'refiling'));
+    }
   });
 });

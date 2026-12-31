@@ -2,7 +2,7 @@ import apiClient from './api';
 
 // Backend routes/manual-applications-admin.ts.
 
-export type ManualOutcome = 'by_hand' | 'ordinary_form';
+export type ManualOutcome = 'by_hand' | 'ordinary_form' | 'taken_back';
 
 export interface ManualApplication {
   /** False: the V0901 is the form for this client. */
@@ -14,8 +14,13 @@ export interface ManualApplication {
   survivor: boolean;
   /** Why nothing can be recorded now, or null. */
   locked: string | null;
+  /** Only for "the V0901 is right": why it cannot be taken back, or null. */
+  takeBack: { locked: string | null } | null;
+  /** What staff have to check on the recorded form. */
+  warning: string | null;
   record: {
     outcome: ManualOutcome;
+    formName: string | null;
     reason: string;
     fileName: string | null;
     at: string;
@@ -37,13 +42,20 @@ export async function getManualApplication(
 
 export async function recordManualApplication(
   claimId: string,
-  input: { outcome: ManualOutcome; reason: string; file: File | null }
+  input: {
+    outcome: ManualOutcome;
+    reason: string;
+    formName?: string;
+    file?: File | null;
+  }
 ): Promise<ManualApplication> {
   const form = new FormData();
   form.append('outcome', input.outcome);
   form.append('reason', input.reason);
-  if (input.outcome === 'by_hand' && input.file)
-    form.append('file', input.file);
+  if (input.outcome === 'by_hand') {
+    form.append('formName', input.formName ?? '');
+    if (input.file) form.append('file', input.file);
+  }
   const { data } = await apiClient.post(path(claimId), form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   });

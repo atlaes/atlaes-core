@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS "claims"."manual_applications" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
   "claim_id" uuid NOT NULL REFERENCES "claims"."claims"("id") ON DELETE CASCADE,
   "outcome" varchar(20) NOT NULL,
+  "form_name" varchar(40),
   "reason" text NOT NULL,
   "document_id" uuid REFERENCES "shared"."documents"("id") ON DELETE SET NULL,
   "route" varchar(20) NOT NULL,

@@ -60,6 +60,8 @@ export interface CoverLetterInput {
   /** DD.MM.YYYY; identifies the client when the VSNR is unknown. */
   dateOfBirth?: string;
   anlagen: string[]; // rendered bullets, in envelope order
+  /** The enclosed application form; V0901 unless another one is enclosed. */
+  formName?: string;
 }
 
 export type CoverOp =
@@ -245,7 +247,7 @@ export function buildCoverLetterPlan(
     ? ''
     : ' Die Versicherungsnummer liegt unserer Mandantschaft nicht vor. Wir bitten, das Versicherungskonto anhand der Angaben im Antrag (Name, Geburtsdatum, Geburtsort und letzte Anschrift in Deutschland) zuzuordnen.';
   para(
-    `in der vorbezeichneten Angelegenheit zeigen wir die anwaltliche Vertretung von ${clientName}, ${identifiedBy}, an.${noVsnr} Namens und in Vollmacht unserer Mandantschaft überreichen wir Ihnen beiliegend einen Antrag auf Beitragserstattung bei Aufenthalt im Ausland (V0901) sowie die folgenden Dokumente:`
+    `in der vorbezeichneten Angelegenheit zeigen wir die anwaltliche Vertretung von ${clientName}, ${identifiedBy}, an.${noVsnr} Namens und in Vollmacht unserer Mandantschaft überreichen wir Ihnen beiliegend einen Antrag auf Beitragserstattung bei Aufenthalt im Ausland (${input.formName ?? 'V0901'}) sowie die folgenden Dokumente:`
   );
   blank();
   for (const a of input.anlagen) {
