@@ -408,6 +408,13 @@ export async function resolveIdentityChange(
     .limit(1);
   if (!claim) throw new IdentityWindowError('Claim not found', 404);
   await db.transaction(async (tx: any) => {
+    // The claim before the window, as everywhere: a new filing date does the
+    // same at the same time.
+    await tx
+      .select({ id: claimsTable.id })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .for('update');
     const [saved] = await tx
       .update(identityWindows)
       .set({ checkedAt: now, checkedBy: staffId, checkNote: note })

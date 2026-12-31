@@ -79,6 +79,7 @@ import {
   openPromiseOf,
   SEND_RESPONSE_LABEL,
   stoppedByClosing,
+  heldAtFirm,
   noNextUpdate,
   updatesOff,
   type ClaimCaseRow,
@@ -99,6 +100,7 @@ import {
   latestCall,
   sentenceForClient,
 } from '../office-calls/client-proposal';
+import { nextUpdateSettled } from '../next-update-task';
 import { letterNotNeeded } from '../office-calls/failed-calls';
 import { CALL_ACTION_TYPES, syncCallTasks } from '../office-calls/link';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -342,7 +344,8 @@ function warningInput(
       ? null
       : isoFromDate(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
     submissionDate: row.submissionDate,
-    nextClientUpdateDue: off ? null : row.nextClientUpdateDue,
+    nextClientUpdateDue:
+      off || heldAtFirm(row) ? null : row.nextClientUpdateDue,
     lastClientUpdateSent: row.lastClientUpdateSent,
     openPromise: openPromiseOf(row),
     nextOfficeAction: visibleOfficeAction(row),
@@ -856,6 +859,11 @@ export class ClientUpdatesService {
         await this.supersedeOpenDrafts(claimId, ['T1'], tx);
         if (starts)
           await syncCallTasks(tx, claimId, { actorId: opts.actor?.id });
+        if (starts && nextDue && nextDue !== locked.nextClientUpdateDue)
+          await nextUpdateSettled(tx, claimId, {
+            actorId: opts.actor?.id ?? null,
+            reason: 'The posting set the next update date',
+          });
         const [inserted] = await tx
           .insert(clientUpdateTasks)
           .values(draft)
@@ -2340,6 +2348,13 @@ export class ClientUpdatesService {
         )
       )
       .returning({ id: clientUpdateTasks.id, kind: clientUpdateTasks.kind });
+    if (!opts.only)
+      await nextUpdateSettled(
+        db,
+        claimId,
+        { actorId: null, reason: `No longer needed: ${reason}` },
+        'cancelled'
+      );
     for (const t of cancelled)
       if (t.kind === 'senior_review')
         await StaffTaskSources.seniorReviewChanged(db, t.id, {
@@ -3075,6 +3090,11 @@ export class ClientUpdatesService {
           updatedAt: new Date(),
         })
         .where(eq(claimCase.id, row.id));
+      if (!routine || promise.date)
+        await nextUpdateSettled(tx, row.id, {
+          actorId: actor.id,
+          reason: 'The client update was sent',
+        });
       // One entry on the claim's timeline, linked to the text as sent.
       const [claim] = await tx
         .select({ workflowState: claimsTable.workflowState })
@@ -3584,7 +3604,11 @@ export class ClientUpdatesService {
         reviewerName: row.reviewerName,
         reviewerRole: row.reviewerRole,
         caseManagerSignature: row.caseManagerSignature,
-        nextClientUpdateDue: updatesOff(row) ? null : row.nextClientUpdateDue,
+        nextClientUpdateDue:
+          updatesOff(row) || heldAtFirm(row) ? null : row.nextClientUpdateDue,
+        /** The next update follows when the case resumes. */
+        heldAtFirm:
+          !updatesOff(row) && !row.clientUpdateStoppedAt && heldAtFirm(row),
         openPromise: openPromiseOf(row),
         lastClientUpdateSent: row.lastClientUpdateSent,
         nextOfficeAction: visibleOfficeAction(row),

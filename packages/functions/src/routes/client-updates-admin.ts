@@ -363,7 +363,7 @@ router.patch('/claims/:id', validateUuidParams('id'), async (c) => {
 router.get('/claims/:id/takeover', validateUuidParams('id'), async (c) => {
   try {
     const takeover = await ContactTakeover.view(
-      c.req.param('id'),
+      c.req.param('id') as string,
       actorOf(c).id
     );
     return c.json({ success: true, ...takeover });

@@ -19,6 +19,7 @@ import { can } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import {
   claimCase,
+  heldAtFirm,
   isClientUpdateCase,
   isClosedCase,
   updatesOff,
@@ -311,7 +312,7 @@ export class OfficeCallsService {
     const owner = row.communicationOwner || DEFAULT_COMMUNICATION_OWNER;
     const promised = updatesOff(row)
       ? openPromiseOf(row)
-      : row.clientUpdateStoppedAt
+      : row.clientUpdateStoppedAt || heldAtFirm(row)
         ? null
         : row.nextClientUpdateDue;
     // The request the client has to answer first, by the client's own date.
@@ -432,7 +433,9 @@ export class OfficeCallsService {
       communicationOwner: row.communicationOwner || DEFAULT_COMMUNICATION_OWNER,
       promisedUpdate: updatesOff(row)
         ? openPromiseOf(row)
-        : row.nextClientUpdateDue,
+        : heldAtFirm(row)
+          ? null
+          : row.nextClientUpdateDue,
       clientUpdates: !updatesOff(row),
       ...view,
       calls,
@@ -514,7 +517,7 @@ export class OfficeCallsService {
         )?.dueDate ?? null,
       scheduled: waiting ?? scheduled,
       submissionDate: active ? row.submissionDate : null,
-      promised: active ? row.nextClientUpdateDue : null,
+      promised: active && !heldAtFirm(row) ? row.nextClientUpdateDue : null,
       decisionMissing: !!input.itemKey?.startsWith('decision:'),
       closures,
       // The letter task is for GPR cases only (./log.ts).

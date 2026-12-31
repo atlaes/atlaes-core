@@ -35,7 +35,7 @@ import { sentNote, type MessageOutcome } from '@/lib/client-message-rules';
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
-import { emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
+import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { needsEvidenceCheck } from '@/lib/client-update-rules';
@@ -398,7 +398,7 @@ export function ClientEmailsCard({
       ) : data ? (
         <>
           <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-            <div><dt className="inline text-gray-500">Next update due </dt><dd className="inline text-gray-900">{formatDate(data.case.nextClientUpdateDue)}</dd></div>
+            <div><dt className="inline text-gray-500">Next update due </dt><dd className="inline text-gray-900">{data.case.heldAtFirm ? HELD_AT_FIRM : formatDate(data.case.nextClientUpdateDue)}</dd></div>
             <div><dt className="inline text-gray-500">Last update sent </dt><dd className="inline text-gray-900">{formatDate(data.case.lastClientUpdateSent)}</dd></div>
             <div><dt className="inline text-gray-500">Owner </dt><dd className="inline text-gray-900">{data.case.communicationOwner}</dd></div>
             {data.case.sequenceStoppedAt && (
@@ -428,7 +428,7 @@ export function ClientEmailsCard({
                   t.kind === 'senior_review' ? (
                     <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} decided={!!data.case.decisionReceivedAt} onChanged={refreshCase} />
                   ) : (
-                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt }} onChanged={refreshCase} />
+                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt || !!data.case.heldAtFirm }} onChanged={refreshCase} />
                   )
                 )}
               </ul>

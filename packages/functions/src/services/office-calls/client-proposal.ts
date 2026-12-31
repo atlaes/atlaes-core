@@ -37,7 +37,7 @@ export type ClientUpdateChoice = (typeof CLIENT_UPDATE_CHOICES)[number];
 const PREFIX = 'office_call_update:';
 
 /** The case manager of the case, if their account can do such a task. */
-async function clientServiceOwner(
+export async function clientServiceOwner(
   tx: Executor,
   row: ClaimCaseRow,
   requestedBy: string | null

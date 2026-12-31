@@ -110,12 +110,18 @@ export function updatesOff(row: CaseKind & Pick<ClaimCaseRow, 'status'>) {
 }
 
 /**
- * Closed, stopped, or stopped at the law firm (firm-stop.ts, a correction
- * hold too): no next update can be promised to the client.
+ * Stopped at the law firm and not posted (firm-stop.ts; every correction
+ * hold sets it). The date the client had is not overdue meanwhile, and a new
+ * one follows when this ends (next-update-task.ts).
  *
- * A posted case with an open correction hold is not stopped: its updates
- * still run, and each one needs a date.
+ * A posted case with an open correction hold is not held: its updates still
+ * run, and each one needs a date.
  */
+export const heldAtFirm = (
+  row: Pick<ClaimCaseRow, 'lawFirmStoppedAt' | 'lawFirmSubmittedAt'>
+): boolean => !!row.lawFirmStoppedAt && !row.lawFirmSubmittedAt;
+
+/** Closed, stopped or held: no next update can be promised to the client. */
 export function noNextUpdate(
   row: CaseKind &
     Pick<
@@ -126,11 +132,7 @@ export function noNextUpdate(
       | 'lawFirmSubmittedAt'
     >
 ): boolean {
-  return (
-    updatesOff(row) ||
-    !!row.clientUpdateStoppedAt ||
-    (!!row.lawFirmStoppedAt && !row.lawFirmSubmittedAt)
-  );
+  return updatesOff(row) || !!row.clientUpdateStoppedAt || heldAtFirm(row);
 }
 
 /** Stops that came from the status alone and end when the claim reopens. */

@@ -50,6 +50,10 @@ export function putPromise(body: string, iso: string): string {
   );
 }
 
+/** In place of the date of the next update. */
+export const HELD_AT_FIRM =
+  'Held at the law firm – the next update follows when the case resumes';
+
 export interface PromiseForm {
   /** Chosen in the field; undefined: what the wording suggests. */
   chosen?: string | null;

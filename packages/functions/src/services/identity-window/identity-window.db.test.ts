@@ -36,7 +36,7 @@ import { privacyRequests } from '../../drizzle/schema/privacy';
 import { users } from '../../drizzle/schema/shared';
 import { ClaimsApplicationService } from '../claims-application';
 import { sendIdentityInvitations } from './index';
-import { hasUncheckedChange } from './state';
+import { hasUncheckedChange, windowForNewDate } from './state';
 
 const g = gprOrders('identity');
 const today = todayBerlin();
@@ -82,6 +82,14 @@ const startInvitations = (startsOn: string | null) =>
   vi
     .spyOn(OpsSettingsService, 'identityWindow')
     .mockResolvedValue({ windowDays: 45, invitationStartsOn: startsOn });
+
+const orderFlowOf = async (c: TestClaim) =>
+  (
+    await db
+      .select({ orderFlow: claimsTable.orderFlow })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, c.claimId))
+  )[0].orderFlow;
 
 /** Ordered early, and the 45 days before the filing date have begun. */
 async function dayHasCome(fileFrom = inDays(40)): Promise<TestClaim> {
@@ -450,6 +458,28 @@ it('a later filing date leaves the reported change to be checked', async () => {
   expect((await check()).status).toBe(200);
   expect(await openTask(c.claimId)).toHaveLength(0);
   expect(await seen(c)).toMatchObject({ identityPhase: 'waiting' });
+});
+
+it('the check and a new filing date at the same moment both go through', async () => {
+  const { c, check } = await changeReported();
+  // The other side stands between its two steps: the claim is changed, the
+  // window comes next (ClaimReviewService.setFileFrom).
+  let checking: ReturnType<typeof check>;
+  await db.transaction(async (tx: any) => {
+    await tx
+      .update(claimsTable)
+      .set({ fileFrom: inDays(300) })
+      .where(eq(claimsTable.id, c.claimId));
+    checking = check();
+    await new Promise((done) => setTimeout(done, 700));
+    await windowForNewDate(
+      { id: c.claimId, orderFlow: await orderFlowOf(c) },
+      inDays(300),
+      tx
+    );
+  });
+  expect((await checking!).status).toBe(200);
+  expect(await openTask(c.claimId)).toHaveLength(0);
 });
 
 it('no filing date opens the form before the change is checked', async () => {

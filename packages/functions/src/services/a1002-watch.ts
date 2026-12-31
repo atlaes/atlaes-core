@@ -63,7 +63,13 @@ const dated = (a: A1002View) =>
 export function a1002Finding(
   a: A1002View,
   claim: Pick<ClaimRow, 'id' | 'fileFrom'>,
-  where: { withFirm: boolean; today: string; postedOn?: string }
+  where: {
+    withFirm: boolean;
+    /** Stopped at the firm: there is no release button. */
+    stopped?: boolean;
+    today: string;
+    postedOn?: string;
+  }
 ): Finding | null {
   if (!a.version) return null;
   const form = createHash('sha1').update(a.version).digest('hex').slice(0, 16);
@@ -100,7 +106,9 @@ export function a1002Finding(
         : 'Certified A1002 is too old',
       detail: where.withFirm
         ? `${dated(a)} The firm has not recorded a posting. Decide whether the client has to have a new form certified; “Ask the client for a correction” takes the case back from the firm. Nobody has written to the firm.`
-        : `${dated(a)} The case cannot be released. The button in the ATLAES check asks the client for a new form.`,
+        : where.stopped
+          ? `${dated(a)} The case cannot be resumed with it. Use “Ask the client for a correction” in the ATLAES check to get a new form.`
+          : `${dated(a)} The case cannot be released. The button in the ATLAES check asks the client for a new form.`,
     };
   // Not before a new form would still be young enough on the filing date.
   if (
@@ -154,6 +162,7 @@ async function settle(
     !end?.state && (withFirm || claim.reviewStatus === 'approved')
       ? a1002Finding((await checksOf(claim, tx, now)).a1002, claim, {
           withFirm,
+          stopped: !!claim.lawFirmStoppedAt,
           today: todayIso(now),
           postedOn,
         })

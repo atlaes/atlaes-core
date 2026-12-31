@@ -25,6 +25,7 @@ import { PackVersionsService } from './pack-versions';
 import { StaffTaskError } from './staff-tasks';
 import { closeForSource } from './staff-tasks/store';
 import { addFirmTask } from './firm-task';
+import { askForNextUpdate, nextUpdateSettled } from './next-update-task';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -98,6 +99,15 @@ export async function holdBackFromFirm(
       updatedAt: now,
     })
     .where(eq(claimsTable.id, claimId));
+  if (!stays && claim.lawFirmStoppedAt)
+    await askForNextUpdate(tx, claimId, claim.lawFirmStoppedAt, why.actorId);
+  if (stays)
+    await nextUpdateSettled(
+      tx,
+      claimId,
+      { actorId: why.actorId, reason: 'The case is held at the law firm' },
+      'cancelled'
+    );
   await PackVersionsService.supersede(tx, claimId, {
     reason: 'release_withdrawn',
     note: why.reason,
@@ -160,8 +170,8 @@ export async function endStop(
   actorId: string | null
 ): Promise<boolean> {
   // Opening a hold locks the claim, so it is seen here or waits.
-  await tx
-    .select({ id: claimsTable.id })
+  const [locked] = await tx
+    .select({ stoppedAt: claimsTable.lawFirmStoppedAt })
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId))
     .for('update');
@@ -190,6 +200,7 @@ export async function endStop(
     details: {},
   });
   await syncSignatureTask(tx, claimId, actorId);
+  await askForNextUpdate(tx, claimId, locked.stoppedAt, actorId);
   return true;
 }
 
@@ -231,6 +242,7 @@ export async function postedWhileStopped(
     { actorId: null, reason }
   );
   await syncSignatureTask(tx, claim.id, null);
+  await askForNextUpdate(tx, claim.id, claim.lawFirmStoppedAt!, null);
   if (!hold) {
     // Stopped before the holds existed.
     await addFirmTask(tx, {

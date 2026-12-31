@@ -120,6 +120,8 @@ export interface ClientUpdateCase {
       status: 'open' | 'done' | 'rescheduled';
     } | null;
     sequenceStoppedAt: string | null;
+    /** Not posted and stopped at the law firm: no date until it resumes. */
+    heldAtFirm?: boolean;
     sequenceStopReason: string | null;
   };
   warnings: { kind: string; since: string; detail: string }[];

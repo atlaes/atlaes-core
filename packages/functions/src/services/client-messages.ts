@@ -35,6 +35,7 @@ import {
   type MailBrand,
 } from './mail-brand';
 import { sendClientMessageEmail } from './email';
+import { nextUpdateSettled } from './next-update-task';
 import { OpsSettingsService } from './ops-settings';
 
 /**
@@ -301,11 +302,16 @@ export class ClientMessagesService {
           resourceId: claimId,
           details: { subject, to: context.to, replyTo: context.replyTo },
         });
-        if (promise.date)
+        if (promise.date) {
           await tx
             .update(claimCase)
             .set({ nextClientUpdateDue: promise.date, updatedAt: recordedAt })
             .where(eq(claimCase.id, claimId));
+          await nextUpdateSettled(tx, claimId, {
+            actorId: actor.id,
+            reason: 'The client has the date of the next update',
+          });
+        }
       });
       return {
         sent: true,

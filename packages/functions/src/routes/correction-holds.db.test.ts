@@ -20,6 +20,7 @@ import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
 import * as mail from '../services/email';
 import { AuthService } from '../utils/auth';
+import { claimCase } from '../services/client-updates/case-columns';
 import { currentFileAudience, fileLinkUrl } from '../utils/file-link';
 import {
   auditLogs,
@@ -43,11 +44,15 @@ import { identityWindows } from '../drizzle/schema/identity-windows';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ClientUpdatesService } from '../services/client-updates';
 import { ClaimReviewService } from '../services/claim-review';
+import { FollowUpsService } from '../services/follow-ups';
+import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { formatLongDate } from '../services/client-updates/schedule';
 import { EligibilityDecisionsService } from '../services/eligibility-decisions';
 import { LawFirmService } from '../services/law-firm';
 import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
 import files from './files';
 import lawFirm from './law-firm';
+import clientUpdatesAdmin from './client-updates-admin';
 import correctionHolds from './correction-holds-admin';
 
 const tag = `ch${Math.random().toString(36).slice(2, 8)}`;
@@ -55,6 +60,7 @@ const app = new Hono();
 app.route('/api/law-firm', lawFirm);
 app.route('/api/admin/correction-holds', correctionHolds);
 app.route('/api/files', files);
+app.route('/api/admin/client-updates', clientUpdatesAdmin);
 
 const userIds: string[] = [];
 const claimIds: string[] = [];
@@ -587,6 +593,18 @@ describe('resume goes through the release checks', () => {
     expect((await resume()).status).toBe(200);
   });
 
+  it('the reminder names the button that is there', async () => {
+    const { id } = await ready();
+    await dateA1002(id, new Date('2020-01-01T12:00:00Z'));
+    await ClaimReviewService.runDaily();
+    const [task] = (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter((t) => t.status === 'open' && t.type === 'firm_release');
+    expect(task.detail).toContain('Certified A1002 is too old.');
+    expect(task.detail).toContain('“Ask the client for a correction”');
+    expect(task.detail).not.toContain('The button in the ATLAES check');
+  });
+
   it('closes the reminder to release it', async () => {
     const { id, resume } = await ready();
     await ClaimReviewService.runDaily();
@@ -599,6 +617,140 @@ describe('resume goes through the release checks', () => {
     ]);
     expect((await resume()).status).toBe(200);
     expect(await reminder()).toMatchObject([{ status: 'done' }]);
+  });
+});
+
+describe('the next update promised to the client', () => {
+  const TITLE = 'Set the next update date';
+  const day = (n: number) => addDaysIso(todayBerlin(), n);
+  const owner = `${tag}-case@example.com`;
+  /** Promised for last week, then held. */
+  const late = async () => {
+    const id = await makeClaim();
+    await db
+      .update(claimCase)
+      .set({ nextClientUpdateDue: day(-7), communicationOwnerEmail: owner })
+      .where(eq(claimCase.id, id));
+    await download(id);
+    return id;
+  };
+  const nextTasks = async (id: string) =>
+    (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter((t) => t.title === TITLE);
+  const resume = async (id: string, holdId: string) => {
+    await admin(id, '/answer', { holdId, ...notPosted });
+    await approve(id);
+    const r = await admin(id, '/resume', { holdId });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+  };
+  const chased = async (id: string) => {
+    const page = await ClientUpdatesService.getAdminCase(id);
+    const overdue = (w: { kind: string }) =>
+      w.kind === 'customer_update_overdue';
+    const daily = await ClientUpdatesService.runDaily();
+    const list = await FollowUpsService.list('client', 'all', new Date(), {
+      claimId: id,
+    });
+    return {
+      held: page!.case.heldAtFirm,
+      date: page!.case.nextClientUpdateDue,
+      warned: page!.warnings.some(overdue),
+      alerted: daily.warnings.some((w) => w.claimId === id && overdue(w)),
+      listed: list.items.some((i) => i.kind === 'client_update'),
+    };
+  };
+  const chase = { held: false, date: day(-7), warned: true, alerted: true };
+
+  it('is not chased while the case is held', async () => {
+    const id = await late();
+    expect(await chased(id)).toEqual({ ...chase, listed: true });
+    const holdId = await hold(id);
+    expect(await chased(id)).toEqual({
+      held: true,
+      date: null,
+      warned: false,
+      alerted: false,
+      listed: false,
+    });
+    expect(await nextTasks(id)).toEqual([]);
+    await resume(id, holdId);
+    expect(await chased(id)).toEqual({ ...chase, listed: true });
+  });
+
+  it('one task when it resumes, until the client has a date', async () => {
+    const id = await late();
+    const toClient = vi
+      .spyOn(mail, 'sendClientMessageEmail')
+      .mockResolvedValue(true);
+    const holdId = await hold(id);
+    vi.mocked(mail.sendOpsLawFirmActivityEmail).mockClear();
+    await resume(id, holdId);
+    const [ownerRow] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, owner));
+    expect(await nextTasks(id)).toMatchObject([
+      { status: 'open', type: 'customer_update', ownerId: ownerRow.id },
+    ]);
+    expect(toClient).not.toHaveBeenCalled();
+    expect(firmMails()).toEqual([]);
+
+    // Held once more: nothing to set now; one again when that ends.
+    const again = await hold(id);
+    expect((await nextTasks(id)).map((t) => t.status)).toEqual(['cancelled']);
+    await resume(id, again);
+    const open = async () =>
+      (await nextTasks(id)).filter((t) => t.status === 'open').length;
+    expect(await open()).toBe(1);
+
+    const write = (text: string, promisedUpdateDate?: string) =>
+      call(
+        `/api/admin/client-updates/claims/${id}/messages`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            subject: 'Your application',
+            body: `Dear Asha,\n\n${text}`,
+            promisedUpdateDate,
+          }),
+        },
+        caseToken
+      );
+    expect((await write('Thank you, we have it.')).status).toBe(200);
+    expect(await open()).toBe(1);
+    const r = await write(`Next update: ${formatLongDate(day(8))}.`, day(8));
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await nextTasks(id)).map((t) => t.status).sort()).toEqual([
+      'cancelled',
+      'done',
+    ]);
+  });
+
+  const heldAndPosted = async (id: string) =>
+    admin(id, '/answer', {
+      holdId: await hold(id),
+      answer: 'posted',
+      postedVersion: 1,
+      note: 'Phoned the office',
+    });
+
+  it('a posting ends the hold too and sets the date itself', async () => {
+    const id = await late();
+    await heldAndPosted(id);
+    expect((await post(id, 1)).status).toBe(200);
+    expect(await nextTasks(id)).toMatchObject([{ status: 'done' }]);
+    const page = await ClientUpdatesService.getAdminCase(id);
+    expect(page!.case.heldAtFirm).toBe(false);
+    expect(page!.case.nextClientUpdateDue).not.toBe(day(-7));
+  });
+
+  it('no task for a case that ended meanwhile', async () => {
+    const id = await late();
+    await heldAndPosted(id);
+    await patch(id, { status: 'rejected' });
+    expect((await post(id, 1)).status).toBe(200);
+    expect(await nextTasks(id)).toEqual([]);
   });
 });
 

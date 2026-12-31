@@ -122,6 +122,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
+import { askForNextUpdate } from './next-update-task';
 import { A1002_RAN_OUT, a1002RanOut, recheckA1002 } from './a1002-watch';
 import {
   gprGateOf,
@@ -2562,8 +2563,11 @@ export class LawFirmService {
     const now = new Date();
     const released = await db.transaction(async (tx: any) => {
       // Held or stopped since the gate was checked.
-      await tx
-        .select({ id: claimsTable.id })
+      const [locked] = await tx
+        .select({
+          lawFirmStoppedAt: claimsTable.lawFirmStoppedAt,
+          lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+        })
         .from(claimsTable)
         .where(eq(claimsTable.id, claimId))
         .for('update');
@@ -2589,6 +2593,13 @@ export class LawFirmService {
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
       await syncSignatureTask(tx, claimId, adminUserId);
+      if (isStopped(locked))
+        await askForNextUpdate(
+          tx,
+          claimId,
+          locked.lawFirmStoppedAt,
+          adminUserId
+        );
       await tx.insert(auditLogs).values({
         userId: adminUserId,
         action: 'law_firm_case_released',

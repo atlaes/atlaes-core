@@ -43,6 +43,7 @@ import { StaffTaskSources } from './staff-tasks/sources';
 import { PackVersionsService } from './pack-versions';
 import { FIRM_HAS_PACK, guardRouteChange } from './correction-hold-state';
 import { syncSignatureTask } from './identity-signature-task';
+import { askForNextUpdate } from './next-update-task';
 import {
   claimStartRoute,
   recordClaimEvent,
@@ -2896,6 +2897,13 @@ export class ClaimsApplicationService {
           .returning();
         if (routeChanged && claim.caseType === 'drv_refund')
           await syncSignatureTask(tx, claimId, adminUserId);
+        if (routeChanged && locked.lawFirmStoppedAt)
+          await askForNextUpdate(
+            tx,
+            claimId,
+            locked.lawFirmStoppedAt,
+            adminUserId
+          );
         if (leavesLawFirm) {
           // A correction asked in the check is no longer the client's task.
           await closeRequests(
