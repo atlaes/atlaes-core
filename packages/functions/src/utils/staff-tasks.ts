@@ -107,6 +107,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'money.approve_difference',
     targetWorkingDays: 1,
   },
+  // Money that waits for a manager, too (services/friend-referrals).
+  friend_reward: {
+    label: 'Friend referral reward',
+    capability: 'friend_rewards.decide',
+    targetWorkingDays: 5,
+  },
   // A question to a manager (services/staff-tasks/internal-reviews.ts).
   // The handover gives no target: one day, as for the letter it may hold up.
   internal_review: {
@@ -188,6 +194,7 @@ export const MANAGER_POOL_TYPES: StaffTaskType[] = [
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'friend_reward',
 ];
 
 export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
@@ -216,7 +223,8 @@ export type StaffTaskSource =
   | 'privacy_request'
   | 'retention_batch'
   | 'office_action'
-  | 'outside_handoff';
+  | 'outside_handoff'
+  | 'friend_reward';
 
 export type StaffTaskAction =
   | 'created'

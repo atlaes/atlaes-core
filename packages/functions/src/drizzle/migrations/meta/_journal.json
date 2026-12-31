@@ -862,6 +862,13 @@
       "when": 1799007800000,
       "tag": "0136_optional_emails",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1799009300000,
+      "tag": "0151_friend_referrals",
+      "breakpoints": true
     }
   ]
 }

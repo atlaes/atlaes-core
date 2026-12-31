@@ -73,6 +73,9 @@
  *   DRV letter or an account statement of the law firm the overview for
  *   managers warns (ch. 12). It sends nothing.
  *
+ * - "friend_referrals": the referral card in the client's account (ch. 10,
+ *   services/friend-referrals). Off by default.
+ *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
  */
@@ -787,6 +790,14 @@ export type RetentionTrialRunsSetting = z.output<
   typeof retentionTrialRunsSettingSchema
 >;
 
+/** Off until the terms on the card are approved. */
+export const friendReferralsSettingSchema = z.object({
+  enabled: z.boolean().default(false),
+});
+export type FriendReferralsSetting = z.output<
+  typeof friendReferralsSettingSchema
+>;
+
 export const officeCallRulesSettingSchema = z.object({
   /** Nobody answered: suggest the next attempt this many working days later. */
   retryWorkingDays: z.number().int().min(1).max(20).default(2),
@@ -1039,6 +1050,11 @@ const SETTINGS = {
     label: 'Second application after a rejection (GPR)',
     schema: refilingSettingSchema,
     fallback: DEFAULT_REFILING as unknown,
+  },
+  friend_referrals: {
+    label: 'Referral card in the client account (GPR)',
+    schema: friendReferralsSettingSchema,
+    fallback: { enabled: false } as unknown,
   },
 } as const;
 
@@ -1382,6 +1398,17 @@ export class OpsSettingsService {
   static async retentionTrialRuns(): Promise<RetentionTrialRunsSetting> {
     return view('retention_trial_runs', await load())
       .value as RetentionTrialRunsSetting;
+  }
+
+  /** Off when it cannot be read. */
+  static async friendReferrals(): Promise<FriendReferralsSetting> {
+    try {
+      return view('friend_referrals', await load())
+        .value as FriendReferralsSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return { enabled: false };
+    }
   }
 
   static async clientMoreTime(): Promise<ClientMoreTimeSetting> {

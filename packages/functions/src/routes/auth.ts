@@ -29,6 +29,10 @@ import {
   createEligibilitySignup,
   eligibilityCheckSchema,
 } from '../services/leads/gpr-eligibility';
+import {
+  friendCodeField,
+  introduceByCode,
+} from '../services/friend-referrals/introductions';
 import { sendGprWelcome } from '../services/leads';
 import { inheritPartnerFromLeads } from '../services/partners';
 import {
@@ -558,6 +562,8 @@ const extendedMagicLinkRequestSchema = z.object({
     });
     return undefined;
   }),
+  /** A friend's referral code; anything else is left out. */
+  friendCode: friendCodeField,
 });
 
 // Request magic link endpoint (with optional GPR session data)
@@ -573,6 +579,7 @@ auth.post(
         redirectUrl,
         gprSessionData,
         eligibilityCheck,
+        friendCode,
       } = c.req.valid('json');
 
       // Staging e2e login (utils/e2e.ts): a secret-bearing request for an
@@ -634,6 +641,8 @@ auth.post(
           // Don't fail the magic link request if this save fails
         }
       }
+
+      await introduceByCode({ code: friendCode, email, entry: 'signup' });
 
       // Generate magic link token (works for both existing and new users)
       const token = AuthService.generateMagicLinkToken(email);

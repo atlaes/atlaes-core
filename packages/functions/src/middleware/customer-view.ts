@@ -56,6 +56,7 @@ const READS: RegExp[] = [
   `/api/account/signing/${ID}`,
   // The forms and the guide are PDFs, see APPLICATION_PDF.
   `/api/account/originals/(${ID})(?:/forms|/guide)?`,
+  `/api/account/friend-referral`,
   `/api/account/payout`,
   `/api/account/payout/decision/${ID}/document`,
   `${RELEASE}/(?:options|ze|transfer-receipt|documents)`,
