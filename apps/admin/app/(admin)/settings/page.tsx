@@ -35,6 +35,7 @@ import { DueDateRemindersSettingsCard } from '@/components/DueDateRemindersSetti
 import { IdentityWindowSettingsCard } from '@/components/IdentityWindowSettingsCard';
 import { PaperOriginalsSettingsCard } from '@/components/PaperOriginalsSettingsCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
+import { SummitFxPortalCard } from '@/components/SummitFxPortalCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
 import { TeamAccessCard } from '@/components/TeamAccessCard';
@@ -82,6 +83,7 @@ function SettingsContent() {
       <div className="max-w-2xl space-y-6">
         <PayoutSigningCard />
         <PayoutServiceCard />
+        <SummitFxPortalCard />
         <PayoutCompletionCard />
         <ApplicationRemindersCard />
         <DocumentRemindersSettingsCard />

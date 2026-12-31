@@ -109,11 +109,11 @@ export function listWarnings(
     .filter((i) => i.listedAt)
     .map(
       (i) =>
-        `The SummitFX list downloaded on ${date(i.listedAt!)} contains the replaced account (version ${i.version}). Make sure SummitFX does not pay to it.`
+        `SummitFX has had the replaced account (version ${i.version}) since ${date(i.listedAt!)}, from the list or the portal. Make sure SummitFX does not pay to it.`
     );
   if (v.listedAt)
     out.unshift(
-      `The SummitFX list downloaded on ${date(v.listedAt)} contains this payout with its current account. If the account changes, tell SummitFX not to use that list.`
+      `SummitFX has had this payout with its current account since ${date(v.listedAt)}, from the list or the portal. If the account changes, tell SummitFX not to use it.`
     );
   return out;
 }

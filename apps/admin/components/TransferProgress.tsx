@@ -19,6 +19,7 @@ import {
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
+import { SummitFxProgress } from '@/components/SummitFxProgress';
 import {
   Button,
   ErrorText,
@@ -99,22 +100,28 @@ export function TransferProgress({
       )}
       <ClosedCaseLock control="payoutTransfer">
         {managed ? (
-          <OnwardForm
-            key={`${t.onwardTransferDate}-${t.expectedArrivalDate}`}
-            t={t}
-            today={today}
-            busy={act.isPending}
-            onSave={(input) =>
-              act.mutate(() =>
-                recordOnwardTransfer(claimId, t.releaseId, input)
-              )
-            }
-            onReturned={(reason) =>
-              act.mutate(() =>
-                reportOnwardReturned(claimId, t.releaseId, reason)
-              )
-            }
-          />
+          <SummitFxProgress
+            claimId={claimId}
+            releaseId={t.releaseId}
+            dispatched={!!t.onwardTransferDate}
+          >
+            <OnwardForm
+              key={`${t.onwardTransferDate}-${t.expectedArrivalDate}`}
+              t={t}
+              today={today}
+              busy={act.isPending}
+              onSave={(input) =>
+                act.mutate(() =>
+                  recordOnwardTransfer(claimId, t.releaseId, input)
+                )
+              }
+              onReturned={(reason) =>
+                act.mutate(() =>
+                  reportOnwardReturned(claimId, t.releaseId, reason)
+                )
+              }
+            />
+          </SummitFxProgress>
         ) : (
           sent && (
             <ArrivalForm

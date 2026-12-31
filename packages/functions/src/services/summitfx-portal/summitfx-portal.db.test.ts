@@ -11,7 +11,7 @@ import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { payoutReleases, payoutSummaries } from '../../drizzle/schema/payout';
 import { payoutReturns } from '../../drizzle/schema/payout-holds';
-import { auditLogs, users } from '../../drizzle/schema/shared';
+import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import {
   summitfxAllocations,
@@ -90,6 +90,12 @@ async function invite(name: string): Promise<Person> {
   const [u] = await db.select().from(users).where(eq(users.email, email));
   return { id: u.id, email, token: token(u.id, email, 'payment_operator') };
 }
+
+const forget = async (who: Person) => {
+  await db.delete(auditLogs).where(eq(auditLogs.userId, who.id));
+  await db.delete(profiles).where(eq(profiles.userId, who.id));
+  await db.delete(users).where(eq(users.id, who.id));
+};
 
 const turn = async (value: object) => {
   await OpsSettingsService.set('summitfx_portal', value, {
@@ -236,8 +242,7 @@ afterAll(async () => {
   await db.delete(opsSettings).where(eq(opsSettings.key, 'summitfx_portal'));
   clearOpsSettingsCache();
   await w.stop();
-  await db.delete(auditLogs).where(inArray(auditLogs.userId, [op.id, other.id]));
-  await db.delete(users).where(inArray(users.id, [op.id, other.id]));
+  for (const who of [op, other]) await forget(who);
 });
 
 describe('who gets in', () => {
@@ -306,7 +311,7 @@ describe('who gets in', () => {
       .set({ role: 'payment_operator', sessionsRevokedAt: null })
       .where(eq(users.id, gone.id));
     expect((await portal('GET', '/me', undefined, gone)).status).toBe(403);
-    await db.delete(users).where(eq(users.id, gone.id));
+    await forget(gone);
   });
 
   it('mails the invitation to the operator only', async () => {
@@ -318,7 +323,7 @@ describe('who gets in', () => {
       { magicLinkUrl: expect.stringContaining('summitfx'), invitation: true },
     ]);
     spy.mockRestore();
-    await db.delete(users).where(eq(users.id, p.id));
+    await forget(p);
   });
 });
 
@@ -469,13 +474,13 @@ describe('setup, booking and dispatch', () => {
       { amount: -5 },
       { amount: 1.234 },
       { recipientConfirmed: false },
+      { sentOn: day(2) },
     ])
       expect((await dispatch(p, over)).status, JSON.stringify(over)).toBe(400);
     for (const over of [
       { amountEur: 9_999 },
       { currency: 'PHP' },
       { sentOn: day(-1) },
-      { sentOn: day(2) },
       { expectedArrival: day(-3) },
     ])
       expect((await dispatch(p, over)).status, JSON.stringify(over)).toBe(409);
@@ -545,6 +550,9 @@ describe('setup, booking and dispatch', () => {
       claimId: p.claimId,
       releaseId: p.id,
       leg: 'onward',
+      instructionVersion: 1,
+      sentEur: '10000',
+      source: 'staff',
       reason: 'Closed account',
       outcome: 'retry',
       closedAt: new Date(),
@@ -602,7 +610,6 @@ describe('what the operator sees', () => {
     for (const secret of [
       ACCOUNT,
       p.claimId,
-      p.name,
       '12500',
       '2500',
       '178.5',

@@ -333,7 +333,10 @@ export class SummitFxPortalService {
     actor: Actor,
     releaseId: string,
     historyDays: number
-  ): Promise<{ item: PortalItem } | { sent: HistoryItem }> {
+  ): Promise<
+    { today: IsoDate } & ({ item: PortalItem } | { sent: HistoryItem })
+  > {
+    const today = todayBerlin();
     const [s] = await clearedStates(db, releaseId);
     if (s) {
       await PayoutFlowService.audit(
@@ -343,11 +346,11 @@ export class SummitFxPortalService {
         { releaseId, instructionVersion: s.release.instructionVersion }
       );
       const attempts = await attemptsOf([releaseId]);
-      return { item: itemOf(s, attempts.get(releaseId) ?? 0) };
+      return { today, item: itemOf(s, attempts.get(releaseId) ?? 0) };
     }
     const [sent] = await this.ownDispatches(actor, historyDays, releaseId);
     if (!sent) throw unavailable();
-    return { sent: historyItem(sent) };
+    return { today, sent: historyItem(sent) };
   }
 
   /**
