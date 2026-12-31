@@ -6,6 +6,7 @@
  *   POST /                               create, or the one created before
  *   POST /credits/:id/assign             book a first credit with its terms
  *   GET  /claims/:id                     the record behind a case
+ *   POST /claims/:id/invite              send the one invitation
  */
 
 import { Hono, type Context } from 'hono';
@@ -23,6 +24,10 @@ import {
   personSchema,
   sourceSchema,
 } from '../services/payout-customers';
+import {
+  invitationState,
+  sendInvitation,
+} from '../services/payout-customers/invitation';
 import { PayoutFlowError } from '../services/payout-flow';
 import { logger, toErrorMeta } from '../utils/logger';
 
@@ -105,6 +110,7 @@ router.post('/', work, async (c) => {
     const input = await read(c, customerSchema);
     const result = await PayoutCustomersService.create(input, {
       id: c.get('user').id,
+      email: c.get('user').email,
     });
     return c.json({ success: true, ...result }, result.created ? 201 : 200);
   } catch (error) {
@@ -133,14 +139,32 @@ router.post(
 
 router.get('/claims/:id', validateUuidParams('id'), async (c) => {
   try {
+    const id = c.req.param('id') as string;
+    const customer = await PayoutCustomersService.forClaim(id);
     return c.json({
       success: true,
-      customer: await PayoutCustomersService.forClaim(
-        c.req.param('id') as string
-      ),
+      customer: customer && {
+        ...customer,
+        invitation: await invitationState(id),
+      },
     });
   } catch (error) {
     return fail(c, error, 'Could not load the payout customer');
+  }
+});
+
+router.post('/claims/:id/invite', validateUuidParams('id'), work, async (c) => {
+  try {
+    const { email } = await read(
+      c,
+      z.object({ email: z.string().trim().email() }).strict()
+    );
+    const { sent } = await sendInvitation(c.req.param('id') as string, email, {
+      id: c.get('user').id,
+    });
+    return c.json({ success: true, sent });
+  } catch (error) {
+    return fail(c, error, 'Could not send the invitation');
   }
 });
 

@@ -23,7 +23,7 @@ import {
 import { statementLines } from '../../drizzle/schema/payout-queue';
 import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
 import { toCountryCode } from '../invoicing/country';
-import { LawFirmLettersService } from '../law-firm-letters';
+import { LawFirmLettersService, type Actor } from '../law-firm-letters';
 import { LawFirmService } from '../law-firm';
 import { payoutFeeConfig } from '../payout-flow/config';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
@@ -264,7 +264,7 @@ export class PayoutCustomersService {
    */
   static async create(
     input: CustomerInput,
-    actor: { id: string }
+    actor: Actor
   ): Promise<{ claimId: string; created: boolean }> {
     const maySplit = await StaffRolesService.staffCan(
       actor.id,
@@ -506,7 +506,7 @@ export class PayoutCustomersService {
   private static async fileLetter(
     letterId: string,
     claimId: string,
-    actor: { id: string }
+    actor: Actor
   ): Promise<void> {
     const [letter] = await db
       .select({ claimId: lawFirmLetters.claimId })

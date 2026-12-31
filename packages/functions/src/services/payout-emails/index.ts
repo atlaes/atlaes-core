@@ -168,6 +168,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   no_signature: 'Payment instruction still not signed',
   ended_claim_payout:
     'Payout matched on a rejected/withdrawn claim: decide whether to invite the client',
+  invite_payout_customer: 'Payout customer is ready: send the invitation',
   transfer_record_incomplete: 'Record the SummitFX payment to the client',
   payment_not_received: 'Client reports the payment has not arrived',
   email_fields_missing: 'Payout e-mail blocked: data missing',
@@ -212,6 +213,7 @@ export function taskCapability(
 
 /** Shown in the platform only; no staff e-mail when they open. */
 const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
+  'invite_payout_customer',
   'confirmation_failed',
   'bank_change_hold',
   'transfer_reported',
@@ -222,6 +224,7 @@ const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
 const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   ...DEADLINE_TASK_KINDS,
   'ended_claim_payout',
+  'invite_payout_customer',
   'preparation_check',
   'delay_update_due',
   'confirmation_pending',
@@ -370,6 +373,42 @@ export class PayoutEmailService {
       });
       return [];
     }
+  }
+
+  /**
+   * Task 110: the one invitation of a payout customer, on the press of a
+   * button. Under the same checks and the same event key as the automatic
+   * one, so nobody is invited twice. false: not due (any more), or not sent.
+   */
+  static async inviteByHand(
+    claimId: string,
+    /** The address staff saw; another one by now is not written to. */
+    email: string,
+    now: Date = new Date()
+  ): Promise<boolean> {
+    let snap = await this.snapshot(claimId, now);
+    if (
+      snap?.decision &&
+      (await refreshReviewDate(snap.decision, snap.plan.today))
+    )
+      snap = await this.snapshot(claimId, now);
+    if (!snap || snap.releases.some((r) => isStopped(r))) return false;
+    if (snap.email?.toLowerCase() !== email.toLowerCase()) return false;
+    const due = planPayoutActions(snap.plan).find(
+      (a) => a.kind === 'task' && a.task === 'invite_payout_customer'
+    );
+    if (!due?.releaseId) return false;
+    const sent = await this.sendEmail(snap, {
+      kind: 'email',
+      template: 'E1P',
+      key: `E1:${due.releaseId}`,
+      releaseId: due.releaseId,
+      alsoKeys: snap.decision?.reviewOutcome ? [] : [`RI:${snap.decision!.id}`],
+      marksInvitation: true,
+    });
+    // The task is over, whoever sent it.
+    await this.run(claimId, now);
+    return sent;
   }
 
   /** Daily timers: every case with payout activity not yet completed. */
@@ -669,6 +708,8 @@ export class PayoutEmailService {
         signingPaused:
           (await OpsSettingsService.signingPaused()) || ended.length > 0,
         endedCauses: ended,
+        // A further award gets the usual invitation.
+        invitedByHand: claim.payoutOnly && !openRelease?.previousReleaseId,
         contactPaused,
         decisionDirectToClient: !!claim.decisionDirectToClientAt,
         sent: new Set(sentRows.map((r) => r.key)),
@@ -957,7 +998,7 @@ export class PayoutEmailService {
       blocks: parts.blocks,
       closing: '',
       signature: '',
-      signer: sender.signer,
+      signer: parts.ownSignoff ? null : sender.signer,
       brand: PRODUCT_FIELDS[product].brand,
     };
     const ok = await sendRawPayoutEmail({

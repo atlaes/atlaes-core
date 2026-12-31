@@ -14,6 +14,10 @@ import {
   mandateTerms,
   payoutCustomers,
 } from '../../drizzle/schema/payout-customers';
+import {
+  payoutEmailLog,
+  payoutTasks,
+} from '../../drizzle/schema/payout-emails';
 import { fundsReceipts } from '../../drizzle/schema/payout-queue';
 import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
@@ -24,6 +28,8 @@ import { ClientUpdatesService } from '../client-updates';
 import { FollowUpsService } from '../follow-ups';
 import { getOrder, personHasOrdered } from '../orders';
 import { setInvoiceProviderForTests } from '../invoicing';
+import { PayoutEmailService } from '../payout-emails';
+import { payoutEmail } from '../payout-emails/templates';
 import { PayoutFlowService } from '../payout-flow';
 import { FundsService } from '../payout-queue/funds';
 import { matchCandidates } from '../statement-import/gpr-candidates';
@@ -588,5 +594,117 @@ describe('a customer from a decision', () => {
     expect((await create(person({ letterId: filed }))).body.code).toBe(
       'source_taken'
     );
+  });
+});
+
+describe('the invitation', () => {
+  async function ready() {
+    n++;
+    const line = await credit();
+    const body = person({ lineId: line.id }, { az: `8${n}002-24` });
+    const { claimId } = (await create(body)).body;
+    await book(line.id, claimId);
+    await w.decide(claimId, line.amount);
+    const [release] = await w.releases(claimId);
+    return { claimId, email: body.email as string, release };
+  }
+  const invite = (claimId: string, email: string) =>
+    w.call('case_manager', 'POST', `${BASE}/claims/${claimId}/invite`, {
+      email,
+    });
+  const mails = (claimId: string) =>
+    db.select().from(payoutEmailLog).where(eq(payoutEmailLog.claimId, claimId));
+  const stateOf = async (claimId: string) =>
+    (await w.call('case_manager', 'GET', `${BASE}/claims/${claimId}`)).body
+      .customer.invitation;
+
+  it('waits for the button, and goes out once', async () => {
+    const { claimId, email, release } = await ready();
+    if (!release.invoiceNumber) {
+      expect(await stateOf(claimId)).toMatchObject({ state: 'waiting' });
+      expect((await invite(claimId, email)).body.code).toBe('not_ready');
+      await PayoutFlowService.setInvoiceNumber(release.id, `X-${n}-${w.tag}`);
+    }
+    await PayoutEmailService.run(claimId);
+    await PayoutEmailService.run(claimId);
+    expect(await mails(claimId)).toEqual([]);
+    const task = async () =>
+      (
+        await db
+          .select()
+          .from(payoutTasks)
+          .where(
+            and(
+              eq(payoutTasks.claimId, claimId),
+              eq(payoutTasks.kind, 'invite_payout_customer')
+            )
+          )
+      ).map((t: { status: string }) => t.status);
+    expect(await task()).toEqual(['open']);
+    expect(await stateOf(claimId)).toEqual({ state: 'ready', email });
+
+    expect((await invite(claimId, 'old@example.com')).body.code).toBe(
+      'address_changed'
+    );
+    const both = await Promise.all([
+      invite(claimId, email),
+      invite(claimId, email),
+    ]);
+    expect(both.map((r) => r.status)).toEqual([200, 200]);
+    expect(both.filter((r) => r.body.sent)).toHaveLength(1);
+    await PayoutEmailService.run(claimId);
+    const sent = (await mails(claimId)).filter(
+      (m: { template: string }) => m.template !== 'mark'
+    );
+    expect(sent).toMatchObject([
+      { template: 'E1P', recipient: email, status: 'sent' },
+    ]);
+    expect(await task()).toEqual(['done']);
+    expect((await w.releases(claimId))[0].invitedAt).not.toBeNull();
+    expect(await stateOf(claimId)).toMatchObject({ state: 'sent' });
+  });
+
+  it('is not sent while the payout is on hold', async () => {
+    const { claimId, email, release } = await ready();
+    if (!release.invoiceNumber)
+      await PayoutFlowService.setInvoiceNumber(release.id, `Y-${n}-${w.tag}`);
+    await db
+      .update(claimsTable)
+      .set({ payoutHoldAt: new Date(), payoutHoldReason: 'Check' })
+      .where(eq(claimsTable.id, claimId));
+    const r = await invite(claimId, email);
+    expect([r.status, r.body.code]).toEqual([409, 'not_ready']);
+    expect(await mails(claimId)).toEqual([]);
+  });
+
+  it('starts with empty bank fields', async () => {
+    const { claimId } = await ready();
+    const [release] = (await PayoutFlowService.getAdminState(claimId))
+      .releases as { account: unknown; prefill?: unknown }[];
+    expect(release.account).toBeNull();
+    expect(JSON.stringify(release.prefill ?? null)).not.toMatch(
+      /[A-Z]{2}\d{2}/
+    );
+  });
+
+  it('has the agreed text, one button and no signature besides', () => {
+    const mail = payoutEmail('E1P', {
+      product: 'gpr',
+      firstName: 'Aiko',
+      links: { review: 'https://x/review' },
+    } as never);
+    expect(mail.subject).toBe('Your German pension refund is ready for payout');
+    expect(mail.blocks[0]).toEqual({ kind: 'p', text: 'Dear Aiko,' });
+    expect(mail.blocks.filter((b) => b.kind === 'button')).toEqual([
+      {
+        kind: 'button',
+        label: 'Review my refund and arrange payout →',
+        url: 'https://x/review',
+      },
+    ]);
+    expect(mail.blocks.at(-1)).toEqual({
+      kind: 'p',
+      text: 'Kind regards,\nYour Germany Pension Refund Team',
+    });
   });
 });

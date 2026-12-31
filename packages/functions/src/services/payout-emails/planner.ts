@@ -20,7 +20,8 @@
  * confirmation once staff published it.
  *
  * Event keys:
- *   E1:<release>        payout invitation, E1R (GPR) or E1A/E1C (one per payout)
+ *   E1:<release>        payout invitation, E1R (GPR) or E1A/E1C (one per payout);
+ *                       E1P for a payout customer, sent by a person
  *   E1B:<decision>      review-only fallback
  *   RI:<decision>       marker: the review was invited (E1A or E1B)
  *   EM:<release>        missing-decision request
@@ -179,6 +180,11 @@ export interface PlannerCase {
    * invite the client anyway. Such a case is also `signingPaused`.
    */
   endedCauses?: EndedCause[];
+  /**
+   * First payout of a customer staff created (task 110): the invitation is
+   * never sent by the planner, a person presses the button.
+   */
+  invitedByHand?: boolean;
   /** Contact pause in force (before the next-contact date). */
   contactPaused: boolean;
   /** The decision is known to have gone to the client directly. */
@@ -551,7 +557,14 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   ) {
     const key = `E1:${open.id}`;
     // Signed before: the client was told to continue when it was reopened.
-    if (!has(key) && (open.version ?? 1) === 1) {
+    if (!has(key) && (open.version ?? 1) === 1 && c.invitedByHand)
+      task(
+        'invite_payout_customer',
+        `invite:${open.id}`,
+        'The decision and the payment are matched. Check the name and the e-mail address, then send the invitation on the claim under Payout. It is not sent by itself.',
+        open.id
+      );
+    else if (!has(key) && (open.version ?? 1) === 1) {
       invitationNow = true;
       email(c.gated ? 'E1R' : reviewOpen ? 'E1A' : 'E1C', key, open.id, {
         alsoKeys: reviewOpen ? [`RI:${d.id}`] : [],

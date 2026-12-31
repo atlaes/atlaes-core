@@ -68,6 +68,7 @@ import {
 
 const TEMPLATE_LABELS: Record<string, string> = {
   E1R: 'E1R payout invitation (decision matched)',
+  E1P: 'E1P payout invitation (payout customer)',
   E2G: 'E2G first payout reminder',
   E2R: 'E2R payout reminder',
   E1A: 'E1A review + release invitation',
