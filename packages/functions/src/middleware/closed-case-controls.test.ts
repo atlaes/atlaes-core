@@ -49,6 +49,10 @@ const REQUESTS: Record<ClaimControl, string[]> = {
       (a) => `POST /api/admin/client-requests/r1/${a}`
     ),
   ],
+  accountFiles: [
+    'POST /api/admin/account-files/claims/c1',
+    'POST /api/admin/account-files/claims/c1/d1/withdraw',
+  ],
   clientDetails: [`PUT ${CLAIM}/client-details`],
   identity: ['', '/preview', '/k1/papers'].map(
     (p) => `POST /api/admin/identity-corrections/claims/c1${p}`

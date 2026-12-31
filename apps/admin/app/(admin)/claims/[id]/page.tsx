@@ -51,6 +51,8 @@ import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
+import { AccountFilesCard } from '@/components/AccountFilesCard';
+import { accountFileHistoryTitle } from '@/lib/account-file-rules';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
 import {
   Button,
@@ -132,6 +134,7 @@ const ROLE_LABELS: Record<string, string> = {
   death_certificate: 'Death certificate',
   deceased_passport: 'Late spouse’s passport',
   marriage_certificate: 'Marriage certificate',
+  account_file: 'Uploaded to the client’s account',
 };
 
 function maskIban(iban: string | null) {
@@ -319,6 +322,8 @@ export default function ClaimDetailPage() {
       }
       const identityTitle = identityHistoryTitle(meta);
       if (identityTitle) return { id: entry.id, at: entry.createdAt, kind: 'handling', title: identityTitle, body: meta.note ?? null, actor: entry.triggeredBy };
+      const accountFileTitle = accountFileHistoryTitle(meta);
+      if (accountFileTitle) return { id: entry.id, at: entry.createdAt, kind: 'handling', title: accountFileTitle, body: meta.note ?? null, actor: 'ops' };
       if (meta.action === 'submission_hold_set') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `On hold: ${String(meta.hold).replace(/_/g, ' ')}`, body: meta.reason ?? null, actor: entry.triggeredBy };
       }
@@ -723,6 +728,7 @@ export default function ClaimDetailPage() {
               />
             )}
 
+            {isDrv && <AccountFilesCard claimId={claim.id} wrap={(body) => <Section id="account-files" title="Files in the client’s account">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />}
             <Section id="claim-documents" title="Documents">
               {!claim.pdfS3Key && documents.length === 0 && correspondenceFiles.length === 0 ? (
                 <p className="text-sm text-gray-400">No files yet.</p>
