@@ -47,3 +47,4 @@ export * from './document-authorisations';
 export * from './paper-originals';
 export * from './document-dispatches';
 export * from './payout-customers';
+export * from './account-files';

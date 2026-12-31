@@ -111,6 +111,7 @@ export type AccountDocumentGroup =
   | 'provided'
   | 'signed'
   | 'prepared'
+  | 'shared'
   | 'letters';
 
 export type AccountStatusKind = 'ok' | 'info' | 'warn';
@@ -365,6 +366,7 @@ const GROUPS: AccountDocumentGroup[] = [
   'provided',
   'signed',
   'prepared',
+  'shared',
   'letters',
 ];
 
@@ -429,6 +431,11 @@ function documentOf(v: unknown): AccountDocument | null {
     mapped = 'letters';
     status = 'Received';
     statusKind = 'info';
+  } else if (role === 'account_file') {
+    // Put into the account by our team, under the name they gave it.
+    mapped = 'shared';
+    status = 'Available';
+    statusKind = 'info';
   } else if (role === 'certified_id_form' || /sign/i.test(role || '')) {
     mapped = 'signed';
     status = 'Signed';
@@ -440,7 +447,7 @@ function documentOf(v: unknown): AccountDocument | null {
   return {
     id,
     group: mapped,
-    name: roleLabel(role, fileName),
+    name: str(v.title) ?? roleLabel(role, fileName),
     description,
     status,
     statusKind,

@@ -80,6 +80,7 @@ import documentSigningAdmin, {
 import clientRequestsAdmin from './routes/client-requests-admin';
 import rejectionsAdmin from './routes/rejections-admin';
 import documentDispatchesAdmin from './routes/document-dispatches-admin';
+import accountFilesAdmin from './routes/account-files-admin';
 import employersRoute from './routes/employers';
 import employersAdmin from './routes/employers-admin';
 import e2e from './routes/e2e';
@@ -170,6 +171,7 @@ app.route('/api/admin/application-reminders', applicationRemindersAdmin);
 app.route('/api/admin/rejections', rejectionsAdmin);
 app.route('/api/admin/paper-originals', adminOriginals);
 app.route('/api/admin/document-dispatches', documentDispatchesAdmin);
+app.route('/api/admin/account-files', accountFilesAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);

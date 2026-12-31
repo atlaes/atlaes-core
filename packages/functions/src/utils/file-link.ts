@@ -12,7 +12,8 @@ import type { StaffRole } from './staff-roles';
  *
  * The middleware that let the request in says for whom links are made
  * (`withFileAudience`); utils/s3 getPresignedUrl reads it. Requests of
- * clients have no audience and keep their presigned URLs.
+ * clients have no audience and keep their presigned URLs, except for files
+ * staff can withdraw (kind 'client', services/account-files).
  */
 export type FileAudience =
   | {
@@ -30,6 +31,13 @@ export type FileAudience =
       area: 'pack' | 'case' | 'payouts';
       /** The rights at that time: one taken away since ends the link. */
       rights: LawFirmRights;
+    }
+  | {
+      /** A file staff put into the account (services/account-files). */
+      kind: 'client';
+      userId: string;
+      claimId: string;
+      documentId: string;
     };
 
 export interface FileLink {

@@ -1574,8 +1574,14 @@ export class ClaimsApplicationService {
         .where(eq(claimWorkflowStates.claimId, claimId))
         .orderBy(sql`${claimWorkflowStates.createdAt} DESC`);
 
-      // The client's own view: staff reasons on uploads and letters stay out.
-      const internal = ['decision_type_overridden', 'decision_upload_rejected'];
+      // The client's own view: staff reasons on uploads and letters
+      // stay out, and a staff upload is not a step of the claim.
+      const internal = [
+        'decision_type_overridden',
+        'decision_upload_rejected',
+        'account_file_published',
+        'account_file_withdrawn',
+      ];
       const shown = result.filter(
         (row) => !internal.includes(String((row.metadata as any)?.action))
       );

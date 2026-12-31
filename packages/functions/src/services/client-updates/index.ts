@@ -188,6 +188,8 @@ import { sendOpsLawFirmActivityEmail } from '../email';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTasksService } from '../staff-tasks';
 import { clientReplyTo } from '../mail-brand';
+import { accountFileEntry, accountFileTitles } from '../account-files/client';
+import { ACCOUNT_FILE_ROLE } from '../account-files/rules';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 import {
   acceptRequest,
@@ -547,6 +549,8 @@ export interface AccountPanel {
     fileSize: number;
     kind: 'claim' | 'letter' | 'task';
     role: string | null;
+    /** A file staff put into the account: the name they gave it. */
+    title?: string;
     createdAt: Date | null;
     url: string | null;
   }>;
@@ -4113,7 +4117,12 @@ export class ClientUpdatesService {
     const withUrl = async (s3Key: string) =>
       getPresignedUrl(s3Key, 900).catch(() => null);
     const documentsOut: AccountPanel['documents'] = [];
+    const published = await accountFileTitles(row.id);
     for (const d of claimDocs) {
+      if (d.cd.documentRole === ACCOUNT_FILE_ROLE) {
+        documentsOut.push(await accountFileEntry(row, d, published));
+        continue;
+      }
       if (!payoutVisible && d.cd.documentRole === 'drv_refund_decision')
         continue;
       documentsOut.push({

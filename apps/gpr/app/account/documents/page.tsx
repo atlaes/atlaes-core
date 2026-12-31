@@ -18,13 +18,16 @@ const GROUPS: Array<{ key: AccountDocumentGroup; title: string }> = [
   { key: 'provided', title: 'What you provided' },
   { key: 'signed', title: 'What you signed' },
   { key: 'prepared', title: 'Prepared and submitted for you' },
+  { key: 'shared', title: 'Shared with you by our team' },
   { key: 'letters', title: 'Letters from the pension office' },
 ];
 
 function docBadge(doc: AccountDocument): string {
-  const source = doc.url || doc.description || doc.name;
-  const clean = source.split('?')[0].split(' · ')[0];
-  return /\.(pdf|jpe?g|png)$/i.test(clean) ? fileBadge(clean) : 'PDF';
+  // Links to files staff shared carry no file name; the description does.
+  const named = [doc.url, doc.description, doc.name]
+    .map((s) => (s || '').split('?')[0].split(' · ')[0])
+    .find((s) => /\.(pdf|jpe?g|png)$/i.test(s));
+  return named ? fileBadge(named) : 'PDF';
 }
 
 function DocumentRow({ doc }: { doc: AccountDocument }) {
@@ -70,6 +73,8 @@ export default function AccountDocumentsPage() {
       {GROUPS.map((group) => {
         const items = docs.filter((d) => d.group === group.key);
         const letters = group.key === 'letters';
+        // Most clients have none: no empty box for it.
+        if (group.key === 'shared' && !items.length) return null;
         return (
           <section key={group.key} className="acc-group">
             <h2 className="acc-eyebrow">{group.title}</h2>

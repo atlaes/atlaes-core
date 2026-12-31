@@ -17,6 +17,7 @@ export const CLAIM_CONTROLS = {
   correctionHold: false,
   review: false,
   clientRequests: false,
+  accountFiles: false,
   clientDetails: false,
   identity: false,
   documentSigning: false,
