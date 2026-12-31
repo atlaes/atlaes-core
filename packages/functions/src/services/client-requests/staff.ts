@@ -191,6 +191,13 @@ async function requestOf(id: string): Promise<ClientRequestRow> {
   return row;
 }
 
+const onItsCard = () =>
+  new ClientRequestError(
+    'Use the card “Raising children (V0800)”: the forms are checked there.',
+    409,
+    'child_raising'
+  );
+
 const realDate = (value: string | null | undefined, what: string) => {
   const v = value?.trim() || null;
   if (v && !isRealDate(v))
@@ -661,6 +668,7 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<void> {
     const before = await requestOf(id);
+    if (before.accepts === 'children') throw onItsCard();
     const claim = await claimOf(before.claimId);
     const role = before.documentRole;
     if (input.makeCurrent) {
@@ -899,6 +907,7 @@ export class StaffRequests {
         409,
         'sign_again'
       );
+    if (request.accepts === 'children') throw onItsCard();
     await goingOn(request.claimId);
     const dueDate = realDate(input.dueDate, 'Date for the client');
     if (request.kind === 'correction') {

@@ -73,6 +73,12 @@ import {
   type FilePurpose,
   type ItemSource,
 } from './rules';
+import {
+  ANSWERS_LABEL,
+  answersToForward,
+  fileLabels,
+  mayForwardFile,
+} from '../child-raising/forwarding';
 import { reopenWork, SETTLED_NOTE, uncheckedOf, type Reopened } from './undo';
 
 export class DispatchError extends Error {
@@ -275,8 +281,19 @@ async function candidatesOf(
     .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
     .where(eq(claimDocuments.claimId, claimId));
   const sent = await sentBefore(exec, claimId);
+  const labels = await fileLabels(
+    exec,
+    files
+      .filter(
+        (f: any) => byId.get(f.row.customerTaskId)!.accepts === 'children'
+      )
+      .map((f: any) => f.doc.id)
+  );
+  const ready = files.filter((f: any) =>
+    mayForwardFile(byId.get(f.row.customerTaskId)!)
+  );
 
-  const fromClient: DispatchCandidate[] = files.map(({ row, doc }: any) => {
+  const fromClient: DispatchCandidate[] = ready.map(({ row, doc }: any) => {
     const request = byId.get(row.customerTaskId)!;
     return {
       source: 'client_file' as const,
@@ -287,7 +304,10 @@ async function candidatesOf(
       fileName: doc.fileName,
       fileType: doc.fileType,
       answer: null,
-      label: ROLE_WORDS[request.documentRole ?? ''] || words(request.title),
+      label:
+        labels.get(doc.id) ||
+        ROLE_WORDS[request.documentRole ?? ''] ||
+        words(request.title),
       receivedOn: row.createdAt ? todayBerlin(row.createdAt) : null,
       sentOn: sent.get(docKey(doc.id)) ?? [],
     };
@@ -295,7 +315,7 @@ async function candidatesOf(
   const known = new Set(fromClient.map((f) => f.documentId));
   return [
     ...fromClient,
-    ...answers.map((e: any): DispatchCandidate => {
+    ...answersToForward<any>(byId, answers).map((e): DispatchCandidate => {
       const request = byId.get(e.requestId)!;
       return {
         source: 'answer',
@@ -306,7 +326,10 @@ async function candidatesOf(
         fileName: null,
         fileType: null,
         answer: e.text,
-        label: words(request.title) || 'your written answer',
+        label:
+          request.accepts === 'children'
+            ? ANSWERS_LABEL
+            : words(request.title) || 'your written answer',
         receivedOn: todayBerlin(e.createdAt),
         sentOn: sent.get(keyOf({ source: 'answer', id: e.id })) ?? [],
       };

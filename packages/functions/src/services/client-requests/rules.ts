@@ -38,8 +38,16 @@ export const ACTIVE_STATES = ['open', 'received'] as const;
 export const isActive = (state: RequestState): boolean =>
   state === 'open' || state === 'received';
 
-/** 'signature': opened by services/document-signing only. */
-export type RequestAccepts = 'files' | 'text' | 'both' | 'signature';
+/**
+ * 'signature': opened by services/document-signing only.
+ * 'children': the V0800 questionnaire, by services/child-raising only.
+ */
+export type RequestAccepts =
+  | 'files'
+  | 'text'
+  | 'both'
+  | 'signature'
+  | 'children';
 
 export type RequestAction =
   | 'opened'

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import {
   AnswerError,
+  applyChange,
   branches,
   cleanSection,
   emptyAnswers,
@@ -25,7 +26,7 @@ import {
   formsOf,
   germanText,
   toReview,
-  wordingKey,
+  inGerman,
   type Applicant,
 } from './forms';
 import {
@@ -368,6 +369,27 @@ describe('answers', () => {
     );
   });
 
+  it('children come and go; a page nobody asked is refused', () => {
+    const two = applyChange(a, { addChild: true }, 'c9');
+    expect(two.children).toEqual(['c1', 'c9']);
+    expect(a.children).toEqual(['c1']);
+    const one = applyChange(two, { removeChild: 'c1' }, '');
+    expect(one.children).toEqual(['c9']);
+    expect(one.sections['child:c1']).toBeUndefined();
+    expect(() =>
+      applyChange(one, { section: 'child:c1', values: {} }, '')
+    ).toThrow(/not asked/);
+    const noted = applyChange(
+      a,
+      { evidence: 'c1:birth_certificate', note: ' Lost ' },
+      ''
+    );
+    expect(noted.noEvidence).toEqual({ 'c1:birth_certificate': 'Lost' });
+    expect(() =>
+      applyChange(a, { evidence: 'c1:relation_proof', note: 'x' }, '')
+    ).toThrow(AnswerError);
+  });
+
   it('names what is missing, the wrong order and the future', () => {
     const b = structuredClone(a);
     b.sections['child:c1'].raised = [
@@ -388,11 +410,7 @@ describe('answers', () => {
     const before = progressOf(two, new Set(), TODAY);
     // Child, supplement, birth certificate.
     expect(before.children[0]).toEqual({ key: 'c1', done: 1, total: 3 });
-    const after = progressOf(
-      two,
-      new Set(['c1:birth_certificate']),
-      TODAY
-    );
+    const after = progressOf(two, new Set(['c1:birth_certificate']), TODAY);
     expect(after.children.map((c) => c.done)).toEqual([2, 1]);
     two.noEvidence['c2:birth_certificate'] = 'Lost in a fire';
     expect(progressOf(two, new Set(), TODAY).children[1].done).toBe(2);
@@ -472,8 +490,12 @@ describe('forms and German text', () => {
     expect(e.own).toBe(true);
     expect(germanText(f)).toContain('I worked for an army');
     expect(
-      germanText(f, { [wordingKey(f, e)]: 'Tätigkeit für eine Armee' })
-    ).toContain('Tätigkeit für eine Armee');
+      germanText(inGerman(f, { 'I worked for an army': 'bei einer Armee' }))
+    ).toContain('bei einer Armee');
+    const translated = inGerman(f, { [e.raw]: 'bei einer Armee' });
+    // Only a signed German PDF changes with it.
+    expect(contentHash(translated)).toBe(contentHash(f));
+    expect(contentHash(translated, true)).not.toBe(contentHash(f, true));
   });
 
   it('lists what is not known for staff', () => {
@@ -482,9 +504,11 @@ describe('forms and German text', () => {
     expect(toReview(b)).toEqual([
       expect.stringContaining('Kim1 Specimen: Place of birth'),
     ]);
-    expect(formsOf(b, APPLICANT)[0].entries.find(
-      (e) => e.key === 'child1.birthPlace'
-    )).toMatchObject({ value: 'Not known', valueDe: 'nicht bekannt' });
+    expect(
+      formsOf(b, APPLICANT)[0].entries.find(
+        (e) => e.key === 'child1.birthPlace'
+      )
+    ).toMatchObject({ value: 'Not known', valueDe: 'nicht bekannt' });
   });
 });
 

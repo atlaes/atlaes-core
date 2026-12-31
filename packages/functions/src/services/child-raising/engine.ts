@@ -328,6 +328,55 @@ export const neededEvidence = (a: Answers): NeededEvidence[] =>
 export const evidenceKey = (e: { childKey: string; kind: string }) =>
   `${e.childKey}:${e.kind}`;
 
+/** One change of the answers, by the client or by staff. */
+export type Change =
+  | { section: string; values: Record<string, unknown> }
+  | { addChild: true }
+  | { removeChild: string }
+  /** evidenceKey, and why it cannot be sent; empty: it can. */
+  | { evidence: string; note: string };
+
+/** `newKey`: of a child that is added. */
+export function applyChange(a: Answers, c: Change, newKey: string): Answers {
+  if ('addChild' in c) {
+    if (a.children.length >= LIMITS.children)
+      throw new AnswerError(`At most ${LIMITS.children} children`, 'children');
+    return { ...a, children: [...a.children, newKey] };
+  }
+  if ('removeChild' in c) {
+    const key = c.removeChild;
+    if (!a.children.includes(key))
+      throw new AnswerError('This child is not listed', 'children');
+    const without = <T>(all: Record<string, T>, is: (k: string) => boolean) =>
+      Object.fromEntries(Object.entries(all).filter(([k]) => !is(k)));
+    return {
+      children: a.children.filter((k) => k !== key),
+      sections: without(a.sections, (k) => k.endsWith(`:${key}`)),
+      noEvidence: without(a.noEvidence, (k) => k.startsWith(`${key}:`)),
+    };
+  }
+  if ('evidence' in c) {
+    if (!neededEvidence(a).some((e) => evidenceKey(e) === c.evidence))
+      throw new AnswerError('This document is not asked for', c.evidence);
+    const { [c.evidence]: _, ...rest } = a.noEvidence;
+    const note = c.note.trim().slice(0, LIMITS.long);
+    return {
+      ...a,
+      noEvidence: note ? { ...rest, [c.evidence]: note } : rest,
+    };
+  }
+  const section = sectionsOf(a).find((s) => s.id === c.section);
+  if (!section)
+    throw new AnswerError(
+      'This part is not asked with your answers. Reload the page.',
+      c.section
+    );
+  return {
+    ...a,
+    sections: { ...a.sections, [section.id]: cleanSection(section, c.values) },
+  };
+}
+
 export interface Progress {
   done: number;
   total: number;

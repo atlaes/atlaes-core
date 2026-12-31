@@ -83,7 +83,10 @@ const countryEn = (v: string): string =>
     ? (new Intl.DisplayNames(['en'], { type: 'region' }).of(v) ?? v)
     : v;
 
-function shown(f: Field, raw: string): Pick<Entry, 'value' | 'valueDe' | 'own'> {
+function shown(
+  f: Field,
+  raw: string
+): Pick<Entry, 'value' | 'valueDe' | 'own'> {
   if (raw === UNKNOWN) return { value: UNKNOWN_EN, valueDe: UNKNOWN_DE };
   const option = f.options?.find((x) => x.value === raw);
   if (option) return { value: option.label, valueDe: option.de };
@@ -248,16 +251,38 @@ export function formsOf(a: Answers, applicant: Applicant): FormContent[] {
   ];
 }
 
-/** Names what the form says, without saying it. */
-export const contentHash = (f: FormContent): string =>
+/**
+ * Names what the client authorises, without saying it. `printed`: a German
+ * PDF is signed, so its German wording counts too.
+ */
+export const contentHash = (f: FormContent, printed = false): string =>
   createHash('sha256')
     .update(
-      JSON.stringify([f.formKey, f.parent, f.entries.map((e) => [e.key, e.raw])])
+      JSON.stringify([
+        f.formKey,
+        f.parent,
+        f.entries.map((e) =>
+          printed ? [e.key, e.raw, e.valueDe] : [e.key, e.raw]
+        ),
+      ])
     )
     .digest('hex');
 
+/**
+ * With the German staff gave for the client's own words. Kept by those
+ * words: a changed answer has no translation any more.
+ */
+export const inGerman = (f: FormContent, wording: Row): FormContent => ({
+  ...f,
+  entries: f.entries.map((e) =>
+    e.own && Object.hasOwn(wording, e.raw)
+      ? { ...e, valueDe: wording[e.raw] }
+      : e
+  ),
+});
+
 /** The German text of a form, to copy into the portal of the office. */
-export function germanText(f: FormContent, wording: Row = {}): string {
+export function germanText(f: FormContent): string {
   const lines: string[] = [
     FORM_TITLES_DE[f.kind] + (f.childName ? ` (${f.childName})` : ''),
   ];
@@ -267,26 +292,19 @@ export function germanText(f: FormContent, wording: Row = {}): string {
       heading = e.sectionDe;
       lines.push('', heading);
     }
-    lines.push(`${e.de}: ${germanValue(f, e, wording)}`);
+    lines.push(`${e.de}: ${e.valueDe}`);
   }
   return lines.join('\n');
 }
-
-/** Staff can give the client's own words in German; by form and entry. */
-export const wordingKey = (f: Pick<FormContent, 'formKey'>, e: Entry) =>
-  `${f.formKey}/${e.key}`;
-export const germanValue = (
-  f: Pick<FormContent, 'formKey'>,
-  e: Entry,
-  wording: Row
-): string => (e.own && wording[wordingKey(f, e)]) || e.valueDe;
 
 /** For staff: what a person should look at before it is accepted. */
 export function toReview(a: Answers): string[] {
   const out = [...branches(a).review];
   const you = a.sections.applicant ?? {};
   if (you.dataConfirmed === 'no')
-    out.push(`§ 1: the client says our details are not correct: ${you.dataCorrection}`);
+    out.push(
+      `§ 1: the client says our details are not correct: ${you.dataCorrection}`
+    );
   const unknown = sectionsOf(a).flatMap((s) => {
     const values = a.sections[s.id] ?? {};
     return visible(s.fields, values).flatMap((f) => {

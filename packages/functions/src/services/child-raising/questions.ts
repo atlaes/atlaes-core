@@ -276,18 +276,13 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       text('birthPlace', 'Place of birth', 'Geburtsort', OPEN),
       country('birthCountry', 'Country of birth', 'Geburtsland'),
       text('citizenship', 'Citizenship(s)', 'Staatsangehörigkeit', OPEN),
-      choice(
-        'relation',
-        'What is the child to you?',
-        'Kindschaftsverhältnis',
-        [
-          o('biological', 'My biological child', 'leibliches Kind'),
-          o('adopted', 'My adopted child', 'Adoptivkind'),
-          o('step', 'My stepchild', 'Stiefkind'),
-          o('foster', 'My foster child', 'Pflegekind'),
-          NOT_SURE,
-        ]
-      ),
+      choice('relation', 'What is the child to you?', 'Kindschaftsverhältnis', [
+        o('biological', 'My biological child', 'leibliches Kind'),
+        o('adopted', 'My adopted child', 'Adoptivkind'),
+        o('step', 'My stepchild', 'Stiefkind'),
+        o('foster', 'My foster child', 'Pflegekind'),
+        NOT_SURE,
+      ]),
       date('deathDate', 'If the child has died: when?', 'Verstorben am', {
         optional: true,
       }),
@@ -632,12 +627,10 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
           optional: true,
         }),
         date('birthDate', 'Date of birth', 'Geburtsdatum'),
-        text(
-          'vsnr',
-          'German pension insurance number',
-          'Versicherungsnummer',
-          { ...OPEN, hint: 'If they never had one, choose “I don’t know”.' }
-        ),
+        text('vsnr', 'German pension insurance number', 'Versicherungsnummer', {
+          ...OPEN,
+          hint: 'If they never had one, choose “I don’t know”.',
+        }),
         text('address', 'Address now', 'Anschrift', OPEN),
       ].map((f): Field => ({ ...f, ...yes('known') })),
     ],

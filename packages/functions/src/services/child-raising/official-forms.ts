@@ -54,13 +54,11 @@ export const EDITIONS: Record<FormKind, string> = {
   v0805: '19010',
 };
 
-const OFFICIAL_FORMS: Record<
-  FormKind,
-  { file: string; map: FieldMap } | null
-> = {
-  v0800: null, // GAP: { file: 'v0800-form.pdf', map: … }
-  v0805: null, // GAP: { file: 'v0805-form.pdf', map: … }
-};
+const OFFICIAL_FORMS: Record<FormKind, { file: string; map: FieldMap } | null> =
+  {
+    v0800: null, // GAP: { file: 'v0800-form.pdf', map: … }
+    v0805: null, // GAP: { file: 'v0805-form.pdf', map: … }
+  };
 
 export interface TemplateSource {
   get(kind: FormKind): FormTemplate | null;
