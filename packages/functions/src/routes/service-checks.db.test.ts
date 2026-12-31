@@ -673,6 +673,21 @@ it('while it is off, a client sees and does nothing, whatever staff did', async 
   expect(await codes()).toContain('check_finding_published');
 });
 
+it('a refused upload never reaches the file store', async () => {
+  const c = await newCase();
+  await setting(null);
+  stored.mockClear();
+  const form = files(['a'], { employer: EMPLOYER });
+  expect((await client(c, 'POST', `/${c.id}/files`, form)).status).toBe(409);
+  expect(stored).not.toHaveBeenCalled();
+});
+
+it('"Maybe later" is refused while it is off', async () => {
+  const c = await newCase();
+  await setting(null);
+  expect((await client(c, 'POST', `/${c.id}/later`)).status).toBe(409);
+});
+
 it('no invitation and no offer on record beside a decision', async () => {
   const c = await newCase();
   await toDecision(c);
