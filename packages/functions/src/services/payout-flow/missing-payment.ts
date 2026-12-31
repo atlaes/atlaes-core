@@ -13,7 +13,7 @@
  * record (item key `not_received:<release>`); the latest entry counts.
  */
 
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
 import { payoutReleases } from '../../drizzle/schema/payout';
@@ -188,9 +188,26 @@ export class PayoutMissingService {
     claimId: string,
     releaseId: string,
     action: string,
-    actorId: string | null
+    actorId: string | null,
+    /** Repeated after a crash: an entry from then on is not made again. */
+    since?: string
   ): Promise<void> {
     const prev = await this.latest(claimId, releaseId);
+    if (since) {
+      const [made] = await db
+        .select({ id: refundFollowUps.id })
+        .from(refundFollowUps)
+        .where(
+          and(
+            eq(refundFollowUps.claimId, claimId),
+            eq(refundFollowUps.itemKey, followUpKey(releaseId)),
+            eq(refundFollowUps.action, action.slice(0, 1000)),
+            gte(refundFollowUps.createdAt, new Date(since))
+          )
+        )
+        .limit(1);
+      if (made) return;
+    }
     await this.add(claimId, releaseId, {
       action,
       owner: prev?.owner ?? (await this.defaultOwner(claimId)),

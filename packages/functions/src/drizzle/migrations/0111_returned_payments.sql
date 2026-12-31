@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS "claims"."payout_returns" (
   "outcome" varchar(12),
   "note" text,
   "closed_by" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
-  "closed_at" timestamp with time zone
+  "closed_at" timestamp with time zone,
+  "follow_up" jsonb NOT NULL DEFAULT '[]'::jsonb
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "payout_returns_open_uq" ON "claims"."payout_returns" ("release_id") WHERE "closed_at" IS NULL;

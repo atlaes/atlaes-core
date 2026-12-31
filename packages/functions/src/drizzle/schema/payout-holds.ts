@@ -220,6 +220,14 @@ export const RETURN_OUTCOMES = [
 ] as const;
 export type ReturnOutcome = (typeof RETURN_OUTCOMES)[number];
 
+export interface ReturnFollowUp {
+  step: 'recorded' | 'checked' | 'ended';
+  /** Entry for the log of the investigation. */
+  text: string;
+  actorId: string;
+  at: string;
+}
+
 /**
  * A payment to the client that came back (migration 0111), with the first
  * transfer as it was. Written by services/payout-flow/returned-payments.ts;
@@ -290,6 +298,15 @@ export const payoutReturns = claims.table(
       onDelete: 'set null',
     }),
     closedAt: timestamp('closed_at', { withTimezone: true }),
+    /**
+     * Follow-up steps that still have to run (tasks, documents, log entry).
+     * Written with the action itself, emptied when they are done; the daily
+     * check runs what a crash left here.
+     */
+    followUp: jsonb('follow_up')
+      .$type<ReturnFollowUp[]>()
+      .notNull()
+      .default([]),
   },
   (t) => ({
     openUq: uniqueIndex('payout_returns_open_uq')

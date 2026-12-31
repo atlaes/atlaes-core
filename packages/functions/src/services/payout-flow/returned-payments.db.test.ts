@@ -28,6 +28,7 @@ import { clientDueEur } from './due';
 import { PayoutEscrowService } from './escrow';
 import { PayoutOverviewService } from './overview';
 import { ReturnedPaymentService } from './returned-payments';
+import { PayoutSummaryService } from './summary';
 import { PayoutFlowService } from '.';
 
 const OLD = 'DE89370400440532013000';
@@ -446,6 +447,53 @@ describe('a direct payment came back', () => {
         account: expect.stringMatching(/^DE02/),
       },
     ]);
+  });
+
+  it('follow-up steps lost in a crash run later, and only once', async () => {
+    const p = await release();
+    await payClient(p);
+    const down = vi
+      .spyOn(PayoutSummaryService, 'withdraw')
+      .mockRejectedValueOnce(new Error('connection lost'));
+    // The action is saved although the steps after it failed.
+    await returnedByFirm(p);
+    down.mockRestore();
+    expect((await row(p.id)).heldAt).not.toBeNull();
+    expect(await openTasks(p)).toEqual([]);
+    const summaries = async () =>
+      (await PayoutSummaryService.live([p.id])).length;
+    expect(await summaries()).toBe(1);
+
+    const daily = () => ReturnedPaymentService.settleAll();
+    await daily();
+    await daily();
+    expect(await summaries()).toBe(0);
+    expect(await openTasks(p)).toEqual(['check']);
+    const returned = async () =>
+      (await log(p)).filter((x) => /^Payment returned/.test(x.action ?? ''));
+    expect(await returned()).toHaveLength(1);
+
+    // The same after the authority: its transfer and its tasks.
+    await check(p, 9_950);
+    const failed = vi
+      .spyOn(PayoutQueueService, 'onReleased')
+      .mockRejectedValueOnce(new Error('connection lost'));
+    const v = await view(p);
+    await authorise(p);
+    failed.mockRestore();
+    const [open] = await db
+      .select()
+      .from(payoutReturns)
+      .where(eq(payoutReturns.id, v.open!.id));
+    expect(open.followUp).toMatchObject([{ step: 'ended' }]);
+    await daily();
+    await daily();
+    const texts = (await log(p)).map((x) => x.action);
+    expect(
+      texts.filter((t) => /authorised; the law firm/.test(t!))
+    ).toHaveLength(1);
+    expect(await clientLines(p.id)).toHaveLength(1);
+    expect(await openTasks(p)).toEqual([]);
   });
 
   it('nothing can be signed before it is known how much came back', async () => {

@@ -335,6 +335,12 @@ export class PayoutEmailService {
         [...fromDecisions, ...fromReleases, ...noted].map((r) => r.claimId)
       ),
     ];
+    // Steps of a returned payment that a crash left open.
+    const { ReturnedPaymentService } =
+      await import('../payout-flow/returned-payments');
+    await ReturnedPaymentService.settleAll().catch((error) =>
+      logger.error('Returned payments: daily check failed', toErrorMeta(error))
+    );
     let emails = 0;
     let tasks = 0;
     for (const id of ids) {

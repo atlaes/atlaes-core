@@ -18,7 +18,7 @@
  * account goes through bank-change.ts first; both holds have to end.
  */
 
-import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -27,6 +27,7 @@ import {
   payoutReleaseHolds,
   payoutReturns,
   type PayoutReturn,
+  type ReturnFollowUp,
   type ReturnLocation,
   type ReturnedTransfer,
 } from '../../drizzle/schema/payout-holds';
@@ -199,7 +200,7 @@ export class ReturnedPaymentService {
         );
       const known = current?.transfers.some((t) => t.lineId === input.lineId);
       if (current && (!input.lineId || known || onward))
-        return { returnId: current.id, created: false, part: null };
+        return { returnId: current.id, created: false };
       const line = onward
         ? null
         : input.lineId
@@ -335,37 +336,19 @@ export class ReturnedPaymentService {
         },
         tx
       );
-      return { returnId: id, created: true, part: line?.part ?? 1 };
+      await this.owe(
+        tx,
+        id!,
+        'recorded',
+        `Payment returned, recorded by ${input.source === 'firm' ? 'the law firm' : 'customer service'} — ${reason}`,
+        actor.id
+      );
+      return { returnId: id!, created: true };
     });
-    if (done.part === null) return { returnId: done.returnId, created: false };
-    // The summary no longer describes a payment that arrived; the next
-    // transfer gets its own, and its own e-mail.
-    await PayoutSummaryService.withdraw(
-      releaseId,
-      `Payment returned: ${reason}`,
-      { id: actor.id }
-    );
-    await PayoutConfirmationService.withdraw(
-      releaseId,
-      { part: done.part },
-      actor.id
-    );
-    await PayoutConfirmationService.freeNotices(releaseId, ['E4', 'E4D']);
-    await PayoutMissingService.noted(
-      claimId,
-      releaseId,
-      `Payment returned, recorded by ${input.source === 'firm' ? 'the law firm' : 'customer service'} — ${reason}`,
-      actor.id
-    );
-    await this.task(
-      claimId,
-      releaseId,
-      done.returnId,
-      'check',
-      'A payment to the client came back and the payout is on hold. Find out where the money is, how much came back and why, and record it on the payout.'
-    );
-    await PayoutEmailService.run(claimId);
-    return { returnId: done.returnId, created: true };
+    // Also on a repeat: the first try may have stopped half way.
+    await this.settle(done.returnId);
+    if (done.created) await PayoutEmailService.run(claimId);
+    return done;
   }
 
   /** Where the money is and how much came back; can be corrected. */
@@ -376,7 +359,7 @@ export class ReturnedPaymentService {
     actor: Actor
   ): Promise<void> {
     const evidence = input.evidence.trim();
-    const row = await db.transaction(async (tx: any) => {
+    const returnId = await db.transaction(async (tx: any) => {
       const s = await lockRelease(tx, claimId, releaseId);
       const current = await openReturn(tx, releaseId);
       if (!current) throw refuse('No returned payment is open.', 'no_return');
@@ -447,24 +430,10 @@ export class ReturnedPaymentService {
         { releaseId, returnId: current.id, ...input, evidence },
         tx
       );
-      return saved as PayoutReturn;
+      await this.owe(tx, current.id, 'checked', checkText(saved), actor.id);
+      return current.id;
     });
-    await PayoutMissingService.noted(
-      claimId,
-      releaseId,
-      checkText(row),
-      actor.id
-    );
-    if (row.location !== 'unknown') {
-      await this.endTask(claimId, row.id, 'check', actor.id, 'Checked');
-      await this.task(
-        claimId,
-        releaseId,
-        row.id,
-        'authorise',
-        'A returned payment has been checked. A manager checks the bank details in force and decides on the payout whether it is sent again.'
-      );
-    }
+    await this.settle(returnId);
     await PayoutEmailService.run(claimId);
   }
 
@@ -553,19 +522,19 @@ export class ReturnedPaymentService {
         },
         tx
       );
-      return { row, authorised: true, retry };
-    });
-    if (result.authorised) {
-      await PayoutMissingService.noted(
-        claimId,
-        releaseId,
-        result.row.location === 'summitfx'
+      await this.owe(
+        tx,
+        row.id,
+        'ended',
+        row.location === 'summitfx'
           ? 'New payment by SummitFX authorised. Record it once SummitFX confirms it.'
-          : `New transfer of EUR ${eur(result.retry)} authorised; the law firm sends it.`,
+          : `New transfer of EUR ${eur(retry)} authorised; the law firm sends it.`,
         actor.id
       );
-      await this.afterEnd(claimId, releaseId, result.row.id, actor.id);
-    }
+      return { row, authorised: true, retry };
+    });
+    await this.settle(result.row.id);
+    if (result.authorised) await PayoutEmailService.run(claimId);
     return { authorised: result.authorised, retryEur: result.retry / 100 };
   }
 
@@ -585,7 +554,7 @@ export class ReturnedPaymentService {
     const result = await db.transaction(async (tx: any) => {
       const s = await lockRelease(tx, claimId, releaseId);
       const row = await this.byId(tx, releaseId, input.seen.returnId);
-      if (row.closedAt) return null;
+      if (row.closedAt) return { row, closed: false };
       const problem = {
         not_sent: notSentProblem,
         mistake: mistakeProblem,
@@ -637,23 +606,23 @@ export class ReturnedPaymentService {
         { releaseId, returnId: row.id, outcome: input.outcome, note },
         tx
       );
-      return row;
+      await this.owe(
+        tx,
+        row.id,
+        'ended',
+        {
+          not_sent: 'The transfer had not left; it is open again.',
+          mistake:
+            'The payment had not come back; the first record is restored.',
+          sent_again: 'The law firm had already sent the payment again.',
+        }[input.outcome] + ` — ${note}`,
+        actor.id
+      );
+      return { row, closed: true };
     });
-    if (!result) return { closed: false };
-    await PayoutMissingService.noted(
-      claimId,
-      releaseId,
-      {
-        not_sent: 'The transfer had not left; it is open again.',
-        mistake: 'The payment had not come back; the first record is restored.',
-        sent_again: 'The law firm had already sent the payment again.',
-      }[input.outcome] + ` — ${note}`,
-      actor.id
-    );
-    if (input.outcome !== 'not_sent')
-      await PayoutSummaryService.onDispatched(releaseId, { id: actor.id });
-    await this.afterEnd(claimId, releaseId, result.id, actor.id);
-    return { closed: true };
+    await this.settle(result.row.id);
+    if (result.closed) await PayoutEmailService.run(claimId);
+    return { closed: result.closed };
   }
 
   /** For staff: one entry per signed or reopened release of the claim. */
@@ -834,26 +803,134 @@ export class ReturnedPaymentService {
         .where(eq(payoutReleaseHolds.id, row.holdId));
   }
 
-  private static async afterEnd(
-    claimId: string,
-    releaseId: string,
-    returnId: string,
+  /** The follow-up steps are owed from the moment the action is saved. */
+  private static async owe(
+    tx: any,
+    id: string,
+    step: ReturnFollowUp['step'],
+    text: string,
     actorId: string
   ): Promise<void> {
-    await this.endTask(claimId, returnId, 'check', actorId, 'Decided');
-    await this.endTask(claimId, returnId, 'authorise', actorId, 'Decided');
+    const entry: ReturnFollowUp = {
+      step,
+      text,
+      actorId,
+      at: new Date().toISOString(),
+    };
+    await tx
+      .update(payoutReturns)
+      .set({
+        followUp: sql`${payoutReturns.followUp} || ${JSON.stringify([entry])}::jsonb`,
+      })
+      .where(eq(payoutReturns.id, id));
+  }
+
+  /**
+   * Everything that follows an action, from what is on record. Each step
+   * may run twice. Never throws: the action itself is saved, and the daily
+   * check (`settleAll`) runs what is still owed.
+   */
+  static async settle(returnId: string): Promise<void> {
     try {
-      const { PayoutQueueService } = await import('../payout-queue');
-      // Only after a bank change is there no transfer yet.
-      await PayoutQueueService.onReleased(releaseId);
+      const [row] = await db
+        .select()
+        .from(payoutReturns)
+        .where(eq(payoutReturns.id, returnId))
+        .limit(1);
+      if (!row) return;
+      const { claimId, releaseId, followUp: owed } = row;
+      const recorded = owed.find((x) => x.step === 'recorded');
+      if (recorded && !row.closedAt) {
+        // The summary no longer describes a payment that arrived; the next
+        // transfer gets its own, and its own e-mail.
+        const by = recorded.actorId;
+        await PayoutSummaryService.withdraw(
+          releaseId,
+          `Payment returned: ${row.reason}`,
+          { id: by }
+        );
+        const parts =
+          row.leg === 'onward' ? [1] : row.transfers.map((t) => t.part);
+        for (const part of parts)
+          await PayoutConfirmationService.withdraw(releaseId, { part }, by);
+        await PayoutConfirmationService.freeNotices(releaseId, ['E4', 'E4D']);
+      }
+      if (row.closedAt) {
+        const by = row.closedBy;
+        await this.endTask(claimId, row.id, 'check', by, 'Decided');
+        await this.endTask(claimId, row.id, 'authorise', by, 'Decided');
+        if (owed.length) {
+          if (row.outcome === 'mistake' || row.outcome === 'sent_again')
+            await PayoutSummaryService.onDispatched(releaseId, { id: by });
+          const { PayoutQueueService } = await import('../payout-queue');
+          // Only after a bank change is there no transfer yet.
+          await PayoutQueueService.onReleased(releaseId);
+        }
+      } else if (row.checkedAt && row.location !== 'unknown') {
+        await this.endTask(claimId, row.id, 'check', row.checkedBy, 'Checked');
+        await this.task(
+          claimId,
+          releaseId,
+          row.id,
+          'authorise',
+          'A returned payment has been checked. A manager checks the bank details in force and decides on the payout whether it is sent again.'
+        );
+      } else {
+        // Another part came back, or the check was taken back.
+        await this.endTask(
+          claimId,
+          row.id,
+          'authorise',
+          recorded?.actorId ?? row.checkedBy,
+          'Checked again first'
+        );
+        await this.task(
+          claimId,
+          releaseId,
+          row.id,
+          'check',
+          'A payment to the client came back and the payout is on hold. Find out where the money is, how much came back and why, and record it on the payout.'
+        );
+      }
+      if (!owed.length) return;
+      for (const x of owed)
+        await PayoutMissingService.noted(
+          claimId,
+          releaseId,
+          x.text,
+          x.actorId,
+          x.at
+        );
+      // Not when another action has added a step meanwhile: it runs next.
+      await db
+        .update(payoutReturns)
+        .set({ followUp: [] })
+        .where(
+          and(
+            eq(payoutReturns.id, row.id),
+            sql`${payoutReturns.followUp} = ${JSON.stringify(owed)}::jsonb`
+          )
+        );
     } catch (error) {
-      logger.error('Payout: queueing after the returned payment failed', {
-        claimId,
-        releaseId,
+      logger.error('Payout: follow-up of the returned payment failed', {
+        returnId,
         ...toErrorMeta(error),
       });
     }
-    await PayoutEmailService.run(claimId);
+  }
+
+  /** Once a day: owed steps, and the task of every open return. */
+  static async settleAll(): Promise<void> {
+    const rows = await db
+      .select({ id: payoutReturns.id })
+      .from(payoutReturns)
+      .where(
+        or(
+          isNull(payoutReturns.closedAt),
+          sql`jsonb_array_length(${payoutReturns.followUp}) > 0`
+        )
+      );
+    for (const r of rows) await this.settle(r.id);
   }
 
   /** The client was told about the transfer that did arrive: not again. */
@@ -911,7 +988,7 @@ export class ReturnedPaymentService {
     claimId: string,
     returnId: string,
     step: 'check' | 'authorise',
-    actorId: string,
+    actorId: string | null,
     note: string
   ): Promise<void> {
     await db
