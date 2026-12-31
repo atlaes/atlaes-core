@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   asksLocalPensionFor,
   knownLocalPension,
+  stepWarnings,
   unseenWarnings,
+  withoutChanged,
   type IntakeView,
   type IntakeWarning,
 } from './intake-checks';
@@ -46,6 +48,37 @@ describe('a warning', () => {
     const refused = view({ warnings: [warning({ mode: 'refuse' })] });
     expect(unseenWarnings(refused, 'passportUpload', [])).toEqual([]);
     expect(unseenWarnings(null, 'passportUpload', [])).toEqual([]);
+  });
+});
+
+describe('a field the client changes', () => {
+  const poBox = warning({ key: 'po_box', step: 'currentAddress' });
+  const abroad = warning({ key: 'paying_abroad', step: 'currentAddress' });
+  const national = warning({ key: 'national_id' });
+
+  it('hides the warning about it, and no other', () => {
+    expect(withoutChanged([warning()], ['passportExpiryDate'])).toEqual([]);
+    expect(
+      withoutChanged([warning(), national], ['passportExpiryDate'])
+    ).toEqual([national]);
+    expect(withoutChanged([warning(), national], ['passportFile'])).toEqual([]);
+    expect(withoutChanged([poBox, abroad], ['addressLine2'])).toEqual([abroad]);
+    expect(withoutChanged([poBox, abroad], ['country'])).toEqual([poBox]);
+    expect(withoutChanged([poBox, abroad], ['localPension'])).toEqual([poBox]);
+    const same = [poBox];
+    expect(withoutChanged(same, ['city'])).toBe(same);
+  });
+  it('shows it again at the next "continue" when it still applies', () => {
+    const now = view({ warnings: [poBox] });
+    const left = withoutChanged([poBox], ['addressLine1']);
+    expect(unseenWarnings(now, 'currentAddress', left)).toEqual([poBox]);
+  });
+  it('a new warning does not push out one that still applies', () => {
+    const now = view({ warnings: [poBox, abroad, warning()] });
+    expect(unseenWarnings(now, 'currentAddress', [poBox])).toEqual([abroad]);
+    const shown = stepWarnings(now, 'currentAddress');
+    expect(shown).toEqual([poBox, abroad]);
+    expect(unseenWarnings(now, 'currentAddress', shown)).toEqual([]);
   });
 });
 

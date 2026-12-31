@@ -9,17 +9,30 @@
  *
  * Also the staff tasks that go with it. Nobody writes to the firm.
  */
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { documentAuthorisations } from '../../drizzle/schema/document-authorisations';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../../utils/staff-tasks';
+import { postedByDate, postedOf } from '../document-signing/pack-current';
 import {
   claimsMissingSignatures,
   papersMissing,
 } from '../identity-correction-state';
 import {
+  packTaskPrefix,
   SIGNATURES_IN,
   signatureTaskPrefix,
   syncSignatureTask,
@@ -49,6 +62,7 @@ export async function formsUnsigned(
   exec: any = db
 ): Promise<boolean> {
   if (claim.lawFirmSubmittedAt) return false;
+  if ((await postedByDate([claim.id], exec)).has(claim.id)) return false;
   return (await papersMissing(claim.id, exec)).some(([k]) => FORMS.includes(k));
 }
 
@@ -162,7 +176,11 @@ export async function openSignatureTasks(): Promise<number> {
         isNull(claimsTable.lawFirmSubmittedAt)
       )
     );
-  const unsigned = await claimsMissingSignatures(claims.map((c) => c.id));
+  const ids = claims.map((c) => c.id);
+  const posted = await postedByDate(ids);
+  const unsigned = await claimsMissingSignatures(
+    ids.filter((id) => !posted.has(id))
+  );
   let opened = 0;
   for (const claim of claims) {
     if (!unsigned.has(claim.id)) continue;
@@ -186,6 +204,72 @@ export async function openSignatureTasks(): Promise<number> {
     opened++;
   }
   return opened;
+}
+
+/**
+ * Daily: a posted application still has a task "Sign again" or "Replace the
+ * pack", or a link the client can sign with. All of them end. Only the
+ * claims that have one are read, and each is settled once.
+ */
+export async function endSigningOfPosted(): Promise<{
+  ended: number;
+  failed: number;
+}> {
+  const claims: ClaimRow[] = await db
+    .select()
+    .from(claimsTable)
+    .where(
+      or(
+        exists(
+          db
+            .select({ id: staffTasks.id })
+            .from(staffTasks)
+            .where(
+              and(
+                eq(staffTasks.claimId, claimsTable.id),
+                eq(staffTasks.status, 'open'),
+                or(
+                  like(staffTasks.dedupeKey, `${signatureTaskPrefix('%')}%`),
+                  like(staffTasks.dedupeKey, `${packTaskPrefix('%')}%`)
+                )
+              )
+            )
+        ),
+        exists(
+          db
+            .select({ id: documentAuthorisations.id })
+            .from(documentAuthorisations)
+            .where(
+              and(
+                eq(documentAuthorisations.claimId, claimsTable.id),
+                eq(documentAuthorisations.state, 'waiting')
+              )
+            )
+        )
+      )
+    );
+  const gpr = claims.filter((c) => resolveCaseType(c) === 'drv_refund');
+  let ended = 0;
+  let failed = 0;
+  for (const claimId of await postedOf(gpr))
+    try {
+      await db.transaction(async (tx: any) => {
+        await tx
+          .select({ id: claimsTable.id })
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claimId))
+          .for('update');
+        await syncSignatureTask(tx, claimId, null);
+      });
+      ended++;
+    } catch (error) {
+      failed++;
+      logger.error('Signing again of a posted claim not ended', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+  return { ended, failed };
 }
 
 // ------------------------------------------- the decision about the office

@@ -29,10 +29,14 @@ import {
   users,
 } from '../drizzle/schema/shared';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
+import { claimFilings } from '../drizzle/schema/claim-filings';
+import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { documentAuthorisations } from '../drizzle/schema/document-authorisations';
+import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClaimReviewService } from '../services/claim-review';
 import { ClientDetailsService } from '../services/client-details-admin';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { DirectSubmissionService } from '../services/direct-submission';
@@ -49,10 +53,20 @@ import {
   packOutOfDate,
   packsOutOfDate,
 } from '../services/document-signing/pack-current';
+import * as signatureTask from '../services/identity-signature-task';
 import { signaturesMissing } from '../services/identity-correction-state';
+import {
+  endSigningOfPosted,
+  openSignatureTasks,
+} from '../services/paper-originals/exits';
+import { runPaperOriginalsDaily } from '../services/paper-originals/daily';
+import { CorrectionHoldsService } from '../services/correction-holds';
+import { gprGateOf } from '../services/firm-release';
 import { LawFirmService } from '../services/law-firm';
 import { todayBerlin } from '../services/payout-flow/deadlines';
+import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
 import account from './account';
+import clientUpdates from './client-updates-admin';
 import correctionHolds from './correction-holds-admin';
 import directAdmin from './direct-submission-admin';
 import packVersions from './pack-versions-admin';
@@ -69,6 +83,7 @@ app.route('/api/admin/client-requests', clientRequestsAdmin);
 app.route('/api/admin/identity-corrections', identityCorrections);
 app.route('/api/admin/correction-holds', correctionHolds);
 app.route('/api/admin/direct-submission', directAdmin);
+app.route('/api/admin/client-updates', clientUpdates);
 app.route('/api/admin/pack-versions', packVersions);
 
 const userIds: string[] = [];
@@ -209,6 +224,8 @@ const move = (id: string, street = '2 Example Road') =>
   ClientDetailsService.update(id, who.manager.id, {
     currentAddressLine1: street,
   });
+const set = (id: string, values: NewClaim) =>
+  db.update(claimsTable).set(values).where(eq(claimsTable.id, id));
 const claimOf = async (id: string) =>
   (await db.select().from(claimsTable).where(eq(claimsTable.id, id)))[0];
 const rowsOf = (id: string) =>
@@ -549,7 +566,20 @@ describe('a signed document changes', () => {
     const requestId = await asked(id);
     const { documents: docs } = (await open(requestId)).body.signing;
     expect(docs).toHaveLength(2);
-    expect((await sign(requestId, [docs[0].id])).status).toBe(400);
+    const every = 'Please confirm every document.';
+    for (const list of [[docs[0].id], [], ['x']]) {
+      const refused = await sign(requestId, list);
+      expect([refused.status, refused.body.error]).toEqual([400, every]);
+    }
+    const odd = [{}, { documents: [null] }, { documents: [1] }, [], 'x'];
+    for (const body of odd) {
+      const path = `/api/account/signing/${requestId}/confirm`;
+      const r = await call('client', 'POST', path, body as object);
+      expect([r.status, r.body.error], JSON.stringify(body)).toEqual([
+        400,
+        every,
+      ]);
+    }
     expect((await sign(requestId)).status).toBe(200);
     expect(await signaturesMissing(id)).toBe(false);
     expect(await packOf(id)).toMatchObject({ renewed: {} });
@@ -584,6 +614,360 @@ describe('a signed document changes', () => {
       .set({ lawFirmSubmittedAt: new Date() })
       .where(eq(claimsTable.id, id));
     expect((await open(requestId)).body.signing.state).toBe('outdated');
+  });
+});
+
+describe('a posting that staff recorded, not the law firm', () => {
+  const POSTED = '2026-06-15';
+  const record = async (id: string) => {
+    const r = await call(
+      'manager',
+      'POST',
+      `/api/admin/client-updates/claims/${id}/submitted`,
+      { submissionDate: POSTED }
+    );
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await claimOf(id)).lawFirmSubmittedAt).toBeNull();
+  };
+  const withPack = async () => {
+    const id = await makeClaim({ lawFirmReleasedAt: new Date() });
+    await LawFirmService.getDownloadForFirm(
+      firmId,
+      id,
+      who.manager.id,
+      'package'
+    );
+    return id;
+  };
+  const openTasks = async (id: string) =>
+    (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter(
+      (t) =>
+        t.status === 'open' &&
+        /^(identity_signatures|pack_outdated):/.test(t.dedupeKey ?? '')
+    );
+  const blocked = 'The application was posted. Nothing is signed again for it.';
+  /** A second application with the whole pack, being prepared. */
+  const refile = async (id: string, fullPackReason: string | null) => {
+    const [rejection] = await db
+      .insert(drvRejections)
+      .values({
+        claimId: id,
+        state: 'recorded',
+        nextAction: 'schedule_resubmission',
+      })
+      .returning();
+    await db
+      .insert(claimRefilings)
+      .values({ claimId: id, rejectionId: rejection.id, fullPackReason });
+    return rejection.id;
+  };
+
+  it('nothing is signed again, and the pack stays as it is', async () => {
+    const id = await withPack();
+    await record(id);
+    expect((await stateOf(id)).blocked).toBe(blocked);
+    await move(id);
+    const state = await stateOf(id);
+    expect(state).toMatchObject({ blocked, allowed: { ask: false } });
+    expect(await statusOf(id)).toMatchObject({ a1310: 'signed' });
+    const refused = await ask(id);
+    expect([refused.status, refused.body.error]).toEqual([409, blocked]);
+    expect((await scanOf(id, 'a1310', await addFile(id))).status).toBe(409);
+    expect((await packsOutOfDate([id])).has(id)).toBe(false);
+    const again = await LawFirmService.getDownloadForFirm(
+      firmId,
+      id,
+      who.manager.id,
+      'package'
+    );
+    expect(again!.downloadUrl).toBeTruthy();
+  });
+
+  it('no task "Sign again", also not from the daily run', async () => {
+    const id = await withPack();
+    await record(id);
+    await move(id);
+    await openSignatureTasks();
+    expect(await signatureTasks(id)).toHaveLength(0);
+    expect(await openTasks(id)).toHaveLength(0);
+    // The run still finds a claim that was not posted.
+    const waiting = await makeClaim({ lawFirmReleasedAt: new Date() });
+    await set(waiting, { currentAddressLine1: '9 Example Road' });
+    await openSignatureTasks();
+    expect(await openTasks(waiting)).toHaveLength(1);
+  });
+
+  it('ends what was asked before it', async () => {
+    const id = await makeClaim();
+    await move(id);
+    const requestId = await asked(id);
+    const shown = (await open(requestId)).body.signing.documents.map(
+      (d: any) => d.id
+    );
+    expect(await openTasks(id)).toHaveLength(1);
+    await record(id);
+    expect(await openTasks(id)).toHaveLength(0);
+    expect((await requestOf(requestId)).state).toBe('closed');
+    expect((await open(requestId)).body.signing.state).toBe('outdated');
+    expect((await sign(requestId, shown)).status).toBe(409);
+  });
+
+  it('the daily run ends what was left open before', async () => {
+    // The date came without the services, as before this rule.
+    const date = (id: string) =>
+      db.execute(
+        sql`update claims.claims set submission_date = ${POSTED} where id = ${id}`
+      );
+    const reasons = async (id: string) =>
+      (await db.select().from(staffTasks).where(eq(staffTasks.claimId, id)))
+        .filter((t) =>
+          /^(identity_signatures|pack_outdated):/.test(t.dedupeKey ?? '')
+        )
+        .map((t) => [t.status, t.closeReason]);
+
+    const signing = await makeClaim();
+    await move(signing);
+    const requestId = await asked(signing);
+    await date(signing);
+    const replacing = await withPack();
+    await ClientDetailsService.update(replacing, who.manager.id, {
+      currentAddressLine2: 'Flat 4',
+    });
+    await date(replacing);
+    const notPosted = await makeClaim();
+    await move(notPosted);
+    const stillOpen = await asked(notPosted);
+    for (const id of [signing, replacing, notPosted])
+      expect(await openTasks(id)).toHaveLength(1);
+
+    const problems: string[] = [];
+    await runPaperOriginalsDaily((what) => void problems.push(what));
+    expect(problems).toEqual([]);
+    expect(await reasons(signing)).toEqual([
+      ['done', 'The application was posted; no new signature is asked for'],
+    ]);
+    expect(await reasons(replacing)).toEqual([
+      ['done', 'The application was posted; the pack stays as it was sent'],
+    ]);
+    expect((await requestOf(requestId)).state).toBe('closed');
+    expect((await rowsOf(signing)).some((v) => v.state === 'waiting')).toBe(
+      false
+    );
+    // Not posted: task and link stay.
+    expect(await openTasks(notPosted)).toHaveLength(1);
+    expect((await open(stillOpen)).body.signing.state).toBe('open');
+    // Nothing is left for the next day.
+    expect(await endSigningOfPosted()).toEqual({ ended: 0, failed: 0 });
+  });
+
+  it('a link without a task ends, too', async () => {
+    const id = await makeClaim();
+    await move(id);
+    const requestId = await asked(id);
+    await db.delete(staffTasks).where(eq(staffTasks.claimId, id));
+    await set(id, { lawFirmSubmittedAt: new Date() });
+    expect(await endSigningOfPosted()).toEqual({ ended: 1, failed: 0 });
+    expect((await requestOf(requestId)).state).toBe('closed');
+  });
+
+  /** Review status, and the open tasks other than the two that end. */
+  const besides = async (id: string) => {
+    const claim = await claimOf(id);
+    const tasks = await db
+      .select()
+      .from(staffTasks)
+      .where(eq(staffTasks.claimId, id));
+    return {
+      review: [claim.reviewStatus, claim.reviewStatusAt],
+      tasks: tasks
+        .filter(
+          (t) =>
+            t.status === 'open' &&
+            !/^(identity_signatures|pack_outdated):/.test(t.dedupeKey ?? '')
+        )
+        .map((t) => t.title)
+        .sort(),
+    };
+  };
+  const dateOnly = (id: string) =>
+    db.execute(
+      sql`update claims.claims set submission_date = ${POSTED} where id = ${id}`
+    );
+
+  it.each([
+    ['saving the date', record],
+    [
+      'the daily run',
+      async (id: string) => {
+        await dateOnly(id);
+        await endSigningOfPosted();
+      },
+    ],
+  ])('ending the link does not restart the check: %s', async (_, end) => {
+    for (const id of [await makeClaim(), await withPack()]) {
+      await move(id);
+      const requestId = await asked(id);
+      const before = await besides(id);
+      expect(before.review[0]).toBe('changes_requested');
+      await end(id);
+      expect((await requestOf(requestId)).state).toBe('closed');
+      expect(await openTasks(id)).toHaveLength(0);
+      expect(await besides(id)).toEqual(before);
+    }
+  });
+
+  const manager = () => ({ id: who.manager.id, role: 'manager' as const });
+  const held = async (id: string) =>
+    (await CorrectionHoldsService.open(id, { reason: 'x' }, manager())).open!
+      .id;
+
+  it('"posted" taken back: then the check starts again', async () => {
+    const id = await withPack();
+    const holdId = await held(id);
+    await move(id);
+    await asked(id);
+    const answer = (posted: boolean) =>
+      CorrectionHoldsService.answer(
+        id,
+        {
+          holdId,
+          note: 'By phone',
+          ...(posted
+            ? { answer: 'posted' }
+            : { answer: 'not_posted', copiesSetAside: true }),
+        },
+        manager()
+      );
+    await answer(true);
+    expect((await claimOf(id)).reviewStatus).toBe('changes_requested');
+    await answer(false);
+    expect((await claimOf(id)).reviewStatus).toBe('pending');
+    expect((await besides(id)).tasks).toContain('Check new application');
+    expect(await openTasks(id)).toHaveLength(1);
+  });
+
+  it('the firm says "not posted": signed again and resumed', async () => {
+    const id = await withPack();
+    for (const role of ['passport', 'certified_id_form'])
+      await addClaimFile(id, role);
+    await dateA1002(id, new Date());
+    const holdId = await held(id);
+    await move(id);
+    await asked(id);
+    await record(id);
+    expect((await stateOf(id)).blocked).toBe(blocked);
+    const hold = await CorrectionHoldsService.answer(
+      id,
+      {
+        holdId,
+        answer: 'not_posted',
+        copiesSetAside: true,
+        note: 'By phone',
+      },
+      manager()
+    );
+    expect(hold.resumeBlock).not.toMatch(/posting date/);
+    expect(await stateOf(id)).toMatchObject({
+      blocked: null,
+      allowed: { ask: true },
+    });
+    expect(await openTasks(id)).toHaveLength(1);
+    const again = await asked(id);
+    expect((await sign(again)).status).toBe(200);
+    await passChecks(id, who.manager.id);
+    await ClaimReviewService.approve(id, who.manager.id);
+    const ready = await CorrectionHoldsService.state(id, manager());
+    expect(ready.resumeBlock).toBeNull();
+    await CorrectionHoldsService.resume(id, { holdId }, manager());
+    expect((await claimOf(id)).lawFirmStoppedAt).toBeNull();
+  });
+
+  it('never released, a detail changes: one reason, not two', async () => {
+    const id = await makeClaim();
+    await record(id);
+    await move(id);
+    expect((await stateOf(id)).blocked).toBe(blocked);
+    const { block, message } = await gprGateOf(await claimOf(id));
+    expect(block).toBe('posting_recorded');
+    expect(message).toMatch(/a posting date is recorded for this application/);
+  });
+
+  it('the daily run reports a claim that failed, and goes on', async () => {
+    const ids = [await makeClaim(), await makeClaim()];
+    for (const id of ids) {
+      await move(id);
+      await asked(id);
+      await dateOnly(id);
+    }
+    const real = signatureTask.syncSignatureTask;
+    const spy = vi
+      .spyOn(signatureTask, 'syncSignatureTask')
+      .mockImplementation(async (tx, id, actorId) => {
+        if (id === ids[0]) throw new Error('Specimen failure');
+        return real(tx, id, actorId);
+      });
+    const problems: unknown[][] = [];
+    await runPaperOriginalsDaily((...p) => void problems.push(p));
+    expect(problems).toEqual([
+      ['Signing again of posted applications', '1 not ended, see the log'],
+    ]);
+    expect(await openTasks(ids[0])).toHaveLength(1);
+    expect(await openTasks(ids[1])).toHaveLength(0);
+    spy.mockRestore();
+    expect(await endSigningOfPosted()).toEqual({ ended: 1, failed: 0 });
+  });
+
+  it('the daily run is for pension refunds only', async () => {
+    const id = await makeClaim();
+    await move(id);
+    const requestId = await asked(id);
+    await dateOnly(id);
+    await set(id, { caseType: 'bav_cashout' });
+    expect(await endSigningOfPosted()).toEqual({ ended: 0, failed: 0 });
+    expect((await requestOf(requestId)).state).toBe('open');
+  });
+
+  it('a full second application can be signed until it is filed', async () => {
+    const id = await withPack();
+    await record(id);
+    await move(id);
+    const rejectionId = await refile(id, null);
+    // The letter with enclosures needs no signature.
+    expect((await stateOf(id)).blocked).toBe(blocked);
+    await db
+      .update(claimRefilings)
+      .set({ fullPackReason: 'The office lost the first one' })
+      .where(eq(claimRefilings.claimId, id));
+    expect((await stateOf(id)).blocked).toBeNull();
+    expect(await statusOf(id)).toMatchObject({ a1310: 'needs_signature' });
+    // Answered by a second filing, whatever became of this preparation.
+    await db.insert(claimFilings).values({
+      claimId: id,
+      number: 2,
+      filedOn: '2026-12-01',
+      answeredRejections: [rejectionId],
+    });
+    expect((await stateOf(id)).blocked).toBe(blocked);
+  });
+
+  it('many claims take no more queries than one', async () => {
+    const ids = [await withPack(), await withPack(), await withPack()];
+    await record(ids[0]);
+    await record(ids[1]);
+    for (const id of ids) await move(id);
+    const queries = async (list: string[]) => {
+      const spies = [vi.spyOn(db, 'select'), vi.spyOn(db, 'transaction')];
+      const out = await packsOutOfDate(list);
+      const n = spies.reduce((sum, s) => sum + s.mock.calls.length, 0);
+      spies.forEach((s) => s.mockRestore());
+      return { n, out: [...out] };
+    };
+    const one = await queries([ids[2]]);
+    const all = await queries(ids);
+    expect(all.n).toBe(one.n);
+    expect(all.out).toEqual([ids[2]]);
   });
 });
 
@@ -722,9 +1106,6 @@ describe('a signature only stands on what the client signed', () => {
     build.mockRestore();
     return { client, state };
   };
-  const set = (id: string, values: NewClaim) =>
-    db.update(claimsTable).set(values).where(eq(claimsTable.id, id));
-
   describe('direct route: every field the forms print', () => {
     const cases: [string, (id: string) => Promise<unknown>][] = [
       [
@@ -1054,6 +1435,38 @@ describe('a signature only stands on what the client signed', () => {
       ).toContain('Sent with the old details: decide how to correct it');
     });
 
+    it('asks the same when staff entered the posting date first', async () => {
+      const id = await changed();
+      const posted = await call(
+        'manager',
+        'POST',
+        `/api/admin/client-updates/claims/${id}/submitted`,
+        { submissionDate: day(6) }
+      );
+      expect(posted.status, JSON.stringify(posted.body)).toBe(200);
+      expect(await packOutOfDate(id)).toBe(true);
+      const dispatch = (more: object) =>
+        call(
+          'manager',
+          'POST',
+          `/api/admin/direct-submission/claims/${id}/dispatch`,
+          { sender: 'Office', method: 'post', date: day(6), ...more }
+        );
+      const plain = await dispatch({});
+      expect(plain.status).toBe(409);
+      expect(plain.body.error).toMatch(/out of date/);
+      expect((await dispatch({ sentOutdated: true })).status).toBe(400);
+      expect((await send(id, day(4))).status).toBe(409);
+      expect((await send(id, day(6))).status).toBe(200);
+      const tasks = await db
+        .select()
+        .from(staffTasks)
+        .where(eq(staffTasks.claimId, id));
+      expect(
+        tasks.find((t) => t.dedupeKey === `direct_sent_outdated:${id}`)
+      ).toMatchObject({ status: 'open', priority: 'urgent' });
+    });
+
     it('takes the day of the change itself', async () => {
       expect((await send(await changed(), day(5))).status).toBe(200);
     });
@@ -1220,6 +1633,9 @@ describe('a signature only stands on what the client signed', () => {
       resourceId: switched,
       details: { previousRoute: 'law_firm', handlingRoute: 'direct' },
     });
+    // The list compares milliseconds: the changes must be older than the
+    // versions that the migration creates.
+    await new Promise((done) => setTimeout(done, 20));
     const file = new URL(
       '../drizzle/migrations/0124_document_authorisations.sql',
       import.meta.url
@@ -1249,6 +1665,14 @@ describe('a signature only stands on what the client signed', () => {
     // A change after the deploy is not one of them, and a checked one goes.
     const later = await makeClaim();
     await move(later);
+    // One whose posting staff recorded is not on the list.
+    const day = (d: string | null) =>
+      db.execute(
+        sql`update claims.claims set submission_date = ${d} where id = ${changed}`
+      );
+    await day('2026-06-15');
+    expect((await mine()).map((c: any) => c.claimId)).toEqual([switched]);
+    await day(null);
     const looked = (note: string) =>
       call(
         'case',

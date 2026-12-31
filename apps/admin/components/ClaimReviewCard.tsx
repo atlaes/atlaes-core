@@ -62,6 +62,8 @@ const BLOCK_HINT: Record<string, string> = {
 };
 /** A GPR case is released by a person. */
 const GPR_HINT: Record<string, string> = {
+  posting_recorded:
+    'A posting date is recorded for this application. It counts as posted and is not released to the law firm.',
   hold: 'Resolve the hold first; then the case can be released.',
   file_from:
     'Checked. It can be released from its earliest filing date; you get a task on that day.',

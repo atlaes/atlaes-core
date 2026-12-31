@@ -1176,7 +1176,28 @@ export class ClientUpdatesService {
       };
     const result = await this.startClock(claimId, submissionDate, opts);
     await keepFirstFiling(claimId);
+    await this.endSigningAgain(claimId, opts.actor?.id ?? null);
     return result;
+  }
+
+  /** Nothing is signed again for a posted application. Never stops that. */
+  private static async endSigningAgain(
+    claimId: string,
+    actorId: string | null
+  ): Promise<void> {
+    try {
+      const { syncSignatureTask } = await import('../identity-signature-task');
+      await db.transaction(async (tx: any) => {
+        const row = await this.lockCase(tx, claimId);
+        if (resolveCaseType(row) === 'drv_refund')
+          await syncSignatureTask(tx, claimId, actorId);
+      });
+    } catch (error) {
+      logger.error('Signing again not ended at the posting', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
   }
 
   private static async startClock(

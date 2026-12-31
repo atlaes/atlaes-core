@@ -166,23 +166,34 @@ export const accountSigning = new Hono();
 accountSigning.use('*', authMiddleware);
 const request = validateUuidParams('requestId');
 
+const CONFIRM_EVERY = 'Please confirm every document.';
+const every = {
+  required_error: CONFIRM_EVERY,
+  invalid_type_error: CONFIRM_EVERY,
+};
+const confirmSchema = z.object(
+  {
+    documents: z
+      .array(z.string(every).uuid(CONFIRM_EVERY), every)
+      .min(1, CONFIRM_EVERY)
+      .max(10, CONFIRM_EVERY),
+  },
+  every
+);
+
 accountSigning.get('/:requestId', request, (c) =>
   answer(c, none, async () => ({
     signing: await Signing.signingFor(c.get('user').id, param(c, 'requestId')),
   }))
 );
 accountSigning.post('/:requestId/confirm', request, (c) =>
-  answer(
-    c,
-    z.object({ documents: z.array(z.string().uuid()).min(1).max(10) }),
-    async ({ documents }) => ({
-      signing: await Signing.confirm(
-        c.get('user').id,
-        param(c, 'requestId'),
-        documents
-      ),
-    })
-  )
+  answer(c, confirmSchema, async ({ documents }) => ({
+    signing: await Signing.confirm(
+      c.get('user').id,
+      param(c, 'requestId'),
+      documents
+    ),
+  }))
 );
 
 export default admin;

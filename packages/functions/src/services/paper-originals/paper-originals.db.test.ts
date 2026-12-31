@@ -951,6 +951,15 @@ describe('a decision is for its office and details', () => {
     expect(
       (await tasksOf(id)).filter((t) => /^Replace the pack/.test(t.title))
     ).toHaveLength(1);
+    // Nor when staff recorded that it was posted: it is the posted one.
+    const day = (d: string | null) =>
+      db.execute(
+        sql`update claims.claims set submission_date = ${d} where id = ${id}`
+      );
+    await day('2026-06-15');
+    await resetStalePacks();
+    expect((await claimOf(id)).submissionPackS3Key).not.toBeNull();
+    await day(null);
     await replacePack(id);
     expect((await download(id)).status).toBe(200);
     expect((await claimOf(id)).submissionPackManifest).not.toHaveProperty(
