@@ -36,6 +36,7 @@ import { IdentityStepCard } from '@/components/IdentityStepCard';
 import { identityHistoryTitle } from '@/lib/identity-window-rules';
 import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
+import { ContactHistoryCard } from '@/components/ContactHistoryCard';
 import { SentUpdateLink } from '@/components/ClientUpdateTools';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { ClaimStageCard } from '@/components/claim/ClaimStageCard';
@@ -914,6 +915,7 @@ export default function ClaimDetailPage() {
           </ClaimTabPanel>
 
           <ClaimTabPanel tab="history" open={tab}>
+            <ContactHistoryCard claimId={claim.id} wrap={(body) => <Section id="contact-history" title="Contact history of this client">{body}</Section>} />
             {/* The full chronology */}
             <Section
               title="Timeline"

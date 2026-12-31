@@ -135,6 +135,7 @@ const FOLLOW_UP: RegExp[] = [
   `PATCH ${UPDATES}/tasks/${ID}`,
   `POST ${UPDATES}/tasks/${ID}/(confirm-dates|send|complete|discard)`,
   `PUT ${PAYOUT}/claims/${ID}/(contact-pause|review-opt-out)`,
+  `PUT /api/admin/contact-history/claims/${ID}/opt-out`,
   `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,

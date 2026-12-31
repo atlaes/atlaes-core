@@ -51,6 +51,7 @@ import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
 } from '../gpr-payout/email-templates/layout';
+import { optionalOptOutAt } from '../contact-history/permission';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
 import { finalDispatchOn } from '../payout-flow/completion';
@@ -79,7 +80,7 @@ export const REVIEW_TEMPLATE = 'E5R';
 export const REVIEW_INVITATIONS_PER_RUN = 20;
 
 /** Open alerts that mean the payment itself is in question. */
-const PAYMENT_PROBLEMS = [
+export const PAYMENT_PROBLEMS = [
   'payment_not_received',
   'transfer_corrected',
   'transfer_reported',
@@ -235,7 +236,7 @@ export class ReviewInvitationService {
       invited:
         older ||
         (!!record && record.status !== 'failed' && record.id !== ownAttempt),
-      optedOut: !!optOut,
+      optedOut: !!optOut || !!(await optionalOptOutAt(claim.userId)),
       privacy: await privacyStop(claim),
       contactPaused: isContactPaused(claim, today),
       ended:
@@ -397,7 +398,11 @@ export class ReviewInvitationService {
       .from(reviewOptOuts)
       .where(eq(reviewOptOuts.userId, claim.userId))
       .limit(1);
-    return !!optOut || (await privacyStop(claim));
+    return (
+      !!optOut ||
+      !!(await optionalOptOutAt(claim.userId)) ||
+      (await privacyStop(claim))
+    );
   }
 
   /** Claims the invitation for this run; null: another run has it. */

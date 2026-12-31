@@ -2,11 +2,18 @@
 
 /** Asks for a click: mail programs open links by themselves. */
 import { useEffect, useState } from 'react';
-import { isBadLink, optOutOfReviews, optOutToken } from '@/lib/review-opt-out';
+import {
+  isBadLink,
+  OPT_OUT_COPY,
+  optOutOfReviews,
+  optOutToken,
+  type OptOutAbout,
+} from '@/lib/review-opt-out';
 
 type State = 'loading' | 'ready' | 'saving' | 'done' | 'error' | 'invalid';
 
-export function OptOutCard() {
+export function OptOutCard({ about }: { about: OptOutAbout }) {
+  const copy = OPT_OUT_COPY[about];
   const [token, setToken] = useState<string | null>(null);
   const [state, setState] = useState<State>('loading');
 
@@ -31,7 +38,7 @@ export function OptOutCard() {
     return (
       <div className="mk-flow-card" role="status">
         <p className="mk-flow-title">Thank you, we have noted this</p>
-        <p className="mk-p">We will not ask you for a review again.</p>
+        <p className="mk-p">{copy.done}</p>
       </div>
     );
   if (state === 'invalid')
@@ -46,10 +53,8 @@ export function OptOutCard() {
     );
   return (
     <div className="mk-flow-card">
-      <p className="mk-flow-title">Don’t ask me for a review</p>
-      <p className="mk-p">
-        Confirm this, and we will send you no more e-mails asking for a review.
-      </p>
+      <p className="mk-flow-title">{copy.title}</p>
+      <p className="mk-p">{copy.text}</p>
       {state === 'error' && (
         <p className="mk-p" role="alert">
           That did not work. Please try again in a moment.

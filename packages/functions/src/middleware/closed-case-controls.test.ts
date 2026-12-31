@@ -138,6 +138,7 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   contactPause: [
     `PUT ${PAYOUT}/claims/c1/contact-pause`,
     `PUT ${PAYOUT}/claims/c1/review-opt-out`,
+    'PUT /api/admin/contact-history/claims/c1/opt-out',
   ],
   paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],
   payoutTasks: [`POST ${PAYOUT}/tasks/t1/resolve`],

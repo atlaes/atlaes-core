@@ -31,6 +31,7 @@ import { refundOrders } from '../../drizzle/schema/refund-orders';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimUrl, pageUrl, sendGprMail } from '../client-mails/gpr-mail';
 import { hasPrivacyStop } from '../client-mails/privacy-stop';
+import { optionalOptOutAt } from '../contact-history/permission';
 import { hasEffectiveWithdrawal } from '../contract-withdrawal';
 import { GPR_ELIG_LEAD_TYPES } from '../leads/gpr-eligibility';
 import { OpsSettingsService } from '../ops-settings';
@@ -105,7 +106,8 @@ async function stoppedAt(userId: string): Promise<Date | null> {
     .from(clientReminderStops)
     .where(eq(clientReminderStops.userId, userId))
     .limit(1);
-  return row?.at ?? null;
+  // Who wants no optional e-mails at all wants no reminders either.
+  return row?.at ?? (await optionalOptOutAt(userId));
 }
 
 const factsOf = (

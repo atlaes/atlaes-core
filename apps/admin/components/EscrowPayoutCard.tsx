@@ -66,7 +66,7 @@ import {
   inputClass,
 } from '@/components/ui';
 
-const TEMPLATE_LABELS: Record<string, string> = {
+export const TEMPLATE_LABELS: Record<string, string> = {
   E1R: 'E1R payout invitation (decision matched)',
   E2G: 'E2G first payout reminder',
   E2R: 'E2R payout reminder',
