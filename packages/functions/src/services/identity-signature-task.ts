@@ -18,12 +18,16 @@ import { closeForSource } from './staff-tasks/store';
 export const DIRECT_FORMS_HELP =
   'The client cannot sign online again after the submission yet, so the direct pack stays blocked. Today: ask the client to sign the corrected forms on paper and upload the scan to this claim. It is kept as proof, but the direct pack cannot use it. If the case goes to the law firm instead, confirm the scans under “Correct client details”.';
 
+export const signatureTaskPrefix = (claimId: string) =>
+  `identity_signatures:${claimId}:`;
+export const SIGNATURES_IN = 'The new signatures are in';
+
 export async function syncSignatureTask(
   tx: any,
   claimId: string,
   actorId: string | null
 ): Promise<void> {
-  const prefix = `identity_signatures:${claimId}:`;
+  const prefix = signatureTaskPrefix(claimId);
   const [claim] = await tx
     .select({
       firmPostedAt: claimsTable.lawFirmSubmittedAt,
@@ -59,7 +63,7 @@ export async function syncSignatureTask(
         actorId,
         reason: posted
           ? 'The application was posted; no new signature is asked for'
-          : 'The new signatures are in',
+          : SIGNATURES_IN,
       }
     );
     return;
@@ -67,7 +71,7 @@ export async function syncSignatureTask(
   const detail = `Signed with the old details: ${missing.map(paperLabel).join(', ')}. ${
     missing.includes('direct_forms')
       ? DIRECT_FORMS_HELP
-      : 'The claim is not released until the new papers are on file and confirmed under “Correct client details”.'
+      : 'The claim is not released, and its pack is neither handed out nor posted, until the new papers are on file and confirmed under “Correct client details”.'
   }`;
   if (!open.length)
     await addFirmTask(tx, {

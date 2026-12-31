@@ -39,6 +39,8 @@ const staffDecided = (s: OriginalsAdminState): boolean =>
 export function decisionText(s: OriginalsAdminState): string | null {
   const d = s.decision;
   if (!d) return null;
+  if (d.lapsed.length && d.needed)
+    return `Changed since staff decided: ${d.lapsed.join(', ')}. The originals stay needed until you check the office and decide again.`;
   if (d.lapsed.length)
     return `The decision of staff does not count any more. Changed since: ${d.lapsed.join(', ')}. The rule applies again; check the office and decide again.`;
   return d.source === 'staff' ? 'Decided by staff' : 'By the rule';
@@ -51,7 +53,9 @@ export function receiptMailText(s: OriginalsAdminState): string | null {
     return 'The receipt e-mail to the client stopped while it was being sent. Check whether the client got it; it is not sent again by itself.';
   if (status === 'sending') return 'The receipt e-mail is being sent.';
   if (status === 'failed')
-    return 'The receipt e-mail to the client was not sent. It is tried again every day.';
+    return s.state === 'received'
+      ? 'The receipt e-mail to the client was not sent. It is tried again every day.'
+      : 'The receipt e-mail to the client was not sent. It waits until both originals are here again.';
   return null;
 }
 

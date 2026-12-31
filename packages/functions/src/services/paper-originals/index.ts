@@ -69,7 +69,9 @@ import {
   eligibleOwner,
   insertTask,
 } from '../staff-tasks/store';
+import { syncSignatureTask } from '../identity-signature-task';
 import { requestMail } from './copy';
+import { CHECK_KEY, openCheckTask } from './exits';
 import { mailStuck, sendReceiptMail } from './receipt-mail';
 import {
   ORIGINALS_MARK,
@@ -108,8 +110,8 @@ async function lockedClaim(tx: any, claimId: string): Promise<ClaimRow> {
 
 /**
  * The row of a claim that needs originals, written the first time something
- * happens. The rule takes over a decision of staff that does not count any
- * more, and the history says why.
+ * happens. The rule takes over a "not needed" of staff that does not count
+ * any more; the history says why and staff are asked to look again.
  */
 async function ensureRow(
   tx: any,
@@ -117,8 +119,10 @@ async function ensureRow(
   view: OriginalsView,
   now = new Date()
 ): Promise<void> {
-  if (view.row && !view.lapsed.length) return;
-  const reason = view.lapsed.length
+  // A "needed" of staff stays theirs, also when it has to be looked at.
+  const takeOver = !!view.row && !view.row.needed && view.lapsed.length > 0;
+  if (view.row && !takeOver) return;
+  const reason = takeOver
     ? `${view.office ?? 'No office known'}. An earlier decision of staff does not count any more, changed since: ${view.lapsed.join(', ')}`
     : view.office;
   const rule = {
@@ -131,7 +135,7 @@ async function ensureRow(
     updatedAt: now,
   };
   const insert = tx.insert(paperOriginals).values({ claimId, ...rule });
-  if (!view.lapsed.length) {
+  if (!takeOver) {
     await insert.onConflictDoNothing({ target: paperOriginals.claimId });
     return;
   }
@@ -140,6 +144,7 @@ async function ensureRow(
     set: rule,
   });
   await addEvent(tx, { claimId, event: 'needed', actorId: null, note: reason });
+  await openCheckTask(tx, claimId, view, now);
 }
 
 async function addEvent(
@@ -254,6 +259,11 @@ export async function resetStalePacks(): Promise<number> {
 
 // ------------------------------------------------------------- the firm
 
+const paperNames = (papers: readonly PaperKey[]): string =>
+  papers
+    .map((k) => (k === 'poa' ? 'power of attorney' : 'payment declaration'))
+    .join(', ');
+
 function checkedDay(day: string): IsoDate {
   if (!isIsoDate(day))
     throw new PaperOriginalsError(
@@ -268,15 +278,17 @@ function checkedDay(day: string): IsoDate {
   return day;
 }
 
-/** The envelope cannot have come before `from`. */
-function notBefore(day: IsoDate, from: Date | null, what: string): void {
-  if (from && day < todayBerlin(from))
+/**
+ * An envelope may be older than the release to the firm, never older than
+ * the order.
+ */
+function notBeforeOrder(day: IsoDate, claim: ClaimRow): void {
+  if (claim.submittedAt && day < todayBerlin(claim.submittedAt))
     throw new PaperOriginalsError(
-      `Invalid date: the receipt cannot be before the day ${what}`,
+      'Invalid date: the receipt cannot be before the day of the order',
       400
     );
 }
-const RELEASED = 'the case was released to you';
 
 /** Under the claim's lock; the view must need originals. */
 async function openOriginals(tx: any, claim: ClaimRow): Promise<OriginalsView> {
@@ -303,7 +315,7 @@ const receivedNow = (day: string, now: Date, view: OriginalsView) => ({
   },
 });
 
-/** These papers are here; the other one stays as it is. */
+/** These papers are here; the other one stays. False: nothing was new. */
 async function saveReceipt(
   tx: any,
   claim: ClaimRow,
@@ -312,12 +324,12 @@ async function saveReceipt(
   named: readonly PaperKey[],
   day: IsoDate,
   now: Date
-): Promise<void> {
+): Promise<boolean> {
   const open = PAPERS.filter(
     (k) => named.includes(k) && view.papers[k] !== 'received'
   );
   // The second of two clicks changes nothing.
-  if (!open.length) return;
+  if (!open.length) return false;
   // Printed before the client's details were corrected: of no use.
   const last = await correctedOn(claim, tx);
   const got = view.row?.clientPrints;
@@ -355,6 +367,7 @@ async function saveReceipt(
     papers: open,
     receivedOn: day,
   });
+  return true;
 }
 
 /** "Eingang bestätigen": the firm has the named originals in its hands. */
@@ -368,7 +381,7 @@ export async function recordReceipt(
   await db.transaction(async (tx: any) => {
     const claim = await lockedClaim(tx, claimId);
     const view = await openOriginals(tx, claim);
-    notBefore(day, claim.lawFirmReleasedAt, RELEASED);
+    notBeforeOrder(day, claim);
     await saveReceipt(tx, claim, view, by, input.papers, day, now);
   });
   await sendReceiptMail(claimId, now);
@@ -392,7 +405,7 @@ export async function reportProblem(
   await db.transaction(async (tx: any) => {
     const claim = await lockedClaim(tx, claimId);
     const view = await openOriginals(tx, claim);
-    notBefore(day, claim.lawFirmReleasedAt, RELEASED);
+    notBeforeOrder(day, claim);
     await ensureRow(tx, claimId, view, now);
     const after = afterProblem(view.papers, bad);
     await tx
@@ -421,7 +434,7 @@ export async function reportProblem(
       claimId,
       title: 'Paper original missing or not usable',
       detail: [
-        `The law firm cannot use: ${bad.map((k) => (k === 'poa' ? 'power of attorney' : 'payment declaration')).join(', ')}.`,
+        `The law firm cannot use: ${paperNames(bad)}.`,
         note && `Note of the firm: ${note}`,
         'Ask the client for this paper only, under "Paper originals" on the claim page. The application cannot be posted before it is there.',
       ]
@@ -441,12 +454,15 @@ export async function reportProblem(
  */
 export async function recordEarlyReceipt(
   by: { userId: string; firmId: string },
-  input: { reference: string; receivedOn: string },
+  input: { reference: string; papers: PaperKey[]; receivedOn: string },
   now = new Date()
 ): Promise<void> {
   const day = checkedDay(input.receivedOn);
   const typed = input.reference.trim().slice(0, 40);
   if (!typed) throw new PaperOriginalsError('Invalid reference: enter it', 400);
+  const named = PAPERS.filter((k) => input.papers.includes(k));
+  if (!named.length)
+    throw new PaperOriginalsError('Invalid papers: name at least one', 400);
   const ref = readReference(typed);
   let done: string | null = null;
   if (ref) {
@@ -468,18 +484,16 @@ export async function recordEarlyReceipt(
         await db.transaction(async (tx: any) => {
           const claim = await lockedClaim(tx, found[0].id);
           const view = await openOriginals(tx, claim);
+          notBeforeOrder(day, claim);
           // Clicked twice, or recorded on the page of the case already.
-          if (view.state === 'received') return;
-          // After a problem the firm has to name what came.
-          if (view.state === 'incomplete')
-            throw new PaperOriginalsError('Name the papers on the case page');
-          notBefore(day, claim.submittedAt, 'of the order');
-          await saveReceipt(tx, claim, view, by, PAPERS, day, now);
+          if (!(await saveReceipt(tx, claim, view, by, named, day, now)))
+            return;
           await addEvent(tx, {
             claimId: claim.id,
             event: 'early_receipt',
             actorId: by.userId,
             lawFirmId: by.firmId,
+            papers: named,
             receivedOn: day,
             reference: typed,
           });
@@ -495,7 +509,7 @@ export async function recordEarlyReceipt(
     await sendReceiptMail(done, now);
     return;
   }
-  // One task per firm, reference and day, however often it is sent.
+  // One task per firm, day, papers and reference, however often it is sent.
   const same = ref ?? typed.replace(/\s+/g, ' ').toUpperCase();
   await db.transaction(async (tx: any) => {
     const { closures } = await OpsSettingsService.forStaffTasks(tx);
@@ -503,14 +517,14 @@ export async function recordEarlyReceipt(
       claimId: null,
       type: 'general',
       title: 'Paper originals at the law firm without a matching claim',
-      detail: `The law firm received originals on ${day} with the reference "${typed}". Find the claim and tell the firm.`,
+      detail: `The law firm received originals (${paperNames(named)}) on ${day} with the reference "${typed}". Find the claim and tell the firm.`,
       ownerId: await eligibleOwner(tx, 'general', null),
       dueDate: taskDueDate(
         'general',
         addDaysIso(todayBerlin(now), 1),
         closures
       ),
-      dedupeKey: `paper_originals_early:${by.firmId}:${day}:${same}`,
+      dedupeKey: `paper_originals_early:${by.firmId}:${day}:${named.join('+')}:${same}`,
       createdBy: null,
       rule: 'paper_originals_unmatched',
     });
@@ -520,6 +534,7 @@ export async function recordEarlyReceipt(
         event: 'early_receipt',
         actorId: by.userId,
         lawFirmId: by.firmId,
+        papers: named,
         receivedOn: day,
         reference: typed,
       });
@@ -536,9 +551,10 @@ export interface OriginalsAdminState {
   /** Null: the rule decides, nobody else did. */
   decision: {
     source: 'rule' | 'staff';
+    needed: boolean;
     reason: string | null;
     at: string;
-    /** Changed since: staff's decision does not count, the rule does. */
+    /** Changed since: staff have to decide again (state.ts, OriginalsView). */
     lapsed: string[];
   } | null;
   papers: PaperStates;
@@ -597,6 +613,7 @@ export async function originalsAdminState(
     needed: view.needed,
     decision: row && {
       source: row.source,
+      needed: row.needed,
       reason: row.reason,
       at: row.decidedAt.toISOString(),
       lapsed: view.lapsed,
@@ -661,6 +678,8 @@ export async function decideOriginals(
       note: reason,
     });
     await closeCheckTasks(tx, claimId, staffId);
+    // Papers by post need no scan; without the paper route they do again.
+    await syncSignatureTask(tx, claimId, staffId);
     return packFits(claim, input.needed);
   });
   // Also when an earlier reset failed. Until it is done the pack can be
@@ -673,8 +692,6 @@ export async function decideOriginals(
     input.needed ? 'Paper originals needed' : 'No paper originals needed'
   );
 }
-
-const CHECK_KEY = 'paper_originals_check';
 
 async function closeCheckTasks(tx: any, claimId: string, staffId: string) {
   const open: { key: string }[] = await tx
@@ -820,7 +837,8 @@ const clientHas = (
  */
 export async function openRequestTasks(now = new Date()): Promise<number> {
   const flow = await originalsFlow(db, now);
-  if (!flow.active || !flow.startsOn) return 0;
+  const startsOn = flow.active ? flow.startsOn : null;
+  const decided = sql`exists (select 1 from ${paperOriginals} where ${paperOriginals.claimId} = ${claimsTable.id})`;
   const claims = await db
     .select()
     .from(claimsTable)
@@ -828,12 +846,14 @@ export async function openRequestTasks(now = new Date()): Promise<number> {
       and(
         inArray(claimsTable.status, ONGOING),
         isNull(claimsTable.lawFirmSubmittedAt),
-        or(
-          // A day of margin for the time zone; the day itself is checked below.
-          sql`${claimsTable.submittedAt} >= ${addDaysIso(flow.startsOn, -1)}::date`,
-          // Older orders staff decided about.
-          sql`exists (select 1 from ${paperOriginals} where ${paperOriginals.claimId} = ${claimsTable.id})`
-        )
+        // Switched off: only what was decided before can need a new look.
+        startsOn
+          ? or(
+              // A day of margin for the time zone; the day is checked below.
+              sql`${claimsTable.submittedAt} >= ${addDaysIso(startsOn, -1)}::date`,
+              decided
+            )
+          : decided
       )
     );
   const { closures } = await OpsSettingsService.forStaffTasks(db);
@@ -848,10 +868,15 @@ export async function openRequestTasks(now = new Date()): Promise<number> {
     const due = {
       claimId,
       view,
-      isNew: orderedOn.get(claimId)! >= flow.startsOn,
+      isNew: !!startsOn && orderedOn.get(claimId)! >= startsOn,
     };
-    for (const t of [checkTask(due), askTask(due)]) {
-      if (!t) continue;
+    if (
+      (view.lapsed.length || (startsOn && undecided(due))) &&
+      (await openCheckTask(db, claimId, view, now))
+    )
+      opened++;
+    const t = startsOn && askTask(due);
+    if (t) {
       const task = await insertTask(db, {
         claimId,
         type: 'general',
@@ -880,19 +905,10 @@ interface Due {
   isNew: boolean;
 }
 
-function checkTask({ claimId, view, isNew }: Due) {
-  const { row, lapsed, facts } = view;
-  const undecided = view.need === 'check' && row?.source !== 'staff';
-  if (!lapsed.length && !(undecided && (isNew || row))) return null;
-  return {
-    key: `${CHECK_KEY}:${claimId}:${Object.values(facts).join('-')}`,
-    title: 'Decide whether the client has to post paper originals',
-    detail: lapsed.length
-      ? `Staff decided this before, but the details changed since: ${lapsed.join(', ')}. The rule counts until you decide again. Check the pension office, then decide under "Paper originals" on the claim page.`
-      : 'Clients with a link to Australia or an insurance number that starts with 28 may belong to an office that wants originals. Check the pension office, then decide under "Paper originals" on the claim page.',
-    rule: 'paper_originals_check',
-  };
-}
+const undecided = ({ view, isNew }: Due): boolean =>
+  view.need === 'check' &&
+  view.row?.source !== 'staff' &&
+  (isNew || !!view.row);
 
 function askTask({ claimId, view }: Due) {
   const { row, toAsk } = view;

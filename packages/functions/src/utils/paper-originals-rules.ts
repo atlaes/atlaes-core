@@ -49,16 +49,24 @@ const FACTS: [keyof DecisionFacts, string][] = [
   ['vsnrPrefix', 'insurance number'],
 ];
 
-/** What is not as it was at the decision, in words; empty: it still counts. */
+/**
+ * What is not as it was at the decision, in words; empty: it still counts.
+ * "Needed" rests on the office alone. "Not needed" also on the details that
+ * let the office be guessed: better one look too many.
+ */
 export const factsChanged = (
   before: DecisionFacts | null,
-  now: DecisionFacts
+  now: DecisionFacts,
+  needed: boolean
 ): string[] =>
-  FACTS.filter(([k]) => !before || before[k] !== now[k]).map(([, w]) => w);
+  FACTS.filter(
+    ([k]) => (k === 'carrier' || !needed) && (!before || before[k] !== now[k])
+  ).map(([, w]) => w);
 
 /**
- * Does the claim need them? A decision of staff counts for the office and
- * the details it was made for. Otherwise the rule answers: only for an
+ * Does the claim need them? "Not needed" by staff counts for the office and
+ * the details it was made for. "Needed" by staff stays until staff decide
+ * again, whatever changes. Otherwise the rule answers: only for an
  * order from the start day on, so that switching the flow on never stops a
  * case that is already under way. What was once needed stays needed as
  * long as the office asks for it, whatever the settings say later.
@@ -76,7 +84,10 @@ export function originalsApply(c: {
   startsOn: string | null;
 }): boolean {
   if (c.need === 'none') return false;
-  if (c.decision?.source === 'staff' && !c.decision.lapsed)
+  if (
+    c.decision?.source === 'staff' &&
+    (c.decision.needed || !c.decision.lapsed)
+  )
     return c.decision.needed;
   if (c.need !== 'required') return false;
   return (

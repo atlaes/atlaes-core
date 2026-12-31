@@ -166,7 +166,10 @@ export interface OriginalsView {
   office: string | null;
   facts: DecisionFacts;
   needed: boolean;
-  /** Changed since staff decided: their decision does not count any more. */
+  /**
+   * Changed since staff decided, so they have to look again. Until then
+   * their "needed" stays, and instead of "not needed" the rule counts.
+   */
   lapsed: string[];
   papers: PaperStates;
   state: OriginalsState;
@@ -199,7 +202,9 @@ export async function originalsOf(
     const row = byClaim.get(claim.id) ?? null;
     const prints = printsOf(claim);
     const lapsed =
-      row?.source === 'staff' ? factsChanged(row.decidedFor, facts) : [];
+      row?.source === 'staff'
+        ? factsChanged(row.decidedFor, facts, row.needed)
+        : [];
     // A received paper counts for the details it prints.
     const stateOf = (
       state: PaperState | undefined,
@@ -345,6 +350,9 @@ export async function firmOriginals(
 export const ORIGINALS_MISSING =
   'Invalid event: the two paper originals of this case are not both here and usable; please contact ATLAES';
 
+export const PACK_OUT_OF_DATE =
+  'Invalid event: download the submission package before recording the submission; the one on file is out of date';
+
 /** Asked before a posting is recorded, and again under the claim's lock. */
 export async function refusePostingWithoutOriginals(
   claimId: string,
@@ -358,8 +366,8 @@ export async function refusePostingWithoutOriginals(
   if (!claim) return;
   const view = (await originalsOf([claim], exec)).get(claimId);
   const needed = view?.needed ?? false;
-  if ((needed && view!.state !== 'received') || !packFits(claim, needed))
-    throw new Error(ORIGINALS_MISSING);
+  if (needed && view!.state !== 'received') throw new Error(ORIGINALS_MISSING);
+  if (!packFits(claim, needed)) throw new Error(PACK_OUT_OF_DATE);
 }
 
 /** False: the pack on file was built for the other kind of pages. */

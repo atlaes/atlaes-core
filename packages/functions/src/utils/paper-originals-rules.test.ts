@@ -62,10 +62,11 @@ describe('who needs paper originals', () => {
     expect(originalsApply({ ...c, need: 'none', decision: staff(true) })).toBe(
       false
     );
-    // Lapsed: the rule again.
+    // "Not needed" lapsed: the rule again.
     expect(originalsApply({ ...c, decision: staff(false, true) })).toBe(true);
+    // "Needed" stays until staff decide again.
     expect(originalsApply({ ...normal, decision: staff(true, true) })).toBe(
-      false
+      true
     );
   });
   it('what the rule needed stays needed for as long as the office does', () => {
@@ -75,11 +76,16 @@ describe('who needs paper originals', () => {
   });
   it('names what changed since a decision', () => {
     const { applies: _a, ...made } = facts;
-    expect(factsChanged(made, made)).toEqual([]);
-    expect(factsChanged(made, { ...made, carrier: 'OLB' })).toEqual([
-      'pension office',
-    ]);
-    expect(factsChanged(null, made)).toHaveLength(4);
+    expect(factsChanged(made, made, false)).toEqual([]);
+    for (const needed of [true, false])
+      expect(factsChanged(made, { ...made, carrier: 'OLB' }, needed)).toEqual([
+        'pension office',
+      ]);
+    // "Needed" is for the office, wherever the client lives.
+    const moved = { ...made, residence: 'NZ' };
+    expect(factsChanged(made, moved, true)).toEqual([]);
+    expect(factsChanged(made, moved, false)).toEqual(['country of residence']);
+    expect(factsChanged(null, made, false)).toHaveLength(4);
   });
 });
 

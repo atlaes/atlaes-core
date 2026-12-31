@@ -144,10 +144,16 @@ import {
   withOriginals,
 } from './paper-originals';
 import {
+  checkPosting,
+  packLinkStands,
+  refusePosting,
+  refuseUnsignedPack,
+  unsignedStop,
+} from './paper-originals/exits';
+import {
   firmOriginals,
-  refusePostingWithoutOriginals,
-  type FirmOriginals,
   packStillFits,
+  type FirmOriginals,
 } from './paper-originals/state';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
@@ -1476,7 +1482,8 @@ export class LawFirmService {
       [claim.submissionPackS3Key, claim.copyPdfS3Key].includes(packKey) &&
       !this.holdStop(claim) &&
       !this.downloadStop(claim, await this.endedStateOf(claimId)) &&
-      (packKey !== claim.submissionPackS3Key || !(await a1002RanOut(claim)))
+      (packKey !== claim.submissionPackS3Key ||
+        (!(await a1002RanOut(claim)) && (await packLinkStands(claim))))
     );
   }
 
@@ -1515,7 +1522,10 @@ export class LawFirmService {
     const ended = await this.endedStateOf(claimId);
     const stop = this.downloadStop(claim, ended);
     const refused =
-      stop ?? this.holdStop(claim) ?? (await this.oldA1002Stop(claim));
+      stop ??
+      this.holdStop(claim) ??
+      (await this.oldA1002Stop(claim)) ??
+      (await unsignedStop(claim));
     const hold = isStopped(claim) ? await openCorrectionHold(claimId) : null;
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
@@ -1705,8 +1715,9 @@ export class LawFirmService {
     };
     await refuseStopped(claim);
     if (kind === 'package') {
-      const tooOld = await this.oldA1002Stop(claim);
-      if (tooOld) throw new Error(`Invalid download: ${tooOld}`);
+      const refused =
+        (await this.oldA1002Stop(claim)) ?? (await unsignedStop(claim));
+      if (refused) throw new Error(`Invalid download: ${refused}`);
     }
 
     let key: string | null;
@@ -1998,6 +2009,7 @@ export class LawFirmService {
       this.downloadStop(now, await this.endedStateOf(claim.id, tx)) ??
       this.holdStop(now);
     if (stop) throw new Error(`Invalid download: ${stop}`);
+    await refuseUnsignedPack(tx, now);
     if (now.submissionPackS3Key) return now.submissionPackS3Key;
     this.refuseNewPackIfPosted(now);
     await keepOriginalsWithPack(tx, now, pack.manifest);
@@ -2595,6 +2607,8 @@ export class LawFirmService {
         .for('update');
       if (await waitsForFirm(claimId, tx))
         throw new Error(releaseBlockMessage('correction_hold', gate));
+      if (await signaturesMissing(claimId, tx))
+        throw new Error(releaseBlockMessage('signatures_missing', gate));
       const updated = await tx
         .update(claimsTable)
         .set({
@@ -3217,7 +3231,7 @@ export class LawFirmService {
     }
 
     if (input.event === 'submitted' && !postedAnyway)
-      await refusePostingWithoutOriginals(claimId);
+      await checkPosting(claimId);
 
     const next = nextCaseState(current, input.event);
     const now = new Date();
@@ -3261,7 +3275,7 @@ export class LawFirmService {
           : null;
       refusePostingDuringHold(correction, !!ended);
       if (input.event === 'submitted' && !postedAnyway)
-        await refusePostingWithoutOriginals(claimId, tx);
+        await refusePosting(claimId, tx);
       const posted =
         input.event === 'submitted'
           ? await this.versionPosted(tx, claimId, postedAnyway, {

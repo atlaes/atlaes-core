@@ -15,9 +15,11 @@ export interface OriginalsAdminState {
   needed: boolean;
   decision: {
     source: 'rule' | 'staff';
+    /** What was decided; `needed` above is what counts now. */
+    needed: boolean;
     reason: string | null;
     at: string;
-    /** Changed since: staff's decision does not count any more. */
+    /** Changed since: staff have to decide again. */
     lapsed: string[];
   } | null;
   papers: Record<PaperKey, 'awaited' | 'received' | 'problem'>;
@@ -131,6 +133,7 @@ export async function reportOriginals(
 
 export async function confirmByReference(body: {
   reference: string;
+  papers: PaperKey[];
   receivedOn: string;
 }): Promise<void> {
   await apiClient.post(`${FIRM}/by-reference`, body);

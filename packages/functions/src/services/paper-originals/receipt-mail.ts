@@ -2,7 +2,8 @@
  * "We've received your original documents" (launch handover ch. 04): once
  * per claim, after the firm's first receipt of both originals. Off until a
  * manager sets a start date; receipts recorded before that day are never
- * mailed. Taken in the database before it goes out; a failed one is tried
+ * mailed, and none goes out while an original is reported or out of date.
+ * Taken in the database before it goes out; a failed one is tried
  * again by the daily run without a new receipt, one that stopped in between
  * is not, because that mail may have left: staff get a task to look.
  */
@@ -22,6 +23,7 @@ import { hasPrivacyStop } from '../client-mails/privacy-stop';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
 import { isContactPaused } from '../payout-flow/readiness';
+import { originalsOf } from './state';
 import { PAPER_ORIGINALS_COPY_VERSION, receiptMail } from './copy';
 
 export const RECEIPT_MAILS_PER_RUN = 50;
@@ -75,7 +77,6 @@ export async function sendReceiptMail(
     if (!receiptMailFrom || todayBerlin(now) < receiptMailFrom) return null;
     const [row] = await db
       .select({
-        needed: paperOriginals.needed,
         completedAt: paperOriginals.completedAt,
         claim: claimsTable,
         email: users.email,
@@ -87,8 +88,7 @@ export async function sendReceiptMail(
       .where(and(eq(paperOriginals.claimId, claimId), untaken))
       .limit(1);
     if (
-      !row?.needed ||
-      !row.completedAt ||
+      !row?.completedAt ||
       todayBerlin(row.completedAt) < receiptMailFrom ||
       !['submitted', 'processing'].includes(row.claim.status ?? '') ||
       // Posted already: "we'll let you know when it has been sent" is late.
@@ -103,16 +103,27 @@ export async function sendReceiptMail(
       }))
     )
       return null;
-    const taken = await db
-      .update(paperOriginals)
-      .set({
-        receiptMailStatus: 'sending',
-        receiptMailTakenAt: now,
-        receiptMailAttempts: sql`${paperOriginals.receiptMailAttempts} + 1`,
-      })
-      .where(and(eq(paperOriginals.claimId, claimId), untaken))
-      .returning({ id: paperOriginals.claimId });
-    if (!taken.length) return null;
+    const taken = await db.transaction(async (tx: any) => {
+      // A report of the firm waits for this lock, or is seen here.
+      const [claim] = await tx
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      const view = (await originalsOf([claim], tx)).get(claimId);
+      if (!view?.needed || view.state !== 'received') return false;
+      const rows = await tx
+        .update(paperOriginals)
+        .set({
+          receiptMailStatus: 'sending',
+          receiptMailTakenAt: now,
+          receiptMailAttempts: sql`${paperOriginals.receiptMailAttempts} + 1`,
+        })
+        .where(and(eq(paperOriginals.claimId, claimId), untaken))
+        .returning({ id: paperOriginals.claimId });
+      return rows.length > 0;
+    });
+    if (!taken) return null;
     const ok = await sendGprMail(
       row.email,
       receiptMail(row.claim.firstName)
@@ -166,6 +177,9 @@ export async function sendDueReceiptMails(
         .where(
           and(
             eq(paperOriginals.needed, true),
+            // Not while the firm waits for a new one.
+            eq(paperOriginals.poaState, 'received'),
+            eq(paperOriginals.paymentState, 'received'),
             untaken,
             isNull(claimsTable.lawFirmSubmittedAt),
             inArray(claimsTable.status, ['submitted', 'processing']),

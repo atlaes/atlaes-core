@@ -12,8 +12,10 @@ import {
   ORIGINALS_DATE,
   ORIGINALS_RECEIVED,
   ORIGINALS_REFERENCE,
+  PAPER_LABELS,
   isReceiptDay,
   originalsConfirmed,
+  type PaperKey,
 } from '@/lib/portal/originals-texts';
 import {
   DateInput,
@@ -26,7 +28,7 @@ import {
 
 /**
  * An envelope for a case that is not in the Postausgang yet, by the
- * reference on it. The answer never says whether there is such a case.
+ * reference on it. The firm says which papers were in it. The answer never says whether there is such a case.
  */
 export function EarlyOriginalsCard() {
   const active = useQuery({
@@ -36,17 +38,20 @@ export function EarlyOriginalsCard() {
   });
   const [reference, setReference] = useState('');
   const [day, setDay] = useState('');
+  const [papers, setPapers] = useState<PaperKey[]>([]);
   const [done, setDone] = useState<string | null>(null);
   const save = useMutation({
-    mutationFn: () => confirmByReference({ reference, receivedOn: day }),
+    mutationFn: () =>
+      confirmByReference({ reference, papers, receivedOn: day }),
     onSuccess: () => {
       setDone(day);
       setReference('');
       setDay('');
+      setPapers([]);
     },
   });
   if (!active.data) return null;
-  const valid = !!reference.trim() && isReceiptDay(day);
+  const valid = !!reference.trim() && papers.length > 0 && isReceiptDay(day);
   return (
     <PortalCard title={ORIGINALS_RECEIVED}>
       <form
@@ -80,6 +85,25 @@ export function EarlyOriginalsCard() {
               className={portalInputClass}
             />
           </PortalField>
+        </div>
+        <div className="flex flex-col gap-2 text-[14px] text-[#181818]">
+          {PAPER_LABELS.map(([key, label]) => (
+            <label key={key} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={papers.includes(key)}
+                onChange={(e) => {
+                  setPapers(
+                    e.target.checked
+                      ? [...papers, key]
+                      : papers.filter((k) => k !== key)
+                  );
+                  setDone(null);
+                }}
+              />
+              {label}
+            </label>
+          ))}
         </div>
         {save.isError && (
           <Note tone="error">{portalError(save.error, SAVE_FAILED)}</Note>

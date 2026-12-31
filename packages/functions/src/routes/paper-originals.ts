@@ -6,7 +6,7 @@
  *      GET  /                    { active }: is the flow on?
  *      POST /claims/:id/receipt  { papers, receivedOn } these are here
  *      POST /claims/:id/problem  { papers, receivedOn, note? }
- *      POST /by-reference        { reference, receivedOn } an envelope for a
+ *      POST /by-reference        { reference, papers, receivedOn } for a
  *                                case the firm cannot open; the answer never
  *                                says whether there is one
  *  - `adminOriginals` → /api/admin/paper-originals. Closed to the caller
@@ -182,8 +182,12 @@ firmOriginals.post('/by-reference', async (c) => {
     return c.json({ success: false, error: 'Too many requests' }, 429);
   const b = await body(
     c,
-    z.object({ reference: z.string().trim().min(1).max(40), receivedOn: day }),
-    'Invalid reference: enter it and the day of receipt'
+    z.object({
+      reference: z.string().trim().min(1).max(40),
+      papers,
+      receivedOn: day,
+    }),
+    'Invalid reference: enter it, the papers and the day of receipt'
   );
   if ('refused' in b) return b.refused;
   return answer(c, () => recordEarlyReceipt(by(c), b.data));

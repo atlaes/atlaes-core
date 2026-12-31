@@ -101,7 +101,7 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
   ],
   // Paper originals
   [
-    /two paper originals of this case|so new originals are needed/,
+    /two paper originals of this case|so new originals are needed|has to sign papers of this case again/,
     ORIGINALS_DEFECT,
   ],
   [/day of receipt|the receipt cannot be/, RECEIPT_DAY],

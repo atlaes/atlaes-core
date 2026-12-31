@@ -17,7 +17,11 @@ import {
   originalsConfirmed,
   postingWaitsForOriginals,
 } from '../../../../apps/admin/lib/portal/originals-texts';
-import { ORIGINALS_MISSING } from '../services/paper-originals/state';
+import { SIGN_AGAIN } from '../services/paper-originals/exits';
+import {
+  ORIGINALS_MISSING,
+  PACK_OUT_OF_DATE,
+} from '../services/paper-originals/state';
 
 const at = (state: 'awaited' | 'incomplete' | 'received') => ({
   state,
@@ -72,13 +76,22 @@ describe('portal', () => {
             status: 400,
             data: {
               error:
-                'Invalid date: the receipt cannot be before the day the case was released to you',
+                'Invalid date: the receipt cannot be before the day of the order',
             },
           },
         },
         'x'
       )
     ).toBe('Bitte geben Sie ein gültiges Eingangsdatum ein.');
+    const german = (error: string) =>
+      portalError({ response: { status: 400, data: { error } } }, 'x');
+    for (const kind of ['download', 'event'])
+      expect(german(`Invalid ${kind}: ${SIGN_AGAIN}`)).toBe(
+        'Bitte wenden Sie sich an ATLAES. Der Antrag kann noch nicht versandt werden.'
+      );
+    expect(german(PACK_OUT_OF_DATE)).toBe(
+      'Bitte laden Sie zuerst die aktuellen Antragsunterlagen herunter.'
+    );
     expect(isReceiptDay('')).toBe(false);
     expect(isReceiptDay('2999-01-01')).toBe(false);
   });
@@ -121,11 +134,16 @@ describe('claim page and settings', () => {
   it('says that a decision no longer counts, and why', () => {
     const decision = {
       source: 'staff' as const,
+      needed: false,
       reason: 'x',
       at: '2027-02-01',
       lapsed: ['pension office'],
     };
     expect(decisionText({ ...s, decision })).toContain('pension office');
+    expect(decisionText({ ...s, decision })).toContain('The rule applies');
+    expect(
+      decisionText({ ...s, decision: { ...decision, needed: true } })
+    ).toContain('stay needed until');
     expect(decisionText(s)).toBeNull();
     const check = { ...s, needed: false, need: 'check' as const };
     expect(originalsSummary({ ...check, decision }).text).toMatch(/Check/);
@@ -138,7 +156,14 @@ describe('claim page and settings', () => {
       receiptMailText({ ...s, receiptMail: { status, sentAt: null, stuck } });
     expect(mail(null)).toBeNull();
     expect(mail('sent')).toBeNull();
-    expect(mail('failed')).toMatch(/tried again/);
+    expect(mail('failed')).toMatch(/waits until both/);
+    expect(
+      receiptMailText({
+        ...s,
+        state: 'received',
+        receiptMail: { status: 'failed', sentAt: null, stuck: false },
+      })
+    ).toMatch(/tried again every day/);
     expect(mail('sending', true)).toMatch(/Check whether/);
   });
   it('shows nothing while the flow is off', () => {
