@@ -11,6 +11,7 @@ import { statementLines } from '../../drizzle/schema/payout-queue';
 import { moneyWorld } from '../../test/money';
 import { setInvoiceProviderForTests } from '../invoicing';
 import { PayoutFlowService } from '../payout-flow';
+import { NAME_RULE } from './gpr-match';
 import { StatementImportService } from '.';
 import { listStatements } from './overview';
 import { similarCredits } from './duplicates';
@@ -42,10 +43,41 @@ afterAll(async () => {
   setInvoiceProviderForTests(null);
 });
 
+describe('name and amount without a reference', () => {
+  it('stay with a person, also when the decision agrees', async () => {
+    const c = await w.newCase();
+    const { lines } = await w.credits([
+      [`Rente Erstattung ${c.name}`, 4300],
+      [c.name, 4300],
+    ]);
+    await w.decide(c.id, 4300);
+    await recheck();
+    for (const id of lines)
+      expect(await w.line(id)).toMatchObject({
+        status: 'unmatched',
+        matchReason: 'ref_unclear',
+        suggestedClaimIds: [c.id],
+      });
+    expect(await w.releases(c.id)).toHaveLength(0);
+  });
+});
+
+/** The rule for a field that holds only the name is off; these keep it safe. */
+const withNameRule = () => {
+  beforeAll(() => {
+    NAME_RULE.nameAloneIsNoReference = true;
+  });
+  afterAll(() => {
+    NAME_RULE.nameAloneIsNoReference = false;
+  });
+};
+
 describe('a published decision', () => {
+  withNameRule();
+
   it('books the credit that waited for it, once, with the evidence', async () => {
     const c = await w.newCase();
-    const { lines } = await w.credits([[`Erstattung ${c.name}`, 4321.5]]);
+    const { lines } = await w.credits([[c.name, 4321.5]]);
     await recheck();
     expect(await w.line(lines[0])).toMatchObject({
       status: 'unmatched',
@@ -132,6 +164,8 @@ describe('a published decision', () => {
 });
 
 describe('a corrected decision', () => {
+  withNameRule();
+
   it('settles a known difference only when a manager corrected it', async () => {
     const [a, b] = [await w.newCase(), await w.newCase()];
     const { lines } = await w.credits([

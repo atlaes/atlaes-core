@@ -5,7 +5,8 @@
  * A mistyped Aktenzeichen ("6393-26"), an insurance number that is a digit
  * short or a bare "AZ" is not "no reference". The rule that books on name
  * and amount is only for texts without any, so in doubt this says yes, and
- * a person looks. Only numbers that cannot be a reference are left out:
+ * a person looks. The same goes for words without a number in the field for
+ * the reference ("Rente Erstattung"). Only numbers that cannot be a reference are left out:
  * dates, years, paragraphs of the law and amounts.
  */
 
@@ -35,11 +36,11 @@ const HARMLESS = [
 
 /** A word that announces a reference, also when none follows. */
 const ANNOUNCED =
-  /(?<![A-Z])(?:A\.?\s?Z\.?|AKTENZEICHEN|(?:UNSER|IHR)E?\s+ZEICHEN|V\.?S\.?N\.?R|RVNR|VERSICHERUNGS(?:NR|NUMMER)|VERS\.?\s?-?NR)(?![A-Z])/;
+  /(?<![A-Z])(?:A\.?\s?Z\.?|AKTENZEICHEN|(?:UNS(?:ER|\.)?|IHR)E?\s*ZEICHEN|V\.?S\.?N\.?R|R\.?V\.?\s?-?NR|VERSICHERUNGS(?:NR|NUMMER)|VERS\.?\s?-?NR)(?![A-Z])/;
 
 /** The same for the Aktenzeichen alone. */
 const ANNOUNCED_AZ =
-  /(?<![A-Z])(?:A\.?\s?Z\.?|AKTENZEICHEN|(?:UNSER|IHR)E?\s+ZEICHEN)(?![A-Z])/;
+  /(?<![A-Z])(?:A\.?\s?Z\.?|AKTENZEICHEN|(?:UNS(?:ER|\.)?|IHR)E?\s*ZEICHEN)(?![A-Z])/;
 
 /** Nearly an Aktenzeichen (6393-26, 06999-2026), nearly an insurance number. */
 const LOOKS_LIKE =
@@ -68,6 +69,19 @@ function without(text: string, known: string[]): string {
   for (const h of HARMLESS) rest = rest.replace(h, ' ');
   return rest;
 }
+
+/** The field for the reference holds something: a letter or a digit. */
+export const hasReferenceText = (reference: string | null): boolean =>
+  /[\p{L}\p{N}]/u.test(reference ?? '');
+
+/** More than what is known (names), days and amounts, also only a word. */
+export const hasOtherText = (text: string, known: string[]): boolean =>
+  hasReferenceText(
+    without(
+      text,
+      known.flatMap((k) => [k, ...normalizeText(k).split(' ')])
+    )
+  );
 
 /** Anything that may be a reference is left in the text. */
 export function hasUnclearReference(text: string, known: string[]): boolean {
