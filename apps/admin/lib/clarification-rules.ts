@@ -93,6 +93,50 @@ export function evidenceLine(i: ClarificationInterval): string {
 export const isTranslated = (german: string): boolean =>
   !!german.trim() && !/[[\]]/.test(german);
 
+/** As the server adds it to the reply, from the documents staff chose. */
+export function attachedText(fileNames: string[]): string | null {
+  if (!fileNames.length) return null;
+  return [
+    fileNames.length === 1
+      ? 'Folgender Nachweis zu diesem Zeitraum ist beigefügt:'
+      : 'Folgende Nachweise zu diesem Zeitraum sind beigefügt:',
+    ...fileNames.map((n) => `– ${n.replace(/\s+/g, ' ').trim()}`),
+  ].join('\n');
+}
+
+/** What "Ask again" sends. */
+export function askAgainBody(
+  c: Pick<Clarification, 'periods' | 'intervals' | 'officeDeadline'>,
+  v: {
+    reasons: Record<string, string>;
+    only: Record<string, boolean>;
+    questions: string;
+    sign: boolean;
+    dueDate: string;
+    officeDeadline: string;
+    mail: Clarification['askDraft'] | null;
+  }
+) {
+  return {
+    items: [...c.periods, ...c.intervals]
+      .filter((i) => v.reasons[i.id]?.trim())
+      .map((i) => ({
+        id: i.id,
+        reason: v.reasons[i.id].trim(),
+        ...(v.only[i.id] ? { evidenceOnly: true } : {}),
+      })),
+    questionsReason: v.questions.trim() || null,
+    sign: v.sign,
+    dueDate: v.dueDate || null,
+    // Only a new one: the old one may have passed.
+    officeDeadline:
+      v.officeDeadline && v.officeDeadline !== c.officeDeadline
+        ? v.officeDeadline
+        : null,
+    mail: v.mail,
+  };
+}
+
 /** Where the Kontenklärung is, in one line, and what comes next. */
 export function stageOf(
   c: Pick<

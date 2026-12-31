@@ -14,9 +14,11 @@ import {
 import {
   activityDe,
   dateDe,
+  attachedDe,
   intervalDe,
   NO_EVIDENCE_DE,
   replyDe,
+  saysAttached,
   supplementDe,
   untranslated,
 } from './texts';
@@ -187,12 +189,10 @@ describe('the German text', () => {
     activities: [act({ approximate: true, notes: 'Night shifts' })],
     explanation: null,
     noEvidence: false,
-    evidence: 0,
   };
   it('says that there is no proof only after the explicit statement', () => {
     expect(intervalDe(base)).not.toContain('Nachweis');
     expect(intervalDe({ ...base, noEvidence: true })).toContain(NO_EVIDENCE_DE);
-    expect(intervalDe({ ...base, evidence: 1 })).toContain('sind beigefügt');
     expect(NO_EVIDENCE_DE).toBe(
       'Für diesen Zeitraum liegen unserem Mandanten keine Nachweise mehr vor.'
     );
@@ -202,8 +202,36 @@ describe('the German text', () => {
     expect(text).toContain('2014 bis 2014 (ungefähre Angabe): Beschäftigung');
     expect(text).toContain('Vereinigte Staaten');
     expect(untranslated(text)).toBe(true);
-    expect(untranslated(supplementDe({ ...base, evidence: 0 }))).toBe(true);
-    expect(untranslated(supplementDe({ ...base, evidence: 1 }))).toBe(false);
+    expect(untranslated(supplementDe({ ...base, documents: false }))).toBe(
+      true
+    );
+    expect(untranslated(supplementDe({ ...base, documents: true }))).toBe(
+      false
+    );
+  });
+  it('says that documents are enclosed only by naming them', () => {
+    expect(attachedDe([])).toBe(null);
+    expect(attachedDe(['Payslip 2013.pdf'])).toBe(
+      'Folgender Nachweis zu diesem Zeitraum ist beigefügt:\n– Payslip 2013.pdf'
+    );
+    expect(attachedDe(['a.pdf', 'b\n.pdf'])).toBe(
+      'Folgende Nachweise zu diesem Zeitraum sind beigefügt:\n– a.pdf\n– b .pdf'
+    );
+    // No draft says it by itself.
+    for (const draft of [
+      intervalDe(base),
+      supplementDe({ ...base, documents: true }),
+    ])
+      expect(saysAttached(draft)).toBe(false);
+    for (const said of [
+      'Nachweise sind beigefügt.',
+      'Anbei der Nachweis.',
+      'Den Nachweis fügen wir bei.',
+      'Die Belege liegen bei.',
+      'Siehe die beigefügten Unterlagen',
+    ])
+      expect(saysAttached(said), said).toBe(true);
+    expect(saysAttached('Beschäftigung bei Test Works')).toBe(false);
   });
   it('names the case and the letter', () => {
     const text = replyDe({

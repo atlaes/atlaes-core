@@ -35,6 +35,7 @@ import {
 } from './rules';
 import {
   changed,
+  claimGoesOn,
   formsAfterChange,
   lockActive,
   note,
@@ -67,6 +68,7 @@ async function open(
   who: Who
 ): Promise<ClarificationRow> {
   const c = await lockActive(tx, claimId);
+  await claimGoesOn(claimId, !!who.byClient, tx);
   if (!who.byClient) {
     if (!who.via || !who.note?.trim())
       throw new ClientRequestError(

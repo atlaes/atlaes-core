@@ -72,6 +72,8 @@ export interface Clarification {
   createdAt: string;
   endedAt: string | null;
   endReason: string | null;
+  /** Ended with its claim: the letter's action still waits for the end. */
+  endedWithClaim: string | null;
   letter: {
     id: string;
     fileName: string;

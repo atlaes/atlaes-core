@@ -11,6 +11,7 @@ import {
   type ClarificationView,
 } from '@/lib/clarifications-api';
 import {
+  askAgainBody,
   CHECK_LABELS,
   DECISION_CHECK_LABELS,
   emptyLine,
@@ -183,7 +184,9 @@ export function ClarificationCard({
               change={change}
             />
           )}
-          {c.state !== 'ended' && <End busy={busy} change={change} />}
+          {(c.state !== 'ended' || c.endedWithClaim) && (
+            <End busy={busy} change={change} />
+          )}
           <details>
             <summary className="cursor-pointer text-gray-600">History</summary>
             <ul className="mt-2 space-y-1">
@@ -647,6 +650,7 @@ function AskAgain({ c, busy, change }: CardProps) {
   const [questions, setQuestions] = useState('');
   const [sign, setSign] = useState(c.form.used && !c.form.signedVersion);
   const [dueDate, setDueDate] = useState('');
+  const [deadline, setDeadline] = useState(c.officeDeadline ?? '');
   const [mail, setMail] = useState<Clarification['askDraft'] | null>(
     c.askDraft
   );
@@ -656,9 +660,15 @@ function AskAgain({ c, busy, change }: CardProps) {
         Ask the client again
       </Button>
     );
-  const items = [...c.periods, ...c.intervals].filter((i) =>
-    reasons[i.id]?.trim()
-  );
+  const body = askAgainBody(c, {
+    reasons,
+    only,
+    questions,
+    sign,
+    dueDate,
+    officeDeadline: deadline,
+    mail,
+  });
   return (
     <div className="space-y-3 rounded-md border border-gray-200 p-3">
       <p className="text-gray-600">
@@ -711,7 +721,14 @@ function AskAgain({ c, busy, change }: CardProps) {
           )}
         </>
       )}
-      <DateField label="Date for the client" value={dueDate} set={setDueDate} />
+      <div className="grid gap-2 sm:grid-cols-2">
+        <DateField label="Office deadline" value={deadline} set={setDeadline} />
+        <DateField
+          label="Date for the client"
+          value={dueDate}
+          set={setDueDate}
+        />
+      </div>
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
@@ -724,20 +741,10 @@ function AskAgain({ c, busy, change }: CardProps) {
       <div className="flex gap-2">
         <Button
           variant="primary"
-          disabled={busy || !(items.length || questions.trim() || sign)}
-          onClick={() =>
-            change('post', '/return', {
-              items: items.map((i) => ({
-                id: i.id,
-                reason: reasons[i.id].trim(),
-                ...(only[i.id] ? { evidenceOnly: true } : {}),
-              })),
-              questionsReason: questions.trim() || null,
-              sign,
-              dueDate: dueDate || null,
-              mail,
-            })
+          disabled={
+            busy || !(body.items.length || body.questionsReason || sign)
           }
+          onClick={() => change('post', '/return', body)}
         >
           Ask again
         </Button>

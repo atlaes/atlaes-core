@@ -2,6 +2,8 @@
  * Kontenklärung against PostgreSQL (launch task 88, handover v1.2): from the
  * letter over the client's answers to the record that it was forwarded.
  */
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
   afterAll,
   afterEach,
@@ -11,7 +13,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, inArray, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../utils/db';
 import {
@@ -19,14 +21,18 @@ import {
   clarificationForms,
   clarificationResponses,
 } from '../drizzle/schema/clarifications';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import { documentDispatches } from '../drizzle/schema/document-dispatches';
-import { letterActions } from '../drizzle/schema/letter-actions';
+import {
+  letterActionLinks,
+  letterActions,
+} from '../drizzle/schema/letter-actions';
 import { signatures } from '../drizzle/schema/shared';
 import { a0111 } from '../services/clarifications/a0111';
-import { pagesOf } from '../services/clarifications/staff';
+import { savePeriod } from '../services/clarifications/answers';
+import { cancel, pagesOf } from '../services/clarifications/staff';
 import { NO_EVIDENCE_DE } from '../services/clarifications/texts';
 import { LawFirmService } from '../services/law-firm';
 import { todayBerlin } from '../services/payout-flow/deadlines';
@@ -532,6 +538,241 @@ describe('Kontenklärung', () => {
         .from(clarificationResponses)
         .where(eq(clarificationResponses.clarificationId, s.id))
     ).toHaveLength(2);
+  });
+
+  /** Answered in the account; `files` go with the second period. */
+  async function answeredCase(files: string[] = []) {
+    const c = await newCase();
+    const ids = await w.asked(c);
+    const { requestId } = ids;
+    await w.confirmPeriods(c, requestId);
+    ok(await save(c, requestId, 0, [activity({ from: '2013', to: '2014' })]));
+    ok(await save(c, requestId, 1, [activity({ from: '2016', to: '2016' })]));
+    const { intervals } = await stateOf(c);
+    for (const name of files)
+      ok(
+        await mine(
+          c,
+          'POST',
+          `${requestId}/files`,
+          upload({ intervalId: intervals[1].id }, name)
+        )
+      );
+    ok(await mine(c, 'POST', `${requestId}/submit`, {}));
+    return { c, ...ids };
+  }
+
+  it('documents are enclosed only when chosen, and named', async () => {
+    const { c } = await answeredCase(['degree.png', 'other.png']);
+    let s = await stateOf(c);
+    const [first, second] = s.intervals;
+    expect(second.draft).not.toContain('beigefügt');
+    const review = (i: any, germanText: string, evidenceIds: string[]) =>
+      staff(c, 'POST', `/review/${i.id}`, {
+        version: i.version,
+        germanText,
+        evidenceIds,
+      });
+    const said = 'Nachweise zu diesem Zeitraum sind beigefügt.';
+    for (const i of [first, second])
+      expect((await review(i, said, [])).body.code).toBe('no_documents');
+    expect((await review(second, 'Zeitraum 2016:', [])).body.code).toBe(
+      'no_text'
+    );
+    const degree = second.evidence.find(
+      (e: any) => e.fileName === 'degree.png'
+    );
+    ok(await review(second, second.draft, [degree.id]));
+    s = await stateOf(c);
+    for (const i of [...s.periods, s.intervals[0]])
+      ok(await review(i, i.draft, []));
+    ok(await staff(c, 'POST', '/approve'));
+    const [reply] = (await stateOf(c)).responses;
+    expect(reply.germanText).toContain(
+      'Folgender Nachweis zu diesem Zeitraum ist beigefügt:\n– degree.png'
+    );
+    expect(reply.germanText).not.toContain('other.png');
+    expect(reply.germanText.match(/beigefügt/g)).toHaveLength(1);
+
+    // Nothing chosen after all: a new reply, without the sentence.
+    const now = (await stateOf(c)).intervals[1];
+    ok(await review(now, now.draft, []));
+    ok(await staff(c, 'POST', '/approve'));
+    const [next] = (await stateOf(c)).responses;
+    expect(next.version).toBe(2);
+    expect(next.germanText).not.toContain('beigefügt');
+  });
+
+  it('nothing is answered or uploaded once the claim has ended', async () => {
+    type Case = Awaited<ReturnType<typeof newCase>>;
+    const status = (value: string) => (c: Case) =>
+      db
+        .update(claimsTable)
+        .set({ status: value })
+        .where(eq(claimsTable.id, c.id));
+    const endings: [string, (c: Case) => Promise<unknown>][] = [
+      ['rejected', status('rejected')],
+      ['completed', status('completed')],
+      [
+        'withdrawn',
+        (c) =>
+          db.insert(contractWithdrawals).values({
+            claimId: c.id,
+            userId: c.userId,
+            policyVersion: 'test',
+            declarationText: 'test',
+          }),
+      ],
+    ];
+    for (const [how, end] of endings) {
+      const c = await newCase();
+      const { requestId, actionId } = await w.asked(c);
+      ok(await save(c, requestId, 0, [activity({ from: '2013' })]));
+      const { clarification } = ok(await mine(c, 'GET', requestId));
+      const [i] = clarification.intervals;
+      const [p] = clarification.periods;
+      const stored = w.files.size;
+      await end(c);
+      for (const [method, path, body] of [
+        [
+          'PUT',
+          `intervals/${i.id}`,
+          { version: i.version, activities: [], noEvidence: true },
+        ],
+        ['PUT', `periods/${p.id}`, { version: p.version, answer: 'confirmed' }],
+        ['POST', 'files', upload({ intervalId: i.id })],
+        ['POST', 'submit', {}],
+      ] as const) {
+        const r = await mine(c, method, `${requestId}/${path}`, body);
+        expect([r.status, r.body.code], `${how} ${path}`).toEqual([
+          409,
+          'claim_ended',
+        ]);
+        expect(JSON.stringify(r.body)).toContain('Your claim has ended');
+      }
+      expect(w.files.size).toBe(stored);
+      expect(ok(await mine(c, 'GET', requestId)).clarification.state).toBe(
+        'closed'
+      );
+      // Staff see it as ended, and cannot enter an answer either.
+      const s = await stateOf(c);
+      expect(s).toMatchObject({ state: 'ended', endedWithClaim: how });
+      expect(s.endReason).toContain(how);
+      // (with access to the closed case, which the routes check first).
+      const actor = { id: w.ids.case_manager, email: '', role: 'admin' };
+      await expect(
+        savePeriod(
+          c.id,
+          p.id,
+          {
+            version: p.version,
+            answer: 'confirmed',
+            correctedFrom: null,
+            correctedTo: null,
+            comment: null,
+          },
+          { actorId: actor.id, via: 'phone', note: 'Call' }
+        )
+      ).rejects.toMatchObject({ code: 'claim_ended' });
+      // The letter's action is not stuck: staff can still end it.
+      expect(await statusOf(actionId)).toBe('open');
+      await cancel(c.id, 'Claim ended', actor as never);
+      expect(await statusOf(actionId)).toBe('not_needed');
+    }
+  });
+
+  it('"Ask again" with a new office deadline moves the client and the tasks', async () => {
+    const { c, actionId, requestId } = await answeredCase();
+    const s = await stateOf(c);
+    expect(s.officeDeadline).toBe(inDays(60));
+    const again = (over: object) =>
+      staff(c, 'POST', '/return', {
+        items: [{ id: s.intervals[1].id, reason: 'Your degree, please' }],
+        ...over,
+      });
+    // After the old deadline: only with the new one.
+    expect((await again({ dueDate: inDays(80) })).body.code).toBe(
+      'after_office_deadline'
+    );
+    expect(
+      (await again({ dueDate: inDays(95), officeDeadline: inDays(90) })).body
+        .code
+    ).toBe('after_office_deadline');
+    ok(await again({ dueDate: inDays(80), officeDeadline: inDays(90) }));
+    expect(await stateOf(c)).toMatchObject({
+      state: 'with_customer',
+      officeDeadline: inDays(90),
+      request: { dueDate: inDays(80) },
+    });
+    expect(
+      await one(clientRequests, eq(clientRequests.id, requestId))
+    ).toMatchObject({ officeDeadline: inDays(90), dueDate: inDays(80) });
+    expect(await w.taskOf(`letter_action:${actionId}`)).toMatchObject({
+      status: 'open',
+      dueDate: inDays(80),
+      hardDeadline: inDays(90),
+    });
+    expect(ok(await mine(c, 'GET', requestId)).clarification.dueDate).toBe(
+      inDays(80)
+    );
+  });
+
+  it('a new deadline counts over the one of a later letter, also without a client date', async () => {
+    const { c, actionId } = await answeredCase();
+    const later = await w.letter(c, `${c.letter}\nErinnerung`);
+    await db.insert(letterActionLinks).values({
+      actionId,
+      letterId: later,
+      role: 'reminder',
+      deadline: inDays(20),
+    } as never);
+    const s = await stateOf(c);
+    expect(s.officeDeadline).toBe(inDays(20));
+    ok(
+      await staff(c, 'POST', '/return', {
+        items: [{ id: s.intervals[1].id, reason: 'Your degree, please' }],
+        officeDeadline: inDays(90),
+      })
+    );
+    expect((await stateOf(c)).officeDeadline).toBe(inDays(90));
+    expect(await w.taskOf(`letter_action:${actionId}`)).toMatchObject({
+      status: 'open',
+      dueDate: inDays(90),
+      hardDeadline: inDays(90),
+    });
+  });
+
+  it('the check on what a request accepts keeps the values of every lane', async () => {
+    const statements = readFileSync(
+      join(__dirname, '../drizzle/migrations/0138_clarification_requests.sql'),
+      'utf8'
+    ).split('--> statement-breakpoint');
+    const undo = new Error('undo');
+    await db
+      .transaction(async (tx: any) => {
+        for (let n = 0; n < 2; n++) {
+          for (const q of statements) await tx.execute(sql.raw(q));
+          const result = await tx.execute(
+            sql`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'client_requests_accepts_check'`
+          );
+          const rows = result.rows ?? result;
+          expect(rows).toHaveLength(1);
+          expect(
+            [...rows[0].def.matchAll(/'(\w+)'/g)].map((m: any) => m[1]).sort()
+          ).toEqual([
+            'both',
+            'children',
+            'files',
+            'questions',
+            'signature',
+            'text',
+          ]);
+        }
+        throw undo;
+      })
+      .catch((e: unknown) => {
+        if (e !== undo) throw e;
+      });
   });
 
   it('shows the client only the chosen pages of the letter', async () => {

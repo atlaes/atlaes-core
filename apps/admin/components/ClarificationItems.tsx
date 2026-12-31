@@ -11,6 +11,7 @@ import type {
 import {
   ACTIVITY_LABELS,
   activityLine,
+  attachedText,
   evidenceLine,
   hasPlace,
   isTranslated,
@@ -371,6 +372,9 @@ function Review({
   const [chosen, setChosen] = useState(
     files.filter((f) => f.selected).map((f) => f.id)
   );
+  const attached = attachedText(
+    files.filter((f) => chosen.includes(f.id) && !f.sent).map((f) => f.fileName)
+  );
   return (
     <div className="space-y-3 rounded-md bg-gray-50 p-3">
       <Field
@@ -401,6 +405,12 @@ function Review({
           Send with it: {f.fileName}
         </label>
       ))}
+      {attached && (
+        <p className="whitespace-pre-line text-sm text-gray-600">
+          Added under the text by itself:{'\n'}
+          <span lang="de">{attached}</span>
+        </p>
+      )}
       <div className="flex gap-2">
         <Button
           size="sm"

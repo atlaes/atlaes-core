@@ -36,8 +36,10 @@ import { letterTexts } from '../../drizzle/schema/letter-texts';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { can } from '../../utils/staff-roles';
 import { whenTableExists } from '../../utils/missing-table';
+import { countingDeadline } from '../../utils/letter-actions';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import type { ClientMessageInput } from '../client-messages';
+import type { EndedState } from '../claim-ended';
 import {
   checkClientDate,
   latestClientDates,
@@ -57,8 +59,17 @@ import {
   reopenRequest,
   returnRequest,
 } from '../client-requests/store';
-import { letterDatesOf } from '../letter-actions/deadline';
-import { finishIfSettled, setStatus } from '../letter-actions/state';
+import {
+  deadlineOf,
+  letterDatesOf,
+  lettersAbout,
+} from '../letter-actions/deadline';
+import {
+  correctDeadline,
+  finishIfSettled,
+  moveTask,
+  setStatus,
+} from '../letter-actions/state';
 import { isActive } from '../client-requests/rules';
 import { todayBerlin } from '../payout-flow/deadlines';
 import { people } from '../staff-tasks';
@@ -83,6 +94,8 @@ import {
 import {
   allAccepted,
   changed,
+  claimEnded,
+  claimGoesOn,
   currentOf,
   flagsIn,
   forwardedOn,
@@ -103,6 +116,7 @@ import {
 import { answeredText, markAnswered, missingIn } from './submit';
 import {
   askDraft,
+  attachedDe,
   intervalDe,
   NO_EVIDENCE_DE,
   periodDe,
@@ -110,6 +124,7 @@ import {
   REQUEST_BUTTON,
   REQUEST_TEXT,
   REQUEST_TITLE,
+  saysAttached,
   supplementDe,
   untranslated,
 } from './texts';
@@ -193,8 +208,14 @@ const draftOf = (
   const fresh = evidence.filter((e) => !before?.evidence.has(e.documentId));
   const span = { ...i, from: i.fromDate, to: i.toDate };
   return before
-    ? supplementDe({ ...span, evidence: fresh.length })
-    : intervalDe({ ...span, evidence: fresh.length });
+    ? supplementDe({ ...span, documents: fresh.length > 0 })
+    : intervalDe(span);
+};
+
+const ENDED_WITH_CLAIM: Record<EndedState, string> = {
+  withdrawn: 'The claim was withdrawn',
+  rejected: 'The claim was rejected',
+  completed: 'The claim is completed',
 };
 
 export async function state(claimId: string, viewer: TaskViewer) {
@@ -207,6 +228,8 @@ export async function state(claimId: string, viewer: TaskViewer) {
   const mayAsk = can(viewer.role, 'customer.contact');
   if (!c) return { claimId, startable, clarification: null, mayAsk };
   const p = await partsOf(c.id);
+  // Nothing is written when a claim ends: it is read here.
+  const ended = c.state === 'ended' ? null : await claimEnded(claimId);
   const letter = await letterOf(c.letterId);
   const [request]: ClientRequestRow[] = c.requestId
     ? await db
@@ -255,13 +278,18 @@ export async function state(claimId: string, viewer: TaskViewer) {
     mayAsk,
     clarification: {
       id: c.id,
-      state: c.state,
+      state: ended ? ('ended' as const) : c.state,
+      /** Ended with its claim; staff can still close it for the letter. */
+      endedWithClaim: ended,
       scope: c.scope,
       createdAt: c.createdAt.toISOString(),
       endedAt: c.endedAt?.toISOString() ?? null,
-      endReason: c.endReason,
+      endReason: ended ? ENDED_WITH_CLAIM[ended] : c.endReason,
       letter: letter ? letterView(letter) : null,
-      officeDeadline: request?.officeDeadline ?? action?.officeDeadline ?? null,
+      // Of the newest letter about it, as the tasks have it.
+      officeDeadline: action
+        ? await deadlineOf(db, action)
+        : (request?.officeDeadline ?? null),
       request: request
         ? {
             id: request.id,
@@ -431,6 +459,7 @@ export async function saveRecord(
     );
   await db.transaction(async (tx: Exec) => {
     const c = await lockActive(tx, claimId);
+    await claimGoesOn(claimId, false, tx);
     if (c.state !== 'internal_review')
       throw refuse(
         'The client was asked already. Ask again for single periods instead.'
@@ -544,6 +573,7 @@ export async function setExcerpt(
   await stored(s3Key, file.bytes, type, () =>
     db.transaction(async (tx: Exec) => {
       const c = await lockActive(tx, claimId);
+      await claimGoesOn(claimId, false, tx);
       const documentId = await insertDocument(
         tx,
         claim.userId!,
@@ -722,6 +752,40 @@ export interface AskAgainInput {
   mail?: ClientMessageInput | null;
 }
 
+const NEW_DEADLINE = 'New deadline of the pension office';
+
+/**
+ * The office gave a new deadline: on the letter whose date counts, so that
+ * the client's date and every task go by it. Before the request opens
+ * again, or its tasks would be held by the old one. Null: no letter action,
+ * the request keeps the date itself.
+ */
+async function newDeadline(
+  tx: Exec,
+  c: ClarificationRow,
+  deadline: string,
+  by: { actorId: string }
+): Promise<LetterActionRow | null> {
+  const [action]: LetterActionRow[] = await tx
+    .select()
+    .from(letterActions)
+    .where(eq(letterActions.clientRequestId, c.requestId!))
+    .for('update');
+  if (!action) return null;
+  // With letters of no known order the earliest counts: each one that would
+  // hold the new date back gets it.
+  for (const _ of (await lettersAbout(tx, [action])).get(action.id) ?? []) {
+    const now = (await lettersAbout(tx, [action])).get(action.id)!;
+    const counts = countingDeadline(now) ?? now[0];
+    if (counts.deadline === deadline) break;
+    await correctDeadline(tx, action, counts, deadline, {
+      ...by,
+      reason: NEW_DEADLINE,
+    });
+  }
+  return action;
+}
+
 /** Back to the client, for these items only. The others are not touched. */
 export async function askAgain(
   claimId: string,
@@ -807,11 +871,20 @@ export async function askAgain(
           }
         : {}),
     });
+    const action = deadline ? await newDeadline(tx, c, deadline, by) : null;
     const r = await reopenRequest(tx, c.requestId, by, {
       reason: reasons.join('\n').slice(0, 1000),
       dueDate,
-      ...(deadline ? { officeDeadline: deadline } : {}),
+      ...(deadline && !action ? { officeDeadline: deadline } : {}),
     });
+    // Without a date for the client the letter's task goes by the office's.
+    if (action && !dueDate)
+      await moveTask(
+        tx,
+        action.id,
+        { ...by, reason: NEW_DEADLINE },
+        () => deadline!
+      );
     checkClientDate(
       dueDate,
       (await latestClientDates(tx, [r])).get(r.id) ?? null,
@@ -849,6 +922,7 @@ export async function reviewItem(
     );
   await db.transaction(async (tx: Exec) => {
     const c = await lockActive(tx, claimId);
+    await claimGoesOn(claimId, false, tx);
     if (c.state !== 'response_received')
       throw refuse('The client has not answered yet');
     const p = await partsOf(c.id, tx);
@@ -865,6 +939,25 @@ export async function reviewItem(
     const files = p.evidence.filter((e) => e.intervalId === itemId);
     if (input.evidenceIds.some((id) => !files.some((f) => f.id === id)))
       throw changed();
+    const sent = await forwardedOn(
+      claimId,
+      p.responses.map((r) => r.id),
+      tx
+    );
+    const has = toldOffice(p, sent).get(itemId)?.evidence;
+    const attached = files.some(
+      (f) => input.evidenceIds.includes(f.id) && !has?.has(f.documentId)
+    );
+    if (!attached && saysAttached(german))
+      throw refuse(
+        'The text says that something is enclosed, but no new document is chosen for this period. Choose it, or take the sentence out.',
+        'no_documents'
+      );
+    if (!attached && german.endsWith(':'))
+      throw refuse(
+        'The text says nothing yet. Write what the office should know, or choose a document.',
+        'no_text'
+      );
     const set = {
       germanText: german,
       status: 'accepted' as const,
@@ -942,6 +1035,8 @@ export async function approve(
     const letterDate = letter
       ? ((await letterDatesOf(tx, [letter])).get(letter.id) ?? null)
       : null;
+    const fileName = (documentId: string) =>
+      p.evidence.find((e) => e.documentId === documentId)!.fileName;
     const [response] = await tx
       .insert(clarificationResponses)
       .values({
@@ -952,7 +1047,11 @@ export async function approve(
           vsnr: claim.vsnr,
           letterDate,
           items: [
-            ...items.map((i) => i.germanText),
+            ...items.map((i) =>
+              [i.germanText, attachedDe(i.evidence.map(fileName))]
+                .filter(Boolean)
+                .join('\n')
+            ),
             ...(form && !formSent
               ? ['Den unterschriebenen Vordruck A0111 fügen wir bei.']
               : []),

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  askAgainBody,
+  attachedText,
   CHECK_LABELS,
   DECISION_CHECK_LABELS,
   emptyLine,
@@ -21,6 +23,7 @@ import {
   NEEDS_INSTITUTION,
   REVIEW_CHECKS,
 } from '../services/clarifications/rules';
+import { attachedDe } from '../services/clarifications/texts';
 
 const interval = (v: Partial<ClarificationInterval>) =>
   ({ evidence: [], noEvidence: false, ...v }) as ClarificationInterval;
@@ -114,6 +117,40 @@ describe('Kontenklärung card', () => {
     expect(
       c({ responses: [{ ready: false, forwardedOn: '2027-01-01' }] }).label
     ).toBe('Sent to the pension office');
+  });
+
+  it('sends a new office deadline with "Ask again", never the old one', () => {
+    const c = {
+      periods: [{ id: 'p' }],
+      intervals: [{ id: 'i' }],
+      officeDeadline: '2027-02-01',
+    } as unknown as Clarification;
+    const v = {
+      reasons: { i: ' The degree ', p: ' ' },
+      only: { i: true },
+      questions: '',
+      sign: false,
+      dueDate: '2027-02-20',
+      officeDeadline: '2027-03-01',
+      mail: null,
+    };
+    expect(askAgainBody(c, v)).toEqual({
+      items: [{ id: 'i', reason: 'The degree', evidenceOnly: true }],
+      questionsReason: null,
+      sign: false,
+      dueDate: '2027-02-20',
+      officeDeadline: '2027-03-01',
+      mail: null,
+    });
+    for (const officeDeadline of ['2027-02-01', ''])
+      expect(askAgainBody(c, { ...v, officeDeadline }).officeDeadline).toBe(
+        null
+      );
+  });
+
+  it('shows the sentence about documents as the server writes it', () => {
+    for (const names of [[], ['a.pdf'], ['a.pdf', 'b  c.pdf']])
+      expect(attachedText(names)).toBe(attachedDe(names));
   });
 
   it('says who gave an answer, and how', () => {

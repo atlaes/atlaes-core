@@ -4,7 +4,7 @@
  * of forwarded documents). Writes nothing to the claim itself.
  */
 
-import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import {
@@ -30,6 +30,7 @@ import {
 import { documents } from '../../drizzle/schema/shared';
 import type { ResponseItem } from '../../drizzle/schema/clarifications';
 import type { LetterActionRow } from '../../drizzle/schema/letter-actions';
+import { endedState, type EndedState } from '../claim-ended';
 import { ClientRequestError, lockClaim } from '../client-requests/store';
 import { a0111, a0111Values, contentKeyOf, type A0111Values } from './a0111';
 import { flagsOf, type Flag } from './rules';
@@ -100,6 +101,33 @@ export async function lockActive(
     .for('update');
   if (!row) throw refuse('There is no open Kontenklärung on this claim');
   return row;
+}
+
+/** Withdrawn, rejected or completed; null while the claim goes on. */
+export async function claimEnded(
+  claimId: string,
+  exec: Exec = db
+): Promise<EndedState | null> {
+  const [row] = await exec
+    .select({ ended: sql<EndedState | null>`${endedState}` })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  return row?.ended ?? null;
+}
+
+/** Nothing is answered, uploaded or prepared once the claim has ended. */
+export async function claimGoesOn(
+  claimId: string,
+  byClient: boolean,
+  exec: Exec = db
+): Promise<void> {
+  if (await claimEnded(claimId, exec))
+    throw refuse(
+      byClient
+        ? 'Your claim has ended, so we do not need these answers any more. Nothing was saved. Please contact us if you have a question.'
+        : 'The claim has ended: nothing can be changed in the Kontenklärung any more',
+      'claim_ended'
+    );
 }
 
 export async function patch(

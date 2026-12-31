@@ -68,7 +68,6 @@ export function intervalDe(i: {
   activities: Activity[];
   explanation: string | null;
   noEvidence: boolean;
-  evidence: number;
 }): string {
   return [
     `Zeitraum ${spanDe(i)}:`,
@@ -76,29 +75,46 @@ export function intervalDe(i: {
       .sort((a, b) => a.from.localeCompare(b.from))
       .map(activityDe),
     i.explanation?.trim() ? translate(i.explanation) : null,
-    i.noEvidence
-      ? NO_EVIDENCE_DE
-      : i.evidence
-        ? 'Nachweise zu diesem Zeitraum sind beigefügt.'
-        : null,
+    i.noEvidence ? NO_EVIDENCE_DE : null,
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-/** Something more about a period the office has our answer for already. */
+/**
+ * Something more about a period the office has our answer for already.
+ * `documents`: there are new ones to choose, which are the answer then.
+ */
 export const supplementDe = (
-  i: Span & { noEvidence: boolean; evidence: number }
+  i: Span & { noEvidence: boolean; documents: boolean }
 ): string =>
   [
     `Zeitraum ${spanDe(i)}:`,
     'Ergänzend zu unserer bisherigen Stellungnahme teilen wir Ihnen mit:',
-    i.noEvidence
-      ? NO_EVIDENCE_DE
-      : i.evidence
-        ? 'Weitere Nachweise zu diesem Zeitraum sind beigefügt.'
-        : '[ERGÄNZEN]',
+    i.noEvidence ? NO_EVIDENCE_DE : i.documents ? null : '[ERGÄNZEN]',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+/**
+ * What goes with the text of a period: written by the platform from the
+ * documents staff chose, so that it never names others. Null without any.
+ */
+export function attachedDe(fileNames: string[]): string | null {
+  if (!fileNames.length) return null;
+  return [
+    fileNames.length === 1
+      ? 'Folgender Nachweis zu diesem Zeitraum ist beigefügt:'
+      : 'Folgende Nachweise zu diesem Zeitraum sind beigefügt:',
+    ...fileNames.map((n) => `– ${n.replace(/\s+/g, ' ').trim()}`),
   ].join('\n');
+}
+
+/** Says that something is enclosed, in any of the usual ways. */
+export const saysAttached = (german: string): boolean =>
+  /beigef[üu]gt|beigelegt|beiliegend|\banbei\b|lieg(t|en) bei\b|f[üu]gen wir\b[^.]*\bbei\b|\bin der anlage|\bals anlage/i.test(
+    german
+  );
 
 export function periodDe(p: {
   from: string;

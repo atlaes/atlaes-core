@@ -42,6 +42,8 @@ import {
 } from './rules';
 import {
   changed,
+  claimEnded,
+  claimGoesOn,
   currentOf,
   flagsIn,
   keyNow,
@@ -126,6 +128,7 @@ async function own(userId: string, requestId: string, writing: boolean) {
   const c = request.accepts === 'questions' ? await currentOf(claim.id) : null;
   if (!c || c.requestId !== requestId)
     throw new ClientRequestError('Task not found', 404);
+  if (writing) await claimGoesOn(claim.id, true);
   return { request, claim, c };
 }
 
@@ -206,10 +209,16 @@ export async function clientView(
           .where(eq(documents.id, c.excerptDocumentId))
       )[0]
     : null;
-  const open = request.state === 'open' && c.state === 'with_customer';
+  const ended = await claimEnded(claim.id);
+  const open =
+    !ended && request.state === 'open' && c.state === 'with_customer';
   return {
     requestId,
-    state: open ? 'open' : request.state === 'received' ? 'received' : 'closed',
+    state: open
+      ? 'open'
+      : !ended && request.state === 'received'
+        ? 'received'
+        : 'closed',
     message: request.reopenReason ?? request.text,
     dueDate: clientDateOf(request),
     excerptUrl: excerpt ? await getPresignedUrl(excerpt.key, 900) : null,
@@ -289,6 +298,7 @@ export async function prepareForm(
   const form = await stored(s3Key, pdf, 'application/pdf', () =>
     db.transaction(async (tx: Exec) => {
       const now = await lockActive(tx, claim.id);
+      await claimGoesOn(claim.id, true, tx);
       const parts = await partsOf(now.id, tx);
       if (
         now.state !== 'with_customer' ||
@@ -412,6 +422,7 @@ export async function submit(
   const save = () =>
     db.transaction(async (tx: Exec) => {
       const now = await lockActive(tx, claim.id);
+      await claimGoesOn(claim.id, true, tx);
       const request = await lockRequest(tx, requestId);
       const parts = await partsOf(now.id, tx);
       const claimNow = await claimRow(claim.id, tx);
