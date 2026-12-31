@@ -5,7 +5,7 @@
  * they had.
  */
 
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { clientRequestEvents } from '../../drizzle/schema/client-requests';
 import {
@@ -39,8 +39,11 @@ const REASON = 'The record of forwarded documents was taken back';
 export interface Reopened {
   /** Requests that are with staff again. */
   requests: number;
-  /** changed: the case has another step by now, staff look themselves. */
-  officeStep: 'reopened' | 'changed' | null;
+  /**
+   * covered: valid records have the same documents, so it stays done.
+   * changed: the case has another step by now, staff look themselves.
+   */
+  officeStep: 'reopened' | 'covered' | 'changed' | null;
 }
 
 /** Files of a request that nobody checked yet: a record marks them. */
@@ -80,35 +83,72 @@ export async function reopenWork(
   if (!claim || claim.ended) return { requests: 0, officeStep: null };
   return {
     requests: await reopenRequests(tx, record, stillSent, actorId),
-    officeStep: await reopenStep(tx, record, actorId),
+    officeStep: await reopenStep(tx, record, stillSent, actorId),
   };
 }
 
+/**
+ * The step stays done while valid records have everything the record that
+ * closed it had. So that one may be taken back first, and the step opens
+ * with the last record that still covered it.
+ */
 async function reopenStep(
   tx: any,
   record: DocumentDispatchRow,
+  stillSent: (item: DocumentDispatchItemRow) => boolean,
   actorId: string
 ): Promise<Reopened['officeStep']> {
-  const before = record.undo?.officeAction;
-  if (!before) return null;
+  const { claimId } = record;
+  const rows: { d: DocumentDispatchRow; i: DocumentDispatchItemRow }[] =
+    await tx
+      .select({ d: documentDispatches, i: documentDispatchItems })
+      .from(documentDispatches)
+      .innerJoin(
+        documentDispatchItems,
+        eq(documentDispatchItems.dispatchId, documentDispatches.id)
+      )
+      .where(
+        and(
+          eq(documentDispatches.claimId, claimId),
+          isNotNull(documentDispatches.voidedAt)
+        )
+      );
+  const thing = (i: DocumentDispatchItemRow) => i.documentId ?? i.sourceId;
+  const itemsOf = (id: string) =>
+    rows.flatMap((r) => (r.d.id === id ? r.i : []));
+  const mine = new Set(itemsOf(record.id).map(thing));
+  const closers = [...new Map(rows.map((r) => [r.d.id, r.d])).values()].filter(
+    (d) => d.undo?.officeAction && itemsOf(d.id).some((i) => mine.has(thing(i)))
+  );
+  if (!closers.length) return null;
+  const due = closers.filter((d) => !itemsOf(d.id).every(stillSent));
+  if (!due.length) return record.undo?.officeAction ? 'covered' : null;
   const [row] = await tx
     .select({ action: claimCase.nextOfficeAction })
     .from(claimCase)
-    .where(eq(claimCase.id, record.claimId));
+    .where(eq(claimCase.id, claimId));
   const now = row?.action as NextOfficeAction | null;
-  if (now?.id !== before.id) return 'changed';
-  // Opened again by someone since: theirs stands.
-  if (now.status !== 'done' || now.contactLogId !== record.contactLogId)
-    return now.status === 'done' ? 'changed' : null;
+  if (!due.some((d) => d.undo!.officeAction!.id === now?.id)) return 'changed';
+  // Opened again since, by someone or with an earlier record.
+  if (now!.status !== 'done') return null;
+  const closer = due.find(
+    (d) =>
+      d.contactLogId === now!.contactLogId &&
+      d.undo!.officeAction!.id === now!.id
+  );
+  if (!closer) return 'changed';
   await tx
     .update(claimCase)
     .set({
       // A call planned beside it since then stays.
-      nextOfficeAction: { ...before, plannedCall: now.plannedCall ?? null },
+      nextOfficeAction: {
+        ...closer.undo!.officeAction!,
+        plannedCall: now!.plannedCall ?? null,
+      },
       updatedAt: new Date(),
     })
-    .where(eq(claimCase.id, record.claimId));
-  await syncCallTasks(tx, record.claimId, { actorId });
+    .where(eq(claimCase.id, claimId));
+  await syncCallTasks(tx, claimId, { actorId });
   return 'reopened';
 }
 

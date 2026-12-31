@@ -99,8 +99,21 @@ export function documentsPhrase(labels: string[]): string {
     : (parts[0] ?? '');
 }
 
-/** For the client, when nothing on file says what it is. */
-export const UNNAMED = 'a document';
+/** Years an access code can expire in: the first, and how many ahead. */
+export const ACCESS_CODE_YEARS = { from: 2020, ahead: 10 } as const;
+
+/** `day` is a calendar day; `today` is Berlin's. Null when it can be. */
+export function accessCodeDayProblem(
+  day: string,
+  today: string
+): string | null {
+  const { from, ahead } = ACCESS_CODE_YEARS;
+  const last = Number(today.slice(0, 4)) + ahead;
+  const year = Number(day.slice(0, 4));
+  return year < from || year > last
+    ? `Check the year the access code expires: it must be from ${from} to ${last}`
+    : null;
+}
 
 /** The client is thanked only when everything came from them. */
 export const allFromClient = (items: { source: ItemSource }[]): boolean =>

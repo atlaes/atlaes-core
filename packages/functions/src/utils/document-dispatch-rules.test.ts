@@ -1,6 +1,8 @@
 /** The rules of the card "Forwarded to the pension office" (apps/admin). */
 import { describe, expect, it } from 'vitest';
 import {
+  ACCESS_CODE_YEARS,
+  accessCodeRange,
   accessCodeWarning,
   candidateNote,
   dispatchInput,
@@ -12,6 +14,7 @@ import {
   toggle,
   type DispatchForm,
 } from '../../../../apps/admin/lib/document-dispatch-rules';
+import { ACCESS_CODE_YEARS as SERVER_YEARS } from '../services/document-dispatches/rules';
 import type { DispatchCandidate } from '../../../../apps/admin/lib/document-dispatches-api';
 
 const thing = (over: Partial<DispatchCandidate>): DispatchCandidate => ({
@@ -84,6 +87,8 @@ describe('the form', () => {
       { chosen: { 'client_file:f1': ' ' } },
       { chosen: { 'client_file:f1': '[x]' } },
       { forwardedOn: '' },
+      { accessCodeExpiresOn: '0026-01-05' },
+      { accessCodeExpiresOn: '9999-12-31' },
       { forwardedOn: '2027-01-06' },
       { forwardedOn: '2026-11-30' },
       { forwardedOn: '2027-01-02', letterId: 'l1' },
@@ -116,16 +121,34 @@ it('takes the letter of a link only when it is of this claim', () => {
 it('says what is open again', () => {
   const text = (
     requests: number,
-    officeStep: 'reopened' | 'changed' | null,
+    officeStep: 'reopened' | 'covered' | 'changed' | null,
     clientWasTold = false
   ) => takenBackMessage({ clientWasTold, reopened: { requests, officeStep } });
   expect(text(0, null)).toBe('Taken back.');
   expect(text(1, 'reopened')).toContain('The request is open for staff again.');
   expect(text(1, 'reopened')).toContain('step with the office is open again');
+  expect(text(0, 'covered')).toContain('stays closed');
   expect(text(0, 'changed', true)).toMatch(/another step.*write to them/);
 });
 
+it('a document without a name has to be named', () => {
+  const unnamed = { ...page, candidates: [thing({ label: '' })] };
+  const form = {
+    ...filled(),
+    chosen: newForm('k', unnamed, { requestId: 'r1' }).chosen,
+  };
+  expect(form.chosen).toEqual({ 'client_file:f1': '' });
+  expect(dispatchInput(form, unnamed, today)).toEqual({
+    missing: 'Say in plain English what each document is.',
+  });
+});
+
 it('the access code has its own date, and only warns', () => {
+  expect(ACCESS_CODE_YEARS).toEqual(SERVER_YEARS);
+  expect(accessCodeRange(today)).toEqual({
+    min: '2020-01-01',
+    max: '2037-12-31',
+  });
   const late = filled({ accessCodeExpiresOn: '2027-01-03' });
   expect(dispatchInput(late, page, today)).toMatchObject({
     input: { accessCodeExpiresOn: '2027-01-03', forwardedOn: '2027-01-04' },

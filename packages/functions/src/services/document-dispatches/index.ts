@@ -62,13 +62,13 @@ import { syncCallTasks } from '../office-calls/link';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
 import {
+  accessCodeDayProblem,
   allFromClient,
   CHANNEL_LABELS,
   contactChannelOf,
   documentsPhrase,
   labelProblem,
   ROLE_WORDS,
-  UNNAMED,
   type DispatchChannel,
   type FilePurpose,
   type ItemSource,
@@ -124,6 +124,7 @@ export interface DispatchCandidate {
   fileName: string | null;
   fileType: string | null;
   answer: string | null;
+  /** For the client. Empty when nothing says what it is: staff name it. */
   label: string;
   receivedOn: string | null;
   sentOn: string[];
@@ -286,10 +287,7 @@ async function candidatesOf(
       fileName: doc.fileName,
       fileType: doc.fileType,
       answer: null,
-      label:
-        ROLE_WORDS[request.documentRole ?? ''] ||
-        words(request.title) ||
-        UNNAMED,
+      label: ROLE_WORDS[request.documentRole ?? ''] || words(request.title),
       receivedOn: row.createdAt ? todayBerlin(row.createdAt) : null,
       sentOn: sent.get(docKey(doc.id)) ?? [],
     };
@@ -325,7 +323,7 @@ async function candidatesOf(
           fileName: doc.fileName,
           fileType: doc.fileType,
           answer: null,
-          label: ROLE_WORDS[row.documentRole] ?? UNNAMED,
+          label: ROLE_WORDS[row.documentRole] ?? '',
           // Forms made here belong to the client too, but have no such role.
           receivedOn:
             ROLE_WORDS[row.documentRole] && doc.userId === clientId
@@ -356,6 +354,8 @@ const letterDay = (l: { receivedDate: string | null; createdAt: Date }) =>
 function checkAccessCodeDay(day: string | null): void {
   if (day !== null && !isIsoDate(day))
     throw new DispatchError('Enter the day the access code expires as a date');
+  const problem = day && accessCodeDayProblem(day, todayBerlin());
+  if (problem) throw new DispatchError(problem);
 }
 
 const openResponse = (action: unknown): NextOfficeAction | null => {

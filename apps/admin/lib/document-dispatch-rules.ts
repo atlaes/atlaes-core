@@ -126,6 +126,7 @@ export function dispatchInput(
       label: u.label.trim(),
     })),
   ];
+  const codeDays = accessCodeRange(today);
   const missing = !items.length
     ? 'Choose what was sent.'
     : items.some((i) => !i.label)
@@ -149,12 +150,16 @@ export function dispatchInput(
                     ? 'Enter the office.'
                     : !form.submittedBy
                       ? 'Choose who sent the documents.'
-                      : !form.proofs.length
-                        ? 'Add the submission confirmation.'
-                        : sentBefore(form, page.candidates).length &&
-                            !form.sentAgain
-                          ? 'Confirm that the marked documents were sent once more.'
-                          : null;
+                      : form.accessCodeExpiresOn &&
+                          (form.accessCodeExpiresOn < codeDays.min ||
+                            form.accessCodeExpiresOn > codeDays.max)
+                        ? 'Check the year the access code expires.'
+                        : !form.proofs.length
+                          ? 'Add the submission confirmation.'
+                          : sentBefore(form, page.candidates).length &&
+                              !form.sentAgain
+                            ? 'Confirm that the marked documents were sent once more.'
+                            : null;
   if (missing) return { missing };
   return {
     input: {
@@ -174,6 +179,15 @@ export function dispatchInput(
     },
   };
 }
+
+/** As the server (services/document-dispatches/rules.ts). */
+export const ACCESS_CODE_YEARS = { from: 2020, ahead: 10 } as const;
+
+/** The first and the last day an access code can expire. */
+export const accessCodeRange = (today: string) => ({
+  min: `${ACCESS_CODE_YEARS.from}-01-01`,
+  max: `${Number(today.slice(0, 4)) + ACCESS_CODE_YEARS.ahead}-12-31`,
+});
 
 /** A warning only: the documents did go out. */
 export const accessCodeWarning = (
@@ -244,6 +258,8 @@ export function takenBackMessage(r: TakenBack): string {
         : `${requests} requests are open for staff again.`),
     officeStep === 'reopened' &&
       'The step with the office is open again, with its old date.',
+    officeStep === 'covered' &&
+      'The step with the office stays closed: another record has the same documents.',
     officeStep === 'changed' &&
       'The case has another step with the office by now: check whether the reply is still due.',
     r.clientWasTold &&

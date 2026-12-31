@@ -84,7 +84,7 @@ export interface TakenBack {
   clientWasTold: boolean;
   reopened: {
     requests: number;
-    officeStep: 'reopened' | 'changed' | null;
+    officeStep: 'reopened' | 'covered' | 'changed' | null;
   };
 }
 

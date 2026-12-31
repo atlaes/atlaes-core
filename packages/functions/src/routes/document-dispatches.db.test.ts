@@ -117,7 +117,12 @@ const upload = (c: Case, requestId: string) =>
 const itemsOf = (page: any, requestId?: string) =>
   page.candidates
     .filter((x: any) => !requestId || x.requestId === requestId)
-    .map((x: any) => ({ source: x.source, id: x.id, label: x.label }));
+    .map((x: any) => ({
+      source: x.source,
+      id: x.id,
+      // Without a title staff have to name it.
+      label: x.label || 'birth certificate',
+    }));
 const input = (over: object = {}) => ({
   key: randomUUID(),
   forwardedOn: today,
@@ -345,6 +350,10 @@ describe('Mark as forwarded', () => {
       ['a day ahead', { forwardedOn: addDaysIso(today, 1) }],
       ['before the client sent it', { forwardedOn: addDaysIso(today, -1) }],
       ['an old year', { forwardedOn: '2019-01-02' }],
+      ['a half-typed year', { forwardedOn: '0026-01-05' }],
+      ['the year zero', { forwardedOn: '0000-01-01' }],
+      ['the year 9999', { forwardedOn: '9999-12-31' }],
+      ['a code of the year zero', { accessCodeExpiresOn: '0000-01-01' }],
       ['no document', { items: [] }],
       ['twice the same', { items: [...items, ...items] }],
       ['a file of another claim', { items: itemsOf(await get(other.id)) }],
@@ -514,16 +523,18 @@ it('the name of a file never reaches the client', async () => {
   await upload(c, r);
   const page = await get(c.id);
   const items = itemsOf(page, r);
-  expect(items[0].label).toBe('a document');
+  expect(page.candidates[0].label).toBe('');
   const proofIds = [await proofFor(c.id)];
   const { fileName } = page.candidates[0];
-  const named = [{ ...items[0], label: fileName }];
-  expect((await mark(c.id, input({ items: named, proofIds }))).status).toBe(
-    400
-  );
+  for (const label of [fileName, '']) {
+    const named = [{ ...items[0], label }];
+    const res = await mark(c.id, input({ items: named, proofIds }));
+    expect(res.status, label).toBe(400);
+  }
+  await nothingSaved(c.id);
   expect((await mark(c.id, input({ items, proofIds }))).status).toBe(200);
   const [draft] = await drafts(c.id);
-  expect(draft.draftBody).toContain('Thank you for sending a document.');
+  expect(draft.draftBody).toContain('Thank you for sending birth certificate.');
   expect(draft.draftBody).not.toContain(fileName.replace('.pdf', ''));
 });
 
@@ -632,18 +643,74 @@ describe('recorded in error', () => {
     await setAction(c, next);
     expect((await takeBack(c, first)).reopened).toEqual({
       requests: 0,
-      officeStep: 'changed',
+      officeStep: 'covered',
     });
     expect((await actionNow(c)).id).toBe(next.id);
     // The second record still shows that it was sent.
     expect((await requestRow(r)).state).toBe('accepted');
     expect((await takeBack(c, second)).reopened).toEqual({
       requests: 1,
-      officeStep: null,
+      officeStep: 'changed',
     });
+    expect((await actionNow(c)).id).toBe(next.id);
     expect((await requestRow(r)).state).toBe('received');
     // Accepted by a person before.
     expect((await requestRow(checked)).state).toBe('accepted');
+  });
+
+  describe('the step, when the right record is entered', () => {
+    const setUp = async () => {
+      const c = await filed();
+      const step = action();
+      await setAction(c, step);
+      const r = await ask(c.id);
+      await upload(c, r);
+      await upload(c, r);
+      const items = itemsOf(await get(c.id));
+      const send = async (over: object = {}) =>
+        (
+          await mark(
+            c.id,
+            input({ items, proofIds: [await proofFor(c.id)], ...over })
+          )
+        ).body.dispatchId as string;
+      const wrong = await send({ officeActionId: step.id });
+      return { c, step, items, send, wrong };
+    };
+
+    it('before the wrong one is taken back: stays done', async () => {
+      const { c, step, send, wrong } = await setUp();
+      const right = await send({ sentAgain: true });
+      expect((await takeBack(c, wrong)).reopened).toEqual({
+        requests: 0,
+        officeStep: 'covered',
+      });
+      expect(await actionNow(c)).toMatchObject({ id: step.id, status: 'done' });
+      // Wrong as well: now nothing shows that the reply was sent.
+      expect((await takeBack(c, right)).reopened).toEqual({
+        requests: 1,
+        officeStep: 'reopened',
+      });
+      expect(await actionNow(c)).toMatchObject(step);
+    });
+
+    it('after the wrong one is taken back: opens, then done', async () => {
+      const { c, step, send, wrong } = await setUp();
+      expect((await takeBack(c, wrong)).reopened).toEqual({
+        requests: 1,
+        officeStep: 'reopened',
+      });
+      expect(await actionNow(c)).toMatchObject(step);
+      await send({ officeActionId: step.id });
+      expect((await actionNow(c)).status).toBe('done');
+    });
+
+    it('with only a part of the documents: opens', async () => {
+      const { c, step, items, send, wrong } = await setUp();
+      await send({ items: [items[0]], sentAgain: true });
+      expect((await takeBack(c, wrong)).reopened.officeStep).toBe('reopened');
+      expect(await actionNow(c)).toMatchObject(step);
+    });
   });
 });
 
@@ -774,6 +841,14 @@ describe('the record is the only way', () => {
 
     for (const who of ['caller', 'client', 'firm'] as const)
       expect((await put(null, who)).status, who).toBe(403);
+    const ahead = Number(today.slice(0, 4)) + 10;
+    for (const year of ['0000', '0026', '2019', `${ahead + 1}`, '9999']) {
+      const res = await put(`${year}-06-01`);
+      expect(res.status, year).toBe(400);
+      expect(res.body.error).toContain(`from 2020 to ${ahead}`);
+    }
+    for (const day of ['2020-01-01', `${ahead}-12-31`, later])
+      expect((await put(day)).status, day).toBe(200);
     for (const bad of ['2027-02-30', '', undefined])
       expect((await put(bad)).status, String(bad)).toBe(400);
     const other = await filed();

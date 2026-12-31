@@ -20,6 +20,7 @@ import {
 } from '@/lib/document-dispatches-api';
 import {
   CHANNELS,
+  accessCodeRange,
   accessCodeWarning,
   candidateKey,
   candidateNote,
@@ -309,6 +310,7 @@ function DispatchRow({
                 <input
                   id={`access-code-${d.id}`}
                   type="date"
+                  {...accessCodeRange(todayBerlin())}
                   className={inputClass}
                   value={expiry}
                   onChange={(e) => setExpiry(e.target.value)}
@@ -506,6 +508,7 @@ function DispatchFields({
               {label !== undefined && (
                 <input
                   aria-label={`What ${c.fileName ?? 'the answer'} is, for the client`}
+                  placeholder="In plain English, such as birth certificate"
                   className={`${inputClass} ml-6 w-auto`}
                   maxLength={120}
                   value={label}
@@ -640,6 +643,7 @@ function DispatchFields({
           <input
             id="forwarded-access-code"
             type="date"
+            {...accessCodeRange(today)}
             className={inputClass}
             value={form.accessCodeExpiresOn}
             onChange={(e) => set({ accessCodeExpiresOn: e.target.value })}
