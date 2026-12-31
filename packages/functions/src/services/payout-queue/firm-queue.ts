@@ -33,6 +33,8 @@ export interface FirmLine {
   account: string;
   bic: string | null;
   bank: string | null;
+  /** Changed in Settings since it was queued: has to be confirmed. */
+  accountChanged: boolean;
   bankAddress: string | null;
   routing: { label: string; value: string } | null;
   transferMethod: string;
@@ -149,6 +151,7 @@ function release(c: QueueCase, lines: QueueLine[], today: IsoDate) {
       account: l.account,
       bic: l.bic,
       bank: l.bank,
+      accountChanged: l.accountChanged,
       bankAddress: l.bankAddress,
       routing: l.routing,
       transferMethod: l.transferMethod,

@@ -25,6 +25,8 @@ export interface QueueLine {
   account: string;
   bic: string | null;
   bank: string | null;
+  /** Another account than when it was queued: has to be confirmed. */
+  accountChanged: boolean;
   /** SWIFT only. */
   bankAddress: string | null;
   routing: { label: string; value: string } | null;
@@ -107,7 +109,8 @@ export async function getPayoutQueue(): Promise<QueueView> {
 export async function markLinePaid(
   line: QueueLine,
   instructionVersion: number,
-  paidOn: string
+  paidOn: string,
+  accountConfirmed: boolean
 ) {
   const { data } = await apiClient.post(`${BASE}/lines/${line.id}/paid`, {
     paidOn,
@@ -121,6 +124,7 @@ export async function markLinePaid(
       reference: line.reference,
       instructionVersion,
     },
+    ...(accountConfirmed ? { confirmedAccount: line.account } : {}),
   });
   return data as { repeated: boolean; paidOn: string | null };
 }

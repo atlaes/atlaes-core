@@ -61,7 +61,6 @@ import { addDays, type IsoDate } from '../client-updates/schedule';
 import { businessDayOnOrAfter, nextBusinessDay } from '../working-days';
 import {
   atlaesAccount,
-  collectionAccount,
   dailyTransferLimitEur,
   payoutFeeConfig,
 } from './config';
@@ -82,7 +81,14 @@ import {
   type ExportRow,
   type RouteCode,
 } from './lines';
+import {
+  accountsNow,
+  confirmedCollection,
+  hasNoAccount,
+  withCurrentAccount,
+} from './current-accounts';
 import { fillMissingValues } from './fill-accounts';
+import { reportOverLimit } from './over-limit';
 import { firmHoldReason, firmLineText } from './firm-text';
 import { lineWasReplaced, lockForTransfer } from './transfer-lock';
 import {
@@ -100,9 +106,9 @@ import {
 } from './capacity';
 import {
   assertSentDay,
-  hasNoAccount,
   isRealDay,
   saveTransfer,
+  signedDayFor,
   type SeenTransfer,
 } from './record-transfer';
 
@@ -146,6 +152,8 @@ export interface QueueLine {
   needsPlan: boolean;
   /** No account on record yet: nothing to transfer to. */
   noAccount: boolean;
+  /** Settings hold another account than when it was queued. */
+  accountChanged: boolean;
 }
 
 export interface QueueCase {
@@ -221,7 +229,7 @@ const nameOf = (c: { firstName: string | null; lastName: string | null }) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim() || '—';
 
 function queueLine(
-  l: PayoutLineRow,
+  { line: l, changed }: { line: PayoutLineRow; changed: boolean },
   invoice: InvoiceRow | null,
   swift: { bankAddress: string | null; routing: QueueLine['routing'] } | null
 ): QueueLine {
@@ -261,6 +269,7 @@ function queueLine(
     proposal: null,
     needsPlan: false,
     noAccount: hasNoAccount(l.account),
+    accountChanged: changed,
   };
 }
 
@@ -355,8 +364,7 @@ export class PayoutQueueService {
       atlaes: await atlaesAccount(),
       feeCapEur: release.feeConfig?.capEur ?? payoutFeeConfig().capEur,
       // Route B pays into the SummitFX (TransferMate) collection account.
-      collectionAccount:
-        route === 'B' ? await collectionAccount('summitfx_collection') : null,
+      collectionAccount: route === 'B' ? await confirmedCollection() : null,
       providerName: CONVERSION_PROVIDER,
     });
 
@@ -549,6 +557,7 @@ export class PayoutQueueService {
         ).map((r) => r.claimId)
       );
 
+      const accounts = await accountsNow();
       for (const r of releases) {
         const claim = claimRows.find((c) => c.id === r.claimId);
         // The client's payment (or its funding) first, then ATLAES.
@@ -618,7 +627,7 @@ export class PayoutQueueService {
           ),
           lines: rl.map((l) =>
             queueLine(
-              l,
+              withCurrentAccount(l, accounts, claim ? nameOf(claim) : ''),
               l.kind === 'atlaes' ? inv : null,
               l.kind === 'client' ? swift : null
             )
@@ -1116,6 +1125,8 @@ export class PayoutQueueService {
     paidOn?: string | null;
     /** What the firm saw and transferred; refused if the line changed. */
     seen?: SeenTransfer;
+    /** The new account as the person confirmed it. */
+    confirmedAccount?: string;
     /** From the portal: checked again with the save. */
     checkRight?: boolean;
     /**
@@ -1165,6 +1176,13 @@ export class PayoutQueueService {
         await this.reportRefused(input, paidOn);
         throw new PayoutOnHoldError(await this.holdReason(known.releaseId));
       }
+      // From the portal only: staff record over the limit on purpose.
+      if (
+        input.checkRight &&
+        error instanceof PayoutQueueError &&
+        error.code === 'over_limit'
+      )
+        await reportOverLimit(input, paidOn, error.overBy);
       // Replaced at this very moment.
       if (
         error instanceof PayoutQueueError &&
@@ -1382,10 +1400,7 @@ export class PayoutQueueService {
       }
     }
     await db.transaction(async (tx) => {
-      const { signedAt, instructionVersion } = await lockForTransfer(
-        tx,
-        line.payoutReleaseId
-      );
+      const state = await lockForTransfer(tx, line.payoutReleaseId);
       const [now] = await tx
         .select()
         .from(payoutLines)
@@ -1394,11 +1409,7 @@ export class PayoutQueueService {
       if (now?.status !== 'paid' || now.paidOn !== line.paidOn)
         throw new PayoutQueueError(TRANSFER_CHANGED);
       if (input.paidOn) {
-        // The transfer to ATLAES may be older than a renewed instruction.
-        assertSentDay(
-          input.paidOn,
-          line.kind === 'client' || instructionVersion === 1 ? signedAt : null
-        );
+        assertSentDay(input.paidOn, signedDayFor(line.kind, state));
         // As for a new entry: the bank cannot have gone over the limit.
         await takeCapacity(tx, {
           firmId: input.firmId,

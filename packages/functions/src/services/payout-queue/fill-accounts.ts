@@ -2,14 +2,16 @@
  * Transfer lines created before ATLAES had entered an account or before the
  * invoice had its number hold a note instead of the value (lines.ts,
  * MISSING). The firm cannot send or record them. Once the value exists it
- * is written on the open line.
+ * is written on the open line; the partner's account only once staff have
+ * confirmed its holder, as for the signature (funding_holder_unverified).
  */
 
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { db } from '../../utils/db';
-import { atlaesAccount, collectionAccount } from './config';
+import { atlaesAccount } from './config';
+import { confirmedCollection } from './current-accounts';
 import { MISSING } from './lines';
 
 export async function fillMissingValues(firmId: string): Promise<void> {
@@ -34,7 +36,7 @@ export async function fillMissingValues(firmId: string): Promise<void> {
         .where(and(open, eq(payoutLines.account, MISSING.atlaesIban)));
   }
   if (rows.some((l) => l.account === MISSING.collection)) {
-    const a = await collectionAccount('summitfx_collection');
+    const a = await confirmedCollection();
     if (a)
       await db
         .update(payoutLines)

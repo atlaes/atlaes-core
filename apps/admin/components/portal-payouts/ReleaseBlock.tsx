@@ -7,7 +7,12 @@ import {
   INSTRUCTION_CHANGED,
   transferBlockedText,
 } from '@/lib/portal/payout-hold';
-import { accountHeading, accountLabel, bankLine } from '@/lib/portal/transfers';
+import {
+  ACCOUNT_NEW,
+  accountHeading,
+  accountLabel,
+  bankLine,
+} from '@/lib/portal/transfers';
 import type { QueueLine, QueueRelease, QueueView } from './api';
 import { CopyValue, cx, linkClass, primaryClass } from './bits';
 import { DocumentButton, type OpenDocument } from './PayoutDocument';
@@ -199,6 +204,11 @@ function TransferRow({
           <Label>{accountLabel(l.account)}</Label>
           {value(accountLabel(l.account), l.account, 'tabular-nums')}
           <span className={sub}>{bankLine(l)}</span>
+          {l.accountChanged && !r.onHold && (
+            <span className="mt-0.5 block text-[12px] font-semibold leading-[1.4] text-[#6b4d00]">
+              {ACCOUNT_NEW}
+            </span>
+          )}
           {l.bic && (
             <span className={sub}>BIC/SWIFT {value('BIC/SWIFT', l.bic)}</span>
           )}

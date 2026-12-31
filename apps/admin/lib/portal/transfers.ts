@@ -91,6 +91,24 @@ export function dateProblem(
   return signedOn && day < signedOn ? beforeSignature(signedOn) : null;
 }
 
+/**
+ * The signature limits the day of a transfer. One to ATLAES may be older
+ * than an instruction the client signed again.
+ */
+export const signatureFor = (
+  line: { kind: 'atlaes' | 'client' },
+  release: { signedAt: string | null; instructionVersion: number }
+): string | null =>
+  line.kind === 'client' || release.instructionVersion === 1
+    ? release.signedAt
+    : null;
+
+export const ACCOUNT_NEW =
+  'Das Konto wurde geändert. Bitte verwenden Sie das neue Konto.';
+export const ACCOUNT_NEW_CHECK =
+  'Das Konto wurde geändert, seit diese Überweisung eingeplant wurde. Falls Sie bereits an das bisherige Konto überwiesen haben, speichern Sie nicht und wenden Sie sich an ATLAES.';
+export const ACCOUNT_NEW_CONFIRM = 'Ich habe an das neue Konto überwiesen.';
+
 export const beforeSignature = (signedOn: string): string =>
   `Das Ausführungsdatum darf nicht vor dem ${fmtDate(signedOn)} liegen.`;
 

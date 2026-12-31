@@ -6,6 +6,7 @@
 import { randomUUID } from 'crypto';
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -29,8 +30,11 @@ import { payoutReleases } from '../../drizzle/schema/payout';
 import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { lawFirmDebits, payoutLines } from '../../drizzle/schema/payout-queue';
 import { lawFirmPayouts } from '../../routes/law-firm-payouts';
+import { payoutTasks } from '../../drizzle/schema/payout-emails';
 import { clearPayoutAccountCache } from '../payout-accounts';
+import * as mail from '../client-updates/emails/send';
 import { OpsSettingsService } from '../ops-settings';
+import { taskCapability } from '../payout-emails';
 import * as deadlines from '../payout-flow/deadlines';
 import * as config from './config';
 import { MISSING, PayoutQueueService, type FirmQueue } from '.';
@@ -39,6 +43,7 @@ import { saveTransfer } from './record-transfer';
 const tag = Math.random().toString(36).slice(2, 8);
 const IBAN = 'DE89370400440532013000';
 const OTHER_IBAN = 'DE02120300000000202051';
+const ATLAES_IBAN = 'DE02100100100006820101';
 // Tuesday
 const TODAY = '2026-12-29';
 const collection = {
@@ -47,6 +52,7 @@ const collection = {
   bic: null,
   bank: 'Sample Bank',
   reference: 'CARD123',
+  holderVerified: true,
 };
 const app = new Hono();
 app.route('/payouts', lawFirmPayouts);
@@ -158,7 +164,7 @@ const lineRow = async (id: string) =>
   (await db.select().from(payoutLines).where(eq(payoutLines.id, id)))[0];
 
 beforeAll(async () => {
-  process.env.ATLAES_IBAN = 'DE02100100100006820101';
+  process.env.ATLAES_IBAN = ATLAES_IBAN;
   clearPayoutAccountCache();
   const berlin = deadlines.todayBerlin;
   vi.spyOn(deadlines, 'todayBerlin').mockImplementation((at) =>
@@ -454,6 +460,22 @@ describe('recording a transfer', () => {
     expect((await save(s, '2026-12-17')).status).toBe(200);
   });
 
+  it('ATLAES may have been paid before the client signed again', async () => {
+    const r = await release({
+      name: 'Again',
+      client: 500,
+      atlaes: 50,
+      instructionVersion: 2,
+    });
+    const early = '2026-12-16';
+    expect((await save(await shown(r.releaseId), early)).status).toBe(409);
+    const s = await shown(r.releaseId, 'atlaes');
+    expect((await save(s, early)).body).toMatchObject({
+      success: true,
+      paidOn: early,
+    });
+  });
+
   it('the right is read again with the save', async () => {
     const r = await release({ name: 'Right', client: 500 });
     const s = await shown(r.releaseId);
@@ -476,6 +498,174 @@ describe('recording a transfer', () => {
     ).rejects.toThrow(/do not have access/);
     await setRight(true);
     expect((await lineRow(s.id)).status).toBe('open');
+  });
+});
+
+describe('an account changed in Settings after the transfer was queued', () => {
+  const compact = (v: string) => v.replace(/\s/g, '');
+  const setCollection = (over: Partial<typeof collection>) =>
+    vi
+      .mocked(config.collectionAccount)
+      .mockResolvedValue({ ...collection, ...over });
+  const lineOf = async (releaseId: string, kind = 'client') => {
+    const v = await view();
+    return [...v.due.releases, ...v.later.releases]
+      .filter((r) => r.releaseId === releaseId)
+      .flatMap((r) => r.lines)
+      .find((l) => l.kind === kind)!;
+  };
+  afterEach(() => {
+    setCollection({});
+    process.env.ATLAES_IBAN = ATLAES_IBAN;
+  });
+
+  it('SummitFX: shows the new account and saves only once it is confirmed', async () => {
+    const sent = await release({ name: 'Sent', client: 100, route: 'B' });
+    const r = await release({ name: 'Fund', client: 900, route: 'B' });
+    const old = await shown(r.releaseId);
+    expect((await lineOf(r.releaseId)).accountChanged).toBe(false);
+    const first = await shown(sent.releaseId);
+    expect((await save(first)).status).toBe(200);
+
+    setCollection({ holder: 'New Collection', iban: IBAN, reference: 'NEW9' });
+    // The page was opened before the change.
+    expect((await save(old)).body.error).toMatch(/has changed/);
+    expect(await lineOf(r.releaseId)).toMatchObject({
+      recipient: 'New Collection',
+      account: IBAN,
+      reference: 'NEW9',
+      accountChanged: true,
+      state: 'open',
+    });
+    const now = await shown(r.releaseId);
+    expect((await save(now)).body.error).toMatch(/account of this transfer/);
+    const wrong = await save(now, TODAY, { confirmedAccount: OTHER_IBAN });
+    expect(wrong.status).toBe(409);
+    expect((await lineRow(now.id)).status).toBe('open');
+    const done = await save(now, TODAY, { confirmedAccount: IBAN });
+    expect(done.status).toBe(200);
+    expect(await lineRow(now.id)).toMatchObject({
+      status: 'paid',
+      recipient: 'New Collection',
+      account: IBAN,
+      reference: 'NEW9',
+    });
+    const [log] = await paidAudits(r.claimId);
+    expect(log.details).toMatchObject({
+      accountConfirmed: { from: '…2051', to: '…3000' },
+    });
+    // Recorded before the change: where it was sent.
+    expect(await lineRow(first.id)).toMatchObject({
+      recipient: 'Sample Collection',
+      account: OTHER_IBAN,
+    });
+  });
+
+  it('ATLAES: the same, and the invoice number stays the reference', async () => {
+    const r = await release({ name: 'Fee', client: 500, atlaes: 50 });
+    await view();
+    process.env.ATLAES_IBAN = IBAN;
+    const line = await lineOf(r.releaseId, 'atlaes');
+    expect(compact(line.account)).toBe(IBAN);
+    expect(line).toMatchObject({ accountChanged: true, reference: 'RE-Fee' });
+    const s = await shown(r.releaseId, 'atlaes');
+    expect((await save(s)).status).toBe(409);
+    const ok = await save(s, TODAY, { confirmedAccount: line.account });
+    expect(ok.status).toBe(200);
+    expect(compact((await lineRow(s.id)).account)).toBe(IBAN);
+  });
+
+  it('a holder nobody has confirmed: neither queued, filled nor saved', async () => {
+    // Entered after the transfer was made without any account.
+    vi.mocked(config.collectionAccount).mockResolvedValue(null);
+    const r = await release({ name: 'Unsure', client: 900, route: 'B' });
+    const s = await shown(r.releaseId);
+    setCollection({ holderVerified: false });
+    expect((await lineOf(r.releaseId)).state).toBe('no_account');
+    expect((await lineRow(s.id)).account).toBe(MISSING.collection);
+    // Changed after it was queued.
+    setCollection({});
+    expect((await lineOf(r.releaseId)).state).toBe('open');
+    setCollection({ iban: IBAN, holderVerified: false });
+    const line = await lineOf(r.releaseId);
+    expect(line.state).toBe('no_account');
+    expect(JSON.stringify(line)).not.toContain(IBAN);
+    const blind = { ...s, seen: { ...s.seen, account: line.account } };
+    expect((await save(blind)).status).toBe(409);
+    expect((await lineRow(s.id)).status).toBe('open');
+  });
+});
+
+describe('what ATLAES learns of the day limit', () => {
+  it('one task per firm and day, no e-mail', async () => {
+    const send = vi.spyOn(mail, 'sendTaskNoticeEmail');
+    const a = await release({ name: 'First', client: 30_000 });
+    const b = await release({ name: 'Over', client: 30_000, az: 'AZ-7' });
+    const c = await release({ name: 'Third', client: 40_000 });
+    const [sb, sc] = [await shown(b.releaseId), await shown(c.releaseId)];
+    expect((await save(await shown(a.releaseId))).status).toBe(200);
+    const tasks = () =>
+      db
+        .select()
+        .from(payoutTasks)
+        .where(inArray(payoutTasks.claimId, claimIds));
+    expect(await tasks()).toEqual([]);
+    for (const s of [sb, sb, sc])
+      expect((await save(s)).body.code).toBe('over_limit');
+    const [task, ...more] = await tasks();
+    expect(more).toEqual([]);
+    expect(task).toMatchObject({
+      kind: 'transfer_over_limit',
+      claimId: b.claimId,
+      releaseId: b.releaseId,
+      status: 'open',
+    });
+    expect(task.detail).toContain(`Over ${tag}`);
+    expect(task.detail).toContain('AZ AZ-7');
+    expect(task.detail).toContain('EUR 10000.00 over');
+    expect(taskCapability(task.kind, false)).toBe('payout_hold.release');
+    // Another day is another question.
+    await call('POST', '/debits', { paidOn: '2026-12-28', amount: 45_000 });
+    expect((await save(sc, '2026-12-28')).status).toBe(409);
+    expect(await tasks()).toHaveLength(2);
+    expect(send).not.toHaveBeenCalled();
+    send.mockRestore();
+  });
+
+  it('money sent under a replaced instruction uses up its day', async () => {
+    const r = await release({ name: 'Old', client: 500 });
+    await db.insert(payoutReleaseHolds).values({
+      releaseId: r.releaseId,
+      claimId: r.claimId,
+      kind: 'bank_change',
+      reason: 'internal',
+      liftedAt: new Date(),
+      removedLines: [
+        {
+          id: randomUUID(),
+          part: 1,
+          parts: 2,
+          amount: '20000.00',
+          plannedOn: null,
+          sentOn: TODAY,
+        },
+        {
+          id: randomUUID(),
+          part: 2,
+          parts: 2,
+          amount: '7000.00',
+          plannedOn: null,
+        },
+      ],
+    } as typeof payoutReleaseHolds.$inferInsert);
+    expect(await view()).toMatchObject({
+      recordedTodayEur: 20_000,
+      remainingTodayEur: 30_000,
+    });
+    const other = await release({ name: 'Next', client: 30_000.01 });
+    expect((await save(await shown(other.releaseId))).body.code).toBe(
+      'over_limit'
+    );
   });
 });
 

@@ -233,6 +233,7 @@ beforeAll(async () => {
     bic: null,
     bank: 'Sample Bank',
     reference: null,
+    holderVerified: true,
   });
   const [firm] = await db
     .insert(lawFirms)

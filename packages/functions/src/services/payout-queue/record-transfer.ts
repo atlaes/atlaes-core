@@ -6,6 +6,7 @@
  */
 
 import { and, eq, lt } from 'drizzle-orm';
+import { claimsTable } from '../../drizzle/schema/claims';
 import { auditLogs, lawFirmMembers } from '../../drizzle/schema/shared';
 import {
   payoutLines,
@@ -17,13 +18,19 @@ import { todayBerlin } from '../payout-flow/deadlines';
 import { takeCapacity } from './capacity';
 import { dailyTransferLimitEur } from './config';
 import {
+  accountsNow,
+  hasNoAccount,
+  plain,
+  withCurrentAccount,
+} from './current-accounts';
+import {
+  ACCOUNT_CHANGED,
   PayoutOnHoldError,
   PayoutQueueError,
   PayoutRightError,
   TRANSFER_CHANGED,
 } from './errors';
 import { firmLineText } from './firm-text';
-import { MISSING } from './lines';
 import { lockForTransfer, type TransferState } from './transfer-lock';
 
 /** What the person had on screen; refused if any of it has changed. */
@@ -37,14 +44,6 @@ export interface SeenTransfer {
   /** Version of the signed payment instruction. */
   instructionVersion?: number;
 }
-
-const MISSING_VALUES = new Set<string>(Object.values(MISSING));
-/** "No account": nothing can have been sent to it. */
-export const hasNoAccount = (account: string): boolean =>
-  MISSING_VALUES.has(account);
-
-const plain = (v: string | null | undefined) =>
-  (v ?? '').replace(/\s+/g, '').toUpperCase();
 
 /** "2026-02-31" is no day. */
 export function isRealDay(iso: string): boolean {
@@ -65,8 +64,18 @@ export function assertSentDay(paidOn: string, signedAt: Date | null): void {
 }
 
 /**
+ * The day the signature sets, or null: a transfer to ATLAES may be older
+ * than an instruction the client signed again.
+ */
+export const signedDayFor = (
+  kind: string,
+  signed: Pick<TransferState, 'signedAt' | 'instructionVersion'>
+): Date | null =>
+  kind === 'client' || signed.instructionVersion === 1 ? signed.signedAt : null;
+
+/**
  * The transfer still goes where the signed instruction sends it. A funding
- * line (route B) goes to the provider, which the instruction does not name.
+ * line (route B) goes to the provider: see current-accounts.ts.
  */
 export function followsInstruction(
   line: Pick<PayoutLineRow, 'kind' | 'route' | 'account' | 'recipient'>,
@@ -101,6 +110,10 @@ function sawThis(
   );
 }
 
+/** The audit log never holds a full account. */
+const tail = (l: Pick<PayoutLineRow, 'account'>) =>
+  `…${plain(l.account).slice(-4)}`;
+
 export interface SavedTransfer {
   line: PayoutLineRow;
   /** Recorded before; nothing was written. */
@@ -113,6 +126,8 @@ export async function saveTransfer(input: {
   releaseId: string;
   paidOn: string;
   seen?: SeenTransfer;
+  /** The new account as the person confirmed it (current-accounts.ts). */
+  confirmedAccount?: string;
   /** Staff only: see PayoutQueueService.markLinePaid. */
   confirmOverrun?: boolean;
   duringHold?: boolean;
@@ -137,7 +152,7 @@ export async function saveTransfer(input: {
       if (!member?.allowed) throw new PayoutRightError();
     }
     const state = await lockForTransfer(tx, input.releaseId);
-    const [line] = await tx
+    const [queued] = await tx
       .select()
       .from(payoutLines)
       .where(
@@ -147,15 +162,27 @@ export async function saveTransfer(input: {
         )
       )
       .for('update');
-    if (!line) throw new PayoutQueueError(TRANSFER_CHANGED);
-    if (line.status === 'paid') return { line, repeated: true };
+    if (!queued) throw new PayoutQueueError(TRANSFER_CHANGED);
+    if (queued.status === 'paid') return { line: queued, repeated: true };
+    const [claim] = await tx
+      .select({ first: claimsTable.firstName, last: claimsTable.lastName })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, queued.claimId));
+    // What a manager records had gone out before: to the queued account.
+    const { line, changed } = input.duringHold
+      ? { line: queued, changed: false }
+      : withCurrentAccount(
+          queued,
+          await accountsNow(tx),
+          [claim?.first, claim?.last].filter(Boolean).join(' ')
+        );
 
     // Before the other checks: whatever else is wrong with the entry, the
     // firm says that money left while it should not.
     if (state.held && !input.duringHold) throw new PayoutOnHoldError();
     if (!state.signed) throw new PayoutQueueError(TRANSFER_CHANGED);
     // v1.6 §2: an actual date from the signature through today (Berlin).
-    assertSentDay(input.paidOn, state.signedAt);
+    assertSentDay(input.paidOn, signedDayFor(queued.kind, state));
     if (
       (input.seen && !sawThis(input.seen, line, state.instructionVersion)) ||
       // A manager who records it knows from the firm where it went.
@@ -166,6 +193,12 @@ export async function saveTransfer(input: {
       throw new PayoutQueueError(
         'This transfer has no account yet. ATLAES has to add it.'
       );
+    if (
+      changed &&
+      (input.confirmedAccount === undefined ||
+        plain(input.confirmedAccount) !== plain(line.account))
+    )
+      throw new PayoutQueueError(ACCOUNT_CHANGED);
     const amount = Number(line.amount);
     if (amount > dailyTransferLimitEur())
       throw new PayoutQueueError(
@@ -198,6 +231,12 @@ export async function saveTransfer(input: {
         paidOn: input.paidOn,
         paidBy: input.actorId,
         paidAt: new Date(),
+        // Where it went; the same values unless Settings have changed.
+        recipient: line.recipient,
+        account: line.account,
+        bic: line.bic,
+        bank: line.bank,
+        reference: line.reference,
       })
       .where(eq(payoutLines.id, line.id))
       .returning();
@@ -216,6 +255,9 @@ export async function saveTransfer(input: {
         parts: line.parts,
         paidOn: input.paidOn,
         instructionVersion: state.instructionVersion,
+        ...(changed
+          ? { accountConfirmed: { from: tail(queued), to: tail(line) } }
+          : {}),
         ...(after > limit ? { overLimit: after } : {}),
       },
       ipAddress: input.ip ?? null,

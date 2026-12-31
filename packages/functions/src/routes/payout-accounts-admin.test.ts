@@ -183,6 +183,7 @@ describe('admin payout accounts', () => {
       bic: null,
       bank: null,
       reference: 'REF-1',
+      holderVerified: false,
     });
   });
 

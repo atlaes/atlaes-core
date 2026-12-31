@@ -1,9 +1,11 @@
 /**
- * What the firm's daily limit has been used for: recorded transfers and
- * other debits, each once, on the day the bank executed them.
+ * What the firm's daily limit has been used for: recorded transfers (also
+ * of a payment instruction that was replaced later) and other debits, each once, on the day the bank executed them.
  */
 
 import { and, asc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { claimsTable } from '../../drizzle/schema/claims';
+import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { lawFirmDebits, payoutLines } from '../../drizzle/schema/payout-queue';
 import { db } from '../../utils/db';
 import type { IsoDate } from '../client-updates/schedule';
@@ -39,6 +41,23 @@ export async function recordedUsage(
       )
     )
     .groupBy(payoutLines.paidOn);
+  // Sent under an instruction that was replaced: its line is gone, the
+  // money left the account all the same (payout-flow/transfer-reports.ts).
+  const removed = sql`jsonb_array_elements(CASE WHEN jsonb_typeof(${payoutReleaseHolds.removedLines}) = 'array' THEN ${payoutReleaseHolds.removedLines} ELSE '[]'::jsonb END) AS sent`;
+  const replaced = await tx
+    .select({
+      paidOn: sql<string>`sent->>'sentOn'`,
+      amount: sql<string>`sent->>'amount'`,
+    })
+    .from(payoutReleaseHolds)
+    .innerJoin(claimsTable, eq(claimsTable.id, payoutReleaseHolds.claimId))
+    .innerJoin(removed, sql`true`)
+    .where(
+      and(eq(claimsTable.lawFirmId, firmId), sql`sent->>'sentOn' >= ${from}`)
+    );
+  const queue = new Map(rows.map((r) => [r.paidOn as string, Number(r.total)]));
+  for (const r of replaced)
+    queue.set(r.paidOn, round2((queue.get(r.paidOn) ?? 0) + Number(r.amount)));
   const debits = await tx
     .select()
     .from(lawFirmDebits)
@@ -51,7 +70,7 @@ export async function recordedUsage(
     )
     .orderBy(asc(lawFirmDebits.paidOn), asc(lawFirmDebits.createdAt));
   return {
-    queue: new Map(rows.map((r) => [r.paidOn as string, Number(r.total)])),
+    queue,
     other: debits.map((d) => ({
       id: d.id,
       paidOn: d.paidOn,
@@ -103,7 +122,8 @@ export async function takeCapacity(
   if (after > limit && !input.force)
     throw new PayoutQueueError(
       `This transfer is over the daily limit for ${input.day}: EUR ${Math.max(0, round2(limit - used)).toFixed(2)} left.`,
-      'over_limit'
+      'over_limit',
+      round2(after - limit)
     );
   return { after, limit };
 }

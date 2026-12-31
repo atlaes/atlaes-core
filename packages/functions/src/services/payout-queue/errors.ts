@@ -17,7 +17,9 @@ export class PayoutOnHoldError extends Error {
 export class PayoutQueueError extends Error {
   constructor(
     message: string,
-    readonly code: 'over_limit' | 'conflict' = 'conflict'
+    readonly code: 'over_limit' | 'conflict' = 'conflict',
+    /** over_limit: by how much. */
+    readonly overBy = 0
   ) {
     super(message);
     this.name = 'PayoutQueueError';
@@ -35,3 +37,7 @@ export class PayoutRightError extends Error {
 /** The portal shows its own German text for it (apps/admin portal/errors). */
 export const TRANSFER_CHANGED =
   'This transfer has changed since you opened the page. Check the amount in the refreshed queue before you record it.';
+
+/** Settings hold another account than the queued one; portal text as above. */
+export const ACCOUNT_CHANGED =
+  'The account of this transfer was changed after it was queued. Check the new account and confirm it before you record the transfer.';

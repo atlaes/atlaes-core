@@ -211,6 +211,7 @@ lawFirmPayouts.post(
             reference: z.string().max(255),
             instructionVersion: z.number().int().nonnegative(),
           }),
+          confirmedAccount: z.string().max(100).optional(),
         })
       );
       if (!parsed.success) return invalid(c, parsed);
@@ -219,6 +220,7 @@ lawFirmPayouts.post(
         lineId: c.req.param('id') as string,
         paidOn: parsed.data.paidOn ?? null,
         seen: parsed.data.seen,
+        confirmedAccount: parsed.data.confirmedAccount,
         checkRight: true,
         actorId: c.get('user').id,
         ip: portalClientIp(c),

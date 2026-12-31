@@ -8,10 +8,13 @@ import { needsReload, transferSaveError } from '@/lib/portal/errors';
 import { euro } from '@/lib/portal/format';
 import { transferHelp, transferLabel } from '@/lib/portal/labels';
 import {
+  ACCOUNT_NEW_CHECK,
+  ACCOUNT_NEW_CONFIRM,
   dateProblem,
   maskedAccount,
   methodText,
   savedText,
+  signatureFor,
 } from '@/lib/portal/transfers';
 import { markLinePaid, type QueueLine, type QueueRelease } from './api';
 import { Modal, cx, fieldClass, outlineClass, primaryClass } from './bits';
@@ -45,8 +48,11 @@ export function RecordTransfer({
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries({ queryKey: ['payout-queue'] });
   const [date, setDate] = useState(today);
+  const [confirmed, setConfirmed] = useState(false);
+  const unconfirmed = line.accountChanged && !confirmed;
   const m = useMutation({
-    mutationFn: () => markLinePaid(line, release.instructionVersion, date),
+    mutationFn: () =>
+      markLinePaid(line, release.instructionVersion, date, confirmed),
     retry: false,
     onSuccess: (result) => {
       onClose();
@@ -59,13 +65,19 @@ export function RecordTransfer({
   const failed = m.isError ? transferSaveError(m.error) : null;
   // Changed, or nobody knows whether it was saved: look at the list first.
   const reload = needsReload(failed);
-  const problem = dateProblem(date, today, release.signedAt);
+  const problem = dateProblem(date, today, signatureFor(line, release));
   const message = reload ? failed : (problem ?? failed);
   const rows: [string, string][] = [
     ['Empfänger', line.recipient],
     [
       'Konto',
-      [line.bank, maskedAccount(line.account)].filter(Boolean).join(' '),
+      // A new account is compared in full.
+      [
+        line.bank,
+        line.accountChanged ? line.account : maskedAccount(line.account),
+      ]
+        .filter(Boolean)
+        .join(' '),
     ],
     ['Zahlungsart', methodText(line)],
     ['Verwendungszweck', line.reference],
@@ -79,7 +91,7 @@ export function RecordTransfer({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!problem && !reload && !m.isPending) m.mutate();
+          if (!problem && !unconfirmed && !reload && !m.isPending) m.mutate();
         }}
       >
         <dl className="mt-4 space-y-2.5 rounded-xl bg-[#f5f6f8] p-4 text-[14px] leading-[1.4]">
@@ -98,6 +110,20 @@ export function RecordTransfer({
             </dd>
           </div>
         </dl>
+        {line.accountChanged && (
+          <div className="mt-4 rounded-lg bg-[#fbefc7] px-3 py-2.5 text-[13px] leading-[1.45] text-[#6b4d00]">
+            <p>{ACCOUNT_NEW_CHECK}</p>
+            <label className="mt-2 flex items-start gap-2 font-semibold">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+              />
+              {ACCOUNT_NEW_CONFIRM}
+            </label>
+          </div>
+        )}
         <label
           className="mt-4 block text-[14px] font-semibold"
           htmlFor="transfer-date"
@@ -139,7 +165,7 @@ export function RecordTransfer({
           <button
             type="submit"
             className={primaryClass}
-            disabled={!!problem || reload || m.isPending}
+            disabled={!!problem || unconfirmed || reload || m.isPending}
           >
             {m.isPending ? 'Wird gespeichert …' : 'Als überwiesen speichern'}
           </button>

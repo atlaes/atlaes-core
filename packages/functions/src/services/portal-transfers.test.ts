@@ -26,8 +26,13 @@ import {
   parseEuro,
   previewKind,
   savedText,
+  signatureFor,
 } from '../../../../apps/admin/lib/portal/transfers';
-import { PayoutOnHoldError, PayoutQueueError } from './payout-queue/errors';
+import {
+  ACCOUNT_CHANGED,
+  PayoutOnHoldError,
+  PayoutQueueError,
+} from './payout-queue/errors';
 
 const IBAN = 'DE89 3704 0044 0532 0130 00';
 const refused = (status: number, data: object) => ({
@@ -106,6 +111,23 @@ describe('recording', () => {
       'Das Ausführungsdatum darf nicht vor dem 18.12.2026 liegen.'
     );
     expect(at('2026-12-18')).toBeNull();
+  });
+
+  it('an instruction signed again does not limit the transfer to ATLAES', () => {
+    const signedAt = '2026-12-17T10:00:00Z';
+    const at = (kind: 'atlaes' | 'client', instructionVersion: number) =>
+      signatureFor({ kind }, { signedAt, instructionVersion });
+    expect(at('client', 2)).toBe(signedAt);
+    expect(at('atlaes', 1)).toBe(signedAt);
+    expect(at('atlaes', 2)).toBeNull();
+  });
+
+  it('a changed account sends the person back to the list', () => {
+    const text = transferSaveError(refused(409, { error: ACCOUNT_CHANGED }));
+    expect(text).toBe(
+      'Das Konto wurde geändert. Bitte laden Sie die Ansicht neu und prüfen Sie das neue Konto.'
+    );
+    expect(needsReload(text)).toBe(true);
   });
 
   it('says what the server answered', () => {

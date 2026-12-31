@@ -188,6 +188,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   award_mismatch: 'Decision and payment do not match',
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
+  transfer_over_limit: 'Transfer refused: over the law firm’s daily limit',
   payment_returned: 'Payment came back: check it before it is sent again',
   confirmation_failed: 'Confirmation document not saved',
   assignment_stopped: 'Payment may belong to another case: payout stopped',
@@ -207,6 +208,7 @@ export function taskCapability(
   returnOpen: boolean
 ): Capability | null {
   if (kind === 'fee_owed_back') return 'money.reassign';
+  if (kind === 'transfer_over_limit') return 'payout_hold.release';
   return kind === 'return_to_sender' && returnOpen
     ? 'payout_hold.release'
     : null;
@@ -218,6 +220,7 @@ const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
   'confirmation_failed',
   'bank_change_hold',
   'transfer_reported',
+  'transfer_over_limit',
   'payment_returned',
 ];
 
@@ -1210,7 +1213,10 @@ export class PayoutEmailService {
       );
       const [task] = await tx.select().from(payoutTasks).where(mine);
       if (!task) return null;
-      if (task.kind === 'fee_owed_back') {
+      if (
+        task.kind === 'fee_owed_back' ||
+        task.kind === 'transfer_over_limit'
+      ) {
         const needs = taskCapability(task.kind, false)!;
         const { PayoutFlowError } = await import('../payout-flow');
         if (!(await StaffRolesService.staffCan(actorId, needs)))
@@ -1221,7 +1227,9 @@ export class PayoutEmailService {
           );
         if (!note?.trim())
           throw new PayoutFlowError(
-            'Enter how the invoice was corrected and how the fee goes back.',
+            task.kind === 'fee_owed_back'
+              ? 'Enter how the invoice was corrected and how the fee goes back.'
+              : 'Enter what the law firm said about the transfer.',
             400,
             'reason_required'
           );

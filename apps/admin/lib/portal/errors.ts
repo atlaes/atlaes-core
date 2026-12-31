@@ -36,6 +36,8 @@ const WAIT_FOR_ATLAES = 'Bitte wenden Sie sich an ATLAES.';
 const PACK_INCOMPLETE = 'Es fehlen noch Angaben für die Antragsunterlagen.';
 const ORDER_CHANGED =
   'Die Zahlungsanweisung wurde geändert. Bitte prüfen Sie die aktuellen Angaben.';
+const ACCOUNT_CHANGED =
+  'Das Konto wurde geändert. Bitte laden Sie die Ansicht neu und prüfen Sie das neue Konto.';
 export const LINK_UNCHECKED =
   'Der Anmeldelink konnte nicht geprüft werden. Bitte versuchen Sie es erneut.';
 export const AZ_DUPLICATE =
@@ -49,7 +51,8 @@ export const missingDataAction = (reported: boolean | undefined) =>
 
 /** The message asks the reader to load the view again. */
 export const needsReload = (message: string | null): boolean =>
-  message === CHANGED || message === SAVE_UNKNOWN || message === ORDER_CHANGED;
+  message !== null &&
+  [CHANGED, SAVE_UNKNOWN, ORDER_CHANGED, ACCOUNT_CHANGED].includes(message);
 
 const A1002_TOO_OLD =
   'Die Beglaubigung des Formulars A1002 ist zu alt. Bitte versenden Sie diesen Antrag nicht. ATLAES wurde informiert.';
@@ -162,6 +165,7 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
     'Überweisung gesperrt. Bitte nicht überweisen. Falls die Überweisung bereits ausgeführt wurde, wenden Sie sich bitte an ATLAES.',
   ],
   [/^This transfer has changed since you opened the page\./, ORDER_CHANGED],
+  [/^The account of this transfer was changed/, ACCOUNT_CHANGED],
   [/^Part of this payout has already been sent\./, CHANGED],
   [
     /before the client signed the payment instruction \((\d{4}-\d{2}-\d{2})\)/,
