@@ -254,6 +254,10 @@ export interface TermsForm {
 export interface StandardTerms {
   ratePercent: number;
   capEur: number;
+  /** The law firm's share of a first payout, taken from the fee. */
+  lawFirmFeeEur: number;
+  /** The deregistration service. */
+  deregistrationEur: number;
 }
 
 export const emptyTerms = (s: StandardTerms): TermsForm => ({
@@ -332,6 +336,117 @@ export function termsProblems(f: TermsForm, s: StandardTerms): string[] {
     'the manager’s decision and its reason'
   );
   need(f.verified, 'the confirmation that you checked the terms');
+  return out;
+}
+
+const cents = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const money = (n: number) =>
+  `EUR ${n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export interface TermsPreview {
+  received: number;
+  /** Percentage fee of this payment, after the cap. */
+  percentageFee: number;
+  deregistration: number;
+  clientReceives: number;
+  /** Left of the cap for later payments. */
+  capLeft: number;
+  /** Agreed without a fee. */
+  noFee: boolean;
+  /** The firm is paid in the annual settlement. */
+  smallRefund: boolean;
+  /** The earlier invoice as typed, with the EUR 50 when it is ticked. */
+  earlierInvoice: number | null;
+  /** The refund an earlier fee of this size belongs to. */
+  earlierRefund: number | null;
+}
+
+/**
+ * What the figures mean for this payment, before anything is saved; null
+ * while one is missing. The same arithmetic as the booking on the server.
+ */
+export function termsPreview(
+  f: TermsForm,
+  s: StandardTerms,
+  received: number | null
+): TermsPreview | null {
+  const percent = figure(f.ratePercent);
+  const cap = figure(f.capEur);
+  const before = f.charged === 'yes';
+  const prior = before ? figure(f.priorFee) : 0;
+  if (!received || percent === null || cap === null || prior === null)
+    return null;
+  if (before && !prior) return null;
+  const rate = Math.round(percent * 100) / 10_000;
+  const left = Math.max(0, cents(cap - prior));
+  const percentageFee = Math.min(cents(received * rate), left);
+  const deregistration =
+    f.deregistration && !(before && f.priorDeregistration)
+      ? Math.min(s.deregistrationEur, cents(received - percentageFee))
+      : 0;
+  const noFee = rate === 0 || cap === 0;
+  return {
+    received,
+    percentageFee,
+    deregistration,
+    clientReceives: cents(received - percentageFee - deregistration),
+    capLeft: cents(left - percentageFee),
+    noFee,
+    smallRefund: !before && !noFee && percentageFee <= s.lawFirmFeeEur,
+    earlierInvoice: before
+      ? cents(prior + (f.priorDeregistration ? s.deregistrationEur : 0))
+      : null,
+    earlierRefund: before && rate > 0 ? cents(prior / rate) : null,
+  };
+}
+
+/** Figures that are possible, but more often a slip than an agreement. */
+export function termsWarnings(
+  f: TermsForm,
+  s: StandardTerms,
+  received: number | null
+): string[] {
+  const out: string[] = [];
+  const percent = figure(f.ratePercent);
+  const cap = figure(f.capEur);
+  if (percent !== null && percent > 0 && percent < 1)
+    out.push(
+      `The rate is below 1%. Enter percent: ${cents(s.ratePercent)}, not ${cents(s.ratePercent) / 100}.`
+    );
+  if (percent !== null && percent > 15)
+    out.push('The rate is above 15%. Check it in the agreement.');
+  if (cap !== null && cap > 0 && cap <= s.lawFirmFeeEur)
+    out.push(
+      `The cap is not above the law firm's share of ${money(s.lawFirmFeeEur)}. Check it in the agreement.`
+    );
+  if (f.charged === 'yes') {
+    const prior = figure(f.priorFee);
+    if (prior) {
+      if (cap !== null && prior > cap)
+        out.push(
+          cents(prior - s.deregistrationEur) === cents(cap)
+            ? `The earlier fee is exactly the cap plus ${money(s.deregistrationEur)}. Enter it without the ${money(s.deregistrationEur)} and tick the box below.`
+            : 'The earlier fee is above the cap. One of the two figures is wrong.'
+        );
+      if (prior <= s.deregistrationEur)
+        out.push(
+          `The earlier fee is not above ${money(s.deregistrationEur)}. Was only the deregistration charged? Then no percentage fee was charged before.`
+        );
+      if (cap !== null && prior === cap)
+        out.push(
+          'The earlier fee used up the cap: no percentage fee is charged on this payment.'
+        );
+    }
+  }
+  const p = termsPreview(f, s, received);
+  if (p?.noFee)
+    out.push(
+      'No percentage fee is charged with these terms. The case is not part of the annual settlement of small refunds.'
+    );
+  if (p?.smallRefund)
+    out.push(
+      `The fee is not above the law firm's share of ${money(s.lawFirmFeeEur)}: a small refund, settled with the firm once a year.`
+    );
   return out;
 }
 

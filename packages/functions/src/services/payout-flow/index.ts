@@ -130,6 +130,11 @@ import {
   type FormalDeadline,
   type IsoDate,
 } from './deadlines';
+import {
+  payoutCasesOf,
+  withoutUninvited,
+  type PayoutCaseView,
+} from './client-cases';
 import { clientDueEur } from './due';
 import {
   buildRefundBreakdown,
@@ -142,6 +147,7 @@ import {
   AWARD_BASES,
   awardFigures,
   awardState,
+  isAdditionalRefund,
   priorFeesOf,
   type AwardBasis,
   type AwardFigures,
@@ -388,6 +394,10 @@ export interface ClientPayoutState {
   transfer: ClientTransferView | null;
   /** Every payout of the case, once there is more than one. */
   history: RefundHistoryEntry[];
+  /** The refunds of an account that has more than one (client-cases). */
+  cases: PayoutCaseView[];
+  /** Nothing says which one is meant: the client chooses first. */
+  choose: boolean;
 }
 
 export interface RefundHistoryEntry {
@@ -598,8 +608,7 @@ export function releaseFigures(r: ReleaseRow): ReleaseFigures {
     clientAmount: Number(r.clientAmountEur),
     capped: r.feeCapped,
     smallRefund: r.smallRefund,
-    // Without an earlier release: paid out before the platform (0129).
-    additional: !!r.previousReleaseId || !!r.priorFees,
+    additional: isAdditionalRefund(r),
     prior: r.priorFees ?? null,
     notReturned: Number(r.returnShortfallEur ?? 0),
   };
@@ -814,7 +823,7 @@ async function releaseView(
     status: r.status,
     valueDate: r.valueDate,
     amountReceivedEur: Number(r.amountReceivedEur),
-    additional: !!r.previousReleaseId,
+    additional: isAdditionalRefund(r),
     breakdown: blockers.includes('figures_check')
       ? null
       : buildRefundBreakdown(releaseFigures(r), feeConfigOf(r)),
@@ -948,14 +957,23 @@ export class PayoutFlowService {
    * only, so a DRV refund wins over a more recently touched VBL or bAV
    * claim of the same account; among several, the one that has a payout
    * decision, then the most recently updated.
+   *
+   * `claimId`: the case the client chose or was invited to; it has to be
+   * theirs. With a payout customer's case in the account, see client-cases.
    */
-  static async claimForUser(userId: string): Promise<ClaimRow> {
-    const rows = await db
-      .select()
-      .from(claimsTable)
-      .where(eq(claimsTable.userId, userId))
-      .orderBy(desc(claimsTable.updatedAt));
-    const submitted = rows.filter((r) => r.status !== 'draft');
+  static async claimForUser(
+    userId: string,
+    claimId: string | null = null
+  ): Promise<ClaimRow> {
+    let submitted = await this.submittedClaims(userId);
+    if (claimId) {
+      const own = submitted.find((r) => r.id === claimId);
+      if (!own) throw new PayoutFlowError('No application found', 404);
+      return own;
+    }
+    const cases = await payoutCasesOf(submitted);
+    if (cases?.length) return cases[0].claim;
+    if (cases) submitted = withoutUninvited(submitted, cases);
     const drv = submitted.filter((r) => resolveCaseType(r) === 'drv_refund');
     let row: ClaimRow | undefined = drv[0];
     if (drv.length > 1) {
@@ -977,6 +995,39 @@ export class PayoutFlowService {
     row = row ?? submitted[0];
     if (!row) throw new PayoutFlowError('No application found', 404);
     return row;
+  }
+
+  private static async submittedClaims(userId: string): Promise<ClaimRow[]> {
+    const rows: ClaimRow[] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.userId, userId))
+      .orderBy(desc(claimsTable.updatedAt));
+    return rows.filter((r) => r.status !== 'draft');
+  }
+
+  /**
+   * The case a decision, payout or report belongs to, when it is this
+   * client's: an account can have two. Anything else ends as before, in
+   * "not found" on the client's own case.
+   */
+  static async claimOfItem(
+    userId: string,
+    table:
+      | typeof payoutDecisions
+      | typeof payoutReleases
+      | typeof payoutCustomerInputs,
+    id: string
+  ): Promise<ClaimRow> {
+    const [item] = await db
+      .select({ claimId: table.claimId })
+      .from(table)
+      .where(eq(table.id, id))
+      .limit(1);
+    const own =
+      item &&
+      (await this.submittedClaims(userId)).find((c) => c.id === item.claimId);
+    return own ?? this.claimForUser(userId);
   }
 
   private static async latestDecision(
@@ -1194,7 +1245,7 @@ export class PayoutFlowService {
     userId: string,
     decisionId: string
   ): Promise<{ claim: ClaimRow; decision: DecisionRow }> {
-    const claim = await this.claimForUser(userId);
+    const claim = await this.claimOfItem(userId, payoutDecisions, decisionId);
     const [decision] = await db
       .select()
       .from(payoutDecisions)
@@ -3320,9 +3371,13 @@ export class PayoutFlowService {
 
   // ---------------- client ----------------
 
-  static async getClientState(userId: string): Promise<ClientPayoutState> {
+  static async getClientState(
+    userId: string,
+    claimId: string | null = null
+  ): Promise<ClientPayoutState> {
     const atlaesIban = await currentAtlaesIban();
-    const claim = await this.claimForUser(userId);
+    const claim = await this.claimForUser(userId, claimId);
+    const cases = await this.clientCases(userId);
     const direct = isDirectDrvRefund(claim);
     const gated = !direct && readinessGated(claim);
     const allRows = await this.releases(claim.id);
@@ -3357,7 +3412,7 @@ export class PayoutFlowService {
       (await endedCauses(claim, release.id)).length > 0;
 
     const tasks: ClientPayoutTask[] = [];
-    const additional = gated && !!release?.previousReleaseId;
+    const additional = gated && !!release && isAdditionalRefund(release);
     if (decision && !decision.reviewOutcome && !ended) {
       tasks.push({
         kind: 'review_decision',
@@ -3417,7 +3472,31 @@ export class PayoutFlowService {
       reportDraft,
       report,
       history: gated ? await this.refundHistory(claim, rows) : [],
+      cases,
+      choose: !claimId && cases.length > 1,
     };
+  }
+
+  /** More than one refund to choose from, else empty. */
+  private static async clientCases(userId: string): Promise<PayoutCaseView[]> {
+    const cases = await payoutCasesOf(await this.submittedClaims(userId));
+    if (!cases || cases.length < 2) return [];
+    return Promise.all(
+      cases.map(async ({ claim, release: r }) => ({
+        claimId: claim.id,
+        name: claimantName(claim),
+        insuredName:
+          [claim.lateSpouse?.firstName, claim.lateSpouse?.lastName]
+            .filter(Boolean)
+            .join(' ') || null,
+        receivedOn: r.valueDate,
+        amountEur:
+          r.status === 'signed' || !(await releaseFigureProblems(r)).length
+            ? clientDueEur(r)
+            : null,
+        open: r.status === 'open',
+      }))
+    );
   }
 
   /** Earlier payouts keep their own instruction and confirmation. */
@@ -3435,7 +3514,7 @@ export class PayoutFlowService {
         const signed = r.status === 'signed';
         return {
           releaseId: r.id,
-          additional: !!r.previousReleaseId,
+          additional: isAdditionalRefund(r),
           decisionDate: d?.decisionDate ?? null,
           amountEur:
             signed || !(await releaseFigureProblems(r)).length

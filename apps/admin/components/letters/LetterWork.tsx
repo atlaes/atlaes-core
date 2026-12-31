@@ -300,15 +300,17 @@ export function CaseSection({ letter: l }: { letter: AdminLetter }) {
           )}
         </div>
       )}
-      {editable && !l.case && l.letterType === 'refund_decision' && (
-        <PayoutCustomerButton
-          source={{ letterId: l.id }}
-          useLabel="File to this case"
-          busy={assign.isPending}
-          onUse={(m) => assign.mutate(m.claimId)}
-          onCreated={refresh}
-        />
-      )}
+      {editable &&
+        (!l.case || changing) &&
+        l.letterType === 'refund_decision' && (
+          <PayoutCustomerButton
+            source={{ letterId: l.id }}
+            useLabel="File to this case"
+            busy={assign.isPending}
+            onUse={(m) => assign.mutate(m.claimId)}
+            onCreated={refresh}
+          />
+        )}
       {letterActions(l).dismiss && (
         <div className="space-y-2 border-t border-gray-100 pt-3">
           <Field

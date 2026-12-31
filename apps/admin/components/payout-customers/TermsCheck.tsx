@@ -8,12 +8,19 @@ import {
   emptyTerms,
   termsBody,
   termsExceptions,
+  termsPreview,
   termsProblems,
+  termsWarnings,
   type StandardTerms,
   type TermsBody,
   type TermsForm,
 } from '@/lib/payout-customer-rules';
-import { contextKey, getCustomerContext } from '@/lib/payout-customers-api';
+import {
+  contextKey,
+  customerKey,
+  getCustomerContext,
+  getPayoutCustomer,
+} from '@/lib/payout-customers-api';
 import { eur } from '@/lib/funds-received-rules';
 import { Button, ErrorText } from '@/components/ui';
 import { Check, Missing, Notice, TextField } from './fields';
@@ -63,6 +70,13 @@ function TermsFields({
   const managerWaits =
     exceptions.length > 0 && !can('money.approve_difference');
   const body = termsBody(form, standard);
+  const preview = termsPreview(form, standard, amount);
+  const warnings = termsWarnings(form, standard, amount);
+  const fifty = eur(standard.deregistrationEur);
+  const customer = useQuery({
+    queryKey: customerKey(claimId),
+    queryFn: () => getPayoutCustomer(claimId),
+  });
   const id = (k: string) => `terms-${k}-${lineId}`;
 
   return (
@@ -71,6 +85,11 @@ function TermsFields({
         <h4 className="text-sm font-medium text-gray-900">
           Check the terms before the first payment
         </h4>
+        {customer.data && (
+          <p className="text-sm text-gray-900">
+            The payment is booked for <strong>{customer.data.name}</strong>.
+          </p>
+        )}
         <p className="text-sm text-gray-600">
           Compare them with the original agreement. The figures below are only
           the usual ones. They are fixed once the payment is booked.{' '}
@@ -147,10 +166,10 @@ function TermsFields({
           <div className="space-y-2 pl-6">
             <TextField
               id={id('prior')}
-              label="Fee charged before, in EUR, without the EUR 50"
+              label="Percentage fee charged before, in EUR with VAT, without the EUR 50 for the deregistration"
               value={form.priorFee}
               onChange={(priorFee) => set({ priorFee })}
-              hint="It counts towards the cap."
+              hint="Example: the invoice was EUR 350.00 including EUR 50.00 for the deregistration. Enter 300.00 and tick the box below. It counts towards the cap."
             />
             <TextField
               id={id('priorNote')}
@@ -182,6 +201,48 @@ function TermsFields({
           value={form.deregistrationEvidence}
           onChange={(deregistrationEvidence) => set({ deregistrationEvidence })}
         />
+      )}
+
+      {preview && (
+        <div className="rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700">
+          <h5 className="font-medium text-gray-900">
+            What the client pays and receives
+          </h5>
+          <dl className="mt-1 space-y-1">
+            <Row label="Payment received" value={eur(preview.received)} />
+            <Row label="Percentage fee" value={eur(preview.percentageFee)} />
+            {preview.deregistration > 0 && (
+              <Row label="Deregistration" value={eur(preview.deregistration)} />
+            )}
+            <Row
+              label="The client receives"
+              value={eur(preview.clientReceives)}
+              strong
+            />
+            <Row label="Left of the cap" value={eur(preview.capLeft)} />
+          </dl>
+          {preview.earlierInvoice !== null && (
+            <p className="mt-2">
+              Compare: the earlier invoice was then{' '}
+              {eur(preview.earlierInvoice)} in total
+              {form.priorDeregistration
+                ? `, including ${fifty} for the deregistration`
+                : `, without ${fifty} for the deregistration`}
+              {preview.earlierRefund !== null &&
+                `. At this rate it belongs to an earlier refund of about ${eur(preview.earlierRefund)}, or more if the cap applied`}
+              .
+            </p>
+          )}
+        </div>
+      )}
+      {warnings.length > 0 && (
+        <Notice>
+          <ul className="space-y-1">
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </Notice>
       )}
 
       {exceptions.length > 0 && (
@@ -230,6 +291,25 @@ function TermsFields({
           </Button>
         </>
       )}
+    </div>
+  );
+}
+
+function Row({
+  label,
+  value,
+  strong,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+}) {
+  return (
+    <div
+      className={`flex justify-between gap-4 ${strong ? 'font-medium text-gray-900' : ''}`}
+    >
+      <dt>{label}</dt>
+      <dd className="tabular-nums">{value}</dd>
     </div>
   );
 }

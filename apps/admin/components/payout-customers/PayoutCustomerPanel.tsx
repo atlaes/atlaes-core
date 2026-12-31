@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  customerKey,
   getPayoutCustomer,
   invitePayoutCustomer,
   type Invitation,
@@ -29,7 +30,7 @@ export function PayoutCustomerPanel({
   wrap: (body: ReactNode) => ReactNode;
 }) {
   const query = useQuery({
-    queryKey: ['payout-customer', claimId],
+    queryKey: customerKey(claimId),
     queryFn: () => getPayoutCustomer(claimId),
   });
   if (query.isError)
@@ -139,7 +140,7 @@ function InvitationState({
     onSettled: () => {
       setChecked(false);
       onChanged();
-      return qc.invalidateQueries({ queryKey: ['payout-customer', claimId] });
+      return qc.invalidateQueries({ queryKey: customerKey(claimId) });
     },
   });
   return (

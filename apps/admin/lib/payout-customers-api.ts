@@ -16,7 +16,12 @@ const BASE = '/admin/payout-customers';
 
 export interface CustomerContext {
   /** Created from this decision or credit before. */
-  existing: { claimId: string } | null;
+  existing: {
+    claimId: string;
+    name: string;
+    /** The payment was taken back: it may go to another person. */
+    free: boolean;
+  } | null;
   prefill: { name: string | null; vsnr: string | null; az: string | null };
   line: {
     amount: number;
@@ -94,6 +99,7 @@ export type Invitation =
   | { state: 'waiting'; email: string | null; reasons: string[] };
 
 export interface PayoutCustomer {
+  name: string;
   startedFrom: 'letter' | 'credit';
   mandateRef: string | null;
   originalSubmissionDate: string | null;
@@ -121,6 +127,8 @@ export interface PayoutCustomer {
   }[];
   invitation: Invitation;
 }
+
+export const customerKey = (claimId: string) => ['payout-customer', claimId];
 
 export async function getPayoutCustomer(
   claimId: string

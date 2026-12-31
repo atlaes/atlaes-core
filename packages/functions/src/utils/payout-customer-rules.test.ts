@@ -11,14 +11,18 @@ import {
   splitName,
   termsBody,
   termsExceptions,
+  termsPreview,
   termsProblems,
+  termsWarnings,
   type CustomerForm,
   type CustomerMatch,
   type FoundRecords,
   type TermsForm,
 } from '../../../../apps/admin/lib/payout-customer-rules';
 import { customerSchema, personSchema } from '../services/payout-customers';
+import { computeFeeSplit, DEFAULT_FEE_CONFIG } from '../services/drv-pack/fee';
 import {
+  bookingTerms,
   mandateTermsOf,
   termsExceptions as serverExceptions,
   termsSchema,
@@ -144,7 +148,12 @@ describe('the form', () => {
 });
 
 describe('the terms', () => {
-  const standard = { ratePercent: 9.75, capEur: 2500 };
+  const standard = {
+    ratePercent: 9.75,
+    capEur: 2500,
+    lawFirmFeeEur: 178.5,
+    deregistrationEur: 50,
+  };
   const terms = (over: Partial<TermsForm> = {}): TermsForm => ({
     ...emptyTerms(standard),
     agreement: 'signed agreement in the folder',
@@ -211,5 +220,95 @@ describe('the terms', () => {
       expect(termsProblems(f, standard)).toHaveLength(server.length);
       expect(body.exceptionReason).toBe(server.length ? 'agreed' : null);
     }
+  });
+
+  const earlier = (priorFee: string, over: Partial<TermsForm> = {}) =>
+    terms({ charged: 'yes', priorFee, priorNote: 'invoice 1', ...over });
+
+  it('show before saving exactly what the server will book', () => {
+    const dereg = {
+      deregistration: true,
+      deregistrationEvidence: 'agreed by e-mail',
+    };
+    const forms = [
+      terms(),
+      terms(dereg),
+      terms({ ratePercent: '8,5', capEur: '300' }),
+      terms({ ratePercent: '0' }),
+      terms({ capEur: '0', ...dereg }),
+      terms({ capEur: '150' }),
+      earlier('300'),
+      earlier('300', { priorDeregistration: true }),
+      earlier('300', dereg),
+      earlier('2400,50'),
+      earlier('2.500,00'),
+    ];
+    for (const f of forms)
+      for (const received of [
+        0.5, 40, 1830.77, 1830.78, 5000, 25641.03, 90000,
+      ]) {
+        const body = termsBody({ ...f, exceptionReason: 'agreed' }, standard)!;
+        const b = bookingTerms(
+          mandateTermsOf(termsSchema.parse(body)),
+          DEFAULT_FEE_CONFIG
+        );
+        const split = computeFeeSplit(
+          received,
+          { ...DEFAULT_FEE_CONFIG, ...b.config },
+          {
+            deregistrationSurchargeEur: b.deregistration ? 50 : 0,
+            prior: b.prior,
+          }
+        );
+        expect(termsPreview(f, standard, received)).toMatchObject({
+          percentageFee: split.percentageFee,
+          deregistration: split.deregistrationSurcharge,
+          clientReceives: split.clientAmount,
+          smallRefund: split.smallRefund,
+        });
+      }
+  });
+
+  it('show the earlier invoice to compare, with and without the EUR 50', () => {
+    expect(
+      termsPreview(
+        earlier('300', { priorDeregistration: true }),
+        standard,
+        5000
+      )
+    ).toMatchObject({
+      percentageFee: 487.5,
+      clientReceives: 4512.5,
+      capLeft: 1712.5,
+      earlierInvoice: 350,
+      earlierRefund: 3076.92,
+    });
+    expect(termsPreview(earlier('300'), standard, 5000)).toMatchObject({
+      earlierInvoice: 300,
+    });
+    // Nothing is shown for half an answer.
+    expect(termsPreview(earlier(''), standard, 5000)).toBeNull();
+    expect(termsPreview(terms({ capEur: 'x' }), standard, 5000)).toBeNull();
+  });
+
+  it('warn about figures that are more often a slip', () => {
+    const first = (f: TermsForm, received = 5000) =>
+      termsWarnings(f, standard, received)[0] ?? '';
+    expect(termsWarnings(terms(), standard, 5000)).toEqual([]);
+    expect(termsWarnings(earlier('300'), standard, 5000)).toEqual([]);
+    expect(first(earlier('2550'))).toMatch(/without the EUR 50\.00/);
+    expect(first(earlier('9000'))).toMatch(/above the cap/);
+    expect(first(earlier('50'))).toMatch(/Was only the deregistration/);
+    expect(first(earlier('2500'))).toMatch(/used up the cap/);
+    expect(first(terms({ ratePercent: '0,09' }))).toMatch(
+      /Enter percent: 9\.75, not 0\.0975/
+    );
+    expect(first(terms({ ratePercent: '25' }))).toMatch(/above 15%/);
+    expect(first(terms({ capEur: '100' }))).toMatch(/not above the law firm/);
+    // B2: no fee is not a small refund, and the text says so.
+    expect(termsWarnings(terms({ ratePercent: '0' }), standard, 5000)).toEqual([
+      expect.stringMatching(/not part of the annual settlement/),
+    ]);
+    expect(first(terms(), 1000)).toMatch(/small refund, settled/);
   });
 });

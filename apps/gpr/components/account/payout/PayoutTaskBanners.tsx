@@ -3,6 +3,7 @@
 import { formatLongDate } from '../format';
 import { payoutButton } from '../home-state';
 import { LinkButton } from '../primitives';
+import { CaseChoice } from './CaseChoice';
 import { ACK_COPY } from './copy';
 import { accountStatus } from './status';
 import { usePayoutStateQuery } from './usePayout';
@@ -14,6 +15,9 @@ import { usePayoutStateQuery } from './usePayout';
  */
 export function PayoutTaskBanners() {
   const query = usePayoutStateQuery(true);
+  // More than one refund: the client chooses, also to change over.
+  const cases = query.data?.cases ?? [];
+  if (query.data?.choose) return <CaseChoice cases={cases} />;
   // GPR: the payout has its own status line, which also asks for receipt.
   const transfer = query.data?.gated ? query.data.transfer : null;
   const tasks = (query.data?.tasks ?? []).filter(
@@ -22,9 +26,11 @@ export function PayoutTaskBanners() {
   // A report stays open for documents until the team has checked it.
   const report = query.data?.report;
   const reportOpen = !!report && report.status !== 'done';
-  if (!tasks.length && !reportOpen && !transfer) return null;
+  const others = cases.filter((c) => c.claimId !== query.data!.claimId);
+  if (!tasks.length && !reportOpen && !transfer && !others.length) return null;
   return (
     <>
+      <CaseChoice cases={others} />
       {tasks.map((t) => (
         <div className="acc-banner" role="status" key={t.kind + t.id}>
           <div className="acc-banner-text">

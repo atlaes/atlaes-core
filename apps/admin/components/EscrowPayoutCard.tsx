@@ -1081,7 +1081,7 @@ function ReleaseRow({
               ? waitsForMatch
                 ? 'Invoice follows the match with the decision'
                 : 'No Lexware invoice yet'
-              : 'No invoice: the maximum fee is already paid'}
+              : 'No invoice: there is no fee to charge'}
         </span>
       </div>
       {r.statementOverride && (
@@ -1092,7 +1092,7 @@ function ReleaseRow({
       {r.additional && (
         <p className="text-xs text-gray-500">
           {r.additional.priorFees
-            ? `Earlier payouts already charged ${euro(r.additional.priorFees.percentageFee)} service fee${
+            ? `Already charged before: ${euro(r.additional.priorFees.percentageFee)} service fee${
                 r.additional.priorFees.lawFirmFee > 0
                   ? `, including ${euro(r.additional.priorFees.lawFirmFee)} for the law firm`
                   : ''

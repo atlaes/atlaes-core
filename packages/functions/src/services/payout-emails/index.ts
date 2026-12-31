@@ -78,6 +78,7 @@ import {
 } from '../payout-flow/confirmations';
 import { RefundConfirmationService } from '../payout-flow/refund-confirmation';
 import { PayoutSummaryService } from '../payout-flow/summary';
+import { isAdditionalRefund } from '../payout-flow/additional-award';
 import { PayoutCompletionService } from '../payout-flow/completion';
 import {
   executionStage,
@@ -1075,6 +1076,8 @@ export class PayoutEmailService {
   ): PayoutEmailVars {
     const { claim, decision } = snap;
     const base = accountBase();
+    // The account can hold another refund case: the link names this one.
+    const own = claim.payoutOnly ? `?claim=${claim.id}` : '';
     const sent = release ? snap.transfers.get(release.id) : undefined;
     const account = (release?.account as PayoutAccount | null) ?? null;
     const delay = release ? activeDelay(release) : null;
@@ -1091,10 +1094,10 @@ export class PayoutEmailService {
           ? formatLongDate(decision.clientReviewBy)
           : null,
       links: {
-        review: `${base}/payout/review`,
-        payout: `${base}/payout/release`,
-        decisionUpload: `${base}/payout/decision`,
-        receipt: `${base}/payout/receipt`,
+        review: `${base}/payout/review${own}`,
+        payout: `${base}/payout/release${own}`,
+        decisionUpload: `${base}/payout/decision${own}`,
+        receipt: `${base}/payout/receipt${own}`,
       },
       hasManager,
       amountSent: sent ? formatMoney(sent.total) : undefined,
@@ -1129,7 +1132,7 @@ export class PayoutEmailService {
       splitTransfer: release?.route !== 'B' && (sent?.parts.length ?? 0) > 1,
       receiptConfirmed: release?.receiptStatus === 'confirmed',
       reviewDone: !!a.reviewDone,
-      additional: !!release?.previousReleaseId,
+      additional: !!release && isAdditionalRefund(release),
       ...e5,
     };
   }

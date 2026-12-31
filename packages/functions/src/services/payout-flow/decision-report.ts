@@ -460,7 +460,11 @@ export class DecisionReportService {
   ): Promise<void> {
     if (!files.length) throw new PayoutFlowError('Please choose a file.');
     files.forEach((f) => checkUpload(f));
-    const claim = await PayoutFlowService.claimForUser(userId);
+    const claim = await PayoutFlowService.claimOfItem(
+      userId,
+      payoutCustomerInputs,
+      inputId
+    );
     const [row] = await db
       .select()
       .from(payoutCustomerInputs)

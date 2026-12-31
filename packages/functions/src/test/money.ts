@@ -27,7 +27,7 @@ import { StatementImportService } from '../services/statement-import';
 type Role = 'manager' | 'case_manager' | 'caller';
 
 /** A drawn signature. */
-function signature(w = 120, h = 40): string {
+export function signature(w = 120, h = 40): string {
   const chunk = (type: string, data: Buffer) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length);

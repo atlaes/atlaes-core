@@ -4,8 +4,13 @@
  * above it, so they never contradict each other.
  */
 import type { AccountCase } from '@/lib/account-api';
-import type { PayoutState, PayoutTask } from '@/lib/payout-api';
-import { ACK_COPY, REVIEW_COPY } from './payout/copy';
+import type {
+  PayoutCaseChoice,
+  PayoutState,
+  PayoutTask,
+} from '@/lib/payout-api';
+import { withClaim } from '@/lib/payout-claim';
+import { ACK_COPY, CASES_COPY, eur, REVIEW_COPY } from './payout/copy';
 import { formatLongDate } from './format';
 
 export const HEADLINE_COPY = {
@@ -38,12 +43,29 @@ export const PAYOUT_BUTTON: Record<PayoutTask['kind'], string> = {
   confirm_receipt: 'Confirm receipt',
 };
 
-type Payout = Pick<PayoutState, 'tasks' | 'report' | 'decisionRequest'> & {
+type Payout = Pick<
+  PayoutState,
+  'tasks' | 'report' | 'decisionRequest' | 'cases' | 'choose'
+> & {
+  release?: Pick<NonNullable<PayoutState['release']>, 'additional'> | null;
   decision: Pick<NonNullable<PayoutState['decision']>, 'award'> | null;
 };
 
+/** The payout of one refund; the start page goes on to its open step. */
+export const caseHref = (claimId: string) =>
+  withClaim('/account/payout', claimId);
+
+export function caseTitle(c: PayoutCaseChoice): string {
+  return [
+    CASES_COPY.refundOf(c.insuredName ?? c.name),
+    CASES_COPY.received(formatLongDate(c.receivedOn)),
+    c.amountEur === null ? CASES_COPY.checking : eur(c.amountEur),
+  ].join(' · ');
+}
+
 export function payoutButton(task: PayoutTask, payout: Payout): string {
-  return task.kind === 'review_decision' && payout.decision?.award
+  return task.kind === 'review_decision' &&
+    (payout.decision?.award || payout.release?.additional)
     ? REVIEW_COPY.award.title
     : PAYOUT_BUTTON[task.kind];
 }
@@ -109,8 +131,9 @@ export function headline(
     return data.closedByUs
       ? { title: HEADLINE_COPY.closed, lead: HEADLINE_COPY.closedLead }
       : { title: HEADLINE_COPY.ended, lead: HEADLINE_COPY.endedLead };
+  // Several refunds, none chosen: the tasks of one of them say nothing here.
   const open = (kind: PayoutTask['kind']) =>
-    payout?.tasks.some((t) => t.kind === kind);
+    !payout?.choose && payout?.tasks.some((t) => t.kind === kind);
   const title = open('review_decision')
     ? HEADLINE_COPY.reviewDecision
     : open('release_refund')
@@ -174,6 +197,14 @@ export function clientTodo(
 /** The payout steps the client has to take, as the banners show them. */
 export function payoutTodo(payout: Payout | undefined): TodoItem[] {
   if (!payout) return [];
+  if (payout.choose)
+    return (payout.cases ?? [])
+      .filter((c) => c.open)
+      .map((c) => ({
+        text: caseTitle(c),
+        href: caseHref(c.claimId),
+        label: CASES_COPY.open,
+      }));
   const items = payout.tasks.map((t) => ({
     text: t.title,
     href: t.href,

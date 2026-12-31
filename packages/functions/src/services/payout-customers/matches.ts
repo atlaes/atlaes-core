@@ -82,6 +82,38 @@ const samePerson = (a: Person, b: Person) => {
   return nameFit(full(a), b) === 'full' || nameFit(full(b), a) === 'full';
 };
 
+const spelled = (v: string | null | undefined) => normalizeText(v ?? '').trim();
+/** Both known and not the same. */
+const differ = (a: string | null, b: string | null) => !!a && !!b && a !== b;
+
+/**
+ * Staff submitted the person the case was created for (second click, retry).
+ * Strict on purpose: in doubt it is another person and a person looks.
+ */
+export function isSameCustomer(
+  p: WantedPerson,
+  c: {
+    claim: Pick<
+      typeof claimsTable.$inferSelect,
+      'firstName' | 'lastName' | 'vsnr' | 'lawFirmRef' | 'lateSpouse'
+    >;
+    email: string | null;
+    row: { mandateRef: string | null };
+  }
+): boolean {
+  const late = c.claim.lateSpouse;
+  return (
+    spelled(p.firstName) === spelled(c.claim.firstName) &&
+    spelled(p.lastName) === spelled(c.claim.lastName) &&
+    p.email?.trim().toLowerCase() === c.email?.toLowerCase() &&
+    spelled(p.insured?.firstName) === spelled(late?.firstName) &&
+    spelled(p.insured?.lastName) === spelled(late?.lastName) &&
+    !differ(plain(p.vsnr), plain(c.claim.vsnr)) &&
+    !differ(caseNumber(p.az), caseNumber(c.claim.lawFirmRef)) &&
+    !differ(plain(p.mandateRef), plain(c.row.mandateRef))
+  );
+}
+
 export async function findRecords(
   person: WantedPerson,
   executor: any

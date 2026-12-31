@@ -195,3 +195,53 @@ describe('identity step after the order', () => {
     expect(clientTodo(data('waiting'), undefined)).toEqual([]);
   });
 });
+
+describe('an account with two refunds', () => {
+  const [A, B] = [
+    '11111111-1111-4111-8111-111111111111',
+    '22222222-2222-4222-8222-222222222222',
+  ];
+  const cases = [
+    {
+      claimId: A,
+      name: 'Aiko Example',
+      insuredName: null,
+      receivedOn: '2026-12-20',
+      amountEur: 4512.5,
+      open: true,
+    },
+    {
+      claimId: B,
+      name: 'Aiko Example',
+      insuredName: 'Kenji Example',
+      receivedOn: '2026-11-02',
+      amountEur: null,
+      open: false,
+    },
+  ];
+
+  it('offers the open ones, never the step of one by default', () => {
+    const p = { ...payout(task('review_decision')), cases, choose: true };
+    expect(payoutTodo(p)).toEqual([
+      expect.objectContaining({
+        href: `/account/payout?claim=${A}`,
+        label: 'Open',
+      }),
+    ]);
+    expect(payoutTodo(p)[0].text).toContain('Refund of Aiko Example');
+    // Chosen: the steps of that refund, as with one.
+    expect(payoutTodo({ ...p, choose: false })[0].href).toBe(
+      '/account/payout/review'
+    );
+  });
+
+  it('calls a payout additional as the server does', () => {
+    const p = payout(task('review_decision'));
+    expect(payoutTodo({ ...p, release: { additional: true } })[0].label).toBe(
+      'Review additional refund'
+    );
+    expect(payoutTodo({ ...p, release: { additional: false } })[0].label).toBe(
+      'Review my decision'
+    );
+  });
+});

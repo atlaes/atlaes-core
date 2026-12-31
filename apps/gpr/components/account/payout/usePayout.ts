@@ -5,22 +5,27 @@ import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { httpStatus } from '@/lib/account-api';
+import { dropPayoutClaim, usePayoutClaim, withClaim } from '@/lib/payout-claim';
 import payoutApi, {
+  type PayoutCaseChoice,
   type PayoutProblem,
   type PayoutState,
 } from '@/lib/payout-api';
 
 export const payoutKeys = {
   all: ['payout'] as const,
+  /** Prefix of the state of every refund looked at. */
   state: () => [...payoutKeys.all, 'state'] as const,
+  stateOf: (claim: string | null) => [...payoutKeys.state(), claim] as const,
   options: (id: string) => [...payoutKeys.all, 'options', id] as const,
   ze: (id: string) => [...payoutKeys.all, 'ze', id] as const,
 };
 
 export function usePayoutStateQuery(enabled = true) {
-  return useQuery({
-    queryKey: payoutKeys.state(),
-    queryFn: () => payoutApi.getState(),
+  const claim = usePayoutClaim();
+  const query = useQuery({
+    queryKey: payoutKeys.stateOf(claim),
+    queryFn: () => payoutApi.getState(claim),
     enabled,
     retry: (count, error) => {
       const s = httpStatus(error);
@@ -28,11 +33,19 @@ export function usePayoutStateQuery(enabled = true) {
       return count < 2;
     },
   });
+  // Another account's link or tab: back to the client's own refund.
+  const foreign = !!claim && httpStatus(query.error) === 404;
+  useEffect(() => {
+    if (foreign) dropPayoutClaim(claim!);
+  }, [foreign, claim]);
+  return query;
 }
 
 export type PayoutView =
   | { state: 'loading' }
   | { state: 'empty' }
+  /** Several refunds, none of them asked for: never one by default. */
+  | { state: 'choose'; cases: PayoutCaseChoice[] }
   | { state: 'error'; error: unknown; retry: () => void }
   | { state: 'ready'; data: PayoutState };
 
@@ -40,15 +53,19 @@ export type PayoutView =
 export function usePayoutView(redirectTo: string): PayoutView {
   const { user, isLoading } = useAuth();
   const router = useRouter();
+  const claim = usePayoutClaim();
   const query = usePayoutStateQuery(!isLoading && !!user);
   useEffect(() => {
     if (!isLoading && !user) {
-      router.push('/auth?redirect=' + encodeURIComponent(redirectTo));
+      router.push(
+        '/auth?redirect=' + encodeURIComponent(withClaim(redirectTo, claim))
+      );
     }
-  }, [isLoading, user, router, redirectTo]);
+  }, [isLoading, user, router, redirectTo, claim]);
   if (isLoading || !user || query.isPending) return { state: 'loading' };
   if (query.isError) {
-    if (httpStatus(query.error) === 404) return { state: 'empty' };
+    if (httpStatus(query.error) === 404)
+      return { state: claim ? 'loading' : 'empty' };
     return {
       state: 'error',
       error: query.error,
@@ -57,6 +74,8 @@ export function usePayoutView(redirectTo: string): PayoutView {
       },
     };
   }
+  if (query.data.choose)
+    return { state: 'choose', cases: query.data.cases ?? [] };
   return { state: 'ready', data: query.data };
 }
 
@@ -137,16 +156,18 @@ export function useAddReportDocuments() {
 
 export function useUploadDecision() {
   const invalidate = useInvalidatePayout();
+  const claim = usePayoutClaim();
   return useMutation({
-    mutationFn: (files: File[]) => payoutApi.uploadDecision(files),
+    mutationFn: (files: File[]) => payoutApi.uploadDecision(files, claim),
     onSuccess: () => invalidate(),
   });
 }
 
 export function useDecisionNotReceived() {
   const invalidate = useInvalidatePayout();
+  const claim = usePayoutClaim();
   return useMutation({
-    mutationFn: () => payoutApi.decisionNotReceived(),
+    mutationFn: () => payoutApi.decisionNotReceived(claim),
     onSuccess: () => invalidate(),
   });
 }

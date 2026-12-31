@@ -20,6 +20,7 @@ import {
   type MandateTerms,
   type PayoutCustomerRow,
 } from '../../drizzle/schema/payout-customers';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import { statementLines } from '../../drizzle/schema/payout-queue';
 import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
 import { toCountryCode } from '../invoicing/country';
@@ -29,7 +30,8 @@ import { payoutFeeConfig } from '../payout-flow/config';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
 import { StatementImportService } from '../statement-import';
-import { findRecords, type FoundRecords } from './matches';
+import { deregistrationSurchargeFor } from '../drv-pack/fee';
+import { findRecords, isSameCustomer, type FoundRecords } from './matches';
 import {
   bookingTerms,
   mandateTermsOf,
@@ -171,7 +173,11 @@ async function loadSource(s: CustomerSource, executor: any): Promise<Source> {
 }
 
 /** Only a decision or a credit that nobody has dealt with. */
-function assertFree({ letter, line }: Source): void {
+function assertFree(
+  { letter, line }: Source,
+  /** The undone case it was used for: its letter may move on. */
+  freedFrom: string | null = null
+): void {
   if (letter) {
     if (letter.letterType !== 'refund_decision')
       throw new PayoutCustomerError(
@@ -179,7 +185,7 @@ function assertFree({ letter, line }: Source): void {
         409,
         'not_a_decision'
       );
-    if (letter.claimId)
+    if (letter.claimId && letter.claimId !== freedFrom)
       throw new PayoutCustomerError(
         'This letter is filed to a case already.',
         409,
@@ -204,19 +210,52 @@ function assertFree({ letter, line }: Source): void {
     );
 }
 
+interface UsedFor {
+  row: PayoutCustomerRow;
+  claim: typeof claimsTable.$inferSelect;
+  email: string | null;
+  name: string;
+}
 async function bySource(
   { letter, line }: Source,
   executor: any
-): Promise<PayoutCustomerRow | null> {
-  const [row] = await executor
-    .select()
+): Promise<UsedFor | null> {
+  const [found] = await executor
+    .select({ row: payoutCustomers, claim: claimsTable, email: users.email })
     .from(payoutCustomers)
+    .innerJoin(claimsTable, eq(claimsTable.id, payoutCustomers.claimId))
+    .leftJoin(users, eq(users.id, claimsTable.userId))
     .where(
       letter
         ? eq(payoutCustomers.letterId, letter.id)
         : eq(payoutCustomers.statementLineId, line!.id)
     );
-  return row ?? null;
+  if (!found) return null;
+  const { firstName, lastName } = found.claim;
+  return { ...found, name: `${firstName ?? ''} ${lastName ?? ''}`.trim() };
+}
+
+const cameBack = async (s: CustomerSource) =>
+  'lineId' in s && (await StatementImportService.wasBookedBefore(s.lineId));
+
+/**
+ * The money of the customer this item was used for was taken back (wrong
+ * assignment, or a cancelled payout): the item may go to somebody else.
+ */
+async function isFree(
+  { letter, line }: Source,
+  used: UsedFor,
+  /** The payment came back from a case once (never undone, so read early). */
+  bookedBefore: boolean,
+  executor: any
+): Promise<boolean> {
+  if (line) return line.status === 'unmatched' && bookedBefore;
+  if (letter!.nextStepStatus === 'done') return false;
+  const rows: { status: string }[] = await executor
+    .select({ status: payoutReleases.status })
+    .from(payoutReleases)
+    .where(eq(payoutReleases.claimId, used.row.claimId));
+  return rows.length > 0 && rows.every((r) => r.status === 'cancelled');
 }
 
 const isTaken = (e: unknown) => {
@@ -230,12 +269,18 @@ export class PayoutCustomersService {
   /** What the form starts with. Staff check every value. */
   static async context(source: CustomerSource) {
     const s = await loadSource(source, db);
-    const existing = await bySource(s, db);
-    if (!existing) assertFree(s);
+    const used = await bySource(s, db);
+    const free = !!used && (await isFree(s, used, await cameBack(source), db));
+    if (!used) assertFree(s);
     const cfg = payoutFeeConfig();
     const read = s.letter?.extracted ?? null;
     return {
-      existing: existing && { claimId: existing.claimId },
+      existing: used && {
+        claimId: used.row.claimId,
+        name: used.name,
+        /** The payment was taken back: it may go to another person. */
+        free,
+      },
       prefill: {
         name: read?.name ?? null,
         vsnr: read?.vsnr?.[0] ?? null,
@@ -248,7 +293,12 @@ export class PayoutCustomersService {
         payer: s.line.payer,
       },
       /** A starting value only, never proof of what was agreed. */
-      terms: { ratePercent: cfg.rate * 100, capEur: cfg.capEur },
+      terms: {
+        ratePercent: cfg.rate * 100,
+        capEur: cfg.capEur,
+        lawFirmFeeEur: cfg.lawFirmFeeEur,
+        deregistrationEur: deregistrationSurchargeFor(true, cfg),
+      },
     };
   }
 
@@ -260,7 +310,9 @@ export class PayoutCustomersService {
 
   /**
    * Creates the customer, or answers with the one this decision or credit
-   * was used for before (second click, retry after a failed booking).
+   * was used for before (second click, retry after a failed booking). That
+   * only for the same person: another one is refused by name, until a
+   * manager has taken the money back from the first case.
    */
   static async create(
     input: CustomerInput,
@@ -271,6 +323,7 @@ export class PayoutCustomersService {
       'money.approve_difference'
     );
     const fallback = await LawFirmService.getDefaultFirm();
+    const bookedBefore = await cameBack(input.source);
     let result: { claimId: string; created: boolean };
     try {
       result = await db.transaction(async (tx: any) => {
@@ -279,9 +332,19 @@ export class PayoutCustomersService {
           sql`select pg_advisory_xact_lock(hashtext('payout-customers'))`
         );
         const source = await loadSource(input.source, tx);
-        const before = await bySource(source, tx);
-        if (before) return { claimId: before.claimId, created: false };
-        assertFree(source);
+        const used = await bySource(source, tx);
+        if (used) {
+          const { claimId } = used.row;
+          if (isSameCustomer(input, used)) return { claimId, created: false };
+          if (!(await isFree(source, used, bookedBefore, tx)))
+            throw new PayoutCustomerError(
+              `This ${source.letter ? 'decision' : 'payment'} was used for another person already: ${used.name || 'a customer without a name'}. Nothing was created or booked. Open that case first. If a payment was booked there by mistake, a manager takes it back on that case; after that you can use it here.`,
+              409,
+              'source_used',
+              { existing: { claimId, name: used.name } }
+            );
+        }
+        assertFree(source, used?.row.claimId ?? null);
         const lawFirmId = source.firmId ?? fallback?.id;
         if (!lawFirmId)
           throw new PayoutCustomerError('No active law firm is set up', 409);
@@ -289,17 +352,28 @@ export class PayoutCustomersService {
         const found = await findRecords(input, tx);
         this.assertDecided(input, found, maySplit);
         const account = await this.account(tx, input);
-        return {
-          claimId: await this.insert(tx, {
-            input,
-            source,
-            found,
-            lawFirmId,
-            account,
-            actorId: actor.id,
-          }),
-          created: true,
-        };
+        if (used) await this.unlink(tx, used.row, source);
+        const claimId = await this.insert(tx, {
+          input,
+          source,
+          found,
+          lawFirmId,
+          account,
+          actorId: actor.id,
+        });
+        if (used)
+          await tx.insert(auditLogs).values({
+            userId: actor.id,
+            action: 'payout_customer_source_freed',
+            resource: 'claim',
+            resourceId: used.row.claimId,
+            details: {
+              letterId: source.letter?.id ?? null,
+              statementLineId: source.line?.id ?? null,
+              usedNowFor: claimId,
+            },
+          });
+        return { claimId, created: true };
       });
     } catch (error) {
       // Somebody registered with the address in the same moment.
@@ -308,8 +382,20 @@ export class PayoutCustomersService {
       throw error;
     }
     if ('letterId' in input.source)
-      await this.fileLetter(input.source.letterId, result.claimId, actor);
+      await this.fileLetter(input.source.letterId, result, actor);
     return result;
+  }
+
+  /** The undone case keeps its record, terms and log, not the item. */
+  private static async unlink(
+    tx: any,
+    row: PayoutCustomerRow,
+    source: Source
+  ): Promise<void> {
+    await tx
+      .update(payoutCustomers)
+      .set(source.letter ? { letterId: null } : { statementLineId: null })
+      .where(eq(payoutCustomers.id, row.id));
   }
 
   private static assertDecided(
@@ -505,14 +591,15 @@ export class PayoutCustomersService {
   /** The decision then waits on the case for "Record decision". */
   private static async fileLetter(
     letterId: string,
-    claimId: string,
+    { claimId, created }: { claimId: string; created: boolean },
     actor: Actor
   ): Promise<void> {
     const [letter] = await db
       .select({ claimId: lawFirmLetters.claimId })
       .from(lawFirmLetters)
       .where(eq(lawFirmLetters.id, letterId));
-    if (letter?.claimId) return;
+    // Filed by somebody since the first click: left where it is.
+    if (letter?.claimId && (!created || letter.claimId === claimId)) return;
     try {
       await LawFirmLettersService.assign(
         letterId,
@@ -677,11 +764,16 @@ export class PayoutCustomersService {
 
   /** For the claim page; null: an ordinary case. */
   static async forClaim(claimId: string) {
-    const [row] = await db
-      .select()
+    const [found] = await db
+      .select({
+        row: payoutCustomers,
+        name: sql<string>`trim(concat_ws(' ', ${claimsTable.firstName}, ${claimsTable.lastName}))`,
+      })
       .from(payoutCustomers)
+      .innerJoin(claimsTable, eq(claimsTable.id, payoutCustomers.claimId))
       .where(eq(payoutCustomers.claimId, claimId));
-    if (!row) return null;
+    if (!found) return null;
+    const { row } = found;
     const terms = await db
       .select({
         id: mandateTerms.id,
@@ -698,6 +790,7 @@ export class PayoutCustomersService {
       .where(eq(mandateTerms.claimId, claimId))
       .orderBy(desc(mandateTerms.verifiedAt));
     return {
+      name: found.name,
       startedFrom: row.startedFrom,
       mandateRef: row.mandateRef,
       originalSubmissionDate: row.originalSubmissionDate,

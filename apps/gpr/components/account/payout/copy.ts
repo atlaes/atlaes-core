@@ -57,6 +57,16 @@ export const REVIEW_COPY = {
   },
 };
 
+/** An account with more than one refund case. Chrome. */
+export const CASES_COPY = {
+  title: 'Which refund would you like to see?',
+  lead: 'Your account has more than one refund. Each has its own decision and payout.',
+  refundOf: (name: string) => `Refund of ${name}`,
+  received: (date: string) => `Received ${date}`,
+  checking: 'We are checking the figures',
+  open: 'Open',
+};
+
 /** Payouts of the case (Figma G14); labels other than the spec's are chrome. */
 export const HISTORY_COPY = {
   title: 'Refund history',

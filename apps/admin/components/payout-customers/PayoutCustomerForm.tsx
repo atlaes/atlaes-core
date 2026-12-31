@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCan } from '@/contexts/AuthContext';
 import {
@@ -99,6 +100,7 @@ function CustomerFormBody({
   });
   const [form, setForm] = useState<CustomerForm>(EMPTY_CUSTOMER);
   const [filled, setFilled] = useState(false);
+  const [another, setAnother] = useState(false);
   const [found, setFound] = useState<{
     key: string;
     records: FoundRecords;
@@ -149,11 +151,22 @@ function CustomerFormBody({
     );
   if (!context.data) return <p className="text-sm text-gray-500">Loading…</p>;
   const existing = context.data.existing;
-  if (existing)
+  if (existing && !another)
     return (
       <div className="space-y-2">
         <p className="text-sm text-gray-700">
-          A payout customer was created from this item already.
+          This item was used already, for{' '}
+          <Link
+            href={`/claims/${existing.claimId}`}
+            target="_blank"
+            className="text-brand-dark hover:underline"
+          >
+            {existing.name || 'a customer without a name'}
+          </Link>
+          .{' '}
+          {existing.free
+            ? 'A manager has taken it back from that case since.'
+            : 'If that is the wrong person and a payment was booked there, a manager takes it back on that case first.'}
         </p>
         <Button
           size="sm"
@@ -161,7 +174,12 @@ function CustomerFormBody({
           onClick={() => onCreated(existing.claimId)}
         >
           Continue with that customer
-        </Button>
+        </Button>{' '}
+        {existing.free && (
+          <Button size="sm" onClick={() => setAnother(true)}>
+            Create a customer for another person
+          </Button>
+        )}
       </div>
     );
 
