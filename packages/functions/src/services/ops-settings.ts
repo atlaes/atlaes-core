@@ -80,6 +80,7 @@ import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 import { todayBerlin } from './payout-flow/deadlines';
+import { unknownPlaceholders } from './refilings/placeholders';
 import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
 
 const line = (max: number) =>
@@ -530,6 +531,38 @@ export type A1002ValiditySetting = z.output<typeof a1002ValiditySettingSchema>;
 export const DEFAULT_A1002_VALIDITY: A1002ValiditySetting =
   a1002ValiditySettingSchema.parse({});
 
+/**
+ * A second application after a rejection (services/refilings). The German
+ * letter is not approved and the law firm has not confirmed channel and
+ * signature: no text, and nothing can be released, until a manager enters
+ * and enables both.
+ */
+export const refilingSettingSchema = z
+  .object({
+    releaseEnabled: z.boolean().default(false),
+    letterText: z
+      .string()
+      .trim()
+      .max(6000, 'Use at most 6000 characters')
+      .default('')
+      .superRefine((t, ctx) => {
+        const unknown = unknownPlaceholders(t);
+        if (unknown.length)
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Unknown placeholder: ${unknown.join(', ')}`,
+          });
+      }),
+  })
+  .refine((v) => !v.releaseEnabled || !!v.letterText, {
+    message: 'Enter the approved letter text first',
+    path: ['letterText'],
+  });
+export type RefilingSetting = z.output<typeof refilingSettingSchema>;
+export const DEFAULT_REFILING: RefilingSetting = refilingSettingSchema.parse(
+  {}
+);
+
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
@@ -856,6 +889,11 @@ const SETTINGS = {
     schema: letterTranslationSettingSchema,
     fallback: DEFAULT_LETTER_TRANSLATION as unknown,
   },
+  refiling: {
+    label: 'Second application after a rejection (GPR)',
+    schema: refilingSettingSchema,
+    fallback: DEFAULT_REFILING as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -1156,6 +1194,16 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_CLIENT_MORE_TIME;
     }
+  }
+
+  /** Never from the cache; off when it cannot be read. */
+  static async refiling(): Promise<RefilingSetting> {
+    const [row] = await db
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'refiling'));
+    const parsed = refilingSettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data : DEFAULT_REFILING;
   }
 
   /** Read through the caller's transaction, never from the cache. */
