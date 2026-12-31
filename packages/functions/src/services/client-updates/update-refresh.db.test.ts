@@ -57,7 +57,10 @@ import { db } from '../../utils/db';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { claimsTable, claimWorkflowStates } from '../../drizzle/schema/claims';
 import { claimFilings } from '../../drizzle/schema/claim-filings';
-import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
+import {
+  clientLetters,
+  clientUpdateTasks,
+} from '../../drizzle/schema/client-updates';
 import { sendDraft } from '../../test/send-draft';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { AuthService } from '../../utils/auth';
@@ -1174,7 +1177,8 @@ describe('an application that was filed again', () => {
         dueDate: today,
         status: 'open',
         draftSubject: 'Your refund application',
-        draftBody: 'We are still waiting for the decision.',
+        draftBody:
+          "We are still waiting for the decision. We haven't received any further correspondence.",
         variables: { __chosenBy: 'staff' },
         ...old(100),
       },
@@ -1186,6 +1190,22 @@ describe('an application that was filed again', () => {
       metadata: { type: 'client_message', __tellsNews: 'funds' },
       ...old(90),
     });
+    // A letter about the first application.
+    const { userId } = await row(id);
+    const [doc] = await db
+      .insert(documents)
+      .values({
+        userId: userId!,
+        fileName: 'letter.pdf',
+        fileType: 'application/pdf',
+        fileSize: 10,
+        s3Key: `docs/${id}.pdf`,
+        status: 'completed',
+      })
+      .returning();
+    await db
+      .insert(clientLetters)
+      .values({ claimId: id, documentId: doc.id, ...old(60) });
     await db.insert(claimFilings).values([
       {
         claimId: id,
@@ -1227,6 +1247,8 @@ describe('an application that was filed again', () => {
 
   it('old news is no news about this one; the open contact draft is marked', async () => {
     const id = await refiled();
+    await ClientUpdatesService.refreshOpenDrafts(id);
+    expect((await open(id))[0].variables!.__outdatedKey).toBeUndefined();
     await funds(id);
     const [contact] = await open(id);
     expect(contact).toMatchObject({ trigger: 'contact', templateKey: 'E1' });
