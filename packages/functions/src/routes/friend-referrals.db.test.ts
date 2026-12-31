@@ -935,7 +935,10 @@ describe('what a manager looks at', () => {
     const r = await referrer();
     const friend = await t.newUser();
     const email = r.email.replace('@', '+2@');
-    await db.update(users).set({ email }).where(eq(users.id, friend.id));
+    await db
+      .update(users)
+      .set({ email, createdAt: new Date('2025-03-05T10:00:00Z') })
+      .where(eq(users.id, friend.id));
     await db.insert(leads).values({
       type: 'gpr-elig-reminder',
       email,
@@ -951,6 +954,7 @@ describe('what a manager looks at', () => {
     const { remarks } = await listed(manager, reward.id);
     expect(remarks.join()).toMatch(/mailbox of the referrer/);
     expect(remarks.join()).toMatch(/enquiry on 2025-03-04/);
+    expect(remarks.join()).toMatch(/an account before/);
   });
 
   it('an introduction by staff on the day of the order', async () => {

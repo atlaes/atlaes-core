@@ -109,11 +109,8 @@ async function remarksOf(
     .select({ createdAt: users.createdAt, email: users.email })
     .from(users)
     .where(eq(users.id, r.friendUserId));
-  if (
-    friend?.createdAt &&
-    friend.createdAt < first.introducedAt &&
-    !first.dayOnly
-  )
+  // On an earlier day: signing up and giving the code takes some minutes.
+  if (friend?.createdAt && earlierDay(friend.createdAt, first.introducedAt))
     out.push('The person had an account before the introduction.');
   const addresses = [
     ...new Set(
