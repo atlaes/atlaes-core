@@ -269,6 +269,38 @@ describe('every date ahead is the promise or ticked', () => {
       });
   });
 
+  it('what was done on a weekday needs no answer', () => {
+    for (const body of [
+      'We called on Monday.',
+      'We sent it Monday.',
+      'Hello Ana, we called the pension office on Monday and they were closed.',
+      'We wrote to you on the 14th.',
+      'You sent your documents on Friday, thank you.',
+    ])
+      expect(promiseOfText({ ...message, body }), body).toEqual({
+        date: null,
+        problem: null,
+      });
+  });
+
+  it.each([
+    'We called and on Monday we write.',
+    'We called you. On Monday you hear more.',
+    'We called, on Monday you hear more.',
+    'We called on Monday, you will hear from us.',
+    "We called on Monday and you'll hear more.",
+    'We called on Monday you hear from us.',
+    'We sent it by Monday.',
+    'We called about the appointment on Monday.',
+    'We received a promise for Monday.',
+    'We planned to write on Monday.',
+    'We scheduled a call on Monday.',
+    'If we called on Monday, is that fine?',
+    'We have called and write on Monday.',
+  ])('when unsure, it is asked: %s', (body) => {
+    expect(promiseOfText({ ...message, body }).problem).toContain('Monday');
+  });
+
   it('reads both days of a span', () => {
     for (const body of [
       'between 8 and 11 January 2027',

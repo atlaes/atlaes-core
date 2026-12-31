@@ -376,6 +376,24 @@ const FREE =
 const COUNTED =
   /^\s+(?:pages?|floor|time|line|row|section|part|copy|form|letter|document|attempt|call|reminder|payment|instal?lment|step|month|year|week|quarter|person|child|of\b(?!\s+(?:the|this|next)\s+month\b))/i;
 
+/** "We called you", up to the day: something done, with nothing to come. */
+const DONE =
+  /(?:^|[.!?,;:\n]|\b(?:and|but|because))\s*(?:we|i|you|they|(?:the|your)\s+(?:pension\s+)?office)\s+(?:called|phoned|rang|spoke|sent|wrote|received|submitted|posted|replied|answered)(?:\s+(?:to|with))?(?:\s+(?:you|them|him|her|it|the\s+(?:pension\s+)?office|(?:the|your)\s+(?:letter|e-?mail|message|documents?|forms?|application|files?)))?(?:\s+again)?\s*$/i;
+
+/**
+ * "We called on Monday." Only this plain form: a sentence that also looks
+ * ahead, or is put in another way, is asked about.
+ */
+const isDone = (written: string, before: string, after: string): boolean =>
+  !/^(?:by|before|until|till|from|bis)\b|\bnext\b/i.test(written) &&
+  DONE.test(before) &&
+  /^\s*(?:$|[.!?,;\n)]|(?:and|but|about|morning|afternoon|evening)\b)/i.test(
+    after
+  ) &&
+  !/\b(?:will|shall|going\s+to|next|until|by)\b|['\u2019]ll\b/i.test(
+    after.split(/[.!?\n]/)[0]
+  );
+
 /** Every day in the text, in the order of the forms below. */
 export function datesIn(text: string, today: string): DateFound[] {
   const found: DateFound[] = [];
@@ -499,6 +517,7 @@ export function datesIn(text: string, today: string): DateFound[] {
   // "the 14th", "by 14th", "Thursday the 14th", "by the fourteenth"
   const dayOnly = (m: RegExpExecArray, day: number) => {
     if (day < 1 || day > 31 || !free()) return;
+    if (isDone(m[0], before(), after())) return;
     let year = Number(today.slice(0, 4));
     let month = Number(today.slice(5, 7));
     if (/^\s*of\s+next\s+month\b/i.test(after())) month += 1;
@@ -536,7 +555,7 @@ export function datesIn(text: string, today: string): DateFound[] {
   dates = found.slice();
   // "by Friday", "Next update: Friday", "bis Freitag", "on Fri"
   const weekday = (m: RegExpExecArray, next: string | undefined, n: number) => {
-    if (!free()) return;
+    if (!free() || isDone(m[0], before(), after())) return;
     if (
       /\b(?:last|past|previous|since|every|each|letzten|vergangenen|vorigen|seit|jeden)\s+$/i.test(
         before()

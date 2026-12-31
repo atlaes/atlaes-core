@@ -247,7 +247,10 @@ async function send(
       ownRepeatCheck: true,
     });
     sent = r.sent;
-    return { emailed: r.sent, emailProblems: r.sent ? [] : r.problems };
+    return {
+      emailed: r.sent,
+      emailProblems: r.sent || r.repeated ? [] : r.problems,
+    };
   } finally {
     if (!sent) await forgetEmail(mine);
   }

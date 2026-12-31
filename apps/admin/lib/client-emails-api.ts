@@ -41,7 +41,9 @@ export interface Takeover {
 
 export type SendOutcome =
   | { sent: true; to?: string; recordedAt?: string }
-  | { sent: false; problems: string[] };
+  /** Nothing new went out; `recordedAt` is when the first one did. */
+  | { sent: false; repeated: true; problems: []; to?: string; recordedAt?: string }
+  | { sent: false; repeated?: undefined; problems: string[] };
 
 export interface ClientUpdateTask {
   id: string;
@@ -153,6 +155,7 @@ export async function endTakeover(claimId: string, reason: string): Promise<void
 async function withProblems(call: () => Promise<{ data: any }>): Promise<SendOutcome> {
   try {
     const { data } = await call();
+    if (data.repeated) return { sent: false, repeated: true, problems: [], to: data.to, recordedAt: data.recordedAt };
     return { sent: true, to: data.to, recordedAt: data.recordedAt };
   } catch (error) {
     const response = (error as { response?: { status?: number; data?: any } }).response;
