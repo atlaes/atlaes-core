@@ -179,6 +179,10 @@ export const reviewHint = (counts: ActionCounts | null): string =>
     ? ` ${n(counts.optional, 'optional action does', 'optional actions do')} not hold it up and will be recorded as not needed when it closes.`
     : '');
 
+/** The form of the claim page that records what was forwarded, and how. */
+export const forwardLink = (claimId: string, letterId: string): string =>
+  `/claims/${claimId}?forwardLetter=${letterId}#forwarded`;
+
 /** An own button to settle it; else it is settled elsewhere. */
 export const settledElsewhere = (a: LetterAction): boolean =>
   !!a.request && !['accepted', 'closed'].includes(a.request.state);

@@ -8,6 +8,7 @@ import {
   ACTION_GROUPS,
   choiceOf,
   emptyDraft,
+  forwardLink,
   mayReopen,
   newAction,
   reviewHint,
@@ -888,6 +889,14 @@ function ActionRow({
           >
             Accept or close the request on the claim
           </Link>
+        </p>
+      )}
+      {a.kind === 'forward_documents' && a.status === 'open' && l.case && (
+        <p className="text-gray-600">
+          <Link href={forwardLink(l.case.claimId, l.id)} className="underline">
+            Record what was forwarded on the claim
+          </Link>
+          , then settle this action here.
         </p>
       )}
       {!doing && (

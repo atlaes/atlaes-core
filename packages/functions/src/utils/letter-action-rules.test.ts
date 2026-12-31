@@ -3,6 +3,7 @@ import {
   ACTION_GROUPS,
   choiceOf,
   emptyDraft,
+  forwardLink,
   handledBlock,
   mayReopen,
   newAction,
@@ -152,6 +153,10 @@ describe('what the letter waits for', () => {
     );
     expect(mayReopen({ ...asked('accepted'), status: 'done' })).toBe(false);
   });
+});
+
+it('leads to the forwarding form of the claim, with the letter', () => {
+  expect(forwardLink('c1', 'l1')).toBe('/claims/c1?forwardLetter=l1#forwarded');
 });
 
 it('a request to the client decides about its action', () => {
