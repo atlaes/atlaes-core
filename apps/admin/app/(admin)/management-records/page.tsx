@@ -8,6 +8,7 @@ import { MANAGEMENT_KEY, getManagementRecords } from '@/lib/management-api';
 import {
   METRICS,
   SERVICE_LABELS,
+  bucketLabel,
   dashboardHref,
   eurText,
   isBucket,
@@ -77,7 +78,7 @@ function Records() {
         subtitle={[
           SERVICE_LABELS[scope.service],
           periodText(metric, scope.month),
-          bucket && 'one filing period',
+          d?.bucket && `can be filed: ${bucketLabel(d.bucket)}`,
           d && `as of ${observedText(d.observedAt)}`,
         ]
           .filter(Boolean)

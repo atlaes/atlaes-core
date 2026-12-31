@@ -25,7 +25,9 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { statementImports } from '../drizzle/schema/payout-queue';
 import { documents, users } from '../drizzle/schema/shared';
 import { endedState, type EndedState } from './claim-ended';
+import { claimCase } from './client-updates/case-columns';
 import { diffDays, type IsoDate } from './client-updates/schedule';
+import { postedOf } from './document-signing/pack-current';
 import { LawFirmService } from './law-firm';
 import { OpsSettingsService } from './ops-settings';
 import { firmOriginals } from './paper-originals/state';
@@ -52,6 +54,8 @@ export interface MonitorCase {
   releasedOn: IsoDate;
   downloadedOn: IsoDate | null;
   postedOn: IsoDate | null;
+  /** Posted, also when nobody recorded the day. */
+  posted: boolean;
   /** Calendar days since the release. */
   days: number;
   onHold: boolean;
@@ -107,13 +111,12 @@ export function casesOf(
   if (list === 'released' || list === 'submitted') {
     // The same applications in both: those handed over in the month.
     return cases.filter(
-      (c) =>
-        c.releasedOn.startsWith(month) && (list === 'released' || !!c.postedOn)
+      (c) => c.releasedOn.startsWith(month) && (list === 'released' || c.posted)
     );
   }
   return cases.filter(
     (c) =>
-      !c.postedOn &&
+      !c.posted &&
       !c.ended &&
       (list === 'originals') === c.waitsForOriginals &&
       (list !== 'overdue' || c.overdue)
@@ -175,10 +178,16 @@ export function firmExceptions(o: {
 const dayOf = (d: Date | null): IsoDate | null => (d ? todayBerlin(d) : null);
 
 export class LawFirmMonitorService {
+  /**
+   * `anyRecord`: posted is what the rest of the platform takes for posted
+   * (document-signing/pack-current.ts), a date recorded by staff included;
+   * otherwise only what the firm reported in its portal.
+   */
   private static async cases(
     firmId: string,
     today: IsoDate,
-    postingDays: number
+    postingDays: number,
+    anyRecord: boolean
   ): Promise<MonitorCase[]> {
     const rows = await db
       .select({
@@ -191,7 +200,10 @@ export class LawFirmMonitorService {
         lawFirmRef: claimsTable.lawFirmRef,
         releasedAt: claimsTable.lawFirmReleasedAt,
         downloadedAt: claimsTable.lawFirmDownloadedAt,
-        postedAt: claimsTable.lawFirmSubmittedAt,
+        lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+        submissionDispatchedAt: claimsTable.submissionDispatchedAt,
+        // The same table through the client-updates view of it.
+        staffDate: claimCase.submissionDate,
         hold: claimsTable.submissionHold,
         stoppedAt: claimsTable.lawFirmStoppedAt,
         ended: sql<EndedState | null>`${endedState}`,
@@ -209,9 +221,16 @@ export class LawFirmMonitorService {
     const refunds = rows.filter(
       (r: (typeof rows)[number]) => resolveCaseType(r) === 'drv_refund'
     );
+    const posted = anyRecord
+      ? await postedOf(refunds)
+      : new Set(
+          refunds
+            .filter((r: (typeof rows)[number]) => r.lawFirmSubmittedAt)
+            .map((r: (typeof rows)[number]) => r.id)
+        );
     const originals = await firmOriginals(
       refunds
-        .filter((r: (typeof rows)[number]) => !r.postedAt && !r.ended)
+        .filter((r: (typeof rows)[number]) => !posted.has(r.id) && !r.ended)
         .map((r: (typeof rows)[number]) => r.id)
     );
     return refunds.map((r: (typeof rows)[number]): MonitorCase => {
@@ -229,14 +248,18 @@ export class LawFirmMonitorService {
         lawFirmRef: r.lawFirmRef,
         releasedOn,
         downloadedOn: dayOf(r.downloadedAt),
-        postedOn: dayOf(r.postedAt),
+        postedOn: posted.has(r.id)
+          ? (dayOf(r.lawFirmSubmittedAt ?? r.submissionDispatchedAt) ??
+            r.staffDate)
+          : null,
+        posted: posted.has(r.id),
         days,
         // Also stopped after the download (firm-stop.ts).
-        onHold: !!r.hold || (!!r.stoppedAt && !r.postedAt),
+        onHold: !!r.hold || (!!r.stoppedAt && !posted.has(r.id)),
         ended: r.ended ?? null,
         waitsForOriginals,
         overdue:
-          !r.postedAt &&
+          !posted.has(r.id) &&
           !r.ended &&
           !waitsForOriginals &&
           readyDays >= postingDays,
@@ -290,6 +313,7 @@ export class LawFirmMonitorService {
           releasedOn,
           downloadedOn: dayOf(r.downloadedAt),
           postedOn: r.postedOn,
+          posted: !!r.postedOn,
           days,
           onHold: !r.postedOn && (await refilingBlockedBy(r.id)).length > 0,
           ended: r.ended ?? null,
@@ -306,10 +330,11 @@ export class LawFirmMonitorService {
   private static async applications(
     firmId: string,
     today: IsoDate,
-    postingDays: number
+    postingDays: number,
+    anyRecord: boolean
   ): Promise<MonitorCase[]> {
     const [first, second] = await Promise.all([
-      this.cases(firmId, today, postingDays),
+      this.cases(firmId, today, postingDays, anyRecord),
       this.secondApplications(firmId, today, postingDays),
     ]);
     return second.length
@@ -454,13 +479,17 @@ export class LawFirmMonitorService {
   }
 
   /** The figures; null without an active law firm. */
-  static async overview(now: Date = new Date(), month?: string) {
+  static async overview(
+    now: Date = new Date(),
+    month?: string,
+    anyRecord = false
+  ) {
     const firm = await LawFirmService.getDefaultFirm();
     if (!firm) return null;
     const today = todayBerlin(now);
     const thresholds = await OpsSettingsService.lawFirmMonitor();
     const [cases, letters, statements] = await Promise.all([
-      this.applications(firm.id, today, thresholds.postingDays),
+      this.applications(firm.id, today, thresholds.postingDays, anyRecord),
       this.letters(firm.id),
       this.statements(firm.id),
     ]);
@@ -528,7 +557,8 @@ export class LawFirmMonitorService {
   static async records(
     list: MonitorList,
     now: Date = new Date(),
-    month?: string
+    month?: string,
+    anyRecord = false
   ) {
     const firm = await LawFirmService.getDefaultFirm();
     const today = todayBerlin(now);
@@ -542,7 +572,8 @@ export class LawFirmMonitorService {
     const cases = await this.applications(
       firm.id,
       today,
-      thresholds.postingDays
+      thresholds.postingDays,
+      anyRecord
     );
     return { ...base, cases: casesOf(cases, list, today, month), uploads: [] };
   }

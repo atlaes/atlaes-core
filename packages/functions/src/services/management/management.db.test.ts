@@ -12,7 +12,9 @@ import {
   claimsTable,
   contractWithdrawals,
 } from '../../drizzle/schema/claims';
+import { correctionHolds } from '../../drizzle/schema/correction-holds';
 import { drvRejections } from '../../drizzle/schema/drv-rejections';
+import { eligibilityDecisions } from '../../drizzle/schema/eligibility-decisions';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import {
   payoutReleaseHolds,
@@ -258,10 +260,24 @@ describe('the month', () => {
   it('counts a completion once, at its first date', async () => {
     expect(await names('completed')).toEqual(['DoneOnce']);
     expect(await names('completed', NOV)).toEqual(['DoneTwice']);
-    const month = await ManagementDashboard.section('month', DEC, now);
-    expect(month).toMatchObject({ undatedCompletions: expect.any(Number) });
-    expect((month as any).undatedCompletions).toBeGreaterThanOrEqual(1);
+    expect(await names('completed_undated')).toEqual(['DoneUndated']);
   });
+});
+
+it('a release counts while it stands, in the month it was made', async () => {
+  await claim('TakenBack', { lawFirmReleasedAt: at('2026-11-10') });
+  expect(await names('releases', NOV)).toContain('TakenBack');
+  const release = (lawFirmReleasedAt: Date | null) =>
+    db
+      .update(claimsTable)
+      .set({ lawFirmReleasedAt })
+      .where(eq(claimsTable.id, made.TakenBack));
+  await release(null);
+  expect(await names('releases', NOV)).not.toContain('TakenBack');
+  await release(at('2026-12-20'));
+  expect(await names('releases', NOV)).not.toContain('TakenBack');
+  expect(await names('releases')).toContain('TakenBack');
+  await release(null);
 });
 
 describe('open cases now', () => {
@@ -334,14 +350,15 @@ describe('open cases now', () => {
     expect(await of('later')).toEqual(['Early7']);
     for (const b of open.buckets)
       expect(
-        (
-          await ManagementDashboard.records(
-            'open_eligibility',
-            { ...DEC, bucket: b.key },
-            now
-          )
-        ).total
-      ).toBe(b.count);
+        await ManagementDashboard.records(
+          'open_eligibility',
+          { ...DEC, bucket: b.key },
+          now
+        )
+      ).toMatchObject({
+        total: b.count,
+        bucket: { key: b.key, from: b.from, to: b.to },
+      });
   });
 
   it('is the same whatever the month', async () => {
@@ -379,6 +396,17 @@ describe('decisions and payments', () => {
       kind: 'bank_change',
       reason: 'Account to check',
     });
+    // 4,000 of 4,500.10 went out before the stop.
+    const part = await payout('HeldPart', { heldAt: at('2026-12-17') }, [
+      { amount: '4000.00', status: 'paid', paidOn: '2026-12-16' },
+      { amount: '500.10' },
+    ]);
+    await db.insert(payoutReleaseHolds).values({
+      claimId: made.HeldPart,
+      releaseId: part,
+      kind: 'bank_change',
+      reason: 'Account to check',
+    });
     const back = await payout('Back', { heldAt: at('2026-12-16') });
     await db.insert(payoutReleaseHolds).values({
       claimId: made.Back,
@@ -403,17 +431,36 @@ describe('decisions and payments', () => {
     expect(await names('decision_only')).toEqual(['DecisionOnly']);
     expect(await names('awaiting_ze')).toEqual(['Ze']);
     expect(await names('awaiting_transfer')).toEqual(['Fx', 'Parts']);
-    expect(await names('payout_on_hold')).toEqual(['Held']);
+    expect(await names('payout_on_hold')).toEqual(['Held', 'HeldPart']);
     expect(await names('investigations')).toEqual(['Back']);
   });
 
   it('knows the amounts to the cent', async () => {
     const [d] = await rows('decision_only');
     expect(d.amountCents).toBe(123456);
-    // Only what the firm still has to send; the money at SummitFX left.
-    expect(
-      (await rows('outstanding')).map((r) => [r.client, r.amountCents])
-    ).toEqual([[`Parts ${tag}`, 50010]]);
+    const amounts = async (metric: Metric) =>
+      Object.fromEntries(
+        (await rows(metric)).map((r) => [
+          r.client.split(' ')[0],
+          [r.amountCents, r.stage],
+        ])
+      );
+    // Only what the firm still has to send, on hold or not; the money at
+    // SummitFX left.
+    expect(await amounts('outstanding')).toEqual({
+      Parts: [50010, 'Sent in part'],
+      Held: [450010, 'On hold · Not sent'],
+      HeldPart: [50010, 'On hold · Sent in part'],
+      Back: [450010, 'Under investigation · Not sent'],
+    });
+    expect(await amounts('payout_on_hold')).toEqual({
+      Held: [450010, 'Account to check'],
+      HeldPart: [50010, 'Account to check'],
+    });
+    expect(await amounts('awaiting_transfer')).toEqual({
+      Parts: [50010, 'Sent in part'],
+      Fx: [450010, 'With SummitFX, not sent yet'],
+    });
   });
 
   it('counts a credit once in the month of its value date', async () => {
@@ -421,6 +468,7 @@ describe('decisions and payments', () => {
       'Back',
       'Fx',
       'Held',
+      'HeldPart',
       'Parts',
       'Ze',
     ]);
@@ -471,6 +519,22 @@ describe('DRV performance', () => {
       nextAction: 'schedule_resubmission',
       decisionDate: '2026-09-01',
     });
+    // The first decision without a date, a further one with it.
+    await claim('LaterDate', posted('2026-02-01'));
+    await decision('LaterDate', { receivedAt: '2026-04-01' });
+    await decision('LaterDate', {
+      receivedAt: '2026-11-25',
+      decisionDate: '2026-11-20',
+    });
+    // Ended without a letter: by the client, by ATLAES, by the office.
+    const ended = { ...posted('2026-03-01'), status: 'rejected' };
+    await claim('Stopped', ended, { clientUpdateStopReason: 'client_stopped' });
+    await claim('Ineligible', ended);
+    await claim('Refusal', ended);
+    await db.insert(eligibilityDecisions).values([
+      { claimId: made.Ineligible, kind: 'closed_ineligible', reason: 'x' },
+      { claimId: made.Refusal, kind: 'closed_office_rejection', reason: 'x' },
+    ]);
     await claim('Unread', posted('2026-12-01'));
     await decision('Unread', {
       decisionDate: '2026-12-10',
@@ -490,8 +554,14 @@ describe('DRV performance', () => {
       date: '2026-02-01',
       until: '2026-09-01',
     });
-    expect(await names('drv_undated')).toEqual(['NoDate']);
-    expect(await names('drv_withdrawn')).toEqual(['Left']);
+    expect(of('LaterDate')).toBeUndefined();
+    expect(await names('drv_undated')).toEqual([
+      'LaterDate',
+      'NoDate',
+      'Refusal',
+    ]);
+    expect(await names('drv_withdrawn')).toEqual(['Left', 'Stopped']);
+    expect(await names('drv_closed')).toEqual(['Ineligible']);
     expect(await names('drv_open')).toContain('Unread');
   });
 
@@ -501,6 +571,62 @@ describe('DRV performance', () => {
     expect(base).toEqual(expect.arrayContaining(['Fast', 'Refiled']));
     for (const out of ['Unread', 'NoDate', 'Left'])
       expect(base).not.toContain(out);
+  });
+});
+
+describe('a posting that only staff recorded', () => {
+  const firm = async (list: 'submitted' | 'awaiting' | 'overdue', any = true) =>
+    (await LawFirmMonitorService.records(list, now, '2026-12', any)).cases.map(
+      (c) => c.claimant.split(' ')[0]
+    );
+  beforeAll(async () => {
+    const released = {
+      reviewStatus: 'approved',
+      lawFirmReleasedAt: at('2026-12-01'),
+      lawFirmDownloadedAt: at('2026-12-02'),
+    };
+    await claim('ByStaff', released, { submissionDate: '2026-12-05' });
+    // Held, and the firm says it did not post: the firm knows.
+    for (const [name, firmAnswer] of [
+      ['FirmDenies', 'not_posted'],
+      ['FirmConfirms', 'posted'],
+    ] as const) {
+      await claim(
+        name,
+        { ...released, lawFirmStoppedAt: at('2026-12-06') },
+        name === 'FirmDenies' ? { submissionDate: '2026-12-05' } : {}
+      );
+      await db.insert(correctionHolds).values({
+        claimId: made[name],
+        reason: 'Name is wrong',
+        filingState: 'downloaded',
+        firmAnswer,
+      });
+    }
+  });
+
+  it('is one answer on the page', async () => {
+    const office = await names('open_office');
+    const submitted = await firm('submitted');
+    const awaiting = await firm('awaiting');
+    for (const name of ['ByStaff', 'FirmConfirms']) {
+      expect(office, name).toContain(name);
+      expect(submitted, name).toContain(name);
+      expect(awaiting, name).not.toContain(name);
+    }
+    expect(office).not.toContain('FirmDenies');
+    expect(await names('open_atlaes')).toContain('FirmDenies');
+    expect(submitted).not.toContain('FirmDenies');
+    expect(awaiting).toContain('FirmDenies');
+    const drv = await names('drv_posted');
+    expect(drv).toContain('ByStaff');
+    expect(drv).not.toContain('FirmDenies');
+  });
+
+  it('leaves the report outside the dashboard as it was', async () => {
+    expect(await firm('submitted', false)).not.toContain('ByStaff');
+    expect(await firm('overdue', false)).toContain('ByStaff');
+    expect(await firm('overdue')).not.toContain('ByStaff');
   });
 });
 

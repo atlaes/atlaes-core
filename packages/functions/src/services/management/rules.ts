@@ -29,7 +29,7 @@ export const serviceOfRow = (
 
 /** Each section is read on its own; every metric opens its own rows. */
 export const SECTION_METRICS = {
-  month: ['orders', 'releases', 'completed'],
+  month: ['orders', 'releases', 'completed', 'completed_undated'],
   open: [
     'open_intake',
     'open_eligibility',
@@ -57,6 +57,7 @@ export const SECTION_METRICS = {
     'drv_open',
     'drv_undated',
     'drv_withdrawn',
+    'drv_closed',
     'drv_90',
     'drv_90_base',
     'drv_180',
@@ -214,21 +215,49 @@ export interface DrvCase {
   claimId: string;
   /** The first posting: a second application does not restart the time. */
   postedOn: IsoDate;
-  /** The date on the first decision after it. */
+  /** The date on the first decision; null: none, or it is not known. */
   decisionDate: IsoDate | null;
-  /** Decided (letter, money or a finished claim), whatever the date. */
+  /** Decided (letter, money or a completed claim), whatever the date. */
   decided: boolean;
-  withdrawn: boolean;
+  /** Without a decision of the office: by the client, or by ATLAES. */
+  ended: 'withdrawn' | 'closed' | null;
 }
 
-export type DrvState = 'decided' | 'open' | 'undated' | 'withdrawn';
+export interface DecisionLetter {
+  /** The date on the letter. */
+  date: IsoDate | null;
+  receivedOn: IsoDate | null;
+}
+
+/**
+ * The date on the first decision. A letter without a usable date stands
+ * where it arrived: a later letter never lends it its date.
+ */
+export function firstDecision(
+  letters: DecisionLetter[],
+  postedOn: IsoDate,
+  today: IsoDate
+): IsoDate | null {
+  const usable = (l: DecisionLetter) =>
+    !!l.date && l.date >= postedOn && l.date <= today;
+  const at = (l: DecisionLetter) =>
+    (usable(l) ? l.date : l.receivedOn) ?? '9999';
+  // On the same day the one with a date: often the same letter twice.
+  const [first] = [...letters].sort(
+    (a, b) =>
+      at(a).localeCompare(at(b)) || Number(usable(b)) - Number(usable(a))
+  );
+  return first?.date ?? null;
+}
+
+export type DrvState = 'decided' | 'open' | 'undated' | 'withdrawn' | 'closed';
 
 export function drvState(c: DrvCase, today: IsoDate): DrvState {
   if (c.decisionDate)
     return c.decisionDate >= c.postedOn && c.decisionDate <= today
       ? 'decided'
       : 'undated';
-  return c.decided ? 'undated' : c.withdrawn ? 'withdrawn' : 'open';
+  return c.decided ? 'undated' : (c.ended ?? 'open');
 }
 
 export function median(values: number[]): number | null {
@@ -241,7 +270,8 @@ export function median(values: number[]): number | null {
 /**
  * Posting to Bescheid. A window counts only applications at least that old;
  * younger ones are pending, also when they are decided already. Cases with
- * a missing or impossible decision date and withdrawn ones are apart.
+ * a missing or impossible decision date, and those that ended without a
+ * decision, are apart.
  */
 export function drvPerformance(
   all: DrvCase[],
@@ -292,6 +322,7 @@ export function drvPerformance(
       drv_open: open,
       drv_undated: by('undated'),
       drv_withdrawn: by('withdrawn'),
+      drv_closed: by('closed'),
       drv_90: d90.within,
       drv_90_base: d90.base,
       drv_180: d180.within,

@@ -2,6 +2,8 @@
  * GPR work at the law firm (services/law-firm-monitor.ts). Mounted at
  * /api/admin/law-firm-monitor; managers only, read only.
  * ?month=YYYY-MM (default: this month) counts for `released` and `submitted`.
+ * ?posted=any: a posting recorded by staff counts too, as on the management
+ * dashboard; without it only what the firm reported.
  *
  *   GET /        the figures, or { overview: null } without a firm
  *   GET /:list   the records behind one figure
@@ -31,11 +33,17 @@ router.use(
 const month = (c: Context) =>
   reportingMonth(c.req.query('month'), todayBerlin()) ?? undefined;
 
+const anyRecord = (c: Context) => c.req.query('posted') === 'any';
+
 router.get('/', async (c) => {
   try {
     return c.json({
       success: true,
-      overview: await LawFirmMonitorService.overview(new Date(), month(c)),
+      overview: await LawFirmMonitorService.overview(
+        new Date(),
+        month(c),
+        anyRecord(c)
+      ),
     });
   } catch (error) {
     logger.error('Law firm overview failed', toErrorMeta(error));
@@ -56,7 +64,8 @@ router.get('/:list', async (c) => {
       ...(await LawFirmMonitorService.records(
         list as MonitorList,
         new Date(),
-        month(c)
+        month(c),
+        anyRecord(c)
       )),
     });
   } catch (error) {

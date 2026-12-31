@@ -5,6 +5,7 @@ import {
   drvPerformance,
   drvState,
   filingBuckets,
+  firstDecision,
   median,
   openSixMonths,
   payoutMetric,
@@ -122,7 +123,7 @@ describe('posting to Bescheid', () => {
     postedOn,
     decisionDate,
     decided: !!decisionDate,
-    withdrawn: false,
+    ended: null,
     ...over,
   });
 
@@ -140,8 +141,35 @@ describe('posting to Bescheid', () => {
     expect(drvState(c('2026-06-01', null, { decided: true }), today)).toBe(
       'undated'
     );
-    expect(drvState(c('2026-06-01', null, { withdrawn: true }), today)).toBe(
+    expect(drvState(c('2026-06-01', null, { ended: 'withdrawn' }), today)).toBe(
       'withdrawn'
+    );
+    expect(drvState(c('2026-06-01', null, { ended: 'closed' }), today)).toBe(
+      'closed'
+    );
+  });
+
+  it('takes the first decision, never the date of a later letter', () => {
+    const first = (...letters: [string | null, string | null][]) =>
+      firstDecision(
+        letters.map(([date, receivedOn]) => ({ date, receivedOn })),
+        '2026-02-01',
+        today
+      );
+    expect(first()).toBeNull();
+    expect(first(['2026-11-20', '2026-11-25'], ['2026-04-10', null])).toBe(
+      '2026-04-10'
+    );
+    // The first letter has no date, or one before the posting.
+    expect(
+      first([null, '2026-04-01'], ['2026-11-20', '2026-11-25'])
+    ).toBeNull();
+    expect(
+      first(['2026-01-05', '2026-04-01'], ['2026-11-20', '2026-11-25'])
+    ).toBe('2026-01-05');
+    // The same letter twice: its date is known.
+    expect(first([null, '2026-04-12'], ['2026-04-10', '2026-04-12'])).toBe(
+      '2026-04-10'
     );
   });
 
@@ -160,7 +188,8 @@ describe('posting to Bescheid', () => {
         c('2026-10-01'),
         // In no rate.
         c('2026-03-01', null, { decided: true }),
-        c('2026-03-01', null, { withdrawn: true }),
+        c('2026-03-01', null, { ended: 'withdrawn' }),
+        c('2026-03-01', null, { ended: 'closed' }),
       ],
       '2026-12',
       today
@@ -169,9 +198,10 @@ describe('posting to Bescheid', () => {
     expect(p.windows[1]).toEqual({ days: 180, within: 6, of: 7, pending: 3 });
     expect(p.rows.drv_90).toHaveLength(5);
     expect(p.rows.drv_90_base).toHaveLength(8);
-    expect(p.rows.drv_posted).toHaveLength(12);
+    expect(p.rows.drv_posted).toHaveLength(13);
     expect(p.rows.drv_undated).toHaveLength(1);
     expect(p.rows.drv_withdrawn).toHaveLength(1);
+    expect(p.rows.drv_closed).toHaveLength(1);
     // 19, 40 ×4, 90, 91 days.
     expect(p.medianDays).toBe(40);
   });

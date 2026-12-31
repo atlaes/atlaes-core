@@ -18,6 +18,7 @@ import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimCorrespondence, claimsTable } from '../drizzle/schema/claims';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { claimCase } from './client-updates/case-columns';
 import {
   statementImports,
   statementLines,
@@ -518,6 +519,24 @@ describe('the intervention list of the managers', () => {
     expect(body.firm).toMatchObject({ failed: true, lines: [] });
     expect(Array.isArray(body.tasks)).toBe(true);
   });
+});
+
+it('with ?posted=any a posting date of staff counts, as in the list', async () => {
+  await claims(1, at('2026-12-03'));
+  const id = claimIds.at(-1)!;
+  await db
+    .update(claimCase)
+    .set({ submissionDate: '2026-12-05' })
+    .where(eq(claimCase.id, id));
+  const awaiting = async (query: string) => {
+    const { overview: o } = await (await call('manager', query)).json();
+    const list = await call('manager', `/awaiting${query}`);
+    const { cases } = await list.json();
+    expect(cases).toHaveLength(o.counts.awaiting);
+    return cases.some((c: any) => c.claimId === id);
+  };
+  expect(await awaiting('')).toBe(true);
+  expect(await awaiting('?posted=any')).toBe(false);
 });
 
 describe('another month', () => {

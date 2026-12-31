@@ -8,6 +8,7 @@ import {
   LAW_FIRM_MONITOR_KEY,
   getMonitorRecords,
   type MonitorCase,
+  type MonitorChoice,
   type MonitorList,
   type MonitorUpload,
 } from '@/lib/law-firm-monitor-api';
@@ -18,7 +19,7 @@ import {
   monitorState,
   shortFirmName,
 } from '@/lib/law-firm-monitor-rules';
-import { monthLabel } from '@/lib/management-rules';
+import { monthLabel, monthOptions } from '@/lib/management-rules';
 import {
   EmptyState,
   ErrorText,
@@ -49,11 +50,16 @@ export default function LawFirmMonitorPage() {
 function Records() {
   const params = useSearchParams();
   const asked = params.get('list') as MonitorList;
-  const month = params.get('month') ?? undefined;
+  // Unknown or not over: this month, as the server takes it.
+  const month = monthOptions().find((m) => m === params.get('month'));
+  const choice: MonitorChoice = {
+    month,
+    posted: params.get('posted') === 'any' ? 'any' : undefined,
+  };
   const list = MONITOR_LISTS.includes(asked) ? asked : 'awaiting';
   const q = useQuery({
-    queryKey: [...LAW_FIRM_MONITOR_KEY, list, month ?? null],
-    queryFn: () => getMonitorRecords(list, month),
+    queryKey: [...LAW_FIRM_MONITOR_KEY, list, choice],
+    queryFn: () => getMonitorRecords(list, choice),
   });
   const files = list === 'letters' || list === 'statements';
   const label = (l: MonitorList) =>
@@ -80,7 +86,7 @@ function Records() {
         {MONITOR_LISTS.map((l) => (
           <Link
             key={l}
-            href={monitorHref(l, month)}
+            href={monitorHref(l, choice)}
             aria-current={l === list ? 'page' : undefined}
             className={`rounded-md px-3 py-1.5 ${
               l === list

@@ -106,15 +106,8 @@ function Blocks({ place, scope }: { place: BlockPlace; scope: Scope }) {
   return (
     <>
       {blocksAt(MANAGEMENT_BLOCKS, place, scope.service, can).map(
-        ({ key, title, component: Block }) =>
-          Block && (
-            <section key={key}>
-              <h2 className="mb-3 text-base font-semibold text-gray-900">
-                {title}
-              </h2>
-              <Block {...scope} />
-            </section>
-          )
+        ({ key, component: Block, props }) =>
+          Block && <Block key={key} {...props(scope)} />
       )}
     </>
   );
@@ -219,7 +212,7 @@ function MonthSection({ scope }: { scope: Scope }) {
       section="month"
       scope={scope}
       title={monthLabel(scope.month)}
-      note="Each event on its own date. The figures can concern different people, so they give no rate."
+      note="Each event on its own date. The figures can concern different people, so they give no rate. A release that was taken back is left out; a new one counts in its own month."
     >
       {(d) => (
         <>
@@ -228,10 +221,15 @@ function MonthSection({ scope }: { scope: Scope }) {
             <MetricTile metric="releases" data={d} />
             <MetricTile metric="completed" data={d} />
           </Grid>
-          {!!d.undatedCompletions && (
+          {!!d.counts?.completed_undated && (
             <p className="mt-2 text-xs text-gray-500">
-              Completed at an unknown time and in no month:{' '}
-              {d.undatedCompletions}
+              <Link
+                href={recordsHref('completed_undated', d)}
+                className="hover:underline"
+              >
+                Completed at an unknown time and in no month:{' '}
+                {d.counts.completed_undated}
+              </Link>
             </p>
           )}
         </>
@@ -398,6 +396,11 @@ function DrvSection({ scope }: { scope: Scope }) {
             />
             <MetricTile
               metric="drv_withdrawn"
+              data={d}
+              note="In no time or percentage"
+            />
+            <MetricTile
+              metric="drv_closed"
               data={d}
               note="In no time or percentage"
             />

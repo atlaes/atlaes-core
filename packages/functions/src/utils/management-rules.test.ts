@@ -4,6 +4,7 @@ import {
   blocksAt,
   bucketLabel,
   dashboardHref,
+  dayOfMonth,
   eurText,
   metricLabel,
   monthLabel,
@@ -13,6 +14,7 @@ import {
   periodText,
   recordsHref,
   shareText,
+  yearUpTo,
 } from '../../../../apps/admin/lib/management-rules';
 import {
   monitorHref,
@@ -59,8 +61,8 @@ describe('service and month', () => {
 
   it('the law firm figures follow the month', () => {
     const t = { postingDays: 7, lettersDays: 7, statementsDays: 7 };
-    expect(monitorHref('released', '2026-11')).toBe(
-      '/law-firm-monitor?list=released&month=2026-11'
+    expect(monitorHref('released', { month: '2026-11', posted: 'any' })).toBe(
+      '/law-firm-monitor?list=released&month=2026-11&posted=any'
     );
     expect(monitorLabel('released', 'Vividius', t, monthLabel('2026-11'))).toBe(
       'Released to Vividius in November 2026'
@@ -100,6 +102,14 @@ describe('words', () => {
     expect(eurText(1139252).replace(/\s/g, ' ')).toBe('11.392,52 €');
     expect(observedText(now.toISOString())).toBe('29.12.2026, 15:00 (Berlin)');
   });
+});
+
+it('gives the blocks the month in their own words', () => {
+  expect(dayOfMonth('2026-12', now)).toBeUndefined();
+  expect(dayOfMonth('2026-11', now)).toBe('2026-11-30');
+  expect(dayOfMonth('2026-02', now)).toBe('2026-02-28');
+  expect(yearUpTo('2026-12')).toEqual({ from: '2026-01', to: '2026-12' });
+  expect(yearUpTo('2026-11')).toEqual({ from: '2025-12', to: '2026-11' });
 });
 
 it('shows a block when it is filled, for its service and permission', () => {

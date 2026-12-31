@@ -812,7 +812,14 @@ export async function placedClaims(today: IsoDate) {
     .filter((c) => c.status !== 'deleted')
     .map((c) => {
       const facts = factsOf(c, rest, today);
-      return { id: c.id, createdAt: c.createdAt, facts, ...placeClaim(facts) };
+      return {
+        id: c.id,
+        createdAt: c.createdAt,
+        lawFirmSubmittedAt: c.lawFirmSubmittedAt,
+        submissionDispatchedAt: c.dispatchedAt,
+        facts,
+        ...placeClaim(facts),
+      };
     });
 }
 

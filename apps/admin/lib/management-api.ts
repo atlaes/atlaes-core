@@ -11,6 +11,7 @@ export type Metric =
   | 'orders'
   | 'releases'
   | 'completed'
+  | 'completed_undated'
   | 'open_intake'
   | 'open_eligibility'
   | 'open_client'
@@ -33,6 +34,7 @@ export type Metric =
   | 'drv_open'
   | 'drv_undated'
   | 'drv_withdrawn'
+  | 'drv_closed'
   | 'drv_90'
   | 'drv_90_base'
   | 'drv_180'
@@ -60,8 +62,6 @@ export interface SectionData extends Scope {
   /** False: the service has no such figures; nothing below is set. */
   available: boolean;
   counts?: Counts;
-  /** month */
-  undatedCompletions?: number;
   /** open */
   buckets?: FilingBucket[];
   /** payments, in cents */
@@ -88,7 +88,8 @@ export interface ManagementRow {
 
 export interface ManagementRecords extends Scope {
   metric: Metric;
-  bucket: Bucket | null;
+  /** The filing months of the list. */
+  bucket: Omit<FilingBucket, 'count'> | null;
   observedAt: string;
   total: number;
   totalCents: number;

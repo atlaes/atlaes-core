@@ -4,13 +4,24 @@
  * time the pension offices take. Read only.
  *
  * A figure is the length (or the sum) of the rows of its metric, and the
- * list behind it is a page of the same rows: they cannot differ. All rows
- * are read with a fixed number of queries. Leads, refunds, revenue, single
+ * list behind it is a page of the same rows: they cannot differ. The number
+ * of queries does not grow with the claims, except for second applications
+ * at the law firm (services/law-firm-monitor.ts). Leads, refunds, revenue, single
  * offices and complaints have their own services and blocks. The law firm
  * figures are services/law-firm-monitor.ts.
  */
 
-import { and, eq, gt, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import { claimFilings } from '../../drizzle/schema/claim-filings';
@@ -19,6 +30,7 @@ import {
   claimsTable,
   resolveCaseType,
 } from '../../drizzle/schema/claims';
+import { eligibilityDecisions } from '../../drizzle/schema/eligibility-decisions';
 import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import {
@@ -30,7 +42,9 @@ import { refundOrders } from '../../drizzle/schema/refund-orders';
 import { users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
 import { placedClaims, releaseFacts } from '../claims-list';
+import { closedKind, placeClaim } from '../claims-list/rule';
 import { claimCase } from '../client-updates/case-columns';
+import { postedOf } from '../document-signing/pack-current';
 import { LawFirmMonitorService } from '../law-firm-monitor';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { clientDueCents } from '../payout-flow/due';
@@ -45,11 +59,13 @@ import {
   drvPerformance,
   earliestFiling,
   filingBuckets,
+  firstDecision,
   openMetric,
   openSixMonths,
   payoutMetric,
   sectionOf,
   serviceOfRow,
+  type DecisionLetter,
   type DrvCase,
   type FilingBucket,
   type ManagementService,
@@ -128,6 +144,8 @@ async function monthRows({ service, month }: Scope, now: Date) {
   const releases = async (): Promise<MetricRow[]> => {
     if (gpr) {
       // The figure of the law firm section, not a second count.
+      // The release that stands, in the month it was made: one that was
+      // taken back is none, and a new release is a new date.
       const { cases } = await LawFirmMonitorService.records(
         'released',
         now,
@@ -188,24 +206,47 @@ async function monthRows({ service, month }: Scope, now: Date) {
   };
   const [o, r, done] = await Promise.all([orders(), releases(), completions()]);
   return {
-    rows: {
-      orders: o.filter((x) => inMonth(x.date)),
-      releases: r.filter((x) => inMonth(x.date)),
-      completed: done.filter((x) => inMonth(x.date)),
-    } satisfies Rows,
-    /** Completed at a time nobody recorded; in no month. */
-    undatedCompletions: done.filter((x) => !x.date).length,
-  };
+    orders: o.filter((x) => inMonth(x.date)),
+    releases: r.filter((x) => inMonth(x.date)),
+    completed: done.filter((x) => inMonth(x.date)),
+    /** At a time nobody recorded; in no month. */
+    completed_undated: done.filter((x) => !x.date),
+  } satisfies Rows;
 }
 
 // --------------------------------------------------------------- open cases
+
+/**
+ * The claims with the law firm by the posted rule of the platform
+ * (document-signing/pack-current.ts), as in the law firm section: a date
+ * recorded by staff counts, not against the firm's "not posted".
+ */
+async function claimsByPosting(today: IsoDate) {
+  const claims = await placedClaims(today);
+  const withFirm = claims.filter(
+    ({ facts: f }) =>
+      f.caseType === 'drv_refund' &&
+      f.route === 'law_firm' &&
+      !f.ended &&
+      (f.postedOn || f.stopped)
+  );
+  const posted = await postedOf(withFirm);
+  const again = new Set(withFirm.map((c) => c.id));
+  return claims.map((c) => {
+    if (!again.has(c.id) || posted.has(c.id) === !!c.facts.postedOn) return c;
+    const facts = posted.has(c.id)
+      ? { ...c.facts, sentUndated: true }
+      : { ...c.facts, postedOn: null };
+    return { ...c, facts, ...placeClaim(facts) };
+  });
+}
 
 async function openRows({ service }: Scope, now: Date) {
   const today = todayBerlin(now);
   const rows = Object.fromEntries(
     SECTION_METRICS.open.map((m) => [m, [] as MetricRow[]])
   ) as Record<(typeof SECTION_METRICS)['open'][number], MetricRow[]>;
-  for (const c of await placedClaims(today)) {
+  for (const c of await claimsByPosting(today)) {
     if ((c.facts.caseType === 'drv_refund') !== (service === 'gpr')) continue;
     const metric = openMetric(c);
     if (!metric) continue;
@@ -306,6 +347,12 @@ async function paymentRows({ month }: Scope, now: Date) {
     const facts = releaseFacts(r, rest);
     const base = { key: r.id, claimId: r.claimId };
     const due = clientDueCents(r);
+    // What the law firm has not transferred yet, as in the payments
+    // overview (payout-flow/overview.ts).
+    const sent = clientTransfer(rest.lines.get(r.id) ?? [])?.sent ?? 0;
+    const left = Math.max(0, due - cents(sent)! - (replaced.get(r.id) ?? 0));
+    // Money at SummitFX left the account and is not with the client.
+    const unpaid = facts.method === 'FX' ? due : left;
     const metric = payoutMetric({ ...facts, signed, caseHeld: !!holdAt });
     if (metric)
       rows[metric].push({
@@ -324,21 +371,25 @@ async function paymentRows({ month }: Scope, now: Date) {
                     part_sent: 'Sent in part',
                   }[facts.transfer as string] ?? 'Not sent')
                 : null,
-        amountCents: due,
+        amountCents:
+          metric === 'payout_on_hold' || metric === 'awaiting_transfer'
+            ? unpaid
+            : due,
       });
-    if (metric === 'awaiting_transfer') {
-      // What the law firm has not transferred yet. Money at SummitFX left
-      // the account already.
-      const sent = clientTransfer(rest.lines.get(r.id) ?? [])?.sent ?? 0;
-      const left = due - cents(sent)! - (replaced.get(r.id) ?? 0);
-      if (left > 0)
-        rows.outstanding.push({
-          ...base,
-          date: r.signedAt && todayBerlin(r.signedAt),
-          stage: facts.transfer === 'part_sent' ? 'Sent in part' : 'Not sent',
-          amountCents: left,
-        });
-    }
+    // Authorised and still to be sent, on hold or not.
+    if (metric && signed && left > 0)
+      rows.outstanding.push({
+        ...base,
+        date: r.signedAt && todayBerlin(r.signedAt),
+        stage: [
+          metric === 'payout_on_hold' && 'On hold',
+          metric === 'investigations' && 'Under investigation',
+          left < due ? 'Sent in part' : 'Not sent',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        amountCents: left,
+      });
     // One row per credit, also when it is paid out in parts.
     if (
       (facts.matched || signed) &&
@@ -356,15 +407,16 @@ async function paymentRows({ month }: Scope, now: Date) {
 
 // ---------------------------------------------------------- DRV performance
 
-async function drvCases(): Promise<DrvCase[]> {
-  const [claims, dates, filings, decisions, rejections, credits] =
+async function drvCases(today: IsoDate): Promise<DrvCase[]> {
+  const [claims, dates, filings, decisions, rejections, credits, reviews] =
     await Promise.all([
       db
         .select({
           id: claimsTable.id,
-          postedAt: sql<
-            string | null
-          >`coalesce(${claimsTable.lawFirmSubmittedAt}, ${claimsTable.submissionDispatchedAt})`,
+          status: claimsTable.status,
+          handlingRoute: claimsTable.handlingRoute,
+          lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+          submissionDispatchedAt: claimsTable.submissionDispatchedAt,
           ended: sql<EndedState | null>`${endedState}`,
           ...CASE,
         })
@@ -376,6 +428,7 @@ async function drvCases(): Promise<DrvCase[]> {
           submissionDate: claimCase.submissionDate,
           decisionReceivedAt: claimCase.decisionReceivedAt,
           fundsReceivedAt: claimCase.fundsReceivedAt,
+          stopReason: claimCase.clientUpdateStopReason,
         })
         .from(claimCase),
       whenTableExists(
@@ -404,6 +457,7 @@ async function drvCases(): Promise<DrvCase[]> {
         .select({
           claimId: payoutDecisions.claimId,
           date: payoutDecisions.decisionDate,
+          receivedOn: payoutDecisions.receivedAt,
         })
         .from(payoutDecisions)
         .where(isNotNull(payoutDecisions.publishedAt)),
@@ -413,6 +467,7 @@ async function drvCases(): Promise<DrvCase[]> {
             .select({
               claimId: drvRejections.claimId,
               date: drvRejections.decisionDate,
+              arrivedAt: drvRejections.createdAt,
             })
             .from(drvRejections)
             .where(eq(drvRejections.state, 'recorded')),
@@ -422,39 +477,90 @@ async function drvCases(): Promise<DrvCase[]> {
         .selectDistinct({ claimId: payoutReleases.claimId })
         .from(payoutReleases)
         .where(ne(payoutReleases.status, 'cancelled')),
+      whenTableExists(
+        () =>
+          db
+            .selectDistinctOn([eligibilityDecisions.claimId], {
+              claimId: eligibilityDecisions.claimId,
+              kind: eligibilityDecisions.kind,
+            })
+            .from(eligibilityDecisions)
+            .orderBy(
+              eligibilityDecisions.claimId,
+              desc(eligibilityDecisions.createdAt)
+            ),
+        []
+      ),
     ]);
   const caseOf = new Map(dates.map((d) => [d.id, d]));
   // From the second application on, the claim holds the later date.
   const firstOf = new Map(filings.map((f) => [f.claimId, f.filedOn]));
   const credited = new Set(credits.map((c) => c.claimId));
-  const known = new Map<string, (IsoDate | null)[]>();
-  for (const d of [...decisions, ...rejections])
-    if (d.claimId)
-      known.set(d.claimId, [...(known.get(d.claimId) ?? []), d.date]);
-  return claims.flatMap((c) => {
-    if (resolveCaseType(c) !== 'drv_refund') return [];
+  const eligibility = new Map(reviews.map((r) => [r.claimId, r.kind]));
+  const rejectedIds = new Set(rejections.map((r) => r.claimId));
+  const known = new Map<string, DecisionLetter[]>();
+  for (const l of [
+    ...decisions,
+    ...rejections.map(({ arrivedAt, ...r }) => ({
+      ...r,
+      receivedOn: todayBerlin(arrivedAt),
+    })),
+  ])
+    if (l.claimId) known.set(l.claimId, [...(known.get(l.claimId) ?? []), l]);
+  const refunds = claims.filter((c) => resolveCaseType(c) === 'drv_refund');
+  // Only a date of staff: the firm may have answered that it did not post.
+  const dateOnly = refunds.filter(
+    (c) =>
+      !c.lawFirmSubmittedAt &&
+      !c.submissionDispatchedAt &&
+      c.handlingRoute !== 'direct' &&
+      !firstOf.has(c.id) &&
+      !known.has(c.id) &&
+      !!caseOf.get(c.id)?.submissionDate
+  );
+  const posted = await postedOf(dateOnly);
+  const notPosted = new Set(
+    dateOnly.filter((c) => !posted.has(c.id)).map((c) => c.id)
+  );
+  return refunds.flatMap((c) => {
+    if (notPosted.has(c.id)) return [];
     const d = caseOf.get(c.id);
+    const postedAt = c.lawFirmSubmittedAt ?? c.submissionDispatchedAt;
     const postedOn =
       firstOf.get(c.id) ??
       d?.submissionDate ??
-      (c.postedAt && todayBerlin(new Date(c.postedAt)));
+      (postedAt && todayBerlin(postedAt));
     if (!postedOn) return [];
     const letters = known.get(c.id) ?? [];
-    const on = letters.filter((x): x is IsoDate => !!x).sort();
+    // A decision noted on the claim is a letter too, without its date.
+    const noted = d?.decisionReceivedAt
+      ? [{ date: null, receivedOn: todayBerlin(d.decisionReceivedAt) }]
+      : [];
+    const kind = closedKind({
+      ended: c.ended,
+      status: c.status ?? '',
+      eligibility: eligibility.get(c.id) ?? null,
+      stopReason: d?.stopReason ?? null,
+      rejection: rejectedIds.has(c.id) ? { state: 'recorded' } : null,
+    });
     return [
       {
         claimId: c.id,
         postedOn,
-        // Before the posting is a mistake; used only without a better one.
-        decisionDate: on.find((x) => x >= postedOn) ?? on[0] ?? null,
+        decisionDate: firstDecision([...letters, ...noted], postedOn, today),
         decided:
           letters.length > 0 ||
           credited.has(c.id) ||
           !!d?.decisionReceivedAt ||
           !!d?.fundsReceivedAt ||
-          c.ended === 'completed' ||
-          c.ended === 'rejected',
-        withdrawn: c.ended === 'withdrawn',
+          kind === 'completed' ||
+          kind === 'rejected',
+        ended:
+          kind === 'withdrawn'
+            ? 'withdrawn'
+            : kind === 'ineligible' || kind === 'other'
+              ? 'closed'
+              : null,
       },
     ];
   });
@@ -480,14 +586,14 @@ async function rowsOf(
 ): Promise<Rows> {
   switch (section) {
     case 'month':
-      return (await monthRows(scope, now)).rows;
+      return monthRows(scope, now);
     case 'open':
       return openRows(scope, now);
     case 'payments':
       return paymentRows(scope, now);
     case 'drv': {
       const { rows } = drvPerformance(
-        await drvCases(),
+        await drvCases(todayBerlin(now)),
         scope.month,
         todayBerlin(now)
       );
@@ -512,10 +618,8 @@ export class ManagementDashboard {
       return { ...base, available: false as const };
     const head = { ...base, available: true as const };
     switch (section) {
-      case 'month': {
-        const { rows, undatedCompletions } = await monthRows(scope, now);
-        return { ...head, counts: countsOf(rows), undatedCompletions };
-      }
+      case 'month':
+        return { ...head, counts: countsOf(await monthRows(scope, now)) };
       case 'open': {
         const rows = await openRows(scope, now);
         const buckets = filingBuckets(today).map((b) => ({
@@ -554,7 +658,7 @@ export class ManagementDashboard {
       }
       case 'drv': {
         const { rows, ...figures } = drvPerformance(
-          await drvCases(),
+          await drvCases(today),
           scope.month,
           today
         );
@@ -609,7 +713,7 @@ export class ManagementDashboard {
       metric,
       service: scope.service,
       month: scope.month,
-      bucket: bucket ?? null,
+      bucket: filingBuckets(today).find((b) => b.key === bucket) ?? null,
       observedAt: now.toISOString(),
       total: found.length,
       totalCents: sum(found),

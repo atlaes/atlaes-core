@@ -91,12 +91,13 @@ interface MetricText {
 }
 
 const DRV = { date: 'Submitted', until: 'Bescheid dated' };
-const DUE = { amount: 'Due to the client', stage: true };
+const DUE = { amount: 'Still to be paid out', stage: true };
 
 export const METRICS: Record<Metric, MetricText> = {
   orders: { label: 'Successful online orders', date: 'Ordered' },
   releases: { label: 'Released to Vividius', date: 'Released', stage: true },
   completed: { label: 'Completed refunds', date: 'Completed' },
+  completed_undated: { label: 'Completed at an unknown time' },
   open_intake: {
     label: 'Application not finished',
     date: 'Started',
@@ -155,7 +156,8 @@ export const METRICS: Record<Metric, MetricText> = {
   investigations: {
     label: 'Under investigation',
     date: 'ZE signed or funds received',
-    ...DUE,
+    amount: 'Due to the client',
+    stage: true,
   },
   matched_in_month: {
     label: 'Matched incoming payments',
@@ -166,7 +168,14 @@ export const METRICS: Record<Metric, MetricText> = {
   drv_decided: { label: 'Decided', ...DRV },
   drv_open: { label: 'Not decided yet', date: 'Submitted' },
   drv_undated: { label: 'Decided, date missing or impossible', ...DRV },
-  drv_withdrawn: { label: 'Withdrawn without a decision', date: 'Submitted' },
+  drv_withdrawn: {
+    label: 'Stopped by the client without a decision',
+    date: 'Submitted',
+  },
+  drv_closed: {
+    label: 'Closed by ATLAES without a decision',
+    date: 'Submitted',
+  },
   drv_90: { label: 'Decided within 90 days', ...DRV },
   drv_90_base: { label: 'Submitted at least 90 days ago', ...DRV },
   drv_180: { label: 'Decided within 180 days', ...DRV },
@@ -198,6 +207,7 @@ const OF_THE_MONTH: Metric[] = [
 /** Which time a list is about. */
 export function periodText(metric: Metric, month: string): string {
   if (OF_THE_MONTH.includes(metric)) return monthLabel(month);
+  if (metric === 'completed_undated') return 'In no month';
   return metric.startsWith('drv_')
     ? `Submitted in the 12 months up to ${monthLabel(month)}`
     : 'Open now, whatever the month';
@@ -242,6 +252,26 @@ export const observedText = (iso: string): string =>
   })} (Berlin)`;
 
 // ------------------------------------------------------------------- blocks
+
+/**
+ * The day that stands for a reporting month: today (undefined) in the
+ * current one, else its last day.
+ */
+export function dayOfMonth(
+  month: string,
+  now: Date = new Date()
+): string | undefined {
+  if (month === thisMonth(now)) return undefined;
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
+
+/** The twelve months that end with this one, as under DRV performance. */
+export function yearUpTo(month: string): { from: string; to: string } {
+  const [y, m] = month.split('-').map(Number);
+  const from = new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 7);
+  return { from, to: month };
+}
 
 /** Where a block of another part of the platform stands on the dashboard. */
 export type BlockPlace = 'leads' | 'drv' | 'revenue';
