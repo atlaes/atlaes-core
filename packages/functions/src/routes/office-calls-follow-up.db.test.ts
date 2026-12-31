@@ -43,6 +43,7 @@ import {
   clientContactLog,
   clientUpdateTasks,
 } from '../drizzle/schema/client-updates';
+import { identityWindows } from '../drizzle/schema/identity-windows';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { officeCallLog, pensionOffices } from '../drizzle/schema/office-calls';
 import { opsSettings } from '../drizzle/schema/ops-settings';
@@ -60,6 +61,7 @@ import {
   latestNextUpdate,
 } from '../services/client-updates/schedule';
 import { sendClientUpdateEmail } from '../services/client-updates/emails/send';
+import { syncIdentityTask } from '../services/identity-window';
 import { clearOpsSettingsCache } from '../services/ops-settings';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import type { StaffRole } from '../utils/staff-roles';
@@ -429,6 +431,43 @@ describe('what the caller proposes for the client', () => {
     clientNote: 'The office expects to decide in March.',
     next: { dueDate: day(20), label: 'Ask again', reason: 'Agreed' },
     ...over,
+  });
+
+  it('a sent update leaves a change the client reported open, and the reverse', async () => {
+    const { claimId, key } = await running();
+    const by = { actorId: ids.case_manager, reason: 'test' };
+    await db.insert(identityWindows).values({
+      claimId,
+      waited: true,
+      answeredAt: new Date(),
+      changes: { residence: true, citizenship: false, work: false, note: null },
+    });
+    await syncIdentityTask(db, claimId, by);
+    await log('caller', claimId, answer(key, { clientUpdate: 'now' }));
+    const open = async () => [
+      (await openTasks(claimId, 'office_call_update:')).length,
+      (await openTasks(claimId, 'identity_change:')).length,
+    ];
+    expect(await open()).toEqual([1, 1]);
+    const [draft] = await drafts(claimId);
+    const manager = { id: ids.case_manager, email: 'x@example.com' };
+    expect(await sendDraft(draft.id, manager)).toMatchObject({ sent: true });
+    expect(await open()).toEqual([0, 1]);
+
+    const { id } = await actionOf(claimId);
+    await log(
+      'caller',
+      claimId,
+      answer(`action:${id}`, { clientUpdate: 'now' })
+    );
+    expect(await open()).toEqual([1, 1]);
+    await db
+      .update(identityWindows)
+      .set({ checkedAt: new Date() })
+      .where(eq(identityWindows.claimId, claimId));
+    await syncIdentityTask(db, claimId, by);
+    expect(await open()).toEqual([1, 0]);
+    vi.mocked(sendClientUpdateEmail).mockClear();
   });
 
   it('"now": one task and one draft with the sentence, nothing sent', async () => {
@@ -840,6 +879,8 @@ describe('the promised date', () => {
   it.each([
     ['closed', () => ({ status: 'completed' })],
     ['stopped', () => ({ clientUpdateStoppedAt: new Date() })],
+    // Every correction hold sets this (services/firm-stop.ts).
+    ['held at the law firm', () => ({ lawFirmStoppedAt: new Date() })],
   ])('a %s case cannot be promised a next update', async (_name, change) => {
     const { claimId } = await running(day(8));
     await setCase(claimId, change());
@@ -862,6 +903,41 @@ describe('the promised date', () => {
     expect(
       (await ClientMessagesService.getContext(claimId))!.nextUpdate
     ).toEqual({ current: null, ended: true });
+  });
+
+  it('a draft for a held case cannot promise a next update either', async () => {
+    const { claimId } = await running(day(8));
+    await log('case_manager', claimId, {
+      clientUpdate: 'now',
+      clientNote: 'The office expects to decide in March.',
+    });
+    const [draft] = await drafts(claimId);
+    await setCase(claimId, { lawFirmStoppedAt: new Date() });
+    const refused = await sendDraft(draft.id, actor());
+    expect(refused.sent).toBe(false);
+    expect(refused.problems.join()).toContain('has no next update');
+    expect(await due(claimId)).toBe(day(8));
+    // Resumed: it goes out again.
+    await setCase(claimId, { lawFirmStoppedAt: null });
+    expect(await sendDraft(draft.id, actor())).toMatchObject({ sent: true });
+  });
+
+  it('a request in the same words is not a repeated free message', async () => {
+    const { claimId } = await running(day(8));
+    const text = 'Please send us your passport.';
+    await StaffRequests.ask(
+      claimId,
+      {
+        items: [{ text: 'Your passport', accepts: 'files' }],
+        message: { subject: 'Your application', body: `Dear Mei,\n\n${text}` },
+      },
+      actor()
+    );
+    expect((await writeTo(claimId, text)).status).toBe(200);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
+    // The free message itself is still sent once.
+    expect((await writeTo(claimId, text)).status).toBe(200);
+    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
   });
 
   it('a request to the client is not saved before its e-mail may go', async () => {

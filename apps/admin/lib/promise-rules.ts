@@ -162,7 +162,7 @@ function promiseHint(
   open: boolean
 ): string {
   if (next.ended)
-    return 'This case has no next update: it is closed or its updates have stopped. Do not promise one.';
+    return 'This case has no next update: it is closed or stopped. Do not promise one.';
   if (date) {
     if (
       !datesIn(body, today).some((d) => !d.loose && d.isos.indexOf(date) >= 0)

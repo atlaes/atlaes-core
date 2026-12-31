@@ -109,6 +109,27 @@ export function updatesOff(row: CaseKind & Pick<ClaimCaseRow, 'status'>) {
   return !isClientUpdateCase(row) || isClosedCase(row);
 }
 
+/**
+ * Closed, stopped, or stopped at the law firm (firm-stop.ts, a correction
+ * hold too): no next update can be promised to the client.
+ */
+export function noNextUpdate(
+  row: CaseKind &
+    Pick<
+      ClaimCaseRow,
+      | 'status'
+      | 'clientUpdateStoppedAt'
+      | 'lawFirmStoppedAt'
+      | 'lawFirmSubmittedAt'
+    >
+): boolean {
+  return (
+    updatesOff(row) ||
+    !!row.clientUpdateStoppedAt ||
+    (!!row.lawFirmStoppedAt && !row.lawFirmSubmittedAt)
+  );
+}
+
 /** Stops that came from the status alone and end when the claim reopens. */
 export const CLOSED_STOP_REASONS = ['rejected', 'completed'] as const;
 

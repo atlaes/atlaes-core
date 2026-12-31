@@ -19,7 +19,7 @@ import { auditLogs, users } from '../drizzle/schema/shared';
 import {
   claimCase,
   isClientUpdateCase,
-  updatesOff,
+  noNextUpdate,
 } from './client-updates/case-columns';
 import { promiseOfText, type PromiseAnswer } from './client-updates/promise';
 import {
@@ -37,7 +37,10 @@ import {
 import { sendClientMessageEmail } from './email';
 import { OpsSettingsService } from './ops-settings';
 
-/** The same message to the same case within this time is a repeated request. */
+/**
+ * The same free message to the same case within this time is a repeated
+ * request. An e-mail with a request to the client never counts as one.
+ */
 export const REPEAT_WINDOW_MS = 2 * 60_000;
 
 export const CLIENT_MESSAGE_LIMITS = { subject: 200, body: 10000 } as const;
@@ -83,7 +86,9 @@ async function loadClaim(claimId: string) {
       status: claimsTable.status,
       submissionDate: caseView.submissionDate,
       nextClientUpdateDue: caseView.nextClientUpdateDue,
-      stoppedAt: caseView.clientUpdateStoppedAt,
+      clientUpdateStoppedAt: caseView.clientUpdateStoppedAt,
+      lawFirmStoppedAt: caseView.lawFirmStoppedAt,
+      lawFirmSubmittedAt: caseView.lawFirmSubmittedAt,
       workflowState: claimsTable.workflowState,
       caseType: claimsTable.caseType,
       pensionType: claimsTable.pensionType,
@@ -114,14 +119,11 @@ export interface ClientMessageInput extends PromiseAnswer {
 
 type ClaimOfMessage = NonNullable<Awaited<ReturnType<typeof loadClaim>>>;
 
-const updatesEnded = (claim: ClaimOfMessage) =>
-  updatesOff(claim) || !!claim.stoppedAt;
-
 /** The next update this message promises. Only GPR cases have such updates. */
 function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
   if (!isClientUpdateCase(claim) && !input.promisedUpdateDate)
     return { date: null, problem: null };
-  const ended = updatesEnded(claim);
+  const ended = noNextUpdate(claim);
   return promiseOfText({
     ...input,
     current: claim.nextClientUpdateDue,
@@ -153,6 +155,7 @@ async function sentJustNow(
           new Date(Date.now() - REPEAT_WINDOW_MS)
         ),
         sql`${claimWorkflowStates.metadata}->>'type' = 'client_message'`,
+        sql`${claimWorkflowStates.metadata}->>'clientRequest' is null`,
         sql`${claimWorkflowStates.metadata}->>'subject' = ${m.subject}`,
         sql`${claimWorkflowStates.metadata}->>'body' = ${m.body}`,
         sql`coalesce(${claimWorkflowStates.metadata}->>'promisedUpdateDate', '') = ${m.promised ?? ''}`
@@ -202,8 +205,8 @@ export class ClientMessagesService {
       personalContact: person && { userId: person.userId, name: person.name },
       nextUpdate: isClientUpdateCase(claim)
         ? {
-            current: updatesEnded(claim) ? null : claim.nextClientUpdateDue,
-            ended: updatesEnded(claim),
+            current: noNextUpdate(claim) ? null : claim.nextClientUpdateDue,
+            ended: noNextUpdate(claim),
           }
         : null,
     };
@@ -272,6 +275,7 @@ export class ClientMessagesService {
             replyTo: context.replyTo,
             recordedAt: recordedAt.toISOString(),
             ...(promise.date ? { promisedUpdateDate: promise.date } : {}),
+            ...(options.ownRepeatCheck ? { clientRequest: true } : {}),
             adminUserId: actor.id,
             adminEmail: actor.email,
           },

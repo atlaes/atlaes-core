@@ -79,6 +79,7 @@ import {
   openPromiseOf,
   SEND_RESPONSE_LABEL,
   stoppedByClosing,
+  noNextUpdate,
   updatesOff,
   type ClaimCaseRow,
 } from './case-columns';
@@ -2958,20 +2959,23 @@ export class ClientUpdatesService {
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
 
+    const ended = noNextUpdate(row);
     const promise = promiseOfText({
       subject: task.draftSubject ?? '',
       body: task.draftBody ?? '',
       promisedUpdateDate: options.promisedUpdateDate,
       otherDates: options.otherDates,
-      ended: isClosedCase(row) || !!row.clientUpdateStoppedAt,
+      ended,
       current: row.nextClientUpdateDue,
       today: facts.today,
       submissionDate: row.submissionDate,
-      active: isSequenceActive({
-        submissionDate: row.submissionDate,
-        stoppedAt: isoFromDate(row.clientUpdateStoppedAt),
-        off: updatesOff(row),
-      }),
+      active:
+        !ended &&
+        isSequenceActive({
+          submissionDate: row.submissionDate,
+          stoppedAt: isoFromDate(row.clientUpdateStoppedAt),
+          off: updatesOff(row),
+        }),
       acknowledgement: isRoutineAcknowledgement(
         task.templateKey as ClientUpdateTemplate
       ),

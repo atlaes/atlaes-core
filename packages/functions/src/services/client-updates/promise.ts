@@ -49,7 +49,7 @@ export interface PromiseInput extends PromiseAnswer {
   submissionDate: IsoDate | null;
   /** Regular updates are running: the client must always have a date. */
   active: boolean;
-  /** Closed or stopped: there is no next update to promise. */
+  /** Closed or stopped, at the law firm too: no next update to promise. */
   ended?: boolean;
   /** A receipt or a free message: it may leave the next update out. */
   acknowledgement?: boolean;
@@ -68,7 +68,7 @@ export function promiseOfText(i: PromiseInput): {
 
   if (date && i.ended)
     return no(
-      `This case has no next update, because it is closed or its updates have stopped: leave "Next update promised by" empty and take the promise of ${formatLongDate(date)} out of the text`
+      `This case has no next update, because it is closed or stopped: leave "Next update promised by" empty and take the promise of ${formatLongDate(date)} out of the text`
     );
   const dates = datesIn(text, i.today);
   const impossible = dates.find((d) => !d.isos.length);
