@@ -26,7 +26,14 @@ export type OpsSettingKey =
   | 'a1002_validity'
   | 'statement_warning'
   | 'statement_import'
-  | 'letter_translation';
+  | 'letter_translation'
+  | 'refiling';
+
+/** A second application after a rejection; empty and off by default. */
+export interface RefilingSetting {
+  releaseEnabled: boolean;
+  letterText: string;
+}
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -368,6 +375,10 @@ export async function saveOpsSetting(
   value: LetterTranslationSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'refiling',
+  value: RefilingSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_warning',
   value: StatementWarningSetting
 ): Promise<OpsSetting>;
@@ -397,6 +408,7 @@ export async function saveOpsSetting(
     | StatementWarningSetting
     | StatementImportSetting
     | LetterTranslationSetting
+    | RefilingSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

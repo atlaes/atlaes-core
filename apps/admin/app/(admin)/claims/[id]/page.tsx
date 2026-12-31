@@ -49,6 +49,7 @@ import { EligibilityCard } from '@/components/EligibilityCard';
 import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
 import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
+import { RefilingCard } from '@/components/RefilingCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
@@ -861,6 +862,7 @@ export default function ClaimDetailPage() {
               </Section>
             )}
             {isDrv && claim.status !== 'draft' && <RejectionCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="rejection" title="DRV rejection" action={action}>{body}</Section>} />}
+            {isDrv && claim.status !== 'draft' && <RefilingCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="refiling" title="Applications to the DRV">{body}</Section>} />}
             {isDrv && <ClaimLettersCard claimId={claim.id} onPreview={setViewer} wrap={(body, action) => <Section id="client-files" title="From the client and the pension office" action={action}>{body}</Section>} />}
             <ClientEmailsCard
               claimId={claim.id}
