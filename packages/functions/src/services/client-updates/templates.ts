@@ -30,6 +30,7 @@ import {
   type EmailTemplate,
 } from './emails/templates';
 import { e3Paragraphs } from './emails/forwarded';
+import { updateParagraphs } from './emails/update-texts';
 import { isFortnightlyPhase, type IsoDate } from './schedule';
 
 // ---------------------------------------------------------------------------
@@ -172,6 +173,8 @@ export const PLACEHOLDER_LABELS: Record<string, string> = {
   statusParagraph: 'Insert the matching status paragraph.',
   officeDeadline: "deadline in the office's letter",
   waitLength: 'actual wait',
+  interimProgress:
+    'Acknowledge the delay, and say what we have done or will do next.',
   processingTimesLink: 'See our processing times',
 };
 
@@ -306,7 +309,12 @@ export function renderTemplate(input: RenderInput): RenderedEmail {
 
   const button = { label: template.button, url: input.accountUrl };
   const paragraphs: string[] = [];
-  for (const p of e3Paragraphs(input.template, template.paragraphs, vars)) {
+  for (const p of updateParagraphs(
+    input.template,
+    e3Paragraphs(input.template, template.paragraphs, vars),
+    vars,
+    input.customerTaskOpen
+  )) {
     if (p === BUTTON_TOKEN) {
       paragraphs.push(`${button.label}: ${button.url}`);
       continue;

@@ -33,9 +33,13 @@ import rejectionsAdmin from '../routes/rejections-admin';
 
 type Who = 'manager' | 'case_manager' | 'caller' | 'client' | 'firm';
 
-export function letterWorld() {
+export function letterWorld(
+  /** Further routes a test needs, mounted before /api/admin. */
+  more: Record<string, Hono> = {}
+) {
   const tag = Math.random().toString(36).slice(2, 8);
   const app = new Hono();
+  for (const [path, routes] of Object.entries(more)) app.route(path, routes);
   app.route('/api/admin/letters', adminLetters);
   app.route('/api/admin/payouts', adminPayouts);
   app.route('/api/admin/payout', payoutAdmin);

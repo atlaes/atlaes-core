@@ -19,6 +19,7 @@ import {
   clientUpdateTasks,
 } from '../drizzle/schema/client-updates';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
+import { officeComplaints } from '../drizzle/schema/complaints';
 import { internalReviews } from '../drizzle/schema/internal-reviews';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
@@ -50,6 +51,7 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/rejections\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/rejections\/([^/]+)/, drvRejections],
+  [/^\/api\/admin\/complaints\/([^/]+)/, officeComplaints],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
   [/^\/api\/admin\/privacy\/requests\/([^/]+)/, privacyRequests],

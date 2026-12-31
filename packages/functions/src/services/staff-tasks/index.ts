@@ -42,6 +42,7 @@ import {
   type StaffTaskEventRow,
   type StaffTaskRow,
 } from '../../drizzle/schema/staff-tasks';
+import { logger, toErrorMeta } from '../../utils/logger';
 import { can } from '../../utils/staff-roles';
 import {
   MANAGER_POOL_TYPES,
@@ -68,6 +69,8 @@ import {
 } from '../../utils/staff-cover';
 import { endedState } from '../claim-ended';
 import { lockClaim, moveLinkedCall } from '../office-calls/link';
+import { complaintOfCall } from '../complaints/calls';
+import { callMoveProblem } from '../../utils/complaints';
 import { dropCallPlan } from '../office-calls/plans';
 import { OpsSettingsService } from '../ops-settings';
 import { claimCase } from '../client-updates/case-columns';
@@ -622,13 +625,26 @@ export class StaffTasksService {
       .limit(1);
     await db.transaction(async (tx: any) => {
       // The claim is locked before the task wherever a call changes.
-      const call =
-        known?.sourceType === 'office_action' && known.claimId
+      const linked = known?.sourceType === 'office_action';
+      const locked =
+        known?.claimId && (linked || complaintOfCall(known))
           ? await lockClaim(tx, known.claimId)
           : null;
+      const call = linked ? locked : null;
       const task = await changeable(tx, taskId, actor, cover);
       mustBeOpen(task);
       if (task.dueDate === dueDate) return;
+      const far =
+        complaintOfCall(task) &&
+        callMoveProblem({
+          manager: can(actor.role, 'complaints.decide'),
+          today: todayBerlin(),
+          from: task.dueDate,
+          to: dueDate,
+          promised: locked?.nextClientUpdateDue ?? null,
+          reason,
+        });
+      if (far) throw new StaffTaskError(far.message, far.status, far.code);
       if (call) await moveLinkedCall(tx, call, task.sourceId!, dueDate, reason);
       else await dropCallPlan(tx, task.id);
       await tx
@@ -639,6 +655,14 @@ export class StaffTasksService {
         { action: 'due_date_changed', from: task.dueDate, to: dueDate, reason },
       ]);
     });
+    if (known?.claimId && complaintOfCall(known)) {
+      // Loaded on use: that file imports this one. The date is saved.
+      const { ClientUpdatesService } = await import('../client-updates');
+      await ClientUpdatesService.refreshComplaintDraft(known.claimId).catch(
+        (error) =>
+          logger.error('Complaint draft not refreshed', toErrorMeta(error))
+      );
+    }
     return this.after(taskId, actor);
   }
 
@@ -766,6 +790,8 @@ export class StaffTasksService {
       await StaffTaskSources.refresh(db, row);
     const cover = await loadCover();
     await db.transaction(async (tx: any) => {
+      if (row?.claimId && complaintOfCall(row))
+        await lockClaim(tx, row.claimId);
       const task = await changeable(tx, taskId, actor, cover);
       // Settled at its record by the check above: what was wanted.
       if (task.sourceType && task.status !== 'open' && row?.status === 'open')
@@ -783,6 +809,12 @@ export class StaffTasksService {
           'Log the result under “DRV calls”: that closes this call. If it is not needed any more, close it as “not needed” with the reason.',
           409,
           'log_the_call'
+        );
+      if (complaintOfCall(task) && !can(actor.role, 'complaints.decide'))
+        throw new StaffTaskError(
+          'Only a manager can give up the call after a complaint. Log the result under “DRV calls”, or ask a manager.',
+          403,
+          'manager_only'
         );
       await setClosed(tx, task, outcome, actor.id, note);
     });

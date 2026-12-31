@@ -27,6 +27,7 @@ import {
   openPromiseOf,
   type ClaimCaseRow,
 } from '../client-updates/case-columns';
+import { lastCallDay } from '../../utils/complaints';
 import {
   addDays,
   isSequenceActive,
@@ -495,6 +496,15 @@ export class OfficeCallsService {
         ? { label: slot.label, dueDate: slot.dueDate }
         : null;
     const call = calls.find((c) => c.key === input.itemKey);
+    // The limit of ./log.ts, so the date can be saved as it is.
+    let latest: IsoDate | null = null;
+    if (call?.complaint && !can(viewer.role, 'complaints.decide')) {
+      latest = lastCallDay(
+        today,
+        input.reached ? null : row.nextClientUpdateDue
+      );
+      if (!input.reached && call.dueDate > latest) latest = call.dueDate;
+    }
     const scheduled =
       active &&
       slot?.type === 'status_enquiry' &&
@@ -519,6 +529,7 @@ export class OfficeCallsService {
       scheduled: waiting ?? scheduled,
       submissionDate: active ? row.submissionDate : null,
       promised: active && !heldAtFirm(row) ? row.nextClientUpdateDue : null,
+      latest,
       decisionMissing: !!input.itemKey?.startsWith('decision:'),
       closures,
       // The letter task is for GPR cases only (./log.ts).

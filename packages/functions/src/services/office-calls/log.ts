@@ -51,6 +51,12 @@ import {
   type Executor,
 } from '../staff-tasks/store';
 import { OpsSettingsService } from '../ops-settings';
+import {
+  complaintOfCall,
+  continueComplaintCall,
+  returnToManager,
+} from '../complaints/calls';
+import { callMoveProblem } from '../../utils/complaints';
 import { tellCaseManager, type ClientUpdateChoice } from './client-proposal';
 import { contactValues, type CaseContactInput } from './contacts';
 import { failedInRow, letterNotNeeded, suggestLetter } from './failed-calls';
@@ -93,6 +99,8 @@ export interface LogCallInput {
     agreed?: boolean;
     reason?: string | null;
   } | null;
+  /** The call after a complaint: the office named no concrete next step. */
+  noNextStep?: boolean;
   /** Update the client now, with the next update, or not at all. */
   clientUpdate?: ClientUpdateChoice | null;
   /** False: no task for a letter, although the calls keep failing. */
@@ -168,6 +176,10 @@ function check(input: LogCallInput): void {
     throw invalid('Client service: choose today or later');
   if (!next && !input.reached && input.itemKey)
     throw invalid('Set the date of the next attempt');
+  if (input.noNextStep && (next || !input.reached))
+    throw invalid(
+      'No next step: only when the office was reached and no follow-up is planned'
+    );
   if (!next && input.itemKey?.startsWith('decision:'))
     throw invalid(
       'Set the next follow-up: the decision letter is still missing'
@@ -410,6 +422,27 @@ export async function logCall(
     const taskId = kind === 'task' ? itemId : (linked?.id ?? null);
     const task = taskId ? await lockTask(tx, taskId) : null;
     if (kind === 'task' && task?.status !== 'open') throw gone();
+    const complaintId = kind === 'task' ? complaintOfCall(task) : null;
+    if (input.noNextStep && !complaintId)
+      throw invalid('Only the call after a complaint can end without a step');
+    if (complaintId && input.reached && !input.next && !input.noNextStep)
+      throw invalid(
+        'Set the date of the next follow-up, or say that the office named no next step'
+      );
+    const far =
+      complaintId &&
+      input.next &&
+      callMoveProblem({
+        manager: can(viewer.role, 'complaints.decide'),
+        today: todayBerlin(),
+        // After an answer the next step is a new one, and the client hears of
+        // it with the next update.
+        from: input.reached ? null : task!.dueDate,
+        to: input.next.dueDate,
+        promised: input.reached ? null : row.nextClientUpdateDue,
+        reason: input.next.reason,
+      });
+    if (far) throw new StaffTaskError(far.message, far.status, far.code);
 
     const [contact] = await tx
       .insert(clientContactLog)
@@ -443,7 +476,28 @@ export async function logCall(
         await setClosed(tx, task, 'done', viewer.id, clean(input.outcome)!);
     } else {
       if (kind === 'task') await settleTask(save, task!);
-      if (input.next && (kind !== 'task' || input.reached))
+      if (complaintId && input.reached) {
+        // Its own follow-up, never in the place of a routine call.
+        const { next } = input;
+        if (next) {
+          const nextId = await continueComplaintCall(
+            tx,
+            task!,
+            {
+              dueDate: next.dueDate,
+              time: next.time ?? null,
+              agreed: !!next.agreed,
+              reason: clean(next.reason),
+            },
+            input.requestId
+          );
+          save.plannedKey = nextId && `task:${nextId}`;
+        } else
+          await returnToManager(tx, complaintId, {
+            actorId: viewer.id,
+            contactId: contact.id,
+          });
+      } else if (input.next && (kind !== 'task' || input.reached))
         action = await planNext(save, action, false);
     }
     if (action !== row.nextOfficeAction) {
@@ -546,6 +600,7 @@ export async function logCall(
         taskId,
         reached: input.reached,
         next: input.next ?? null,
+        noNextStep: !!input.noNextStep,
         clientTaskId,
         failedInRow: failed,
         letterTaskId,
@@ -568,5 +623,8 @@ export async function logCall(
     await ClientUpdatesService.ensureOfficeAction(claimId);
   // Safe to repeat: a second save finishes a draft the first one missed.
   await draft(claimId, result.contactId);
+  await ClientUpdatesService.refreshComplaintDraft(claimId).catch((error) =>
+    logger.error('Complaint draft not refreshed', toErrorMeta(error))
+  );
   return result;
 }

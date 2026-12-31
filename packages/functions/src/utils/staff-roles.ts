@@ -27,6 +27,9 @@ export const CAPABILITIES = {
   /** Read-only, one claim, 15 minutes, logged (services/customer-view.ts). */
   'customer.view_as': 'open the read-only view of a client account',
   'customer.contact': 'write to clients or set a task in their account',
+  /** The text names another day than the plan, and that is right. */
+  'updates.override_follow_up':
+    'send an update whose follow-up date differs from the planned one',
   /** Personal sender, photo and signature (client-updates/takeover.ts). */
   'customer.takeover': 'take over the contact with a client personally',
   'tasks.manage': 'change tasks that belong to someone else',
@@ -68,6 +71,8 @@ export const CAPABILITIES = {
   /** GPR: rejections, objection deadlines (services/drv-rejections). */
   'rejections.decide':
     'record a rejection by the pension office or decide on its objection deadline',
+  /** GPR: complaints about the delay (services/complaints). */
+  'complaints.decide': 'decide on a complaint to the pension office',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */

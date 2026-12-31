@@ -17,6 +17,9 @@ import {
   type IsoDate,
 } from './schedule';
 import type { TemplateVariables } from './templates';
+import type { Interim } from './interim';
+import type { News } from './told';
+import { INTERIM_TEXTS, ROTATION, UPDATE_TEXTS } from './emails/update-texts';
 
 export interface ContactEvidence {
   id: string;
@@ -41,8 +44,19 @@ export interface TemplateFacts {
   contacts: ContactEvidence[];
   /** The last finished six-month review; null: none yet. */
   review: { complaintFiled: boolean } | null;
-  /** Templates already sent on this case. */
+  /** Templates already sent on this case, the latest first. */
   sent: string[];
+  /** Only the money or only the decision is there (interim.ts). */
+  interim?: Interim;
+  /** Since the last update: the last call to the office reached nobody. */
+  missedCall?: boolean;
+  /** Since the last update: the office was reached or wrote. */
+  news?: boolean;
+  /** Since the last update: a letter or a reply came. */
+  heard?: boolean;
+  /** The good news the client has read, in whatever message (told.ts). */
+  told?: News[];
+  officeKnown?: boolean;
 }
 
 /** The logged contact a template tells the client about, newest first. */
@@ -115,10 +129,18 @@ export const WAITING: ClientUpdateTemplate[] = [
   'M3_ONWARD',
   'M6B',
   'M6_ONWARD',
+  'CALL_MISSED',
+  ...ROTATION,
 ];
 
 /** M5 and M6A tell about an event, but also say no decision has come. */
-const SAYS_WAITING: ClientUpdateTemplate[] = [...WAITING, 'M5', 'M6A'];
+const SAYS_WAITING: ClientUpdateTemplate[] = [
+  ...WAITING,
+  'M5',
+  'M6A',
+  'F1_FUNDS',
+  'F1_FUNDS_NEXT',
+];
 
 /** For staff, next to the list of templates. */
 export const WAITING_HELD =
@@ -126,6 +148,38 @@ export const WAITING_HELD =
 
 export const REJECTED_HELD =
   'The pension office rejected this application: texts that say we are still waiting are not offered. Write to the client under “DRV rejection” on the claim.';
+
+export const UNSETTLED_HELD =
+  'A decision or a payment is on file, but it is not settled what the client can be told: texts about it are not offered. Check “Funds received”.';
+
+const INTERIM_OFFER: Record<NonNullable<Interim>, string> = {
+  funds: 'the refund has arrived; use the text about the missing decision (F1)',
+  decision:
+    'the decision is there; use the text about the missing payment (F2)',
+  unclear: 'something arrived, and it is not settled what it is',
+};
+
+/** The interim texts: which item is missing, and announced only once. */
+function interimProblem(
+  template: ClientUpdateTemplate,
+  f: TemplateFacts
+): string | null {
+  const funds = template.startsWith('F1');
+  if (f.interim !== (funds ? 'funds' : 'decision'))
+    return funds
+      ? 'it is for a refund that arrived without its decision'
+      : 'it is for a decision that arrived without its payment';
+  const news = funds ? 'funds' : 'decision';
+  // Sent, unless staff took the news out of the text (`told` knows).
+  const told =
+    f.sent.includes(funds ? 'F1_FUNDS' : 'F2_DECISION') &&
+    (!f.told || f.told.includes(news));
+  if (template.endsWith('_NEXT'))
+    return told || f.told?.includes(news)
+      ? null
+      : 'the client has not been told the first news yet';
+  return told ? 'the client has been told this news already' : null;
+}
 
 /** Why this template does not fit the case; null: it may be used. */
 export function templateProblem(
@@ -138,6 +192,8 @@ export function templateProblem(
     return f.officeRejected
       ? 'the pension office rejected the application, and this text says we are waiting for its decision'
       : 'a refund decision waits to be checked; publish or reject it first';
+  if (WAITING.includes(template) && f.interim) return INTERIM_OFFER[f.interim];
+  if (INTERIM_TEXTS.includes(template)) return interimProblem(template, f);
   const sixMonths =
     !!f.submissionDate && isFortnightlyPhase(f.submissionDate, f.today);
   switch (template) {
@@ -162,6 +218,19 @@ export function templateProblem(
       )
         return 'the office has asked for something, and this text says it has not';
       return null;
+    case 'CALL_MISSED':
+      if (!f.submissionDate) return 'no posting date is recorded';
+      return f.missedCall
+        ? null
+        : 'the last contact with the office was no unanswered call, or the client knows about it';
+    case 'R2_PROCESSING':
+      if (!f.officeKnown) return 'no pension office is on file';
+      if (!f.sent.length) return 'no update has been sent yet';
+      if (f.heard) return 'a letter or a reply came since the last update';
+      return f.submissionDate ? null : 'no posting date is recorded';
+    case 'R1_ROUTINE':
+    case 'R3_WAIT':
+      return f.submissionDate ? null : 'no posting date is recorded';
     case 'M6_ONWARD':
       return sixMonths ? null : 'six months have not passed yet';
     case 'M6B':
@@ -207,7 +276,10 @@ export function draftProblem(
   template: ClientUpdateTemplate,
   f: TemplateFacts
 ): string | null {
-  if (f.decisionOnFile && WAITING.includes(template)) return null;
+  if ((f.decisionOnFile || f.interim) && WAITING.includes(template))
+    return null;
+  // Whether they are still true: scheduled-choice.ts (`outdatedReason`).
+  if (UPDATE_TEXTS.includes(template)) return null;
   const facts = { ...f, decisionWaiting: false };
   if (template === 'M0' && f.submissionDate)
     return templateProblem(template, { ...facts, today: f.submissionDate });

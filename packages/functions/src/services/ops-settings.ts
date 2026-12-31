@@ -685,6 +685,8 @@ export const officeCallRulesSettingSchema = z.object({
   daysBeforeClientUpdate: z.number().int().min(0).max(20).default(3),
   /** So many failed tries in a row: suggest a letter to the office. */
   failedCallsBeforeLetter: z.number().int().min(1).max(20).default(3),
+  /** The call after a complaint: this many calendar days after sending. */
+  complaintCallDays: z.number().int().min(1).max(60).default(14),
 });
 export type OfficeCallRulesSetting = z.output<
   typeof officeCallRulesSettingSchema

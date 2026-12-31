@@ -980,6 +980,11 @@ export class StaffTaskSources {
         return syncOriginalTask(exec, sourceId, by);
       case 'drv_rejection':
         return refreshRejection(exec, sourceId);
+      case 'complaint': {
+        // Loaded on use: that file imports this one.
+        const { syncDecisionTask } = await import('../complaints/calls');
+        return syncDecisionTask(exec, sourceId);
+      }
       case 'lead': {
         const [lead] = await exec
           .select({ id: leads.id, status: leads.status })
@@ -1133,6 +1138,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when a German reader confirms the original on the letter.',
   drv_rejection:
     'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
+  complaint:
+    'It closes when a manager decides under “Complaints to the pension office” on the claim.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

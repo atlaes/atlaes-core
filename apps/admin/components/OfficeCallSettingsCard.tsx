@@ -64,12 +64,12 @@ function Rules({ value }: { value: OfficeCallRulesSetting }) {
     mutationFn: () => saveOpsSetting('office_call_rules', form),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   });
-  const days = (key: keyof OfficeCallRulesSetting, label: string) => (
+  const days = (key: keyof OfficeCallRulesSetting, label: string, max = 20) => (
     <Field label={label}>
       <input
         type="number"
         min={1}
-        max={20}
+        max={max}
         required
         className={`${inputClass} max-w-[8rem]`}
         value={form[key] || ''}
@@ -96,6 +96,11 @@ function Rules({ value }: { value: OfficeCallRulesSetting }) {
       {days(
         'failedCallsBeforeLetter',
         'Suggest a letter after so many failed calls in a row'
+      )}
+      {days(
+        'complaintCallDays',
+        'Call the office after a complaint was sent (calendar days)',
+        60
       )}
       <Button type="submit" size="sm" disabled={save.isPending}>
         {save.isPending ? 'Saving…' : 'Save'}

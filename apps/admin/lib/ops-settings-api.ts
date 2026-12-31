@@ -168,6 +168,8 @@ export interface OfficeCallRulesSetting {
   retryWorkingDays: number;
   daysBeforeClientUpdate: number;
   failedCallsBeforeLetter: number;
+  /** Calendar days from a complaint to the call after it. */
+  complaintCallDays: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
