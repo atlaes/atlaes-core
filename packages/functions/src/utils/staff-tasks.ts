@@ -82,6 +82,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'rejections.decide',
     targetWorkingDays: 0,
   },
+  // The office named no next step after a complaint (services/complaints).
+  complaint_decision: {
+    label: 'Decide what follows the complaint',
+    capability: 'complaints.decide',
+    targetWorkingDays: 0,
+  },
   // Something already went wrong: due the day it is found.
   payout_alert: {
     label: 'Payment check',
@@ -167,6 +173,7 @@ export const MANAGER_POOL_TYPES: StaffTaskType[] = [
   'possible_duplicate',
   'rejection_review',
   'objection_deadline',
+  'complaint_decision',
 ];
 
 export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
@@ -181,6 +188,7 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'letter_text'
   | 'drv_rejection'
+  | 'complaint'
   | 'lead'
   | 'payout_task'
   | 'possible_duplicate'

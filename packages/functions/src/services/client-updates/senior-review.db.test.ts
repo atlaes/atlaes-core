@@ -28,7 +28,13 @@ vi.mock('./emails/send', async (original) => {
 });
 
 import { db } from '../../utils/db';
-import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
+import {
+  auditLogs,
+  documents,
+  profiles,
+  users,
+} from '../../drizzle/schema/shared';
+import { officeComplaints } from '../../drizzle/schema/complaints';
 import { claimsTable, claimWorkflowStates } from '../../drizzle/schema/claims';
 import {
   clientContactLog,
@@ -195,6 +201,7 @@ afterAll(async () => {
   await db.delete(auditLogs).where(inArray(auditLogs.resourceId, claimIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
+  await db.delete(documents).where(inArray(documents.userId, userIds));
   await db.delete(staffRoles).where(inArray(staffRoles.userId, userIds));
   await db.delete(profiles).where(inArray(profiles.userId, userIds));
   await db.delete(users).where(inArray(users.id, userIds));
@@ -299,11 +306,42 @@ describe('six-month review', () => {
         outcome({ complaintFiled })
       );
     await expect(finish(true)).rejects.toThrow('contact log');
-    await contact(id, { type: 'complaint', channel: 'letter' });
+    const sent = { type: 'complaint', channel: 'portal' };
+    // Task 69: the decision and the proof first.
+    await expect(contact(id, sent)).rejects.toThrow('manager has to decide');
+    const [proof] = await db
+      .insert(documents)
+      .values({
+        userId: manager.id,
+        fileName: 'confirmation.pdf',
+        fileType: 'application/pdf',
+        fileSize: 1,
+        s3Key: `test/${id}.pdf`,
+        documentType: 'complaint_proof',
+      })
+      .returning();
+    const [complaint] = await db
+      .insert(officeComplaints)
+      .values({
+        claimId: id,
+        decision: 'file',
+        status: 'decided',
+        reason: 'No progress',
+        decidedBy: manager.id,
+      })
+      .returning();
+    await expect(contact(id, sent)).rejects.toThrow('Upload the proof');
+    await db
+      .update(officeComplaints)
+      .set({ proofKind: 'portal_confirmation', proofDocumentId: proof.id })
+      .where(eq(officeComplaints.id, complaint.id));
+    const { taskId } = await contact(id, sent);
     await expect(finish(false)).rejects.toThrow('a complaint is');
     const res = await finish(true);
-    expect(res.template).toBe('M6A');
-    const m6a = (await ClientUpdatesService.getTask(res.taskId!))!;
+    // Its text was drafted when the complaint was recorded, once.
+    expect(res).toEqual({ template: 'M6A', taskId: null });
+    const m6a = (await ClientUpdatesService.getTask(taskId!))!;
+    expect(m6a.status).toBe('open');
     expect(m6a.draftBody).toContain(
       `On ${formatLongDate(addDays(today, -1))}, we raised the delay`
     );

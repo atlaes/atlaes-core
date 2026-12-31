@@ -42,6 +42,7 @@ import {
   type StaffTaskEventRow,
   type StaffTaskRow,
 } from '../../drizzle/schema/staff-tasks';
+import { logger, toErrorMeta } from '../../utils/logger';
 import { can } from '../../utils/staff-roles';
 import {
   MANAGER_POOL_TYPES,
@@ -68,6 +69,7 @@ import {
 } from '../../utils/staff-cover';
 import { endedState } from '../claim-ended';
 import { lockClaim, moveLinkedCall } from '../office-calls/link';
+import { complaintOfCall } from '../complaints/calls';
 import { dropCallPlan } from '../office-calls/plans';
 import { OpsSettingsService } from '../ops-settings';
 import { claimCase } from '../client-updates/case-columns';
@@ -639,6 +641,14 @@ export class StaffTasksService {
         { action: 'due_date_changed', from: task.dueDate, to: dueDate, reason },
       ]);
     });
+    if (known?.claimId && complaintOfCall(known)) {
+      // Loaded on use: that file imports this one. The date is saved.
+      const { ClientUpdatesService } = await import('../client-updates');
+      await ClientUpdatesService.refreshComplaintDraft(known.claimId).catch(
+        (error) =>
+          logger.error('Complaint draft not refreshed', toErrorMeta(error))
+      );
+    }
     return this.after(taskId, actor);
   }
 

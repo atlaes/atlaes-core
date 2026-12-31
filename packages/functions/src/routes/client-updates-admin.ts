@@ -25,6 +25,7 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
 import { PayoutFlowService } from '../services/payout-flow';
 import { REVIEWER_ROLES } from '../services/client-updates/senior-review';
+import { StaffTaskError } from '../services/staff-tasks';
 import { ContactTakeover } from '../services/client-updates/takeover';
 import { readinessGated } from '../services/payout-flow/readiness';
 import {
@@ -53,6 +54,11 @@ function actorOf(c: any) {
 }
 
 function fail(c: any, error: unknown, label: string) {
+  if (error instanceof StaffTaskError)
+    return c.json(
+      { success: false, error: error.message, code: error.code },
+      error.status
+    );
   const message = error instanceof Error ? error.message : 'Request failed';
   if (/not found/i.test(message) || /^No application/.test(message)) {
     return c.json({ success: false, error: message }, 404);

@@ -1,0 +1,596 @@
+/**
+ * Complaints to the pension office (migration 0134, launch task 69) against
+ * PostgreSQL: decision and reason, proof before it counts, one call after
+ * 14 days, caller and manager, and the two dates in the client's text.
+ *   pnpm vitest run src/routes/complaints.db.test.ts
+ */
+import { randomUUID } from 'crypto';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { and, eq } from 'drizzle-orm';
+
+vi.mock('../services/client-updates/emails/send', async (original) => ({
+  ...(await original<object>()),
+  sendClientUpdateEmail: vi.fn(async () => true),
+  sendTaskNoticeEmail: vi.fn(async () => true),
+}));
+
+import { db } from '../utils/db';
+import { officeComplaints } from '../drizzle/schema/complaints';
+import {
+  clientContactLog,
+  clientUpdateTasks,
+} from '../drizzle/schema/client-updates';
+import { claimWorkflowStates } from '../drizzle/schema/claims';
+import { opsSettings } from '../drizzle/schema/ops-settings';
+import { auditLogs } from '../drizzle/schema/shared';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClientUpdatesService } from '../services/client-updates';
+import { claimCase } from '../services/client-updates/case-columns';
+import { sendClientUpdateEmail } from '../services/client-updates/emails/send';
+import {
+  addCalendarMonths,
+  formatLongDate,
+} from '../services/client-updates/schedule';
+import { clearOpsSettingsCache } from '../services/ops-settings';
+import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { letterWorld } from '../test/letters';
+import { sendDraft } from '../test/send-draft';
+import clientUpdatesAdmin from './client-updates-admin';
+import complaintsAdmin from './complaints-admin';
+import officeCallsAdmin from './office-calls-admin';
+import staffTasksAdmin from './staff-tasks-admin';
+
+const w = letterWorld({
+  '/api/admin/complaints': complaintsAdmin,
+  '/api/admin/client-updates': clientUpdatesAdmin,
+  '/api/admin/office-calls': officeCallsAdmin,
+  '/api/admin/staff-tasks': staffTasksAdmin,
+});
+const today = todayBerlin();
+const day = (n: number) => addDaysIso(today, n);
+type Who = Parameters<typeof w.call>[0];
+
+/** A case posted seven months ago; the client was promised a date. */
+async function newCase(set: object = {}): Promise<string> {
+  const c = await w.newCase();
+  await db
+    .update(claimCase)
+    .set({
+      submissionDate: addCalendarMonths(today, -7),
+      pensionOffice: 'DRV Nord',
+      nextClientUpdateDue: day(9),
+      ...set,
+    })
+    .where(eq(claimCase.id, c.id));
+  return c.id;
+}
+
+const view = async (id: string, who: Who = 'manager') =>
+  (await w.call(who, 'GET', `/admin/complaints/claims/${id}`)).body;
+const decide = async (id: string, over: object = {}, who: Who = 'manager') =>
+  w.call(who, 'POST', `/admin/complaints/claims/${id}/decision`, {
+    decision: 'file',
+    reason: 'No progress after three calls',
+    after: (await view(id)).complaints[0]?.id ?? null,
+    ...over,
+  });
+function proofForm(kind: string, content = false) {
+  const form = new FormData();
+  form.set('kind', kind);
+  form.set('file', w.pdf(null));
+  if (content) form.set('content', w.pdf(null));
+  return form;
+}
+const prove = (id: string, kind = 'portal_confirmation', content = true) =>
+  w.call(
+    'case_manager',
+    'POST',
+    `/admin/complaints/${id}/proof`,
+    proofForm(kind, content)
+  );
+const record = (id: string, over: object = {}, who: Who = 'case_manager') =>
+  w.call(who, 'POST', `/admin/complaints/${id}/sent`, {
+    sentOn: today,
+    channel: 'portal',
+    ...over,
+  });
+const withdraw = (id: string, who: Who = 'manager') =>
+  w.call(who, 'POST', `/admin/complaints/${id}/withdraw`, {
+    reason: 'Recorded on the wrong case',
+  });
+
+/** Decided, proved and recorded as sent today. */
+async function sent(id: string, over: object = {}) {
+  const complaintId = (await decide(id)).body.id as string;
+  expect((await prove(complaintId)).status).toBe(200);
+  const res = await record(complaintId, over);
+  expect(res.status).toBe(200);
+  return { complaintId, ...res.body } as {
+    complaintId: string;
+    contactId: string;
+    taskId: string;
+  };
+}
+
+const calls = (claimId: string, status = 'open') =>
+  db
+    .select()
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.claimId, claimId),
+        eq(staffTasks.type, 'pension_office_call'),
+        eq(staffTasks.status, status)
+      )
+    );
+const draftOf = async (taskId: string) =>
+  (await ClientUpdatesService.getTask(taskId))!;
+const logCall = (who: Who, claimId: string, taskId: string, over: object) =>
+  w.call(who, 'POST', `/admin/office-calls/claims/${claimId}/calls`, {
+    requestId: randomUUID(),
+    itemKey: `task:${taskId}`,
+    contactDate: today,
+    channel: 'phone',
+    reached: true,
+    outcome: 'Spoke to the office',
+    ...over,
+  });
+
+beforeAll(w.start);
+afterEach(() => vi.mocked(sendClientUpdateEmail).mockClear());
+afterAll(async () => {
+  await db.delete(opsSettings).where(eq(opsSettings.key, 'office_call_rules'));
+  clearOpsSettingsCache();
+  await w.stop();
+});
+
+describe('the decision', () => {
+  it('is a manager’s, needs a reason, and stands in the case history', async () => {
+    const id = await newCase();
+    expect((await decide(id, {}, 'case_manager')).status).toBe(403);
+    expect((await decide(id, {}, 'caller')).status).toBe(403);
+    expect((await decide(id, { reason: ' ' })).status).toBe(400);
+    const [c] = await db
+      .insert(clientContactLog)
+      .values({
+        claimId: id,
+        contactDate: day(-3),
+        channel: 'phone',
+        type: 'status_enquiry',
+        outcome: 'No date given',
+      })
+      .returning();
+    expect((await decide(id, { contactIds: [randomUUID()] })).status).toBe(400);
+    const res = await decide(id, { contactIds: [c.id] });
+    expect(res.status).toBe(200);
+
+    const { complaints } = await view(id);
+    expect(complaints).toHaveLength(1);
+    expect(complaints[0]).toMatchObject({
+      decision: 'file',
+      status: 'decided',
+      reason: 'No progress after three calls',
+      decidedBy: { id: w.ids.manager },
+      contacts: [{ id: c.id, outcome: 'No date given' }],
+      sent: null,
+    });
+    const notes = await db
+      .select()
+      .from(claimWorkflowStates)
+      .where(eq(claimWorkflowStates.claimId, id));
+    expect(notes.map((n) => (n.metadata as any)?.note)).toContain(
+      'Complaint to the pension office decided. Reason: No progress after three calls'
+    );
+    // Deciding sends, plans and drafts nothing.
+    expect(await calls(id)).toHaveLength(0);
+    expect(await draftsOf(id)).toHaveLength(0);
+  });
+
+  it('a second click and a second open decision are refused', async () => {
+    const id = await newCase();
+    expect((await decide(id)).status).toBe(200);
+    expect((await decide(id, { after: null })).status).toBe(409);
+    const again = await decide(id);
+    expect(again.status).toBe(409);
+    expect(again.body.error).toContain('decided and not sent yet');
+  });
+
+  it('“no complaint” is recorded with its reason, and can change later', async () => {
+    const id = await newCase();
+    expect((await decide(id, { decision: 'none' })).status).toBe(200);
+    expect((await decide(id)).status).toBe(200);
+    expect((await view(id)).complaints.map((c: any) => c.decision)).toEqual([
+      'file',
+      'none',
+    ]);
+  });
+
+  it('only for a posted GPR case without a refund decision', async () => {
+    const early = await newCase({ submissionDate: null });
+    expect((await decide(early)).status).toBe(409);
+    const done = await newCase({ decisionReceivedAt: new Date() });
+    expect((await decide(done)).status).toBe(409);
+    const bav = await w.newCase({ caseType: 'bav' } as any);
+    expect(
+      (await w.call('manager', 'GET', `/admin/complaints/claims/${bav.id}`))
+        .status
+    ).toBe(400);
+  });
+
+  it('callers do not see it', async () => {
+    const id = await newCase();
+    expect(
+      (await w.call('caller', 'GET', `/admin/complaints/claims/${id}`)).status
+    ).toBe(403);
+  });
+});
+
+const draftsOf = (claimId: string) =>
+  db
+    .select()
+    .from(clientUpdateTasks)
+    .where(eq(clientUpdateTasks.claimId, claimId));
+
+describe('the proof', () => {
+  it('without it the complaint does not count as sent', async () => {
+    const id = await newCase();
+    const complaintId = (await decide(id)).body.id;
+    const res = await record(complaintId);
+    expect(res).toMatchObject({ status: 409, body: { code: 'proof_missing' } });
+    expect((await view(id)).complaints[0].status).toBe('decided');
+    expect(await calls(id)).toHaveLength(0);
+    // The old way in, the contact history, asks for the same.
+    const contact = await w.call(
+      'case_manager',
+      'POST',
+      `/admin/client-updates/claims/${id}/contacts`,
+      {
+        contactDate: today,
+        channel: 'portal',
+        type: 'complaint',
+        outcome: 'Complaint sent',
+      }
+    );
+    expect(contact).toMatchObject({
+      status: 409,
+      body: { code: 'proof_missing' },
+    });
+  });
+
+  it('a copy to the law firm is no proof, and it has to fit the way it was sent', async () => {
+    const id = await newCase();
+    const complaintId = (await decide(id)).body.id;
+    const copy = await prove(complaintId, 'law_firm_copy');
+    expect(copy.status).toBe(400);
+    expect(copy.body.error).toContain('copy to the law firm');
+    expect((await prove(complaintId, 'fax_report')).status).toBe(200);
+    expect((await record(complaintId)).status).toBe(400);
+    expect(
+      (await record(complaintId, { channel: 'written', sentOn: day(1) })).status
+    ).toBe(400);
+    expect((await record(complaintId, { channel: 'written' })).status).toBe(
+      200
+    );
+    // From then on it stays.
+    expect((await prove(complaintId)).status).toBe(409);
+  });
+
+  it('the contact history still is a way in, with decision and proof', async () => {
+    const id = await newCase();
+    await prove((await decide(id)).body.id);
+    const res = await w.call(
+      'case_manager',
+      'POST',
+      `/admin/client-updates/claims/${id}/contacts`,
+      {
+        contactDate: today,
+        channel: 'portal',
+        type: 'complaint',
+        outcome: 'Complaint about the delay sent',
+      }
+    );
+    expect(res.status).toBeLessThan(300);
+    expect((await view(id)).complaints[0]).toMatchObject({
+      status: 'sent',
+      sent: { on: today, office: 'DRV Nord', channel: 'portal' },
+    });
+    expect(await calls(id)).toHaveLength(1);
+  });
+
+  it('its entry cannot be changed or deleted past the complaint', async () => {
+    const id = await newCase();
+    const { contactId } = await sent(id);
+    const path = `/admin/client-updates/contacts/${contactId}`;
+    expect(
+      (await w.call('manager', 'PATCH', path, { contactDate: day(-1) })).status
+    ).toBe(400);
+    expect((await w.call('manager', 'DELETE', path)).status).toBe(400);
+  });
+});
+
+describe('the call', () => {
+  it('one, 14 days after sending, for the manager who decided', async () => {
+    const id = await newCase();
+    const { complaintId, contactId } = await sent(id, { sentOn: day(-2) });
+    const open = await calls(id);
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({
+      dueDate: day(12),
+      ownerId: w.ids.manager,
+      title: 'Follow up on the complaint',
+    });
+    expect(open[0].detail).toContain('DRV Nord');
+    // The reason of the decision is not for callers.
+    expect(open[0].detail).not.toContain('No progress');
+    // Saved twice: still one, and one entry.
+    const again = await record(complaintId, { sentOn: day(-2) });
+    expect(again.body.contactId).toBe(contactId);
+    expect(await calls(id)).toHaveLength(1);
+    expect((await record(complaintId, { sentOn: day(-1) })).status).toBe(409);
+  });
+
+  it('the days are a setting, and one case can have its own date', async () => {
+    await db
+      .insert(opsSettings)
+      .values({ key: 'office_call_rules', value: { complaintCallDays: 21 } })
+      .onConflictDoUpdate({
+        target: opsSettings.key,
+        set: { value: { complaintCallDays: 21 } },
+      });
+    clearOpsSettingsCache();
+    const a = await newCase();
+    await sent(a);
+    expect((await calls(a))[0].dueDate).toBe(day(21));
+    await db
+      .delete(opsSettings)
+      .where(eq(opsSettings.key, 'office_call_rules'));
+    clearOpsSettingsCache();
+    const b = await newCase();
+    await sent(b, { callOn: day(28) });
+    expect((await calls(b))[0].dueDate).toBe(day(28));
+  });
+
+  it('goes to a caller and back; decision and client stay where they are', async () => {
+    const id = await newCase();
+    const { complaintId } = await sent(id, { callOn: today });
+    const [task] = await calls(id);
+    const give = (ownerId: string, who: Who = 'manager') =>
+      w.call(who, 'POST', `/admin/staff-tasks/${task.id}/assign`, {
+        ownerId,
+        reason: 'Please make this call',
+      });
+    expect((await give(w.ids.caller)).status).toBe(200);
+    const queue = (
+      await w.call('caller', 'GET', '/admin/office-calls/queue')
+    ).body.items.filter((i: any) => i.claimId === id);
+    expect(queue).toHaveLength(1);
+    expect(queue[0]).toMatchObject({ mine: true, complaint: true });
+    expect((await view(id)).complaints[0]).toMatchObject({
+      decidedBy: { id: w.ids.manager },
+      call: { owner: { id: w.ids.caller } },
+    });
+    expect((await give(w.ids.manager)).status).toBe(200);
+    await give(w.ids.caller);
+
+    // Nobody there: the normal retry, the same call.
+    expect(
+      (
+        await logCall('caller', id, task.id, {
+          reached: false,
+          next: { dueDate: day(1) },
+        })
+      ).status
+    ).toBe(201);
+    expect(await calls(id)).toMatchObject([{ id: task.id, dueDate: day(1) }]);
+
+    // Reached: a date, or the word that there is none.
+    const open = await logCall('caller', id, task.id, {});
+    expect(open.status).toBe(400);
+    const next = await logCall('caller', id, task.id, {
+      next: { dueDate: day(6), agreed: true, reason: 'File comes back' },
+    });
+    expect(next.status).toBe(201);
+    const [second, ...more] = await calls(id);
+    expect(more).toHaveLength(0);
+    expect(second).toMatchObject({ dueDate: day(6), ownerId: w.ids.caller });
+
+    // No next step: a manager decides, no complaint and no call by itself.
+    const none = await logCall('caller', id, second.id, {
+      noNextStep: true,
+      outcome: 'They could not say anything',
+    });
+    expect(none.status).toBe(201);
+    expect(await calls(id)).toHaveLength(0);
+    const decision = await w.taskOf(`complaint_decision:${complaintId}`);
+    expect(decision).toMatchObject({
+      type: 'complaint_decision',
+      status: 'open',
+      ownerId: w.ids.manager,
+    });
+    const now = await view(id);
+    expect(now.decisionDue).toBe(true);
+    expect(now.complaints).toHaveLength(1);
+    expect(now.complaints[0].returned).toMatchObject({
+      by: { id: w.ids.caller },
+      outcome: 'They could not say anything',
+    });
+
+    expect((await decide(id, { decision: 'none' })).status).toBe(200);
+    expect((await w.taskOf(`complaint_decision:${complaintId}`)).status).toBe(
+      'done'
+    );
+    expect((await view(id)).decisionDue).toBe(false);
+  });
+
+  it('“no next step” is only for the call after a complaint', async () => {
+    const id = await newCase();
+    const res = await w.call(
+      'case_manager',
+      'POST',
+      `/admin/office-calls/claims/${id}/calls`,
+      {
+        requestId: randomUUID(),
+        itemKey: null,
+        contactDate: today,
+        channel: 'phone',
+        reached: true,
+        outcome: 'Hello',
+        noNextStep: true,
+      }
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it('a second complaint takes the place of the first call', async () => {
+    const id = await newCase();
+    const first = await sent(id);
+    const second = await sent(id, { callOn: day(20) });
+    expect(await calls(id)).toMatchObject([
+      { dedupeKey: `complaint_call:${second.complaintId}`, dueDate: day(20) },
+    ]);
+    const { complaints } = await view(id);
+    expect(complaints[0]).toMatchObject({ repeat: true });
+    expect(complaints[1]).toMatchObject({ id: first.complaintId, call: null });
+  });
+
+  it('ends with the refund decision', async () => {
+    const id = await newCase();
+    await sent(id);
+    await ClientUpdatesService.onDecision(
+      id,
+      new Date(),
+      { id: w.ids.manager, email: 'm@example.com' },
+      { keepSequence: true }
+    );
+    expect(await calls(id)).toHaveLength(0);
+    expect(await calls(id, 'cancelled')).toHaveLength(1);
+  });
+});
+
+describe('the six-month review', () => {
+  const review = (dueDate: string) => ({
+    nextOfficeAction: {
+      id: randomUUID(),
+      type: 'senior_review',
+      label: 'Review',
+      dueDate,
+      owner: 'Team',
+      status: 'open',
+    },
+  });
+  const actionOf = async (id: string) =>
+    (await ClientUpdatesService.getCase(id))!.nextOfficeAction as any;
+
+  it('is done with the complaint once due, and stays due before', async () => {
+    const late = await newCase(review(day(-1)));
+    await sent(late);
+    expect((await actionOf(late)).status).toBe('done');
+    const early = await newCase({
+      submissionDate: addCalendarMonths(today, -3),
+      ...review(addCalendarMonths(today, 3)),
+    });
+    await sent(early);
+    expect((await actionOf(early)).status).toBe('open');
+  });
+});
+
+describe('the text for the client', () => {
+  it('is a draft with the call and the promise, and nothing is sent', async () => {
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    const m6a = await draftOf(taskId);
+    expect(m6a).toMatchObject({ templateKey: 'M6A', status: 'open' });
+    expect(m6a.draftBody).toContain(`follow up by ${formatLongDate(day(14))}`);
+    expect(m6a.draftBody).toContain(`next update by ${formatLongDate(day(9))}`);
+    expect(m6a.draftBody).toContain('seven months');
+    expect(m6a.draftBody).not.toContain('No progress after three calls');
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+  });
+
+  it('follows the call, and the promise on its own', async () => {
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    const [task] = await calls(id);
+    const moved = await w.call(
+      'manager',
+      'POST',
+      `/admin/staff-tasks/${task.id}/due-date`,
+      { dueDate: day(16), reason: 'They asked for two more days' }
+    );
+    expect(moved.status).toBe(200);
+    let body = (await draftOf(taskId)).draftBody!;
+    expect(body).toContain(`follow up by ${formatLongDate(day(16))}`);
+    expect(body).toContain(`next update by ${formatLongDate(day(9))}`);
+
+    await db
+      .update(claimCase)
+      .set({ nextClientUpdateDue: day(7) })
+      .where(eq(claimCase.id, id));
+    // Noticed at the latest on sending: a person reads it again first.
+    const actor = { id: w.ids.manager, email: 'm@example.com' };
+    const first = await sendDraft(taskId, actor);
+    expect(first.sent).toBe(false);
+    expect(first.problems[0]).toContain('check the text');
+    body = (await draftOf(taskId)).draftBody!;
+    expect(body).toContain(`follow up by ${formatLongDate(day(16))}`);
+    expect(body).toContain(`next update by ${formatLongDate(day(7))}`);
+    expect(await sendDraft(taskId, actor)).toMatchObject({ sent: true });
+
+    // What was sent stays as it was.
+    const before = await draftOf(taskId);
+    await w.call('manager', 'POST', `/admin/staff-tasks/${task.id}/due-date`, {
+      dueDate: day(18),
+      reason: 'Again',
+    });
+    expect((await draftOf(taskId)).sentBody).toBe(before.sentBody);
+  });
+});
+
+describe('taking it back', () => {
+  it('recorded by mistake: entry, call and draft go, the record stays', async () => {
+    const id = await newCase();
+    const { complaintId, contactId, taskId } = await sent(id);
+    expect((await withdraw(complaintId, 'case_manager')).status).toBe(403);
+    expect((await withdraw(complaintId)).status).toBe(200);
+    expect(await calls(id)).toHaveLength(0);
+    expect((await draftOf(taskId)).status).toBe('cancelled');
+    expect(
+      await w.one(clientContactLog, eq(clientContactLog.id, contactId))
+    ).toBeUndefined();
+    expect((await view(id)).complaints[0]).toMatchObject({
+      status: 'withdrawn',
+      withdrawn: { reason: 'Recorded on the wrong case' },
+    });
+    const logged = await db
+      .select({ action: auditLogs.action })
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, id));
+    expect(logged.map((l) => l.action)).toEqual(
+      expect.arrayContaining([
+        'complaint_decided',
+        'complaint_proof_uploaded',
+        'complaint_sent',
+        'complaint_withdrawn',
+      ])
+    );
+  });
+
+  it('not once the client was told', async () => {
+    const id = await newCase();
+    const { complaintId, taskId } = await sent(id);
+    await sendDraft(taskId, { id: w.ids.manager, email: 'm@example.com' });
+    expect((await withdraw(complaintId)).status).toBe(409);
+    expect(
+      (await w.one(officeComplaints, eq(officeComplaints.id, complaintId)))
+        .status
+    ).toBe('sent');
+  });
+});
