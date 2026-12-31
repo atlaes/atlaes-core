@@ -51,8 +51,10 @@ export function ReviewInvitationSettings({ setting }: { setting: OpsSetting }) {
         <p className="mt-0.5 text-xs text-gray-500">
           One invitation per claim, for every client: when the receipt is
           confirmed, on the expected arrival date, or when the payout completes
-          without an answer. A change here never sends one again. The Trustpilot
-          BCC above goes on the same e-mail.{' '}
+          without an answer. The daily check sends at most 20, the longest
+          waiting first. Until the start date clients are asked with the review
+          links above. A change here never sends one again. The Trustpilot BCC
+          above goes on the same e-mail.{' '}
           {setting.updatedAt
             ? `Changed ${formatDate(setting.updatedAt, true)}${setting.updatedByEmail ? ` by ${setting.updatedByEmail}` : ''}.`
             : ''}
@@ -100,7 +102,7 @@ export function ReviewInvitationSettings({ setting }: { setting: OpsSetting }) {
         hint={
           form.startsOn && !url.trim()
             ? 'Enter the address of the chosen page first.'
-            : 'Payouts completed before this day are never invited. Empty = off.'
+            : 'Today or later. Clients paid before this day are never invited. Empty = off.'
         }
       >
         <input

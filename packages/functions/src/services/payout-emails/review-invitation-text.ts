@@ -1,6 +1,7 @@
 /**
  * Text of the GPR review invitation E5, from the launch handover ch. 09.
- * The handover has no subject line: SUBJECT and PREHEADER are ours. Change
+ * The handover has no subject line and no opt-out: REVIEW_SUBJECT, PREHEADER
+ * and REVIEW_OPT_OUT_LINK are ours. Change
  * the version with the text; it is stored with every e-mail.
  */
 import type { PayoutEmailBlock } from '../gpr-payout/email-templates/layout';
@@ -9,7 +10,7 @@ import type {
   ReviewOpening,
 } from '../../drizzle/schema/after-payout';
 
-export const REVIEW_INVITATION_VERSION = 'review-v1-2026-12-31';
+export const REVIEW_INVITATION_VERSION = 'review-v2-2026-12-31';
 
 export const REVIEW_SUBJECT = 'How was your experience with us?';
 const PREHEADER = 'A few sentences can help others decide.';
@@ -26,6 +27,8 @@ export const REVIEW_BUTTONS: Record<ReviewDestination, string> = {
   provenexpert: 'Share your experience on ProvenExpert',
 };
 
+export const REVIEW_OPT_OUT_LINK = 'Don’t ask me for a review';
+
 export function reviewInvitationEmail(v: {
   firstName: string;
   opening: ReviewOpening;
@@ -33,6 +36,7 @@ export function reviewInvitationEmail(v: {
   url: string;
   /** The Trustpilot copy goes out with this mail. */
   trustpilot: boolean;
+  optOutUrl: string;
 }): { subject: string; preheader: string; blocks: PayoutEmailBlock[] } {
   const p = (text: string): PayoutEmailBlock => ({ kind: 'p', text });
   return {
@@ -57,6 +61,7 @@ export function reviewInvitationEmail(v: {
             ),
           ]
         : []),
+      { kind: 'link', label: REVIEW_OPT_OUT_LINK, url: v.optOutUrl },
     ],
   };
 }

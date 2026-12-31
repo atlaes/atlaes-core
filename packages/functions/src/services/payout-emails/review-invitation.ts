@@ -10,9 +10,22 @@
  * right before. A failed attempt is repeated by the next run with the
  * destination of the first. A run that stopped in between is not repeated:
  * nobody knows whether that mail left.
+ *
+ * The daily check goes through `runDue`: the oldest first, at most
+ * REVIEW_INVITATIONS_PER_RUN clients, the rest on the next days.
  */
 
-import { and, eq, inArray } from 'drizzle-orm';
+import {
+  and,
+  between,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import {
@@ -31,6 +44,7 @@ import {
   payoutTasks,
 } from '../../drizzle/schema/payout-emails';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
+import { privacyRequests } from '../../drizzle/schema/privacy';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { hasEffectiveWithdrawal } from '../contract-withdrawal';
 import {
@@ -40,7 +54,7 @@ import {
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
 import { finalDispatchOn } from '../payout-flow/completion';
-import { todayBerlin } from '../payout-flow/deadlines';
+import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import { isContactPaused, readinessGated } from '../payout-flow/readiness';
 import { clientTransfer } from '../payout-queue/lines';
 import { sendRawPayoutEmail } from './send';
@@ -55,11 +69,14 @@ import {
   REVIEW_INVITATION_VERSION,
   reviewInvitationEmail,
 } from './review-invitation-text';
+import { claimOfOptOutToken, reviewOptOutUrl } from './review-opt-out-link';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
 export const reviewInvitationKey = (claimId: string) => `REVIEWINV:${claimId}`;
 export const REVIEW_TEMPLATE = 'E5R';
+/** Clients the daily check writes to at most, failed attempts included. */
+export const REVIEW_INVITATIONS_PER_RUN = 20;
 
 /** Open alerts that mean the payment itself is in question. */
 const PAYMENT_PROBLEMS = [
@@ -69,6 +86,38 @@ const PAYMENT_PROBLEMS = [
   'payment_returned',
   'bank_change_hold',
 ] as const;
+
+/**
+ * A deletion request or a withdrawn consent, open or answered, unless the
+ * person took it back; also of somebody whose account is gone.
+ */
+async function privacyStop(claim: ClaimRow): Promise<boolean> {
+  const [user] = await db
+    .select({ email: users.email, deletedAt: users.deletedAt })
+    .from(users)
+    .where(eq(users.id, claim.userId))
+    .limit(1);
+  if (!user || user.deletedAt) return true;
+  const [request] = await db
+    .select({ id: privacyRequests.id })
+    .from(privacyRequests)
+    .where(
+      and(
+        inArray(privacyRequests.kind, ['deletion', 'consent_withdrawal']),
+        or(
+          isNull(privacyRequests.outcome),
+          ne(privacyRequests.outcome, 'withdrawn')
+        ),
+        or(
+          eq(privacyRequests.claimId, claim.id),
+          eq(privacyRequests.userId, claim.userId),
+          sql`lower(${privacyRequests.personEmail}) = ${user.email.toLowerCase()}`
+        )
+      )
+    )
+    .limit(1);
+  return !!request;
+}
 
 const berlin = (d: Date | null) => (d ? todayBerlin(d) : null);
 
@@ -165,6 +214,18 @@ export class ReviewInvitationService {
         )
       )
       .limit(1);
+    const thanks = releases.length
+      ? await db
+          .select({ key: payoutEmailLog.eventKey })
+          .from(payoutEmailLog)
+          .where(
+            inArray(
+              payoutEmailLog.eventKey,
+              releases.map((r) => `E5T:${r.id}`)
+            )
+          )
+      : [];
+    const thanked = new Set(thanks.map((t) => t.key));
     const older = !!marker && !record;
     const today = todayBerlin(now);
     const input: ReviewCase = {
@@ -175,6 +236,7 @@ export class ReviewInvitationService {
         older ||
         (!!record && record.status !== 'failed' && record.id !== ownAttempt),
       optedOut: !!optOut,
+      privacy: await privacyStop(claim),
       contactPaused: isContactPaused(claim, today),
       ended:
         claim.status === 'rejected' || (await hasEffectiveWithdrawal(claimId)),
@@ -193,6 +255,7 @@ export class ReviewInvitationService {
         expectedArrival: r.expectedArrivalDate,
         completedOn: berlin(r.completedAt),
         held: !!r.heldAt,
+        thanked: thanked.has(`E5T:${r.id}`),
       })),
     };
     return {
@@ -258,6 +321,83 @@ export class ReviewInvitationService {
       });
       return false;
     }
+  }
+
+  /**
+   * The daily check: who is due, the longest waiting first and what failed
+   * before last, so that it cannot keep others waiting.
+   */
+  static async runDue(now: Date = new Date()): Promise<number> {
+    const start = (await OpsSettingsService.reviewInvitation()).startsOn;
+    if (!start) return 0;
+    // A day of margin for the time zone; the rules decide.
+    const since = new Date(`${addDaysIso(start, -1)}T00:00:00Z`);
+    const rows = await db
+      .selectDistinct({
+        claimId: payoutReleases.claimId,
+        failed: reviewInvitations.status,
+      })
+      .from(payoutReleases)
+      .leftJoin(
+        reviewInvitations,
+        eq(reviewInvitations.claimId, payoutReleases.claimId)
+      )
+      .where(
+        and(
+          eq(payoutReleases.status, 'signed'),
+          or(
+            gte(payoutReleases.receiptStatusAt, since),
+            gte(payoutReleases.completedAt, since),
+            between(payoutReleases.expectedArrivalDate, start, todayBerlin(now))
+          ),
+          or(
+            isNull(reviewInvitations.id),
+            eq(reviewInvitations.status, 'failed')
+          )
+        )
+      );
+    const due: { claimId: string; failed: boolean; on: string }[] = [];
+    for (const r of rows) {
+      const c = await this.load(r.claimId, now).catch(() => null);
+      if (c?.decision.due)
+        due.push({
+          claimId: r.claimId,
+          failed: !!r.failed,
+          on: c.decision.on,
+        });
+    }
+    due.sort(
+      (a, b) =>
+        Number(a.failed) - Number(b.failed) ||
+        a.on.localeCompare(b.on) ||
+        a.claimId.localeCompare(b.claimId)
+    );
+    let sent = 0;
+    for (const { claimId } of due.slice(0, REVIEW_INVITATIONS_PER_RUN))
+      if (await this.run(claimId, now)) sent++;
+    return sent;
+  }
+
+  /** The client gets the plain thank-you: no invitation goes out or will. */
+  static async thankInstead(claimId: string, now: Date): Promise<boolean> {
+    const c = await this.load(claimId, now);
+    return !!c && !c.decision.due && c.decision.block !== 'invited';
+  }
+
+  /** Never asked for a review, by whichever e-mail. */
+  static async refuses(claimId: string): Promise<boolean> {
+    const [claim] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (!claim) return true;
+    const [optOut] = await db
+      .select({ userId: reviewOptOuts.userId })
+      .from(reviewOptOuts)
+      .where(eq(reviewOptOuts.userId, claim.userId))
+      .limit(1);
+    return !!optOut || (await privacyStop(claim));
   }
 
   /** Claims the invitation for this run; null: another run has it. */
@@ -364,6 +504,7 @@ export class ReviewInvitationService {
       destination: record.destination,
       url: record.url,
       trustpilot: !!record.bcc,
+      optOutUrl: reviewOptOutUrl(c.claim.id),
     });
     const content = {
       ...mail,
@@ -432,7 +573,8 @@ export class ReviewInvitationService {
   static async setOptOut(
     claimId: string,
     input: { optedOut: boolean; note: string },
-    actor: { id: string }
+    /** Null: the client, by the link in the e-mail. */
+    actor: { id: string | null }
   ): Promise<void> {
     const [claim] = await db
       .select()
@@ -467,5 +609,23 @@ export class ReviewInvitationService {
           details: { note: input.note },
         });
     });
+  }
+
+  /** The link in the e-mail; false: not one of ours, or no such claim. */
+  static async optOutByLink(token: string): Promise<boolean> {
+    const claimId = claimOfOptOutToken(token);
+    if (!claimId) return false;
+    const [claim] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (!claim || !readinessGated(claim)) return false;
+    await this.setOptOut(
+      claimId,
+      { optedOut: true, note: 'Link in the review e-mail' },
+      { id: null }
+    );
+    return true;
   }
 }

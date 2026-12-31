@@ -7,6 +7,7 @@ import {
 } from './review-invitation-rules';
 import {
   REVIEW_OPENINGS,
+  REVIEW_OPT_OUT_LINK,
   reviewInvitationEmail,
 } from './review-invitation-text';
 import { reviewInvitationSettingSchema } from '../ops-settings';
@@ -21,6 +22,7 @@ const release = (over: Partial<ReviewRelease> = {}): ReviewRelease => ({
   expectedArrival: null,
   completedOn: null,
   held: false,
+  thanked: false,
   ...over,
 });
 const at = (
@@ -34,6 +36,7 @@ const at = (
     releases: Array.isArray(r) ? r : [release(r)],
     invited: false,
     optedOut: false,
+    privacy: false,
     contactPaused: false,
     ended: false,
     payoutHold: false,
@@ -50,7 +53,12 @@ describe('review invitation: when', () => {
   it('confirmed: at once, also before the expected day', () => {
     expect(
       at('2027-01-07', { ...confirmed, expectedArrival: '2027-01-12' })
-    ).toEqual({ due: true, releaseId: 'r1', opening: 'confirmed' });
+    ).toEqual({
+      due: true,
+      releaseId: 'r1',
+      on: '2027-01-07',
+      opening: 'confirmed',
+    });
   });
   it('an arrival date from staff: on that day, not before', () => {
     const r = { expectedArrival: '2027-01-12' };
@@ -83,6 +91,16 @@ describe('review invitation: when', () => {
     expect(at('2027-01-19', { ...old, ...confirmed })).toMatchObject({
       block: 'before_start',
     });
+    // Nor when it was sent before and only answered after it.
+    expect(
+      at('2027-01-19', { ...confirmed, dispatchedOn: '2026-12-31' })
+    ).toMatchObject({ block: 'before_start' });
+    expect(
+      at('2027-01-19', [
+        release({ id: 'r0', dispatchedOn: '2026-12-01' }),
+        release(confirmed),
+      ])
+    ).toMatchObject({ block: 'before_start' });
     expect(at('2027-01-19', confirmed, { startsOn: null })).toMatchObject({
       block: 'off',
     });
@@ -90,6 +108,7 @@ describe('review invitation: when', () => {
   it.each([
     ['invited', { invited: true }],
     ['opted_out', { optedOut: true }],
+    ['privacy', { privacy: true }],
     ['ended', { ended: true }],
     ['dispute', { disputeOpen: true }],
     ['payment_problem', { payoutHold: true }],
@@ -100,6 +119,13 @@ describe('review invitation: when', () => {
       due: false,
       block,
     });
+  });
+  it('not after a thank-you without it; another payout still can', () => {
+    const thanked = release({ ...confirmed, thanked: true });
+    expect(at('2027-01-19', [thanked])).toMatchObject({ block: 'thanked' });
+    expect(
+      at('2027-01-19', [thanked, release({ id: 'r2', ...confirmed })])
+    ).toMatchObject({ due: true, releaseId: 'r2' });
   });
   it('waits for a held or missing payment of the claim, then goes out', () => {
     const second = release({ id: 'r2', held: true, dispatchedOn: null });
@@ -124,6 +150,7 @@ describe('review invitation: what', () => {
       destination: 'google',
       url: 'https://g.page/r/sample/review',
       trustpilot: true,
+      optOutUrl: 'https://example.com/no-review-requests#t',
       ...over,
     });
   it('one opening and one button', () => {
@@ -146,6 +173,11 @@ describe('review invitation: what', () => {
     expect(buttons(mail({ destination: 'provenexpert' }))).toMatchObject([
       { label: 'Share your experience on ProvenExpert' },
     ]);
+    expect(mail().blocks.at(-1)).toEqual({
+      kind: 'link',
+      label: REVIEW_OPT_OUT_LINK,
+      url: 'https://example.com/no-review-requests#t',
+    });
     expect(texts(mail()).join()).toMatch(/Trustpilot/);
     expect(texts(mail({ trustpilot: false })).join()).not.toMatch(/Trustpilot/);
   });

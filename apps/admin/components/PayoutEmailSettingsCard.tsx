@@ -312,8 +312,7 @@ function ReviewsRow({ setting }: { setting: OpsSetting }) {
     mutationFn: () =>
       saveOpsSetting('payout_reviews', {
         gpr: {
-          // GPR has one destination, set below; what was here is kept.
-          links: current.gpr.links,
+          links: linesToLinks(links.gpr),
           trustpilotBcc: bcc.gpr.trim() || null,
         },
         bav: {
@@ -331,7 +330,7 @@ function ReviewsRow({ setting }: { setting: OpsSetting }) {
     <div className="py-4 first:pt-0 last:pb-0">
       <RowHeader
         setting={setting}
-        text="CompanyPension: the arrival check (E5) asks confirmed clients for a review once per claim; without links or a BCC that part is left out. GPR: only the Trustpilot BCC, which goes on the review invitation below."
+        text="The arrival check (E5) asks confirmed clients for a review once per client. Without links or a BCC the invitation is left out. GPR: from the start date below on, the separate review invitation takes over; only the Trustpilot BCC here still counts then."
       />
       {!editing ? (
         <div className="mt-3 space-y-2">
@@ -340,11 +339,9 @@ function ReviewsRow({ setting }: { setting: OpsSetting }) {
             return (
               <p key={p.key} className="text-xs text-gray-700">
                 <span className="font-medium">{p.label}:</span>{' '}
-                {p.key === 'gpr'
-                  ? 'destination below'
-                  : r.links.length
-                    ? r.links.map((l) => l.label).join(', ')
-                    : 'no review links'}{' '}
+                {r.links.length
+                  ? r.links.map((l) => l.label).join(', ')
+                  : 'no review links'}{' '}
                 · Trustpilot BCC {r.trustpilotBcc ?? 'none'}
               </p>
             );
@@ -384,31 +381,25 @@ function ReviewsRow({ setting }: { setting: OpsSetting }) {
               <legend className="text-xs font-semibold text-gray-700">
                 {p.label}
               </legend>
-              {p.key !== 'gpr' && (
-                <Field
-                  label="Review links"
-                  htmlFor={`${p.key}-links`}
-                  hint="One per line: Label | https://…"
-                >
-                  <textarea
-                    id={`${p.key}-links`}
-                    rows={3}
-                    value={links[p.key]}
-                    onChange={(e) =>
-                      setLinks({ ...links, [p.key]: e.target.value })
-                    }
-                    className={inputClass}
-                  />
-                </Field>
-              )}
+              <Field
+                label="Review links"
+                htmlFor={`${p.key}-links`}
+                hint="One per line: Label | https://…"
+              >
+                <textarea
+                  id={`${p.key}-links`}
+                  rows={3}
+                  value={links[p.key]}
+                  onChange={(e) =>
+                    setLinks({ ...links, [p.key]: e.target.value })
+                  }
+                  className={inputClass}
+                />
+              </Field>
               <Field
                 label="Trustpilot invitation BCC"
                 htmlFor={`${p.key}-bcc`}
-                hint={
-                  p.key === 'gpr'
-                    ? 'Added to the review invitation only'
-                    : 'Added to the arrival check only'
-                }
+                hint="Added to the arrival check only"
               >
                 <input
                   id={`${p.key}-bcc`}

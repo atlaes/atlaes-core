@@ -67,6 +67,7 @@ import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
+import { todayBerlin } from './payout-flow/deadlines';
 
 const line = (max: number) =>
   z
@@ -1054,6 +1055,16 @@ export class OpsSettingsService {
       .select({ value: opsSettings.value })
       .from(opsSettings)
       .where(eq(opsSettings.key, key));
+    if (key === 'review_invitation') {
+      // Nobody paid in the past is invited; a date that stands may stay.
+      const { startsOn } = parsed.data as ReviewInvitationSetting;
+      const stands = (before?.value as Partial<ReviewInvitationSetting>)
+        ?.startsOn;
+      if (startsOn && startsOn !== stands && startsOn < todayBerlin(now)) {
+        const message = 'The start date cannot be in the past';
+        throw new OpsSettingsError(message, [{ path: 'startsOn', message }]);
+      }
+    }
     await db
       .insert(opsSettings)
       .values({ key, value: parsed.data, updatedBy: actor.id, updatedAt: now })

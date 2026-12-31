@@ -5,6 +5,9 @@
  *  - receipt confirmed: at once;
  *  - an expected arrival date entered by staff: on that day;
  *  - no such date: when the payout completes without an answer.
+ *
+ * Only for clients whose whole payout falls on or after the start date:
+ * sent, completed (if it is) and answered. Nobody paid before is invited.
  */
 import type { IsoDate } from '../client-updates/schedule';
 import type { ReviewOpening } from '../../drizzle/schema/after-payout';
@@ -19,6 +22,8 @@ export interface ReviewRelease {
   expectedArrival: IsoDate | null;
   completedOn: IsoDate | null;
   held: boolean;
+  /** Thanked for the confirmation without a review request: that was it. */
+  thanked: boolean;
 }
 
 export interface ReviewCase {
@@ -29,6 +34,8 @@ export interface ReviewCase {
   /** Invited before, also by the older e-mail. */
   invited: boolean;
   optedOut: boolean;
+  /** Asked for deletion or withdrew a consent, or has no account any more. */
+  privacy: boolean;
   contactPaused: boolean;
   /** Rejected, or the client withdrew. */
   ended: boolean;
@@ -43,15 +50,17 @@ export type ReviewBlock =
   | 'off'
   | 'invited'
   | 'opted_out'
+  | 'privacy'
   | 'ended'
   | 'dispute'
   | 'payment_problem'
   | 'contact_paused'
   | 'not_due'
-  | 'before_start';
+  | 'before_start'
+  | 'thanked';
 
 export type ReviewDecision =
-  | { due: true; releaseId: string; opening: ReviewOpening }
+  | { due: true; releaseId: string; on: IsoDate; opening: ReviewOpening }
   | { due: false; block: ReviewBlock; dueOn: IsoDate | null };
 
 /** The day this payout asks for the invitation, or null (nothing yet). */
@@ -68,6 +77,7 @@ export function reviewInvitationDue(c: ReviewCase): ReviewDecision {
   if (!c.startsOn) return no('off');
   if (c.invited) return no('invited');
   if (c.optedOut) return no('opted_out');
+  if (c.privacy) return no('privacy');
   if (c.ended) return no('ended');
   if (c.disputeOpen) return no('dispute');
   if (
@@ -77,21 +87,28 @@ export function reviewInvitationDue(c: ReviewCase): ReviewDecision {
   )
     return no('payment_problem');
   const start = c.startsOn;
+  if (
+    c.releases.some(
+      (r) =>
+        (r.dispatchedOn && r.dispatchedOn < start) ||
+        (r.completedOn && r.completedOn < start)
+    )
+  )
+    return no('before_start');
   const triggers = c.releases
     .map((r) => ({ r, on: triggerOf(r) }))
     .filter((x): x is { r: ReviewRelease; on: IsoDate } => !!x.on);
   const counted = triggers
-    .filter(
-      ({ r, on }) => on >= start && (!r.completedOn || r.completedOn >= start)
-    )
+    .filter(({ r }) => !r.thanked)
     .sort((a, b) => a.on.localeCompare(b.on));
-  if (!counted.length) return no(triggers.length ? 'before_start' : 'not_due');
+  if (!counted.length) return no(triggers.length ? 'thanked' : 'not_due');
   const first = counted[0];
   if (first.on > c.today) return no('not_due', first.on);
   if (c.contactPaused) return no('contact_paused', first.on);
   return {
     due: true,
     releaseId: first.r.id,
+    on: first.on,
     opening:
       first.r.receiptStatus === 'confirmed' ? 'confirmed' : 'unconfirmed',
   };

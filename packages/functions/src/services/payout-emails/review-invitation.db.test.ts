@@ -16,6 +16,8 @@ import { eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { db } from '../../utils/db';
 import { AuthService } from '../../utils/auth';
+import { opsSettings } from '../../drizzle/schema/ops-settings';
+import { privacyRequests } from '../../drizzle/schema/privacy';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
@@ -24,18 +26,26 @@ import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { reviewInvitations } from '../../drizzle/schema/after-payout';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
 import payoutAdmin from '../../routes/payout-admin';
+import reviewOptOut from '../../routes/review-opt-out';
 import {
+  clearOpsSettingsCache,
   DEFAULT_PAYOUT_REVIEWS,
   OpsSettingsService,
   reviewInvitationSettingSchema,
 } from '../ops-settings';
 import { PayoutEmailService } from '.';
-import { ReviewInvitationService } from './review-invitation';
+import {
+  REVIEW_INVITATIONS_PER_RUN,
+  ReviewInvitationService,
+} from './review-invitation';
+import { reviewOptOutToken } from './review-opt-out-link';
+import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import * as send from './send';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
 app.route('/api/admin/payout', payoutAdmin);
+app.route('/api/review-opt-out', reviewOptOut);
 const GOOGLE = 'https://g.page/r/sample/review';
 const PROVEN = 'https://www.provenexpert.com/sample/';
 const BCC = `invite-${tag}@example.com`;
@@ -310,28 +320,256 @@ describe('nobody is invited', () => {
   });
 });
 
-describe('with the payout e-mails', () => {
-  it('off: a thank-you without a review; on: the invitation instead', async () => {
-    const recent = new Date();
-    const confirmed = { receiptStatus: 'confirmed', receiptStatusAt: recent };
-    setting = { startsOn: null };
-    const a = await payout(confirmed);
-    await PayoutEmailService.run(a.claimId);
-    const thanks = mails.filter((m) =>
-      /Thank you for trusting/.test(m.subject)
+describe('nobody who asked us to stop', () => {
+  const request = (over: Partial<typeof privacyRequests.$inferInsert>) =>
+    db.insert(privacyRequests).values({
+      kind: 'deletion',
+      receivedOn: '2027-01-02',
+      receivedVia: 'email',
+      responseDueOn: '2027-02-02',
+      ...over,
+    });
+  it.each([
+    ['an open deletion request on the claim', { status: 'new' }, 'claim'],
+    [
+      'a completed one of the account',
+      { status: 'completed', outcome: 'fulfilled' },
+      'user',
+    ],
+    [
+      'a withdrawn consent, known by e-mail address only',
+      { kind: 'consent_withdrawal' },
+      'email',
+    ],
+  ] as const)('%s', async (_name, over, by) => {
+    const p = await payout();
+    const [u] = await db.select().from(users).where(eq(users.id, p.userId));
+    await request({
+      ...over,
+      ...(by === 'claim'
+        ? { claimId: p.claimId }
+        : by === 'user'
+          ? { userId: p.userId }
+          : { personEmail: u.email.toUpperCase() }),
+    });
+    expect(await run(p.claimId)).toBe(false);
+    expect(mails).toHaveLength(0);
+    expect((await ReviewInvitationService.view(p.claimId, NOW))?.block).toBe(
+      'privacy'
     );
-    expect(thanks).toHaveLength(1);
-    expect(thanks[0].bcc ?? null).toBeNull();
-    expect(await ReviewInvitationService.sentAt(a.claimId)).toBeNull();
+  });
+  it('a request the person took back, or for access, stops nothing', async () => {
+    const p = await payout();
+    await request({
+      claimId: p.claimId,
+      status: 'completed',
+      outcome: 'withdrawn',
+    });
+    await request({ claimId: p.claimId, kind: 'access' });
+    expect(await run(p.claimId)).toBe(true);
+  });
+});
 
-    mails = [];
+describe('the link in the e-mail', () => {
+  const click = (token: unknown) =>
+    app.request('/api/review-opt-out', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+  it('records the wish without a login, once, for every claim', async () => {
+    const p = await payout();
+    expect(await run(p.claimId)).toBe(true);
+    const token = /no-review-requests#([\w.-]+)/.exec(mails[0].text)![1];
+    expect(mails[0].html).toContain(token);
+    // Opening it records nothing.
+    expect((await app.request('/api/review-opt-out')).status).toBe(404);
+    expect(
+      (await ReviewInvitationService.view(p.claimId, NOW))?.optOut
+    ).toBeNull();
+    for (let i = 0; i < 2; i++) {
+      const res = await click(token);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+    }
+    expect(
+      (await ReviewInvitationService.view(p.claimId, NOW))?.optOut
+    ).toMatchObject({ note: 'Link in the review e-mail' });
+    const log = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, p.claimId));
+    expect(log.filter((l) => l.action === 'review_opt_out')).toHaveLength(1);
+    const other = await payout({}, { userId: p.userId });
+    expect(await run(other.claimId)).toBe(false);
+  });
+  it('is good for nothing else, and nothing else is good for it', async () => {
+    const [a, b] = [await payout(), await payout()];
+    const token = reviewOptOutToken(a.claimId);
+    const session = AuthService.generateTokens({
+      userId: a.userId,
+      email: 'x@example.com',
+      emailVerified: true,
+      role: 'user',
+    }).accessToken;
+    for (const bad of [
+      undefined,
+      '',
+      a.claimId,
+      token.replace(a.claimId, b.claimId),
+      `${token.slice(0, -2)}xx`,
+      session,
+      reviewOptOutToken('11111111-2222-4333-8444-555555555555'),
+    ])
+      expect((await click(bad)).status).toBe(400);
+    expect(() => AuthService.verifyToken(token)).toThrow();
+    expect(await run(b.claimId)).toBe(true);
+  });
+});
+
+describe('the daily check', () => {
+  it('writes to 20 clients at most, the longest waiting first', async () => {
+    await db.delete(payoutLines).where(inArray(payoutLines.claimId, claimIds));
+    await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
+    expect(REVIEW_INVITATIONS_PER_RUN).toBe(20);
+    const day = (d: string) => ({
+      receiptStatusAt: new Date(`${d}T09:00:00Z`),
+    });
+    const failed = await payout(day('2027-01-05'));
+    deliver = async () => false;
+    await run(failed.claimId);
+    deliver = async () => true;
+    const late = await payout(day('2027-01-08'));
+    const early: string[] = [];
+    for (let i = 0; i < 20; i++)
+      early.push((await payout(day('2027-01-06'))).claimId);
+    await payout({
+      ...day('2027-01-06'),
+      completedAt: new Date('2026-12-31T12:00:00Z'),
+    });
+
+    expect(await ReviewInvitationService.runDue(NOW)).toBe(20);
+    const sent = async (id: string) => (await rowOf(id))?.status === 'sent';
+    for (const id of early) expect(await sent(id)).toBe(true);
+    expect(await sent(late.claimId)).toBe(false);
+    // The rest on the next day, then nobody.
+    expect(await ReviewInvitationService.runDue(NOW)).toBe(2);
+    expect(await sent(failed.claimId)).toBe(true);
+    expect(await ReviewInvitationService.runDue(NOW)).toBe(0);
+    expect(mails).toHaveLength(22);
+  });
+});
+
+describe('with the payout e-mails', () => {
+  const LINK = 'https://example.com/review';
+  const confirmed = () => ({
+    receiptStatus: 'confirmed',
+    receiptStatusAt: new Date(),
+  });
+  const thanks = () =>
+    mails.filter((m) => /Thank you for trusting/.test(m.subject));
+
+  beforeEach(() => {
+    vi.mocked(OpsSettingsService.payoutReviews).mockResolvedValue({
+      ...DEFAULT_PAYOUT_REVIEWS,
+      gpr: { links: [{ label: 'Google', url: LINK }], trustpilotBcc: BCC },
+    });
+  });
+
+  it('until the start date: asked in the thank-you, as before', async () => {
+    for (const startsOn of [null, '2099-01-01']) {
+      mails = [];
+      setting = { startsOn, googleUrl: GOOGLE };
+      const a = await payout(confirmed());
+      await PayoutEmailService.run(a.claimId);
+      expect(thanks()).toHaveLength(1);
+      expect(thanks()[0]).toMatchObject({ bcc: BCC });
+      expect(thanks()[0].html).toContain(LINK);
+      // That was the invitation of this claim.
+      setting = { startsOn: '2020-01-01', googleUrl: GOOGLE };
+      await PayoutEmailService.run(a.claimId);
+      expect(mails.filter((m) => m.bcc === BCC)).toHaveLength(1);
+    }
+  });
+
+  it('from it on: the invitation instead', async () => {
     setting = { startsOn: '2020-01-01', googleUrl: GOOGLE };
-    const b = await payout(confirmed);
+    const b = await payout(confirmed());
     await PayoutEmailService.run(b.claimId);
     await PayoutEmailService.run(b.claimId);
     expect(mails.filter((m) => m.bcc === BCC)).toHaveLength(1);
-    expect(
-      mails.filter((m) => /Thank you for trusting/.test(m.subject))
-    ).toHaveLength(0);
+    expect(thanks()).toHaveLength(0);
+  });
+
+  it('who is not asked is thanked, without the request, once', async () => {
+    const plain = async (p: { claimId: string }) => {
+      mails = [];
+      await PayoutEmailService.run(p.claimId);
+      await PayoutEmailService.run(p.claimId);
+      expect(thanks()).toHaveLength(1);
+      expect(thanks()[0].bcc ?? null).toBeNull();
+      expect(thanks()[0].html).not.toContain(LINK);
+      expect(mails.filter((m) => m.bcc === BCC)).toHaveLength(0);
+    };
+    const optOut = (claimId: string, optedOut: boolean) =>
+      ReviewInvitationService.setOptOut(
+        claimId,
+        { optedOut, note: 'By phone' },
+        { id: staffId }
+      );
+    setting = { startsOn: '2020-01-01', googleUrl: GOOGLE };
+    const out = await payout(confirmed());
+    await optOut(out.claimId, true);
+    await plain(out);
+    // Taken back: thanked is thanked, no second mail for the same answer.
+    await optOut(out.claimId, false);
+    mails = [];
+    await PayoutEmailService.run(out.claimId);
+    expect(mails).toHaveLength(0);
+
+    // Paid before the start date, confirmed after it.
+    setting = { startsOn: todayBerlin(), googleUrl: GOOGLE };
+    const old = await payout(confirmed());
+    await db
+      .update(payoutLines)
+      .set({ paidOn: '2026-12-01' })
+      .where(eq(payoutLines.claimId, old.claimId));
+    await plain(old);
+
+    // Before the start date too, nobody who opted out is asked.
+    setting = { startsOn: null };
+    const early = await payout(confirmed());
+    await optOut(early.claimId, true);
+    await plain(early);
+  });
+});
+
+describe('the start date', () => {
+  it('is today or later; one that stands may stay', async () => {
+    const key = 'review_invitation' as const;
+    const [before] = await db
+      .select()
+      .from(opsSettings)
+      .where(eq(opsSettings.key, key));
+    const today = todayBerlin();
+    const set = (startsOn: string | null, googleUrl = GOOGLE) =>
+      OpsSettingsService.set(key, { startsOn, googleUrl }, { id: staffId });
+    try {
+      await set(null);
+      await expect(set(addDaysIso(today, -1))).rejects.toThrow(
+        'cannot be in the past'
+      );
+      await set(today);
+      await db
+        .update(opsSettings)
+        .set({ value: { startsOn: '2026-01-05', googleUrl: GOOGLE } })
+        .where(eq(opsSettings.key, key));
+      await set('2026-01-05', 'https://g.page/r/other/review');
+      await expect(set('2026-01-04')).rejects.toThrow('cannot be in the past');
+    } finally {
+      await db.delete(opsSettings).where(eq(opsSettings.key, key));
+      if (before) await db.insert(opsSettings).values(before);
+      clearOpsSettingsCache();
+    }
   });
 });

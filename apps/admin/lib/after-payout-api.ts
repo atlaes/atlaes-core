@@ -9,12 +9,14 @@ export interface ReviewInvitationView {
   block:
     | 'off'
     | 'opted_out'
+    | 'privacy'
     | 'ended'
     | 'dispute'
     | 'payment_problem'
     | 'contact_paused'
     | 'not_due'
     | 'before_start'
+    | 'thanked'
     | null;
   dueOn: string | null;
   optOut: { note: string; at: string } | null;

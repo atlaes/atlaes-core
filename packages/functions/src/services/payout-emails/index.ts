@@ -222,7 +222,9 @@ export class PayoutEmailService {
   /** Plan and execute for one case. Never throws. */
   static async run(
     claimId: string,
-    now: Date = new Date()
+    now: Date = new Date(),
+    /** The daily check: review invitations go out together, after it. */
+    daily = false
   ): Promise<PlannedAction[]> {
     await PayoutCompletionService.sync(claimId, now);
     try {
@@ -241,9 +243,12 @@ export class PayoutEmailService {
       const actions = planPayoutActions(snap.plan);
       await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
+      const thanks: PlannedAction[] = [];
       for (const a of actions) {
         try {
-          if (a.kind === 'task') {
+          if (a.kind === 'email' && a.unlessInvited) {
+            thanks.push(a);
+          } else if (a.kind === 'task') {
             // Deadline alerts are internal: the task notice goes to the
             // case owner or the ops mailbox, never to the law firm.
             const opened = await this.openTask(snap, a);
@@ -287,7 +292,14 @@ export class PayoutEmailService {
           });
         }
       }
-      await ReviewInvitationService.run(claimId, now);
+      if (!daily) await ReviewInvitationService.run(claimId, now);
+      // After the invitation, and after the alerts it depends on.
+      for (const a of thanks)
+        if (
+          a.kind === 'email' &&
+          (await ReviewInvitationService.thankInstead(claimId, now))
+        )
+          await this.sendEmail(snap, a);
       await RefundConfirmationService.sync(claimId, now);
       // Alerts this run ended, escalated or described anew.
       await StaffTaskSources.payoutAlertsChanged(db, claimId);
@@ -344,10 +356,17 @@ export class PayoutEmailService {
     let emails = 0;
     let tasks = 0;
     for (const id of ids) {
-      const done = await this.run(id, now);
+      const done = await this.run(id, now, true);
       emails += done.filter((a) => a.kind === 'email').length;
       tasks += done.filter((a) => a.kind === 'task').length;
     }
+    emails += await ReviewInvitationService.runDue(now).catch((error) => {
+      logger.error(
+        'Review invitations: daily check failed',
+        toErrorMeta(error)
+      );
+      return 0;
+    });
     return { cases: ids.length, emails, tasks };
   }
 
@@ -814,7 +833,8 @@ export class PayoutEmailService {
     const inviteReview =
       !!a.inviteReview &&
       !!reviews &&
-      (reviews.links.length > 0 || !!reviews.trustpilotBcc);
+      (reviews.links.length > 0 || !!reviews.trustpilotBcc) &&
+      !(product === 'gpr' && (await ReviewInvitationService.refuses(claim.id)));
     const vars = this.vars(snap, a, release, sender.hasManager, {
       inviteReview,
       reviewLinks: reviews?.links ?? [],
