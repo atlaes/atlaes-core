@@ -134,7 +134,8 @@ export const evidenceKind: ReminderKind = {
       label: labelOf(r),
       // Asked for again: what is wrong with what came back.
       guidance: r.reopenReason ?? r.text,
-      mailable: r.accepts !== 'text',
+      // The e-mail asks for an upload: not for an answer or a signature.
+      mailable: r.accepts === 'files' || r.accepts === 'both',
       expectedDate: r.expectedDate,
       helpTaskOpen: !!r.helpAskedAt,
       dueDate: r.dueDate,

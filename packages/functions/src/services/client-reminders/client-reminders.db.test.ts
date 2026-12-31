@@ -1052,3 +1052,30 @@ it('knows the form of a client with an ID card as the current one', async () => 
   const view = await remindersView(c.claimId, at('2027-02-16'));
   expect(view.formDownload).toBe('current');
 });
+
+it('a request to sign again is not chased as a missing document', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  await db
+    .update(claimsTable)
+    .set({ handlingRoute: 'direct' })
+    .where(eq(claimsTable.id, c.claimId));
+  // As services/document-signing opens it on the direct route.
+  await ask(c, '2027-02-01', {
+    title: null,
+    text: 'Your street was corrected. Please sign the form again.',
+    accepts: 'signature',
+  });
+  // Days 3, 7 and 14: no e-mail; staff follow up on day 21.
+  expect(await play(c, '2027-02-01', 23)).toEqual(['2027-02-22 task']);
+  // A file asked for on the same claim still has its three e-mails.
+  await ask(c, '2027-03-01');
+  expect(
+    (await play(c, '2027-03-01', 16)).filter((l) => !l.endsWith('task'))
+  ).toEqual([
+    `2027-03-04 ${SUBJECTS.o3}`,
+    `2027-03-08 ${SUBJECTS.o7}`,
+    `2027-03-15 ${SUBJECTS.o14}`,
+  ]);
+  for (const m of sent) expect(m.text).not.toContain('sign the form again');
+});
