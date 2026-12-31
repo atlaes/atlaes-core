@@ -38,6 +38,7 @@ export * from './drv-objections';
 export * from './blog';
 export * from './payout-emails';
 export * from './privacy';
+export * from './retention-deletion';
 export * from './refund-orders';
 export * from './payout-holds';
 export * from './identity-windows';

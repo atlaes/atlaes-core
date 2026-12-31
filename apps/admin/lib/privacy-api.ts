@@ -10,7 +10,8 @@ import type {
   REQUEST_STATUSES,
 } from './privacy-rules';
 
-/** Backend routes/privacy-admin.ts. Nothing here deletes or sends. */
+/** Backend routes/privacy-admin.ts. Nothing here deletes or sends;
+ * the deletion is in privacy-deletion-api.ts. */
 const BASE = '/admin/privacy';
 export const PRIVACY_KEY = ['privacy'] as const;
 
@@ -120,6 +121,8 @@ export interface BatchView {
   decidedBy: TaskPerson | null;
   decisionNote: string | null;
   recheckedAt: string | null;
+  /** Items deleted for good. */
+  deleted: number;
   classes: {
     class: string;
     label: string;

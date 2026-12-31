@@ -21,6 +21,7 @@ import {
   clientLetters,
   clientUpdateTasks,
 } from '../../drizzle/schema/client-updates';
+import { claimDocumentVersions } from '../../drizzle/schema/client-requests';
 import { applications as gprApplications } from '../../drizzle/schema/gpr';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { leads } from '../../drizzle/schema/leads';
@@ -429,6 +430,19 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       .from(claimDocuments)
       .where(inArray(claimDocuments.claimId, claimIds))
   );
+  // Files that were replaced are kept as long as the one that counts.
+  const replaced = await byClaim(
+    tx
+      .select({
+        id: claimDocumentVersions.id,
+        claimId: claimDocumentVersions.claimId,
+        documentId: claimDocumentVersions.documentId,
+        role: claimDocumentVersions.documentRole,
+        createdAt: claimDocumentVersions.addedAt,
+      })
+      .from(claimDocumentVersions)
+      .where(inArray(claimDocumentVersions.claimId, claimIds))
+  );
   const decisions = await byClaim(
     tx
       .select({
@@ -686,6 +700,7 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       money.add(yearOf(r.on), 'claims.invoices', r.id);
     for (const r of got) money.add(yearOf(r.on), 'claims.funds_receipts', r.id);
     const uploads = files.get(c.id) ?? [];
+    const versions = replaced.get(c.id) ?? [];
     const file = (year: string, id: string | null) => {
       if (id) money.add(year, 'shared.documents', id);
     };
@@ -730,6 +745,11 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       money.add(year, 'claims.claim_documents', f.id);
       file(year, f.documentId);
     }
+    for (const f of versions.filter((v) => v.role === PAYMENT_ROLE)) {
+      const year = yearOf(null, f.createdAt);
+      money.add(year, 'claims.claim_document_versions', f.id);
+      file(year, f.documentId);
+    }
     for (const r of bankLines.get(c.id) ?? [])
       money.add(yearOf(r.on, r.createdAt), 'claims.statement_lines', r.id);
     for (const r of corrections.get(c.id) ?? []) {
@@ -765,7 +785,11 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
           ['claims.claims', [c.id]],
           ['claims.payout_releases', releaseOf.get(year) ?? []]
         ),
-        exclusions: protect('accounting'),
+        // The year of a record can be over while its claim still runs.
+        exclusions: [
+          ...(hasEnded(fact) ? [] : (['claim_open'] as const)),
+          ...protect('accounting'),
+        ],
       });
 
     // Never from a letter, a hold or an open objection: only the last
@@ -798,9 +822,11 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         };
 
     const identity = uploads.filter((f) => IDENTITY_ROLES.has(f.role));
-    const ordinary = uploads.filter(
-      (f) => !IDENTITY_ROLES.has(f.role) && f.role !== PAYMENT_ROLE
-    );
+    const isOrdinary = (f: { role: string }) =>
+      !IDENTITY_ROLES.has(f.role) && f.role !== PAYMENT_ROLE;
+    const ordinary = uploads.filter(isOrdinary);
+    const oldIdentity = versions.filter((f) => IDENTITY_ROLES.has(f.role));
+    const oldOrdinary = versions.filter(isOrdinary);
     const decided = decisions.get(c.id) ?? [];
     const docs = (rows: { documentId: string | null }[]) =>
       rows.flatMap((r) => (r.documentId ? [r.documentId] : []));
@@ -811,7 +837,8 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         class: 'contract_identity',
         records: records(
           ['claims.claim_documents', idsOf(identity)],
-          ['shared.documents', docs(identity)]
+          ['claims.claim_document_versions', idsOf(oldIdentity)],
+          ['shared.documents', docs([...identity, ...oldIdentity])]
         ),
         needs: records(['claims.claims', [c.id]]),
         exclusions: protect('contract_identity'),
@@ -823,8 +850,9 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         records: records(
           ['gpr.applications', c.applicationId ? [c.applicationId] : []],
           ['claims.claim_documents', idsOf(ordinary)],
+          ['claims.claim_document_versions', idsOf(oldOrdinary)],
           ['claims.payout_decisions', idsOf(decided)],
-          ['shared.documents', [...docs(ordinary), ...docs(decided)]]
+          ['shared.documents', docs([...ordinary, ...oldOrdinary, ...decided])]
         ),
         needs: records(['claims.claims', [c.id]]),
         exclusions: protect('contract_case'),

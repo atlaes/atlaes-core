@@ -351,8 +351,18 @@ describe('the privacy code writes its own tables only', () => {
       (f) => `services/privacy/${f}`
     ),
     'routes/privacy-admin.ts',
+    'routes/retention-delete-admin.ts',
     'retention-cron.handler.ts',
   ].filter((f) => !f.endsWith('.test.ts'));
+  /**
+   * Part (b): the only files that may delete client data. All of them stop
+   * when the global switch is off (services/privacy/retention-delete.db.
+   * test.ts); no other file may call them, see below.
+   */
+  const DELETE = [
+    'services/privacy/erase.ts',
+    'services/privacy/retention-delete.ts',
+  ];
   const OWN = [
     'accountSignIns',
     'auditLogs', // insert only, see below
@@ -362,24 +372,49 @@ describe('the privacy code writes its own tables only', () => {
     'retentionBatchItems',
     'retentionBatches',
     'retentionClosures',
+    'retentionDeletions',
+    'retentionFiles',
     'retentionHolds',
+    'retentionSettings',
     'staffTasks',
   ];
   const source = (f: string) => readFileSync(join(root, f), 'utf8');
 
   it.each(files)('%s', (file) => {
     const code = source(file);
-    const writes = [
-      ...code.matchAll(/(?<!Service)\.(insert|update|delete)\(\s*(\w*)/g),
-    ];
+    // Works on tables named by the catalog, see its header.
+    const writes = file.endsWith('/erase.ts')
+      ? []
+      : [...code.matchAll(/(?<!Service)\.(insert|update|delete)\(\s*(\w*)/g)];
     for (const [, verb, table] of writes) {
       expect(verb, table).not.toBe('delete');
       expect(OWN).toContain(table);
       if (table === 'auditLogs') expect(verb).toBe('insert');
     }
     // No way around the query builder, to storage or to a mail.
-    expect(code).not.toMatch(/\.execute\(|DeleteObject|S3Service|sendEmail/);
+    if (!DELETE.includes(file)) expect(code).not.toMatch(/\.execute\(/);
+    expect(code).not.toMatch(/DeleteObject|S3Service|sendEmail/);
     expect(code).not.toMatch(/services\/email|client-s3|client-ses/);
+  });
+
+  it('only the two checked ways lead to a deletion', () => {
+    const all = (readdirSync(root, { recursive: true }) as string[]).filter(
+      (f) => f.endsWith('.ts') && !f.endsWith('.test.ts')
+    );
+    const users = (module: RegExp) =>
+      all.filter((f) => module.test(source(f))).sort();
+    expect(users(/\bplanErase\(|\berase\(/)).toEqual(DELETE);
+    expect(users(/\beraseStoredFile\(/)).toEqual([
+      'services/privacy/erase-files.ts',
+      'utils/s3-erase.ts',
+    ]);
+    expect(users(/\bdeleteItem\(|\beraseWaitingFiles\(/)).toEqual([
+      'services/privacy/erase-files.ts',
+      'services/privacy/retention-delete.ts',
+    ]);
+    expect(users(/\bRetentionDeleteService\.run\(/)).toEqual([
+      'routes/retention-delete-admin.ts',
+    ]);
   });
 
   it('the rules are read without any way to write', () => {

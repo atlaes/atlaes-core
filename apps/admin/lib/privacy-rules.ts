@@ -77,6 +77,7 @@ export const REASONS = {
   privacy_request: 'A privacy request is open',
   payout_hold: 'The payout is on hold',
   submission_hold: 'The claim is on hold',
+  claim_open: 'The claim is still running',
   payment_open: 'A payment or a payment check is still open',
   enquiry_open: 'The enquiry is still open',
   reminder_waiting: 'A reminder the person asked for is still to be sent',
@@ -200,10 +201,14 @@ export function workPatch(
 
 // ---------------------------------------------------------------- retention
 
-export function batchState(b: Pick<BatchView, 'status' | 'recheckedAt'>): {
+export function batchState(
+  b: Pick<BatchView, 'status'> & { deleted?: number }
+): {
   tone: RequestTone;
   text: string;
 } {
+  if (b.deleted)
+    return { tone: 'good', text: `Approved, ${b.deleted} items deleted` };
   if (b.status === 'dismissed') return { tone: 'neutral', text: 'Not used' };
   if (b.status === 'approved')
     return { tone: 'good', text: 'Approved, nothing deleted' };

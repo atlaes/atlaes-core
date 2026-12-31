@@ -862,6 +862,13 @@
       "when": 1799007800000,
       "tag": "0136_optional_emails",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1799010200000,
+      "tag": "0160_retention_deletion",
+      "breakpoints": true
     }
   ]
 }

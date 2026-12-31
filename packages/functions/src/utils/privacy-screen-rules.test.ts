@@ -81,10 +81,13 @@ describe('a trial run', () => {
     expect(block([cls(), cls({ eligible: 0, confirmed: false })])).toBeNull();
   });
 
-  it('never reads as if something was deleted', () => {
-    expect(
-      screen.batchState({ status: 'approved', recheckedAt: null }).text
-    ).toBe('Approved, nothing deleted');
+  it('says whether something was deleted', () => {
+    expect(screen.batchState({ status: 'approved', deleted: 0 }).text).toBe(
+      'Approved, nothing deleted'
+    );
+    expect(screen.batchState({ status: 'approved', deleted: 2 }).text).toBe(
+      'Approved, 2 items deleted'
+    );
   });
 
   it('names records and leads to them', () => {

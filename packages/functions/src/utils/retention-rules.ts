@@ -95,6 +95,7 @@ export const EXCLUSIONS = {
   privacy_request: 'A privacy request is open',
   payout_hold: 'The payout is on hold',
   submission_hold: 'The claim is on hold',
+  claim_open: 'The claim is still running',
   payment_open: 'A payment or a payment check is still open',
   enquiry_open: 'The enquiry is still open',
   reminder_waiting: 'A reminder the person asked for is still to be sent',
@@ -108,7 +109,8 @@ export const EXCLUSIONS = {
   closure_unproven:
     'An end of the contract is recorded, but the claim does not show it',
 } as const;
-export type Exclusion = keyof typeof EXCLUSIONS;
+/** The last one: only right before a deletion (retention-delete-rules.ts). */
+export type Exclusion = keyof typeof EXCLUSIONS | 'period_not_confirmed';
 
 export const HOLD_KINDS = [
   'dispute',

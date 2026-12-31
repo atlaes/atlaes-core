@@ -1,7 +1,8 @@
 /**
  * Privacy requests and retention trial runs (GPR). Mounted at
  * /api/admin/privacy. Closed to the caller role (middleware/
- * caller-routes.ts). Nothing here sends, deletes or masks anything.
+ * caller-routes.ts). Nothing here sends, deletes or masks anything; the
+ * deletion of approved items is in routes/retention-delete-admin.ts.
  *
  * Staff who work on cases, also on closed ones:
  *   POST /requests
@@ -28,18 +29,12 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
-import {
-  requireCapability,
-  requireRole,
-  staffRoleOf,
-} from '../middleware/roles';
+import { requireCapability, requireRole } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { OpsSettingsService } from '../services/ops-settings';
 import { PrivacyPeriodsService } from '../services/privacy/periods';
 import { PrivacyRequestsService } from '../services/privacy/requests';
 import { RetentionService } from '../services/privacy/retention';
-import { StaffTaskError } from '../services/staff-tasks';
-import { logger, toErrorMeta } from '../utils/logger';
 import {
   IDENTITY_STATUSES,
   REQUEST_CHANNELS,
@@ -48,46 +43,13 @@ import {
 } from '../utils/privacy-requests';
 import { RETENTION_CLASSES } from '../utils/privacy-periods';
 import { CLOSURE_KINDS, HOLD_KINDS } from '../utils/retention-rules';
-import type { TaskViewer } from '../utils/staff-tasks';
+import { answer } from './privacy-answer';
+import retentionDeleteAdmin from './retention-delete-admin';
 
 const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
 const managers = requireCapability('privacy.manage');
-
-async function answer<T extends z.ZodTypeAny>(
-  c: Context,
-  schema: T,
-  run: (data: z.output<T>, viewer: TaskViewer) => Promise<object>,
-  status: 200 | 201 = 200
-): Promise<Response> {
-  const input =
-    c.req.method === 'GET'
-      ? c.req.query()
-      : await c.req.json().catch(() => ({}));
-  const parsed = schema.safeParse(input);
-  if (!parsed.success)
-    return c.json(
-      {
-        success: false,
-        error: parsed.error.issues[0]?.message ?? 'Validation failed',
-        details: parsed.error.flatten(),
-      },
-      400
-    );
-  try {
-    const viewer = { id: c.get('user').id, role: await staffRoleOf(c) };
-    const result = await run(parsed.data, viewer);
-    return c.json({ success: true, ...result }, status);
-  } catch (error) {
-    if (error instanceof StaffTaskError)
-      return c.json(
-        { success: false, error: error.message, code: error.code },
-        error.status
-      );
-    logger.error('Privacy route failed', toErrorMeta(error));
-    return c.json({ success: false, error: 'Request failed' }, 500);
-  }
-}
+router.route('/deletion', retentionDeleteAdmin);
 
 const id = (c: Context) => c.req.param('id') as string;
 const uuid = validateUuidParams('id');
