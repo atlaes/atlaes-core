@@ -119,12 +119,7 @@ export const UPDATE_TEXT_TEMPLATES = {
     title: 'Decision still outstanding, further update',
     note: 'The client already knows that the refund arrived. Acknowledge the delay and say what we have done or will do next; do not announce the money again.',
     subject: LATEST_UPDATE,
-    paragraphs: [
-      HI,
-      '{{interimProgress}}',
-      DECISION_MISSING,
-      FUNDS_PROMISE,
-    ],
+    paragraphs: [HI, '{{interimProgress}}', DECISION_MISSING, FUNDS_PROMISE],
     button: '',
   },
   F2_DECISION: {

@@ -86,7 +86,7 @@ export async function refreshDrafts(
           eq(clientUpdateTasks.status, 'open'),
           // Not over what staff saved in the meantime.
           sql`${clientUpdateTasks.draftBody} is not distinct from ${draft.draftBody}::text`,
-          sql`${clientUpdateTasks.variables}::jsonb is not distinct from ${JSON.stringify(draft.variables)}::jsonb`
+          sql`${clientUpdateTasks.variables}::jsonb is not distinct from ${draft.variables ? JSON.stringify(draft.variables) : null}::jsonb`
         )
       )
       .returning({ id: clientUpdateTasks.id });

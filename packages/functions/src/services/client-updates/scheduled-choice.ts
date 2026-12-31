@@ -67,9 +67,8 @@ export function nextInRotation(f: TemplateFacts): ClientUpdateTemplate {
   );
   const order = [1, 2, 3].map((n) => ROTATION[(last + n) % ROTATION.length]);
   return (
-    order.find(
-      (t) => !templateProblem(t, { ...f, decisionWaiting: false })
-    ) ?? order[0]
+    order.find((t) => !templateProblem(t, { ...f, decisionWaiting: false })) ??
+    order[0]
   );
 }
 

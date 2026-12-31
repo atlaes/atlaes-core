@@ -185,8 +185,9 @@ export const SEND_RESPONSE_LABEL =
 
 /**
  * An office action that ended with the case: a routine one on a closed
- * case or once the decision or the money is here, and the engine's own response task once the client stopped or
- * withdrew. An action staff entered never ends this way.
+ * case, the engine's question "have you decided?" once the decision or the
+ * money is here, and the engine's own response task once the client stopped
+ * or withdrew. An action staff entered never ends this way.
  */
 export function officeActionEnded(
   row: CaseKind &
@@ -197,10 +198,11 @@ export function officeActionEnded(
   if (
     (updatesOff(row) ||
       row.clientUpdateStopReason === OFFICE_REJECTION_STOP ||
-      // They ask whether the office has decided. What is still missing has
-      // its own follow-up (payout-flow/refund-documents.ts).
-      !!row.decisionReceivedAt ||
-      !!row.fundsReceivedAt) &&
+      // What is still missing has its own follow-up
+      // (payout-flow/refund-documents.ts). Staff may still want to know
+      // where the file is: that call stays.
+      ((!!row.decisionReceivedAt || !!row.fundsReceivedAt) &&
+        action.type !== 'confirm_receipt_new_office')) &&
     isRoutineOfficeAction(action)
   )
     return true;

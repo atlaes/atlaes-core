@@ -1,7 +1,9 @@
 /** Rules of the client update cards; apps/admin has no test runner. */
 import { expect, it } from 'vitest';
 import {
+  keepTyped,
   needsEvidenceCheck,
+  outdatedNote,
   reviewMissing,
   switchNeedsConfirm,
   templateChoices,
@@ -57,4 +59,20 @@ it('a review needs person, name, role and reason', () => {
 it('says why templates are held back', () => {
   expect(templateHint('A decision waits.')).toBe('A decision waits.');
   expect(templateHint(null)).toContain('what is on file');
+});
+
+it('keeps what staff typed when the server writes the draft again', () => {
+  const t = (body: string) => ({ subject: 's', body });
+  expect(keepTyped(t('old'), t('old + mine'), t('new'))).toBe(true);
+  expect(keepTyped(t('old'), t('old'), t('new'))).toBe(false);
+  // Just saved: the server has the typed text.
+  expect(keepTyped(t('old'), t('mine'), t('mine'))).toBe(false);
+  expect(keepTyped(t('old'), t('mine'), t('old'))).toBe(false);
+});
+
+it('shows why an edited draft is outdated', () => {
+  expect(outdatedNote({ variables: { __outdated: 'Money came.' } })).toBe(
+    'Money came.'
+  );
+  expect(outdatedNote({ variables: null })).toBeNull();
 });

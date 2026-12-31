@@ -524,15 +524,22 @@ describe('after a decision, before the payout invitation', () => {
       await ClientUpdatesService.onDecision(id, new Date(), manager, {
         keepSequence: true,
       });
+      // Only a date is noted, no checked decision: no standard text may be
+      // written (handover v1.2 ch. 04, "suppress the standard drafts for
+      // unclear decisions"). Staff correct the draft they had.
       await ClientUpdatesService.runDaily();
-      const [t] = await updates(id);
-      expect(t.trigger).toBe('scheduled');
+      expect(await updates(id)).toEqual([]);
+      const t = await draft(id);
 
       const first = await sendDraft(t.id, manager);
       expect(first.sent).toBe(false);
+      expect(first.problems.join()).toContain('This draft is outdated');
       await ClientUpdatesService.updateTaskDraft(
         t.id,
-        { draftBody: t.draftBody!.replace(/\[[^\]]*\]/g, 'x') },
+        {
+          draftBody: `${t.draftBody} We are waiting for the decision.`,
+          evidenceChecked: true,
+        },
         manager
       );
       const untrue = await sendDraft(t.id, manager);

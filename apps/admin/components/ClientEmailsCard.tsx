@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mail, Send } from 'lucide-react';
 import {
@@ -39,7 +39,7 @@ import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
 import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
-import { needsEvidenceCheck } from '@/lib/client-update-rules';
+import { keepTyped, needsEvidenceCheck, outdatedNote } from '@/lib/client-update-rules';
 
 function Problems({ outcome }: { outcome: SendOutcome | undefined }) {
   if (!outcome || outcome.sent || outcome.repeated) return null;
@@ -179,42 +179,54 @@ function DraftTask({
   const [subject, setSubject] = useState(task.draftSubject ?? '');
   const [body, setBody] = useState(task.draftBody ?? '');
   const [promise, setPromise] = useState(emptyPromise);
+  const incoming = { subject: task.draftSubject ?? '', body: task.draftBody ?? '' };
+  // The text on screen as it came from the server, and its template.
+  const [loaded, setLoaded] = useState({ ...incoming, template: task.templateKey });
+  // A new template or deadline replaces the text on purpose.
+  const replace = useRef(false);
+  const load = () => {
+    replace.current = false;
+    setPromise((form) => promiseAfterLoad(form, body, incoming.body));
+    setSubject(incoming.subject);
+    setBody(incoming.body);
+    setLoaded({ ...incoming, template: task.templateKey });
+  };
+  const newer = keepTyped(loaded, { subject, body }, incoming);
   useEffect(() => {
-    setPromise((form) => promiseAfterLoad(form, body, task.draftBody ?? ''));
-    setSubject(task.draftSubject ?? '');
-    setBody(task.draftBody ?? '');
+    if (replace.current || !newer) load();
     // Only when another text arrives, not while staff type.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [task.draftSubject, task.draftBody]);
-  const dirty = subject !== (task.draftSubject ?? '') || body !== (task.draftBody ?? '');
+  }, [task.draftSubject, task.draftBody, task.templateKey]);
+  const dirty = subject !== incoming.subject || body !== incoming.body;
+  const typed = { draftSubject: subject, draftBody: body, seenTemplate: loaded.template };
 
   const save = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { draftSubject: subject, draftBody: body }),
+    mutationFn: () => updateTaskDraft(task.id, typed),
     onSuccess: onChanged,
   });
   const old = isOldDeadlineDraft(task);
   const [deadline, setDeadline] = useState('');
   const putDeadline = useMutation({
     mutationFn: () => updateTaskDraft(task.id, { customerActionDue: deadline }),
-    onSuccess: onChanged,
+    onSuccess: () => { replace.current = true; onChanged(); },
   });
   const send = useMutation({
     mutationFn: async () => {
-      if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
+      if (dirty) await updateTaskDraft(task.id, typed);
       return sendTask(task.id, { ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to });
     },
-    onSuccess: (outcome) => {
-      if (outcome.sent || dirty) onChanged();
-    },
+    // Also when it was refused: the server may have written the draft again.
+    onSuccess: () => onChanged(),
   });
   const checked = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? { draftSubject: subject, draftBody: body } : {}), evidenceChecked: true }),
+    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? typed : { seenTemplate: loaded.template }), evidenceChecked: true }),
     onSuccess: () => { send.reset(); onChanged(); },
   });
+  const outdated = outdatedNote(task);
   const datesChanged = postingDateChange(task);
   const confirm = useMutation({
     mutationFn: async () => {
-      if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
+      if (dirty) await updateTaskDraft(task.id, typed);
       await confirmDraftDates(task.id);
     },
     onSuccess: onChanged,
@@ -246,7 +258,21 @@ function DraftTask({
           {confirm.isError && <ErrorText error={confirm.error} fallback="Could not save" />}
         </div>
       )}
-      <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} heldReason={data.templatesHeldReason} unsaved={dirty} onChanged={onChanged} />
+      {outdated && (
+        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>This draft is outdated. {outdated} It was changed by hand, so its text was kept: correct it, choose another template or discard it.</p>
+          <Button size="sm" disabled={checked.isPending || newer} onClick={() => checked.mutate()}>
+            {checked.isPending ? 'Saving…' : 'I have checked the text, it is right'}
+          </Button>
+        </div>
+      )}
+      {newer && (
+        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>Something new is on file and this draft was written again. Below is still what you typed.</p>
+          <Button size="sm" onClick={load}>Show the new text</Button>
+        </div>
+      )}
+      <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} heldReason={data.templatesHeldReason} unsaved={dirty} onChanged={() => { replace.current = true; onChanged(); }} />
       {(task.templateKey === 'M5' || task.templateKey === 'M6B') && (
         <DraftReviewer task={task} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} disabled={dirty} onChanged={onChanged} />
       )}
@@ -289,7 +315,7 @@ function DraftTask({
         onChange={(form, text) => { setPromise(form); setBody(text); }}
       />
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
+        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
           {send.isPending ? 'Sending…' : 'Send to client'}
         </Button>

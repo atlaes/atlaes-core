@@ -198,6 +198,8 @@ export async function updateTaskDraft(
     replaceEdits?: boolean;
     /** The text was checked against what was logged after it. */
     evidenceChecked?: boolean;
+    /** The template of the text on screen; the server compares it. */
+    seenTemplate?: string | null;
   }
 ): Promise<ClientUpdateTask> {
   const { data } = await apiClient.patch(`${BASE}/tasks/${taskId}`, patch);

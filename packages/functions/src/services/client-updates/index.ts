@@ -853,11 +853,7 @@ export class ClientUpdatesService {
       .limit(1);
     if (!some) return 0;
     const today = todayIso(opts.now);
-    const { facts, tasks } = await this.templateFacts(
-      row,
-      today,
-      opts.interim
-    );
+    const { facts, tasks } = await this.templateFacts(row, today, opts.interim);
     return refreshDrafts(
       { ...row, nextOfficeAction: visibleOfficeAction(row) },
       tasks,
@@ -3783,7 +3779,9 @@ export class ClientUpdatesService {
         // Scheduled draft.
         const due = row.nextClientUpdateDue
           ? await this.scheduledDue(row, async () =>
-              intervalLimit((await this.templateFacts(row, today, interim)).facts)
+              intervalLimit(
+                (await this.templateFacts(row, today, interim)).facts
+              )
             )
           : null;
         if (due && isDraftDue(due, today)) {

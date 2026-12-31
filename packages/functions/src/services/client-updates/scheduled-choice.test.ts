@@ -6,6 +6,7 @@ import {
   templateProblem,
   type TemplateFacts,
 } from './applicable-templates';
+import { shownOfficeAction } from './case-columns';
 import { TEMPLATES } from './emails/templates';
 import {
   INTERIM_TEXTS,
@@ -166,9 +167,9 @@ describe('one item without the other', () => {
   it('sent on 8 January, the next one is due by 15 January', () => {
     const f = { interim: 'funds' as const, sent: [] };
     expect(intervalLimit(f)).toBe(7);
-    expect(
-      latestNextUpdate('2026-09-15', '2027-01-08', intervalLimit(f))
-    ).toBe('2027-01-15');
+    expect(latestNextUpdate('2026-09-15', '2027-01-08', intervalLimit(f))).toBe(
+      '2027-01-15'
+    );
     expect(dueAfterDiscard('2026-09-15', '2027-01-08', '2027-01-08', 7)).toBe(
       '2027-01-15'
     );
@@ -313,9 +314,7 @@ describe('an open draft', () => {
     ).toBe('heard');
     const said = 'Our next follow-up is scheduled for 20 January 2027.';
     const day = '20 January 2027';
-    expect(
-      why('R1_ROUTINE', said, {}, { date: '2027-01-20' }, day)
-    ).toBeNull();
+    expect(why('R1_ROUTINE', said, {}, { date: '2027-01-20' }, day)).toBeNull();
     expect(why('R1_ROUTINE', said, {}, null, day)).toContain('none');
     expect(why('R1_ROUTINE', 'No date.', {}, null, day)).toBeNull();
   });
@@ -402,5 +401,32 @@ describe('the next step with the office', () => {
     expect(ask({ interim: 'unclear', today: '2027-01-21' }).noText).toBe(
       '2027-01-22'
     );
+  });
+});
+
+describe('the question whether the office has decided', () => {
+  const shown = (type: string, label: string, over: object) =>
+    shownOfficeAction(
+      {
+        status: 'processing',
+        caseType: 'drv_refund',
+        pensionType: null,
+        clientUpdateStopReason: null,
+        ...over,
+      } as unknown as Parameters<typeof shownOfficeAction>[0],
+      { type, label } as Parameters<typeof shownOfficeAction>[1]
+    );
+  const routine = [
+    'status_enquiry',
+    'Contact the pension office to check where the application stands',
+  ] as const;
+
+  it('ends with the decision or the money; what staff planned stays', () => {
+    expect(shown(...routine, {})).not.toBeNull();
+    expect(shown(...routine, { decisionReceivedAt: new Date() })).toBeNull();
+    expect(shown(...routine, { fundsReceivedAt: new Date() })).toBeNull();
+    const money = { fundsReceivedAt: new Date() };
+    expect(shown('follow_up', 'Ask for the letter', money)).not.toBeNull();
+    expect(shown('confirm_receipt_new_office', 'x', money)).not.toBeNull();
   });
 });

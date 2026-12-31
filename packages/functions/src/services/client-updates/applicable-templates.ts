@@ -150,8 +150,7 @@ export const UNSETTLED_HELD =
   'A decision or a payment is on file, but it is not settled what the client can be told: texts about it are not offered. Check “Funds received”.';
 
 const INTERIM_OFFER: Record<NonNullable<Interim>, string> = {
-  funds:
-    'the refund has arrived; use the text about the missing decision (F1)',
+  funds: 'the refund has arrived; use the text about the missing decision (F1)',
   decision:
     'the decision is there; use the text about the missing payment (F2)',
   unclear: 'something arrived, and it is not settled what it is',

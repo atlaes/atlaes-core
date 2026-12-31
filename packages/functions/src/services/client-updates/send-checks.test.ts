@@ -109,10 +109,7 @@ describe('which template fits the case', () => {
         })
       )
     ).toContain('use M6A');
-    expect(applicableTemplates(facts(old))).toEqual([
-      'M6_ONWARD',
-      ...ANY_TIME,
-    ]);
+    expect(applicableTemplates(facts(old))).toEqual(['M6_ONWARD', ...ANY_TIME]);
   });
 
   it('no "still waiting" text once a decision is on file', () => {

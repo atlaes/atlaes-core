@@ -201,7 +201,8 @@ const intervalEnd = (
   submissionDate: IsoDate,
   sentOn: IsoDate,
   limit: number | null
-): IsoDate => addDays(sentOn, updateIntervalDays(submissionDate, sentOn, limit));
+): IsoDate =>
+  addDays(sentOn, updateIntervalDays(submissionDate, sentOn, limit));
 
 /**
  * The date suggested for the next update after a send: the end of the

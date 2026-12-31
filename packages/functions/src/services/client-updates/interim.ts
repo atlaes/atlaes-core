@@ -25,10 +25,7 @@ import { intervalLimit } from './scheduled-choice';
  */
 export type Interim = 'funds' | 'decision' | 'unclear' | null;
 
-type Case = Pick<
-  ClaimCaseRow,
-  'id' | 'decisionReceivedAt' | 'fundsReceivedAt'
->;
+type Case = Pick<ClaimCaseRow, 'id' | 'decisionReceivedAt' | 'fundsReceivedAt'>;
 
 /** What the items, bookings and lists of one case add up to. Pure. */
 export function interimKind(i: {

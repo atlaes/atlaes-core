@@ -30,6 +30,35 @@ export function needsEvidenceCheck(problems: string[]): boolean {
   return problems.some((p) => p.includes('was logged after this draft'));
 }
 
+/** Why the server marked an edited draft as outdated; null: it is not. */
+export function outdatedNote(task: {
+  variables?: Record<string, string | null> | null;
+}): string | null {
+  return task.variables?.__outdated ?? null;
+}
+
+export interface DraftText {
+  subject: string;
+  body: string;
+}
+
+/**
+ * The server has another text than the one that was loaded, for example
+ * because money arrived. What staff typed and did not save is kept until
+ * they decide; without typing the new text is shown.
+ */
+export function keepTyped(
+  loaded: DraftText,
+  typed: DraftText,
+  incoming: DraftText
+): boolean {
+  const same = (a: DraftText, b: DraftText) =>
+    a.subject === b.subject && a.body === b.body;
+  return (
+    !same(loaded, incoming) && !same(typed, loaded) && !same(typed, incoming)
+  );
+}
+
 export interface ReviewForm {
   reviewerId: string;
   reviewerRole: string;
