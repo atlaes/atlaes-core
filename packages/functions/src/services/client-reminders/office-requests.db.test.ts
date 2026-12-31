@@ -5,11 +5,13 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { and, eq, like } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import * as s3 from '../../utils/s3';
 import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
 import { clientReminderStops } from '../../drizzle/schema/client-reminders';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import {
   clientContactLog,
+  clientTaskDocuments,
   clientUpdateTasks,
 } from '../../drizzle/schema/client-updates';
 import {
@@ -29,6 +31,7 @@ import {
   answerRequest,
   askForHelp,
   askForMoreTime,
+  uploadForRequest,
 } from '../client-requests/client';
 import { StaffRequests } from '../client-requests/staff';
 import {
@@ -789,6 +792,100 @@ it('one claim that cannot be read does not stop the others', async () => {
     claimId: bad.claimId,
   });
   expect(sent.map((m) => m.to)).toEqual([good.user.email]);
+});
+
+/**
+ * The types of all open staff tasks of the claim, without the check of the
+ * whole claim: the order page always starts it with the last paper.
+ */
+const openTypes = async (c: TestClaim): Promise<string[]> =>
+  (
+    await db
+      .select({ type: staffTasks.type })
+      .from(staffTasks)
+      .where(
+        and(eq(staffTasks.claimId, c.claimId), eq(staffTasks.status, 'open'))
+      )
+  )
+    .map((t: any) => t.type)
+    .filter((type: string) => type !== 'application_review')
+    .sort();
+
+it('the certificate sent on the order page answers its request', async () => {
+  vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
+  const result = async (
+    kind: 'evidence' | 'drv_request' | 'correction',
+    send: (c: TestClaim, id: string) => Promise<unknown>
+  ) => {
+    today('2027-01-04');
+    const c = await ordered(false);
+    const id = await ask(c, {
+      kind,
+      documentRole: 'certified_id_form',
+      officeDeadline: '2027-02-26',
+    });
+    today('2027-01-08');
+    await send(c, id);
+    const [r] = await db
+      .select()
+      .from(clientRequests)
+      .where(eq(clientRequests.id, id));
+    const files = await db
+      .select()
+      .from(clientTaskDocuments)
+      .where(eq(clientTaskDocuments.customerTaskId, id));
+    return {
+      state: r.state,
+      receivedAt: r.receivedAt,
+      files: files.length,
+      tasks: await openTypes(c),
+      log: await play(c, '2027-01-09', 50),
+      followUps: (await openFollowUps(c)).length,
+      stillOpen: (await openTasks(c)).length,
+    };
+  };
+  for (const kind of ['evidence', 'drv_request', 'correction'] as const) {
+    const onRequest = await result(kind, (c, id) =>
+      uploadForRequest(
+        c.user.id,
+        id,
+        new File(['x'], 'a1002.pdf', { type: 'application/pdf' })
+      )
+    );
+    const onOrderPage = await result(kind, (c) =>
+      g.upload(c.user.id, c.claimId, 'certified_id_form')
+    );
+    expect(onOrderPage, kind).toEqual(onRequest);
+    // Staff check what came back.
+    expect(onOrderPage.tasks, kind).toContain('correction_review');
+    expect(onOrderPage, kind).toMatchObject({
+      state: 'received',
+      files: 1,
+      log: [],
+      followUps: 0,
+    });
+  }
+});
+
+it('a request for another document stays open', async () => {
+  const c = await ordered(false);
+  const other = await ask(c, { documentRole: 'passport' });
+  const none = await ask(c, { text: 'One payslip from 2019' });
+  const written = await ask(c, {
+    documentRole: 'certified_id_form',
+    accepts: 'text',
+    text: 'Who certified it?',
+  });
+  await g.upload(c.user.id, c.claimId, 'certified_id_form');
+  const rows = await db
+    .select()
+    .from(clientRequests)
+    .where(eq(clientRequests.claimId, c.claimId));
+  expect(rows.map((r: any) => r.id).sort()).toEqual(
+    [other, none, written].sort()
+  );
+  expect(rows.map((r: any) => r.state)).toEqual(['open', 'open', 'open']);
+  expect(await play(c, '2027-01-11', 1)).toEqual([`2027-01-11 ${R1}`]);
 });
 
 it('a certificate request stays out while that sequence rests', async () => {

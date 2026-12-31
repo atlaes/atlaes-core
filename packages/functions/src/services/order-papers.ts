@@ -98,7 +98,9 @@ export async function onOrderPaperReceived(
     documentId: by.documentId,
     fileName: by.fileName,
   };
-  await db.transaction(async (tx: any) => {
+  // Loaded on use: the requests import the check, which imports this file.
+  const { answerWithOrderPaper } = await import('./client-requests/client');
+  const tellTeam = await db.transaction(async (tx: any) => {
     const [row] = await tx
       .select({
         id: claimsTable.id,
@@ -125,7 +127,9 @@ export async function onOrderPaperReceived(
       resourceId: claimId,
       details,
     });
+    return answerWithOrderPaper(tx, claimId, role, by);
   });
+  await tellTeam();
   await startCheckIfComplete(claimId, 'user', by.userId);
 }
 
