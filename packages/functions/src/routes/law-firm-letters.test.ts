@@ -749,7 +749,7 @@ describe('Return channel', () => {
       expect(res.status).toBe(409);
       expect(await res.json()).toMatchObject({
         code: 'not_a_refund_decision',
-        error: expect.stringContaining('Mark handled'),
+        error: expect.stringContaining('Record DRV rejection'),
       });
       expect(await decisionsOf(c.id)).toHaveLength(0);
       const [row] =

@@ -42,6 +42,7 @@ import {
   payoutReleases,
   payoutSummaries,
 } from '../drizzle/schema/payout';
+import { refundConfirmations } from '../drizzle/schema/after-payout';
 import { scheduledRuns } from '../drizzle/schema/scheduled-runs';
 import {
   auditLogs,
@@ -1184,6 +1185,15 @@ describe('trial runs', () => {
       documentId: file.summary,
       fileName: 'summary.pdf',
     });
+    await db.insert(refundConfirmations).values({
+      claimId,
+      releaseId: release.id,
+      version: 1,
+      templateVersion: 'test',
+      status: 'ready',
+      fileName: 'confirmation.pdf',
+      createdAt: new Date('2017-01-20T09:00:00Z'),
+    });
     await db.insert(payoutLines).values({
       claimId,
       payoutReleaseId: release.id,
@@ -1239,6 +1249,7 @@ describe('trial runs', () => {
     expect(where('claims.payout_lines')).toEqual(['accounting:2016']);
     expect(where('claims.payout_confirmations')).toEqual(['accounting:2017']);
     expect(where('claims.payout_summaries')).toEqual(['accounting:2017']);
+    expect(where('claims.refund_confirmations')).toEqual(['accounting:2017']);
     expect(doc('zahlungserklaerung')).toEqual(['accounting:2016']);
     expect(doc('onward_receipt')).toEqual(['accounting:2016']);
     expect(doc('proof_of_payment')).toEqual(['accounting:2017']);

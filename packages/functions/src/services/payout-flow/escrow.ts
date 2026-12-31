@@ -57,6 +57,7 @@ import {
   todayBerlin,
   type IsoDate,
 } from './deadlines';
+import { clientDueEur } from './due';
 import { normaliseCurrency } from './currency-routing';
 import { clientTransfer } from '../payout-queue/lines';
 import { dailyTransferLimitEur } from '../payout-queue/config';
@@ -435,8 +436,18 @@ export class PayoutEscrowService {
       )
       .limit(1);
     if (!r) throw new PayoutFlowError('Payout not found', 404);
-    // Once: a second report joins the open investigation.
-    if (r.receiptStatus === status) return;
+    // Once: a second report joins the open investigation. It moves no money
+    // and changes no status.
+    if (r.receiptStatus === status) {
+      if (status === 'not_received' && readinessGated(claim))
+        await PayoutMissingService.reportedAgain(claim.id, r.id, {
+          by: ctx.by,
+          problem: ctx.problem,
+          note: ctx.note,
+          actorId: ctx.by === 'staff' ? ctx.actor.id : null,
+        });
+      return;
+    }
     if (readinessGated(claim) && !(await this.isDispatched(r)))
       throw new PayoutFlowError(
         ctx.by === 'client'
@@ -444,7 +455,7 @@ export class PayoutEscrowService {
           : 'The transfer to the client is not recorded as sent yet.',
         409
       );
-    await db
+    const [changed] = await db
       .update(payoutReleases)
       .set({
         receiptStatus: status,
@@ -454,7 +465,15 @@ export class PayoutEscrowService {
         delayUpdateBy: null,
         updatedAt: new Date(),
       })
-      .where(eq(payoutReleases.id, r.id));
+      .where(
+        and(
+          eq(payoutReleases.id, r.id),
+          sql`${payoutReleases.receiptStatus} is distinct from ${status}`
+        )
+      )
+      .returning({ id: payoutReleases.id });
+    // The same report at the same moment: one investigation.
+    if (!changed) return;
     await PayoutFlowService.audit(
       ctx.actor,
       status === 'confirmed'
@@ -776,8 +795,8 @@ export class PayoutEscrowService {
     const row: ReleaseRow = await db.transaction(async (tx: any) => {
       if (gated) {
         // Exclusive first: two of these at once must not both hold a share.
-        await tx
-          .select({ id: payoutReleases.id })
+        const [locked] = await tx
+          .select({ onwardOn: payoutReleases.onwardTransferDate })
           .from(payoutReleases)
           .where(eq(payoutReleases.id, r.id))
           .for('update');
@@ -788,8 +807,9 @@ export class PayoutEscrowService {
             409,
             'instruction_changed'
           );
-        // Correcting a payment that is already recorded stays possible.
-        if (state.held && !input.duringHold && !r.onwardTransferDate)
+        // Correcting a payment that is already recorded stays possible. The
+        // locked row decides: a return may have taken the record away since.
+        if (state.held && !input.duringHold && !locked.onwardOn)
           throw new PayoutFlowError(
             'This payout is on hold. Nothing may be sent; if the payment had already gone out, a manager records it on the hold.',
             409,
@@ -1123,9 +1143,8 @@ export class PayoutEscrowService {
   }
 
   /**
-   * The payment partner's transfer came back. The client sees that it is
-   * being checked until a new one is recorded. (A direct payment is taken
-   * back by the law firm on its own line.)
+   * The payment partner's transfer came back: on hold until a manager
+   * authorises a new one (returned-payments.ts).
    */
   static async onwardReturned(
     claimId: string,
@@ -1134,33 +1153,15 @@ export class PayoutEscrowService {
     actor: Actor
   ): Promise<void> {
     const { r } = await this.gatedRelease(claimId, releaseId);
-    if (!reason.trim()) throw new PayoutFlowError('Enter a reason');
     if (r.route !== 'B' || !r.onwardTransferDate)
       throw new PayoutFlowError('No onward transfer is recorded', 409);
-    await db
-      .update(payoutReleases)
-      .set({
-        onwardAmount: null,
-        onwardCurrency: null,
-        onwardTransferDate: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, r.id));
-    // v1.6: the summary no longer describes a payment that arrived.
-    await PayoutSummaryService.withdraw(
-      r.id,
-      `Onward transfer returned: ${reason.trim()}`.slice(0, 300),
+    const { ReturnedPaymentService } = await import('./returned-payments');
+    await ReturnedPaymentService.record(
+      claimId,
+      releaseId,
+      { reason, source: 'staff' },
       actor
     );
-    await PayoutConfirmationService.onClientLineReopened(r.id, 1, actor.id);
-    await PayoutFlowService.audit(actor, 'payout_onward_returned', claimId, {
-      releaseId,
-      reason: reason.trim(),
-      amount: r.onwardAmount,
-      currency: r.onwardCurrency,
-      transferDate: r.onwardTransferDate,
-    });
-    await PayoutEmailService.run(claimId);
   }
 
   static async resolveTasksByKind(
@@ -1541,7 +1542,7 @@ export class PayoutEscrowService {
           additional: r.previousReleaseId
             ? { priorFees: r.priorFees ?? null }
             : null,
-          clientAmountEur: Number(r.clientAmountEur),
+          clientAmountEur: clientDueEur(r),
           invoiceNumber: r.invoiceNumber ?? null,
           typedInvoiceNumber: typedNumbers.get(r.id) ?? null,
           invoiceNeeded: needsInvoice(r),

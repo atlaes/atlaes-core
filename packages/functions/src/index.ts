@@ -68,10 +68,12 @@ import applicationReminders, {
 import correctionHoldsAdmin from './routes/correction-holds-admin';
 import identityCorrectionsAdmin from './routes/identity-corrections-admin';
 import clientRequestsAdmin from './routes/client-requests-admin';
+import rejectionsAdmin from './routes/rejections-admin';
 import employersRoute from './routes/employers';
 import employersAdmin from './routes/employers-admin';
 import e2e from './routes/e2e';
 import files from './routes/files';
+import reviewOptOut from './routes/review-opt-out';
 
 // Fail fast before serving traffic if this backend would expose
 // /api/migrations/run with the publicly-known dev token, or sign sessions
@@ -148,9 +150,11 @@ app.route('/api/admin/client-requests', clientRequestsAdmin);
 app.route('/api/admin/identity-window', identityWindowAdmin);
 app.route('/api/application-reminders', applicationReminders);
 app.route('/api/admin/application-reminders', applicationRemindersAdmin);
+app.route('/api/admin/rejections', rejectionsAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);
+app.route('/api/review-opt-out', reviewOptOut);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).
 app.route('/api/e2e', e2e);
 

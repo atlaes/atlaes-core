@@ -30,6 +30,12 @@ import {
   payoutReleases,
   payoutSummaries,
 } from '../../drizzle/schema/payout';
+import { refundConfirmations } from '../../drizzle/schema/after-payout';
+import {
+  assignmentCorrections,
+  oldProcessDecisions,
+  oldProcessPayments,
+} from '../../drizzle/schema/money-corrections';
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import {
   fundsReceipts,
@@ -556,6 +562,18 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       )
       .where(inArray(payoutReleases.claimId, claimIds))
   );
+  const refundDocs = await byClaim(
+    tx
+      .select({
+        id: refundConfirmations.id,
+        claimId: refundConfirmations.claimId,
+        releaseId: refundConfirmations.releaseId,
+        documentId: refundConfirmations.documentId,
+        at: refundConfirmations.createdAt,
+      })
+      .from(refundConfirmations)
+      .where(inArray(refundConfirmations.claimId, claimIds))
+  );
   const lines = await byClaim(
     tx
       .select({
@@ -598,6 +616,37 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       })
       .from(statementLines)
       .where(inArray(statementLines.claimId, claimIds))
+  );
+  const corrections = await byClaim(
+    tx
+      .select({
+        id: assignmentCorrections.id,
+        claimId: assignmentCorrections.claimId,
+        releaseId: assignmentCorrections.releaseId,
+        at: assignmentCorrections.correctedAt,
+      })
+      .from(assignmentCorrections)
+      .where(inArray(assignmentCorrections.claimId, claimIds))
+  );
+  // The list of the old process: an entry belongs to the claims a manager
+  // decided about. One without a decision belongs to nobody here; how long
+  // it stays is an open question (task 142).
+  const compared = await byClaim(
+    tx
+      .select({
+        id: oldProcessDecisions.id,
+        claimId: oldProcessDecisions.claimId,
+        entryId: oldProcessDecisions.entryId,
+        at: oldProcessDecisions.decidedAt,
+        entryOn: oldProcessPayments.receivedOn,
+        entryAt: oldProcessPayments.createdAt,
+      })
+      .from(oldProcessDecisions)
+      .innerJoin(
+        oldProcessPayments,
+        eq(oldProcessPayments.id, oldProcessDecisions.entryId)
+      )
+      .where(inArray(oldProcessDecisions.claimId, claimIds))
   );
   const facts = await closureFacts(tx, claimIds);
   const closures = await byClaim(
@@ -656,6 +705,10 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     for (const [table, rows] of [
       ['claims.payout_confirmations', confirmations.get(c.id)],
       ['claims.payout_summaries', summaries.get(c.id)],
+      [
+        'claims.refund_confirmations',
+        refundDocs.get(c.id)?.map((r) => ({ ...r, on: day(r.at) })),
+      ],
     ] as const)
       for (const r of rows ?? []) {
         const year = yearOf(r.on);
@@ -679,6 +732,27 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     }
     for (const r of bankLines.get(c.id) ?? [])
       money.add(yearOf(r.on, r.createdAt), 'claims.statement_lines', r.id);
+    for (const r of corrections.get(c.id) ?? []) {
+      const year = yearOf(null, r.at);
+      money.add(year, 'claims.assignment_corrections', r.id);
+      releaseOf.set(year, [...(releaseOf.get(year) ?? []), r.releaseId]);
+    }
+    // The entry has to stay as long as the last decision about it.
+    const entries = new Map<string, string>();
+    for (const r of compared.get(c.id) ?? []) {
+      const year = yearOf(null, r.at);
+      money.add(year, 'claims.old_process_decisions', r.id);
+      entries.set(
+        r.entryId,
+        [
+          entries.get(r.entryId) ?? '',
+          year,
+          yearOf(r.entryOn, r.entryAt),
+        ].sort()[2]
+      );
+    }
+    for (const [id, year] of entries)
+      money.add(year, 'claims.old_process_payments', id);
     for (const [year, found] of money.entries())
       out.push({
         ...subject,

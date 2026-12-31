@@ -51,6 +51,7 @@ import { isDirectDrvRefund } from '../drv-pack/route';
 import { round2 } from '../drv-pack/fee';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
+import { clientDueEur } from '../payout-flow/due';
 import { readinessGated } from '../payout-flow/readiness';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { addDays, type IsoDate } from '../client-updates/schedule';
@@ -334,7 +335,8 @@ export class PayoutQueueService {
         smallRefund: release.smallRefund,
         lawFirmFee: n(release.lawFirmFeeEur),
         atlaesShare: n(release.atlaesShareEur),
-        clientAmount: n(release.clientAmountEur),
+        // Less after a payment that came back short (due.ts).
+        clientAmount: clientDueEur(release),
         deregistrationSurcharge: n(release.deregistrationSurchargeEur),
         additional: !!release.previousReleaseId,
         invoiceNumber,
@@ -630,7 +632,7 @@ export class PayoutQueueService {
           holdReason: firmReasons.get(r.id) ?? null,
           instructionChanged: r.instructionVersion > 1,
           priority: !!r.priorityRequestedAt,
-          clientAmount: figures.clientAmount,
+          clientAmount: clientDueEur(r),
           clientSent: round2(
             clientLines
               .filter((l) => l.status === 'paid')
@@ -1381,6 +1383,46 @@ export class PayoutQueueService {
         );
       if (later.some((l) => l.status === 'paid'))
         throw new PayoutQueueError('Correct the later part first.');
+    }
+    // GPR: the client's payment is not simply open again. It is stopped,
+    // and a manager decides on a new transfer (returned-payments.ts).
+    if (!input.paidOn && line.kind === 'client') {
+      const [c] = await db
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, line.claimId))
+        .limit(1);
+      if (c && readinessGated(c)) {
+        const { ReturnedPaymentService } =
+          await import('../payout-flow/returned-payments');
+        await ReturnedPaymentService.record(
+          line.claimId,
+          line.payoutReleaseId,
+          { reason, lineId: line.id, source: 'firm' },
+          { id: input.actorId }
+        ).catch((error: unknown) => {
+          throw error instanceof Error && 'status' in error
+            ? new PayoutQueueError(error.message)
+            : error;
+        });
+        await db.insert(auditLogs).values({
+          userId: input.actorId,
+          action: 'payout_line_corrected',
+          resource: 'claim',
+          resourceId: line.claimId,
+          details: {
+            lineId: line.id,
+            kind: line.kind,
+            part: line.part,
+            amount: line.amount,
+            before: line.paidOn,
+            after: null,
+            reason,
+          },
+          ipAddress: input.ip ?? null,
+        });
+        return;
+      }
     }
     await db
       .update(payoutLines)

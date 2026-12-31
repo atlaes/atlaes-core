@@ -1,6 +1,9 @@
 import axios from 'axios';
 import { sessionIsOver } from './session';
 
+/** Shown by components/AccountNumberNotice. */
+export const ACCOUNT_NUMBER_REMOVED = 'account-number-removed';
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
 export const apiClient = axios.create({
@@ -26,7 +29,12 @@ apiClient.interceptors.request.use(
 
 // Handle token refresh on 401
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    // The server blanked an account number in a reason or note.
+    if (response.data?.accountNumberRemoved && typeof window !== 'undefined')
+      window.dispatchEvent(new Event(ACCOUNT_NUMBER_REMOVED));
+    return response;
+  },
   async (error) => {
     const originalRequest = error.config;
 

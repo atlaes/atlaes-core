@@ -72,6 +72,7 @@ import { ClientUpdatesService } from '../client-updates';
 import { clientLetters } from '../../drizzle/schema/client-updates';
 import { InternalReviewsService } from '../staff-tasks/internal-reviews';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { openPossible } from '../drv-rejections/lookup';
 import { handoffsOf, type OutsideView } from '../outside-handoffs/view';
 import {
   classifyLetter,
@@ -289,6 +290,16 @@ function assertWorkable(letter: LetterRow): void {
       'Invalid: this is the client’s copy of the refund decision. Verify and publish it, or reject the upload, under Payout on the claim.',
       409,
       'verify_on_claim'
+    );
+}
+
+/** A letter that may be a rejection does not leave the queue unanswered. */
+async function refusePossible(letterId: string): Promise<void> {
+  if (await openPossible(letterId))
+    throw new LetterError(
+      'Invalid: this letter may be a rejection. A manager records the rejection, or says that it is none, first.',
+      409,
+      'possible_rejection'
     );
 }
 
@@ -803,6 +814,7 @@ export class LawFirmLettersService {
     if (letter.status === 'dismissed') {
       throw new LetterError('Invalid: the letter was already dismissed', 409);
     }
+    await refusePossible(letterId);
     await db.transaction(async (tx: any) => {
       await lockUnchanged(tx, letter);
       await tx
@@ -876,12 +888,13 @@ export class LawFirmLettersService {
     if (block) throw new LetterError(block.message, 409, block.code);
     const claimId = letter.claimId;
     let result: Record<string, unknown> = {};
+    if (input.action !== 'record_decision') await refusePossible(letterId);
 
     if (input.action === 'record_decision') {
       const override = input.decisionTypeOverride?.trim();
       if (letter.letterType === 'rejection' && !override) {
         throw new LetterError(
-          'This letter reads as a rejection, so it was not recorded as a refund decision. Check the reason and the objection deadline with Anna, then use "Mark handled" with a note. If it does grant the refund, use "This is a refund decision after all" and give the reason.',
+          'This letter reads as a rejection, so it was not recorded as a refund decision. Use "Record DRV rejection" for the reason, the next step and the objection deadline. If it does grant the refund, use "This is a refund decision after all" and give the reason.',
           409,
           'not_a_refund_decision'
         );

@@ -11,7 +11,11 @@ import type { Claim, ClaimStatus } from './claims-api';
 export type ClaimEnding = 'closed' | 'stopped' | 'ended';
 export type AccountStatus = AccountStage | ClaimEnding;
 
-type StatusFields = Pick<Claim, 'status' | 'accountStatus'>;
+type StatusFields = Pick<Claim, 'status' | 'accountStatus' | 'rejection'>;
+
+/** What the account says about an explained rejection. */
+const rejectionLabel = (claim: StatusFields): string | null =>
+  claim.accountStatus === 'stopped' ? null : (claim.rejection?.label ?? null);
 
 /** The account shows the decision, also when the claim is rejected. */
 const isDecided = (s: AccountStatus | undefined): s is 'decision' | 'payout' =>
@@ -46,6 +50,8 @@ export function claimStatusLabel(
       >
     >
 ): string {
+  const rejected = rejectionLabel(claim);
+  if (rejected) return rejected;
   const ended = claim.accountStatus && endedAs(claim);
   if (ended) return ENDED_LABELS[ended];
   if (claim.identityPhase === 'waiting') return 'Waiting for eligibility';
@@ -130,6 +136,8 @@ const ENDED_NOTICES: Record<ClaimEnding, ClaimNotice> = {
 
 /** The claim page of a claim that can no longer be edited. */
 export function claimNotice(claim: StatusFields): ClaimNotice {
+  const rejected = rejectionLabel(claim);
+  if (rejected) return { ...NEWS_NOTICE, title: rejected };
   const ended = endedAs(claim);
   if (ended) return ENDED_NOTICES[ended];
   if (claim.status === 'rejected') return DECIDED_NOTICE;

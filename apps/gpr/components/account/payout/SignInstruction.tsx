@@ -44,6 +44,7 @@ const BLOCKER_TEXT: Record<string, string> = {
   atlaes_iban_missing: 'our payment details are being set up',
   funding_account_missing: 'our payment details are being set up',
   figures_check: 'we are checking your refund amounts',
+  return_check: 'we are checking how much of your returned transfer came back',
   conversion_cost_missing: 'we are confirming the conversion cost',
   funding_holder_unverified:
     'we are checking our payment partner’s account details',

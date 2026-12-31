@@ -22,9 +22,7 @@ export const RECEIVED_COPY = {
   email:
     'We’ll email you once your refund has been sent, with a link to your payment summary.',
   nothing: 'There’s nothing more you need to do.',
-  download: 'Download signed instruction',
   confirmation: 'Download payment confirmation',
-  summary: 'View payment summary',
   back: 'Back to my case',
 };
 

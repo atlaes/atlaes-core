@@ -18,6 +18,8 @@
  *                       which has its payout alert
  *   letter_original     DRV letter without a complete translation → a German
  *                       reader checked the original (drv-letters/original-check)
+ *   rejection_review,   a letter that may reject the claim, and the objection
+ *   objection_deadline  deadline → a manager decided (services/drv-rejections)
  *   outside_payment     payment handled outside the platform → acknowledged
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
@@ -85,6 +87,11 @@ import { guarded } from './guarded';
 import { syncOriginalTask } from '../drv-letters/original-check';
 import { alertOverdue } from './overdue';
 import { closeReleaseTaskUnlessReady } from './release-ready';
+import {
+  rebuildRejectionTasks,
+  refreshRejection,
+  syncRejectionOfLetter,
+} from '../drv-rejections/tasks';
 import {
   addEvents,
   closeForSource,
@@ -468,11 +475,12 @@ export class StaffTaskSources {
    * Uploaded, filed, moved, dismissed or handled. Opens the task of an open
    * letter that has none (uploaded before there were tasks).
    */
-  static letterChanged(
+  static async letterChanged(
     exec: Executor,
     letterId: string,
     by: By
   ): Promise<void> {
+    await syncRejectionOfLetter(exec, letterId, by);
     return guarded(exec, 'letter changed', { letterId }, async (tx) => {
       await syncOriginalTask(tx, letterId, by);
       const task = await taskByKey(tx, letterKey(letterId));
@@ -970,6 +978,8 @@ export class StaffTaskSources {
         return this.letterChanged(exec, sourceId, by);
       case 'letter_text':
         return syncOriginalTask(exec, sourceId, by);
+      case 'drv_rejection':
+        return refreshRejection(exec, sourceId);
       case 'lead': {
         const [lead] = await exec
           .select({ id: leads.id, status: leads.status })
@@ -1096,12 +1106,13 @@ export class StaffTaskSources {
       for (const m of missing) await m.open();
       return missing.length;
     });
+    const rebuilt = await step('rejection alarms', rebuildRejectionTasks);
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
       return null;
     });
     if (errors.length) throw errors[0];
-    return { closed, released, opened, alerted };
+    return { closed, released, opened: opened + rebuilt, alerted };
   }
 }
 
@@ -1120,6 +1131,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   letter_text:
     'It closes when a German reader confirms the original on the letter.',
+  drv_rejection:
+    'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

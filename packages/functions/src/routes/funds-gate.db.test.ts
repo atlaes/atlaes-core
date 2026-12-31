@@ -66,6 +66,7 @@ async function newCase(lawFirmId: string) {
   n++;
   const lastName = `Ga${tag}${String.fromCharCode(65 + (n % 26))}${String.fromCharCode(65 + Math.floor(n / 26))}`;
   const vsnr = `${10 + (n % 80)}070770G${100 + n}`;
+  const lawFirmRef = `${20000 + n}-26`;
   const [c] = await db
     .insert(claimsTable)
     .values({
@@ -75,11 +76,12 @@ async function newCase(lawFirmId: string) {
       firstName: 'Test',
       lastName,
       vsnr,
+      lawFirmRef,
       lawFirmId,
       handlingRoute: 'law_firm',
     })
     .returning();
-  return { id: c.id, text: `${vsnr} ${lastName}` };
+  return { id: c.id, text: `AZ ${lawFirmRef} ${vsnr} Test ${lastName}` };
 }
 const upload = async (firmId: string, name: string, ...rows: string[]) => {
   const text = rows.join('\n');
@@ -186,7 +188,9 @@ describe('a file without an outgoing row', () => {
       process(who, id, { columnMap: MAP, override: o });
     expect((await by('case_manager')).status).toBe(409);
     expect((await by('manager')).status).toBe(409);
-    expect((await by('case_manager', override)).status).toBe(403);
+    const byCaseManager = await by('case_manager', override);
+    expect(byCaseManager.status).toBe(403);
+    expect(byCaseManager.json.error).toMatch(/^Only a manager can book a file/);
     await expect(
       StatementImportService.process(id, ids.case_manager, {
         columnMap: { ...MAP, payer: null },
@@ -230,7 +234,7 @@ describe('a file without an outgoing row', () => {
       await call(
         'case_manager',
         'GET',
-        `/payments?q=${cases[0].text.split(' ')[1]}`
+        `/payments?q=${cases[0].text.split(' ')[4]}`
       )
     ).json;
     expect(payments[0].overrideReason).toBe(reason);

@@ -45,7 +45,8 @@ export async function askForNextUpdate(
     .select()
     .from(claimCase)
     .where(eq(claimCase.id, claimId));
-  if (!row || noNextUpdate(row)) return;
+  // Stopped: also while a rejection is worked on, which has its own task.
+  if (!row || row.clientUpdateStoppedAt || noNextUpdate(row)) return;
   if ((await openKeys(tx, claimId)).length) return;
   const { closures } = await OpsSettingsService.forStaffTasks(tx);
   await insertTask(tx, {

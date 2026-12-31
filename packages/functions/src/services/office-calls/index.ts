@@ -310,11 +310,12 @@ export class OfficeCallsService {
         : null;
     const who = await people(tasks.map((t: any) => t.ownerId));
     const owner = row.communicationOwner || DEFAULT_COMMUNICATION_OWNER;
-    const promised = updatesOff(row)
-      ? openPromiseOf(row)
-      : row.clientUpdateStoppedAt || heldAtFirm(row)
-        ? null
-        : row.nextClientUpdateDue;
+    const promised =
+      updatesOff(row) || row.clientUpdateStoppedAt
+        ? openPromiseOf(row)
+        : heldAtFirm(row)
+          ? null
+          : row.nextClientUpdateDue;
     // The request the client has to answer first, by the client's own date.
     const asked = isClosedCase(row)
       ? null

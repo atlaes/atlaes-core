@@ -63,6 +63,9 @@ export const CAPABILITIES = {
   'correction_holds.manage':
     'hold a released case for a correction or resume it',
   'correction_holds.settle': 'decide on a held case that was already posted',
+  /** GPR: rejections, objection deadlines (services/drv-rejections). */
+  'rejections.decide':
+    'record a rejection by the pension office or decide on its objection deadline',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */

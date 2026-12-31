@@ -225,7 +225,7 @@ export function buildFollowUps(
         push(
           'client_promise',
           c.openPromise,
-          `Case closed, but the client was promised news by ${dateDe(c.openPromise)}`,
+          `Updates ended, but the client was promised news by ${dateDe(c.openPromise)}`,
           c.communicationOwner
         );
       if (c.rejected) continue;

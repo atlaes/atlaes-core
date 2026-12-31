@@ -21,6 +21,7 @@
  * links to its release row.
  */
 
+import type { MatchEvidence } from '../../services/statement-import/gpr-match';
 import { sql } from 'drizzle-orm';
 import {
   boolean,
@@ -185,6 +186,8 @@ export const statementLines = claims.table(
     raw: jsonb('raw'),
     status: varchar('status', { length: 20 }).notNull(),
     matchReason: varchar('match_reason', { length: 20 }),
+    // GPR: what the rule compared (statement-import/gpr-match.ts, 0109).
+    matchEvidence: jsonb('match_evidence').$type<MatchEvidence>(),
     claimId: uuid('claim_id').references(() => claimsTable.id),
     suggestedClaimIds: jsonb('suggested_claim_ids').$type<string[]>(),
     // Free-text hint from the firm ("Suggest a case"); ATLAES decides.

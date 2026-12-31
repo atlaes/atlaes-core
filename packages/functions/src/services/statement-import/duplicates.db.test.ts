@@ -30,6 +30,7 @@ async function newCase(caseType = 'drv_refund') {
   n++;
   const lastName = `Yy${tag}${String.fromCharCode(64 + n)}`;
   const vsnr = `${20 + n}020280Y${600 + n}`;
+  const lawFirmRef = `${20000 + n}-26`;
   const [c] = await db
     .insert(claimsTable)
     .values({
@@ -39,6 +40,7 @@ async function newCase(caseType = 'drv_refund') {
       firstName: 'Test',
       lastName,
       vsnr,
+      lawFirmRef,
       lawFirmId: firmId,
       handlingRoute: 'law_firm',
     })
@@ -46,7 +48,7 @@ async function newCase(caseType = 'drv_refund') {
   return {
     id: c.id,
     row: (amount: string, day = '21.12.26') =>
-      `${day};ERSTATTUNG ${vsnr} ${lastName};DRV Bund;${amount}`,
+      `${day};ERSTATTUNG AZ ${lawFirmRef} ${vsnr} Test ${lastName};DRV Bund;${amount}`,
   };
 }
 const upload = (...rows: string[]) =>
@@ -199,6 +201,7 @@ describe('possible duplicates', () => {
         lineId: r.lines[0].id,
         claimId: a.id,
         adminId: caseManager,
+        note: 'Name in the bank letter',
       })
     ).rejects.toMatchObject({ status: 403 });
   });

@@ -10,9 +10,10 @@ import payoutApi, {
 } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { PayoutFrame } from './PayoutFrame';
+import { RefundDocuments } from './RefundDocuments';
 import { RefundHistory } from './RefundHistory';
 import { ReportAcknowledgement } from './ReportAcknowledgement';
-import { SIGN_COPY, eur, money, rateText } from './copy';
+import { SIGN_COPY, eur, money, notReturnedText, rateText } from './copy';
 import {
   RECEIVED_COPY,
   payoutStatus,
@@ -165,6 +166,7 @@ export function PayoutProgress({
   const status = payoutStatus(t);
   const preparing = status.key === 'preparing';
   const chip = CHIP[status.key];
+  const lessThanSigned = notReturnedText(t);
   const additional = !!data.history.find((h) => h.releaseId === t.releaseId)
     ?.additional;
 
@@ -234,18 +236,18 @@ export function PayoutProgress({
         </section>
       ))}
 
+      {lessThanSigned ? (
+        <p className="pay-body-text">{lessThanSigned}</p>
+      ) : null}
+
+      <RefundDocuments
+        releaseId={t.releaseId}
+        summary={t.summary}
+        onOpen={(load) => void open(load)}
+      />
+
       <div className="pay-doc-links">
-        {t.summary ? (
-          <button
-            type="button"
-            className="pay-link"
-            onClick={() =>
-              void open(() => payoutApi.transferReceiptUrl(t.releaseId))
-            }
-          >
-            {RECEIVED_COPY.summary}
-          </button>
-        ) : t.confirmations.length ? (
+        {t.summary ? null : t.confirmations.length ? (
           t.confirmations.map((c) => (
             <button
               key={c.part}
@@ -290,13 +292,6 @@ export function PayoutProgress({
                 </button>
               ))
           : null}
-        <button
-          type="button"
-          className="pay-link"
-          onClick={() => void open(() => payoutApi.signedZeUrl(t.releaseId))}
-        >
-          {RECEIVED_COPY.download}
-        </button>
         <Link href="/account" className="pay-link">
           {RECEIVED_COPY.back}
         </Link>

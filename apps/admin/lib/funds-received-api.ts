@@ -63,7 +63,7 @@ export interface BankStatement {
   /** complete null: imported before the rows of a file were counted. */
   check: { complete: boolean | null; reasons: string[] };
   /** Managers only. */
-  totals?: { credits: number; booked: number };
+  totals?: { credits: number; booked: number; outside: number };
 }
 
 export interface StatementRow {

@@ -15,7 +15,11 @@ import { officeCallPlans } from '../../drizzle/schema/office-calls';
 import { can } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { db } from '../../utils/db';
-import { claimCase, heldAtFirm } from '../client-updates/case-columns';
+import {
+  claimCase,
+  heldAtFirm,
+  OFFICE_REJECTION_STOP,
+} from '../client-updates/case-columns';
 import { FollowUpsService, type FollowUpItem } from '../follow-ups';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTasksService, type StaffTaskView } from '../staff-tasks';
@@ -124,6 +128,7 @@ export async function callItems(
         submissionDate: claimCase.submissionDate,
         nextClientUpdateDue: claimCase.nextClientUpdateDue,
         clientUpdateStoppedAt: claimCase.clientUpdateStoppedAt,
+        clientUpdateStopReason: claimCase.clientUpdateStopReason,
         lawFirmStoppedAt: claimCase.lawFirmStoppedAt,
         lawFirmSubmittedAt: claimCase.lawFirmSubmittedAt,
       })
@@ -183,7 +188,11 @@ export async function callItems(
       elapsedPercent:
         elapsedOf(c?.submissionDate ?? null, today)?.percent ?? null,
       promisedUpdate:
-        !c || c.clientUpdateStoppedAt || heldAtFirm(c)
+        !c ||
+        // What was promised stays due while a rejection is worked on.
+        (c.clientUpdateStoppedAt &&
+          c.clientUpdateStopReason !== OFFICE_REJECTION_STOP) ||
+        heldAtFirm(c)
           ? null
           : c.nextClientUpdateDue,
       lastResult: last

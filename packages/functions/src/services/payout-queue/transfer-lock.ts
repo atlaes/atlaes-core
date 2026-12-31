@@ -31,6 +31,7 @@ export async function lockForTransfer(
       claimId: payoutReleases.claimId,
       status: payoutReleases.status,
       heldAt: payoutReleases.heldAt,
+      stoppedAt: payoutReleases.assignmentStoppedAt,
       instructionVersion: payoutReleases.instructionVersion,
     })
     .from(payoutReleases)
@@ -45,7 +46,11 @@ export async function lockForTransfer(
   const replaced = await replacedSent([releaseId], tx);
   return {
     signed: release.status === 'signed',
-    held: !!release.heldAt || !!claim?.heldAt || replaced.size > 0,
+    held:
+      !!release.heldAt ||
+      !!release.stoppedAt ||
+      !!claim?.heldAt ||
+      replaced.size > 0,
     instructionVersion: release.instructionVersion,
   };
 }

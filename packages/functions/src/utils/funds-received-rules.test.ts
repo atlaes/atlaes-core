@@ -23,6 +23,7 @@ import {
   questionsToAsk,
   statementState,
   statementWarnings,
+  totalsText,
   uploadText,
   visibleTabs,
 } from '../../../../apps/admin/lib/funds-received-rules';
@@ -90,8 +91,11 @@ describe('tabs', () => {
       'All payments',
       'Bank statements',
       'Small refunds',
+      'Old process',
     ]);
-    expect(visibleTabs(caseManager)).toHaveLength(3);
+    expect(visibleTabs(caseManager).map((t) => t.key)).not.toContain(
+      'small-refunds'
+    );
     expect(openTab('small-refunds', caseManager)).toBe('attention');
     expect(openTab('small-refunds', manager)).toBe('small-refunds');
     expect(openTab('statements', caseManager)).toBe('statements');
@@ -386,5 +390,15 @@ describe('what confirming would do', () => {
       'Outgoing amounts have a minus; every other amount came in.',
       '"Typ" says nothing about the direction.',
     ]);
+  });
+});
+
+describe('the totals of a statement', () => {
+  it('name what was handled outside the platform, if anything was', () => {
+    const t = { credits: 300, booked: 200, outside: 0 };
+    expect(totalsText(t)).toMatch(/300\.00 received, .*200\.00 on cases$/);
+    expect(totalsText({ ...t, outside: 100 })).toMatch(
+      /on cases, .*100\.00 handled outside the platform$/
+    );
   });
 });

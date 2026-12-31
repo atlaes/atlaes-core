@@ -26,6 +26,7 @@ async function newCase() {
   n++;
   const lastName = `Dd${tag}${String.fromCharCode(64 + n)}`;
   const vsnr = `${40 + n}040480D${800 + n}`;
+  const lawFirmRef = `${20000 + n}-26`;
   const [c] = await db
     .insert(claimsTable)
     .values({
@@ -35,11 +36,12 @@ async function newCase() {
       firstName: 'Test',
       lastName,
       vsnr,
+      lawFirmRef,
       lawFirmId: firmId,
       handlingRoute: 'law_firm',
     })
     .returning();
-  return { id: c.id, text: `${vsnr} ${lastName}` };
+  return { id: c.id, text: `AZ ${lawFirmRef} ${vsnr} Test ${lastName}` };
 }
 const csv = (header: string, ...rows: string[]) =>
   Buffer.from([header, ...rows].join('\n'));

@@ -308,6 +308,7 @@ export class InvoicingService {
       .select({
         status: payoutReleases.status,
         matchedAt: payoutReleases.matchedAt,
+        stoppedAt: payoutReleases.assignmentStoppedAt,
       })
       .from(payoutReleases)
       .where(eq(payoutReleases.id, releaseId))
@@ -315,6 +316,8 @@ export class InvoicingService {
       .for('share');
     if (!release) return null;
     if (release.status === 'cancelled') return 'The release was cancelled';
+    if (release.stoppedAt)
+      return 'The payout is stopped until a manager has decided whether the payment belongs to this case';
     if (
       release.status === 'open' &&
       !release.matchedAt &&

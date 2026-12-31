@@ -31,6 +31,12 @@
  * - "payout_completion": from which transfer date on a payout completes by
  *   itself as "No issue reported" (handover v1.2 ch. 09). Off until a manager
  *   sets the date, so that no old case completes at a deploy.
+ * - "review_invitation": GPR review invitation: from which day on, and
+ *   whether it leads to Google or ProvenExpert. Off until a manager sets the
+ *   day, so that no old payout is invited at a deploy.
+ * - "refund_confirmation": from which completion day on the confirmation
+ *   document of a payout is created, and the record that Vividius approved
+ *   its text. Without that record none is created, whatever the date says.
  * - "staff_task_owners": who gets a new automatic staff task, per type
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
@@ -73,6 +79,8 @@ import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
+import { todayBerlin } from './payout-flow/deadlines';
+import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
 
 const line = (max: number) =>
   z
@@ -160,6 +168,17 @@ export const refundDocumentsSettingSchema = z.object({
     })
     .nullable()
     .default(null),
+  /** Staff who take the task over on the escalation day (staff user ids). */
+  escalateTo: z
+    .object({
+      first: z.string().uuid().nullable().default(null),
+      /** When the first person had the task already. */
+      second: z.string().uuid().nullable().default(null),
+    })
+    .refine((p) => !p.first || p.first !== p.second, {
+      message: 'Choose two different people',
+    })
+    .default({}),
 });
 export type RefundDocumentsSetting = z.output<
   typeof refundDocumentsSettingSchema
@@ -303,6 +322,131 @@ export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
 export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
   summitFxStallSettingSchema.parse({});
 
+const optionalUrl = (hosts: RegExp, what: string) =>
+  z
+    .string()
+    .trim()
+    .url('Enter a full URL')
+    .max(500)
+    .refine((u) => {
+      try {
+        const { protocol, hostname } = new URL(u);
+        return protocol === 'https:' && hosts.test(hostname);
+      } catch {
+        return false;
+      }
+    }, `Enter the https address of the ${what} page`)
+    .nullable()
+    .default(null);
+
+/** GPR review invitation E5 (services/payout-emails/review-invitation.ts). */
+export const reviewInvitationSettingSchema = z
+  .object({
+    /** Payouts from this day on; null = off. */
+    startsOn: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a date')
+      .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date')
+      .nullable()
+      .default(null),
+    destination: z.enum(['google', 'provenexpert']).default('google'),
+    googleUrl: optionalUrl(
+      /^((www\.|search\.|maps\.)?google\.[a-z.]{2,6}|g\.page|maps\.app\.goo\.gl|g\.co)$/,
+      'Google review'
+    ),
+    provenExpertUrl: optionalUrl(
+      /^(www\.)?provenexpert\.(com|de)$/,
+      'ProvenExpert'
+    ),
+  })
+  .superRefine((v, ctx) => {
+    const field = v.destination === 'google' ? 'googleUrl' : 'provenExpertUrl';
+    if (v.startsOn && !v[field])
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [field],
+        message: 'Enter the address of the chosen review page first',
+      });
+  });
+export type ReviewInvitationSetting = z.output<
+  typeof reviewInvitationSettingSchema
+>;
+export const DEFAULT_REVIEW_INVITATION: ReviewInvitationSetting =
+  reviewInvitationSettingSchema.parse({});
+
+/** GPR: the confirmation document of a completed payout (ch. 08). */
+export const refundConfirmationSettingSchema = z.object({
+  /** Payouts completed from this day on; null = off. */
+  startsOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a date')
+    .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date')
+    .nullable()
+    .default(null),
+  /** "Wording approved by the firm"; null: not recorded. */
+  approval: z
+    .object({
+      /** The text the approval is for (refund-confirmation-version.ts). */
+      textVersion: z.string().min(1).max(60),
+      approvedOn: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the day of the approval')
+        .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date'),
+      note: z
+        .string()
+        .trim()
+        .min(10, 'Enter how the firm gave its approval')
+        .max(1000),
+      /** Set by the server. */
+      recordedAt: z.string().optional(),
+      recordedBy: z.string().optional(),
+    })
+    .nullable()
+    .default(null),
+});
+export type RefundConfirmationSetting = z.output<
+  typeof refundConfirmationSettingSchema
+>;
+export const DEFAULT_REFUND_CONFIRMATION: RefundConfirmationSetting =
+  refundConfirmationSettingSchema.parse({});
+/** First completion day with a document; null: off, or the text of today is
+ * not approved. */
+export const refundConfirmationFrom = (
+  v: RefundConfirmationSetting
+): string | null =>
+  v.approval?.textVersion === REFUND_CONFIRMATION_VERSION ? v.startsOn : null;
+
+/** The approval as it is stored: new ones are for the text of today only. */
+function recordedApproval(
+  input: RefundConfirmationSetting,
+  before: unknown,
+  actor: Actor,
+  now: Date
+): RefundConfirmationSetting {
+  const a = input.approval;
+  if (!a) return input;
+  const stands =
+    refundConfirmationSettingSchema.safeParse(before).data?.approval;
+  if (
+    stands &&
+    stands.textVersion === a.textVersion &&
+    stands.approvedOn === a.approvedOn &&
+    stands.note === a.note
+  )
+    return { ...input, approval: stands };
+  const refuse = (path: string, message: string): never => {
+    throw new OpsSettingsError(message, [{ path, message }]);
+  };
+  if (a.textVersion !== REFUND_CONFIRMATION_VERSION)
+    refuse('approval', 'The text has changed. Reload and check the approval');
+  if (a.approvedOn > todayBerlin(now))
+    refuse('approval.approvedOn', 'The approval cannot be in the future');
+  return {
+    ...input,
+    approval: { ...a, recordedAt: now.toISOString(), recordedBy: actor.id },
+  };
+}
+
 export const payoutCompletionSettingSchema = z.object({
   /** Final transfers from this day on; null = off. */
   startsOn: z
@@ -397,6 +541,9 @@ export const staffTaskOwnersSettingSchema = z.object({
   /** A German reader: a manager, or named in `letter_translation`. */
   letter_original: taskOwner,
   outside_payment: taskOwner,
+  /** Senior person for rejections and objection deadlines; a manager. */
+  rejection_review: taskOwner,
+  objection_deadline: taskOwner,
   payout_alert: taskOwner,
   /** Only a manager may decide. */
   possible_duplicate: taskOwner,
@@ -422,7 +569,11 @@ export const DEFAULT_STAFF_TASK_OWNERS: StaffTaskOwnersSetting =
 
 type TargetType = Exclude<
   keyof StaffTaskOwnersSetting,
-  'privacy_request' | 'retention_review' | 'pension_office_call'
+  | 'privacy_request'
+  | 'retention_review'
+  | 'pension_office_call'
+  | 'rejection_review'
+  | 'objection_deadline'
 >;
 const taskTarget = (type: TargetType) =>
   days(30).default(STAFF_TASK_TYPES[type].targetWorkingDays);
@@ -640,6 +791,16 @@ const SETTINGS = {
     schema: applicationRemindersSettingSchema,
     fallback: DEFAULT_APPLICATION_REMINDERS as unknown,
   },
+  review_invitation: {
+    label: 'Review invitation destination (GPR)',
+    schema: reviewInvitationSettingSchema,
+    fallback: DEFAULT_REVIEW_INVITATION as unknown,
+  },
+  refund_confirmation: {
+    label: 'Confirmation document after a payout (GPR)',
+    schema: refundConfirmationSettingSchema,
+    fallback: DEFAULT_REFUND_CONFIRMATION as unknown,
+  },
   staff_task_owners: {
     label: 'Who gets new automatic tasks',
     schema: staffTaskOwnersSettingSchema,
@@ -707,6 +868,8 @@ export interface OpsSettingView {
   source: 'admin' | 'default';
   updatedAt: string | null;
   updatedByEmail: string | null;
+  /** refund_confirmation: the text an approval is recorded for. */
+  textVersion?: string;
 }
 
 export interface Actor {
@@ -763,16 +926,17 @@ async function load(): Promise<Map<string, OpsSettingView>> {
 }
 
 function view(key: OpsSettingKey, rows: Map<string, OpsSettingView>) {
-  return (
-    rows.get(key) ?? {
-      key,
-      label: SETTINGS[key].label,
-      value: SETTINGS[key].fallback,
-      source: 'default' as const,
-      updatedAt: null,
-      updatedByEmail: null,
-    }
-  );
+  const found = rows.get(key) ?? {
+    key,
+    label: SETTINGS[key].label,
+    value: SETTINGS[key].fallback,
+    source: 'default' as const,
+    updatedAt: null,
+    updatedByEmail: null,
+  };
+  return key === 'refund_confirmation'
+    ? { ...found, textVersion: REFUND_CONFIRMATION_VERSION }
+    : found;
 }
 
 /** Multiline postal block: name, optional c/o line, street, "PLZ City". */
@@ -903,6 +1067,28 @@ export class OpsSettingsService {
     }
   }
 
+  /** Fails to "off": nobody is invited on a setting that was not read. */
+  static async reviewInvitation(): Promise<ReviewInvitationSetting> {
+    try {
+      return view('review_invitation', await load())
+        .value as ReviewInvitationSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_REVIEW_INVITATION;
+    }
+  }
+
+  /** Fails to "off", like the above. */
+  static async refundConfirmation(): Promise<RefundConfirmationSetting> {
+    try {
+      return view('refund_confirmation', await load())
+        .value as RefundConfirmationSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_REFUND_CONFIRMATION;
+    }
+  }
+
   /** Fails to "off": nothing completes on a setting that was not read. */
   static async payoutCompletion(): Promise<PayoutCompletionSetting> {
     try {
@@ -933,6 +1119,17 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_APPLICATION_REMINDERS;
+    }
+  }
+
+  /** Who gets a new automatic staff task, per type. */
+  static async staffTaskOwners(): Promise<StaffTaskOwnersSetting> {
+    try {
+      return view('staff_task_owners', await load())
+        .value as StaffTaskOwnersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_STAFF_TASK_OWNERS;
     }
   }
 
@@ -1100,18 +1297,37 @@ export class OpsSettingsService {
       .select({ value: opsSettings.value })
       .from(opsSettings)
       .where(eq(opsSettings.key, key));
+    if (key === 'review_invitation') {
+      // Nobody paid in the past is invited; a date that stands may stay.
+      const { startsOn } = parsed.data as ReviewInvitationSetting;
+      const stands = (before?.value as Partial<ReviewInvitationSetting>)
+        ?.startsOn;
+      if (startsOn && startsOn !== stands && startsOn < todayBerlin(now)) {
+        const message = 'The start date cannot be in the past';
+        throw new OpsSettingsError(message, [{ path: 'startsOn', message }]);
+      }
+    }
+    const value =
+      key === 'refund_confirmation'
+        ? recordedApproval(
+            parsed.data as RefundConfirmationSetting,
+            before?.value,
+            actor,
+            now
+          )
+        : parsed.data;
     await db
       .insert(opsSettings)
-      .values({ key, value: parsed.data, updatedBy: actor.id, updatedAt: now })
+      .values({ key, value, updatedBy: actor.id, updatedAt: now })
       .onConflictDoUpdate({
         target: opsSettings.key,
-        set: { value: parsed.data, updatedBy: actor.id, updatedAt: now },
+        set: { value, updatedBy: actor.id, updatedAt: now },
       });
     await db.insert(auditLogs).values({
       userId: actor.id,
       action: 'ops_setting_updated',
       resource: 'ops_setting',
-      details: { key, before: before?.value ?? null, after: parsed.data },
+      details: { key, before: before?.value ?? null, after: value },
       ipAddress: actor.ipAddress ?? null,
       userAgent: actor.userAgent ?? null,
     });

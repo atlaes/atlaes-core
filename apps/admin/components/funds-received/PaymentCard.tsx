@@ -125,7 +125,7 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
       <Button
         size="sm"
         variant="primary"
-        disabled={assign.isPending}
+        disabled={note.trim().length < 3 || assign.isPending}
         onClick={() => {
           setReason('');
           setEvidence('');
@@ -142,6 +142,11 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
       {l.payer && (
         <p className="text-sm text-gray-700">
           <span className="text-gray-500">Payer:</span> {l.payer}
+        </p>
+      )}
+      {l.matchWhy && !l.resolutionNote && (
+        <p className="break-words rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700">
+          {l.matchWhy}
         </p>
       )}
       {l.resolutionNote && (
@@ -211,10 +216,23 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
               <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
                 Assign to a case
               </h3>
+              <Field
+                label="Why does this payment belong to the case?"
+                htmlFor={`note-${l.id}`}
+              >
+                <input
+                  id={`note-${l.id}`}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="e.g. AZ in the reference, checked against the Bescheid"
+                  className={inputClass}
+                />
+              </Field>
               {l.suggestions.length > 0 && (
                 <div>
                   <p className="text-xs text-gray-500">
-                    Cases that fit the reference
+                    Cases this payment may belong to. Nothing is booked until
+                    you assign it.
                   </p>
                   <ul className="divide-y divide-gray-100">
                     {l.suggestions.map(pick)}
@@ -243,15 +261,6 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
                   {search.data.map(pick)}
                 </ul>
               )}
-              <Field label="Note (optional)" htmlFor={`note-${l.id}`}>
-                <input
-                  id={`note-${l.id}`}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="e.g. AZ in the reference, checked against the Bescheid"
-                  className={inputClass}
-                />
-              </Field>
               {question === 'second_payment_waits' && (
                 <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
                   {assign.error?.response?.data?.error}

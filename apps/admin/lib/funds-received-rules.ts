@@ -15,7 +15,12 @@ import type {
 } from './funds-received-api';
 import type { UnmatchedPayment } from './reconciliation-api';
 
-export type FundsTab = 'attention' | 'all' | 'statements' | 'small-refunds';
+export type FundsTab =
+  | 'attention'
+  | 'all'
+  | 'statements'
+  | 'small-refunds'
+  | 'old-process';
 export const FUNDS_TABS: {
   key: FundsTab;
   label: string;
@@ -30,6 +35,7 @@ export const FUNDS_TABS: {
     label: 'Small refunds',
     capability: 'finance.view',
   },
+  { key: 'old-process', label: 'Old process', capability: 'cases.work' },
 ];
 
 type Can = (capability: string) => boolean;
@@ -151,6 +157,16 @@ export function outcomeText(s: BankStatement): string {
   const rows = `${s.rows} ${s.rows === 1 ? 'row' : 'rows'}`;
   return parts.length ? `${rows}: ${parts.join(', ')}` : rows;
 }
+
+/** Money handled outside the platform is accounted for, not missing. */
+export const totalsText = (t: NonNullable<BankStatement['totals']>): string =>
+  [
+    `${eur(t.credits)} received`,
+    `${eur(t.booked)} on cases`,
+    t.outside > 0 && `${eur(t.outside)} handled outside the platform`,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
 const PAYOUTS: Record<NonNullable<IncomingPayment['payout']>, string> = {
   waiting_for_decision: 'Waits for the match with the decision',

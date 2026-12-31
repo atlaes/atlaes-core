@@ -53,3 +53,45 @@ export function signaturePng(w = 120, h = 40): string {
   ]);
   return 'data:image/png;base64,' + buf.toString('base64');
 }
+
+/**
+ * A payment that came back: all of it is with the law firm again, and a
+ * manager lets it be sent once more.
+ */
+export async function resendReturned(
+  claimId: string,
+  releaseId: string,
+  actor: { id: string }
+): Promise<void> {
+  const { ReturnedPaymentService } =
+    await import('../services/payout-flow/returned-payments');
+  const open = async () =>
+    (await ReturnedPaymentService.views(claimId))[releaseId];
+  await ReturnedPaymentService.check(
+    claimId,
+    releaseId,
+    {
+      location: 'law_firm',
+      returnedAmount: (await open()).open!.sentEur,
+      returnedOn: null,
+      evidence: 'Statement of the law firm',
+      atlaesError: false,
+    },
+    actor
+  );
+  const v = await open();
+  await ReturnedPaymentService.authorise(
+    claimId,
+    releaseId,
+    {
+      note: 'Checked the bank details',
+      bankDetailsChecked: true,
+      seen: {
+        returnId: v.open!.id,
+        instructionVersion: v.instructionVersion,
+        retryEur: v.proposedEur!,
+      },
+    },
+    actor
+  );
+}
