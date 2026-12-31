@@ -701,6 +701,35 @@ describe('requests to the client', () => {
     ).toBe(404);
   });
 
+  it('its first date, corrected, leaves the date of a newer reminder', async () => {
+    const c = await newCase();
+    const l = await filed(c);
+    const {
+      requestIds: [requestId],
+    } = await ask(c, l.id, {
+      items: [{ text: 'Please send your P45', accepts: 'files' }],
+      officeDeadline: inDays(20),
+    });
+    const { id } = (await api('GET', l.id)).body.actions[0];
+    const reminder = await filed(c, dated(c, -2));
+    await api('POST', reminder.id, '/links', {
+      actionId: id,
+      role: 'reminder',
+      deadline: inDays(12),
+    });
+    await StaffRequests.setDates(
+      requestId,
+      { officeDeadline: inDays(18), reason: 'Mistyped' },
+      staff()
+    );
+    const [action] = (await api('GET', l.id)).body.actions;
+    expect(action.currentDeadline).toBe(inDays(12));
+    expect((await actionTask(id)).hardDeadline).toBe(inDays(12));
+    expect(
+      await one(letterActionLinks, eq(letterActionLinks.actionId, id))
+    ).toMatchObject({ deadline: inDays(12) });
+  });
+
   it('a finished letter gets none', async () => {
     const c = await newCase();
     const l = await filed(c);
