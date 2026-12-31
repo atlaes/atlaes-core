@@ -99,6 +99,8 @@ export const partnerTerms = shared.table(
     }).$type<CountedEvent>(),
     startsOn: date('starts_on'),
     note: text('note'),
+    /** Entered after its start date: why (migration 0155). */
+    backdatedReason: text('backdated_reason'),
     createdBy: staff('created_by'),
     createdAt: at('created_at').notNull().defaultNow(),
     withdrawnAt: at('withdrawn_at'),

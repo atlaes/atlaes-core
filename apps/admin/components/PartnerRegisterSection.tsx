@@ -349,6 +349,7 @@ function Terms({ partner: p }: { partner: ManagedPartner }) {
     countedEvent: '' as CountedEvent | '',
     startsOn: '',
     note: '',
+    reason: '',
   };
   const [form, setForm] = useState(empty);
   const [withdrawing, setWithdrawing] = useState<string | null>(null);
@@ -357,6 +358,7 @@ function Terms({ partner: p }: { partner: ManagedPartner }) {
   const today = new Date().toLocaleDateString('en-CA', {
     timeZone: 'Europe/Berlin',
   });
+  const backdated = !!form.startsOn && form.startsOn < today;
   const field = (key: keyof typeof empty) => ({
     id: `${p.id}-terms-${key}`,
     value: form[key],
@@ -384,6 +386,12 @@ function Terms({ partner: p }: { partner: ManagedPartner }) {
               ({termsState(t, p.terms, today)})
             </span>
             {t.note && <span className="text-gray-500"> {t.note}</span>}
+            {t.backdatedReason && (
+              <span className="text-gray-500">
+                {' '}
+                Entered later: {t.backdatedReason}
+              </span>
+            )}
             {t.withdrawnReason && (
               <span className="text-gray-500"> {t.withdrawnReason}</span>
             )}
@@ -460,11 +468,24 @@ function Terms({ partner: p }: { partner: ManagedPartner }) {
         <Field label="Note" htmlFor={`${p.id}-terms-note`}>
           <input {...field('note')} maxLength={2000} />
         </Field>
+        {backdated && (
+          <Field
+            label="Why a start in the past"
+            htmlFor={`${p.id}-terms-reason`}
+            hint="Changes earlier reports, which will say so"
+          >
+            <input {...field('reason')} maxLength={500} />
+          </Field>
+        )}
       </div>
       <Button
         size="sm"
         className="mt-2"
-        disabled={save.isPending || !Object.values(form).some((v) => v.trim())}
+        disabled={
+          save.isPending ||
+          !Object.values(form).some((v) => v.trim()) ||
+          (backdated && form.reason.trim().length < 3)
+        }
         onClick={() =>
           save.mutate(
             () =>
@@ -475,6 +496,7 @@ function Terms({ partner: p }: { partner: ManagedPartner }) {
                 countedEvent: form.countedEvent || null,
                 startsOn: form.startsOn || null,
                 note: form.note.trim() || null,
+                reason: backdated ? form.reason.trim() : null,
               }),
             { onSuccess: () => setForm(empty) }
           )

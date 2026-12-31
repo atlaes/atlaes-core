@@ -25,6 +25,7 @@ import {
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import { isMissingTable } from '../utils/missing-table';
+import { todayBerlin } from './payout-flow/deadlines';
 import {
   PARTNER_KINDS,
   buildRegister,
@@ -202,7 +203,20 @@ export const termsSchema = z
     countedEvent: z.enum(COUNTED_EVENTS).nullish(),
     startsOn: isoDay.nullish(),
     note: text(2000),
+    /** Needed when the terms start in the past. */
+    reason: text(500),
   })
+  .refine(
+    (v) =>
+      !v.startsOn ||
+      v.startsOn >= todayBerlin() ||
+      (v.reason?.length ?? 0) >= 3,
+    {
+      message:
+        'These terms start in the past and change earlier reports: give a reason',
+      path: ['reason'],
+    }
+  )
   .refine((v) => !(v.ratePercent && v.rateEur), {
     message: 'Enter a percentage or an amount, not both',
     path: ['rateEur'],
@@ -424,9 +438,11 @@ export async function removePartnerLink(
 
 export async function addPartnerTerms(
   partner: string,
-  input: z.output<typeof termsSchema>,
+  { reason, ...input }: z.output<typeof termsSchema>,
   actorId: string
 ): Promise<ChangeResult> {
+  const backdatedReason =
+    input.startsOn && input.startsOn < todayBerlin() ? reason : null;
   return db.transaction(async (tx: any): Promise<ChangeResult> => {
     const [known] = await tx
       .select({ id: partners.id })
@@ -435,8 +451,12 @@ export async function addPartnerTerms(
     if (!known) return 'not_found';
     await tx
       .insert(partnerTerms)
-      .values({ ...input, partner, createdBy: actorId });
-    await audit(tx, actorId, 'partner_terms_added', { partner, ...input });
+      .values({ ...input, backdatedReason, partner, createdBy: actorId });
+    await audit(tx, actorId, 'partner_terms_added', {
+      partner,
+      ...input,
+      backdatedReason,
+    });
     return 'ok';
   });
 }

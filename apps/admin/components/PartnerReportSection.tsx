@@ -5,9 +5,13 @@ import { useQuery } from '@tanstack/react-query';
 import {
   getPartnerReport,
   type PartnerCounts,
-  type TermsView,
+  type PartnerReportRow,
 } from '@/lib/partner-register-api';
-import { recentQuarters, termsText } from '@/lib/partner-rules';
+import {
+  recentQuarters,
+  termsChangeText,
+  termsLines,
+} from '@/lib/partner-rules';
 import {
   ErrorText,
   Spinner,
@@ -27,7 +31,13 @@ const berlinToday = () =>
 const counted = (all: number, used: number) =>
   all === used ? String(all) : `${all} (${used} count)`;
 
-function Counts({ c, terms }: { c: PartnerCounts; terms: TermsView }) {
+function Counts({
+  c,
+  periods = [],
+}: {
+  c: PartnerCounts;
+  periods?: PartnerReportRow['termsPeriods'];
+}) {
   return (
     <>
       <Td align="right">{counted(c.persons, c.personsCounted)}</Td>
@@ -39,9 +49,14 @@ function Counts({ c, terms }: { c: PartnerCounts; terms: TermsView }) {
       <Td align="right">€{c.feeNetEur}</Td>
       <Td align="right">{c.onHold}</Td>
       <Td nowrap={false}>
-        <span className={terms.status === 'missing' ? 'text-amber-700' : ''}>
-          {termsText(terms)}
-        </span>
+        {termsLines(periods, formatDate).map((l) => (
+          <span
+            key={l.text}
+            className={l.missing ? 'block text-amber-700' : 'block'}
+          >
+            {l.text}
+          </span>
+        ))}
       </Td>
     </>
   );
@@ -101,27 +116,46 @@ export function PartnerReportSection() {
                     {r.label}
                     {r.inactiveSince ? ' (inactive)' : ''}
                   </Td>
-                  <Counts c={r} terms={r.terms} />
+                  <Counts c={r} periods={r.termsPeriods} />
                 </tr>
                 {r.placements.length > 1 &&
                   r.placements.map((p) => (
                     <tr key={p.placement ?? ''} className="text-xs">
                       <Td className="pl-8">{p.placement ?? 'no placement'}</Td>
-                      <Counts c={p} terms={p.terms} />
+                      <Counts c={p} periods={p.termsPeriods} />
                     </tr>
                   ))}
+                {r.termsChanges.length > 0 && (
+                  <tr className="text-xs text-amber-700">
+                    <td colSpan={10} className="px-3 py-2 pl-8">
+                      The terms for this quarter were changed afterwards:
+                      {r.termsChanges.map((c) => (
+                        <span key={`${c.action}${c.at}`} className="block">
+                          {termsChangeText(c, formatDate)}
+                        </span>
+                      ))}
+                    </td>
+                  </tr>
+                )}
               </Fragment>
             ))}
+            <tr className="font-medium">
+              <Td>All partners</Td>
+              <Counts c={report.data.totals} />
+            </tr>
           </TableBody>
         </Table>
       )}
       <p className="mt-2 max-w-3xl text-xs text-gray-500">
-        A person counts once, in the quarter of the first enquiry; asking for a
-        guide alone does not count. Website only: no link, tag or placement of
-        the partner is known, so it earns no commission. A refund counts on the
-        day the client confirmed that the money arrived. Our fee is without VAT
-        and only covers refunds that count. The platform does not record whether
-        the fee was collected: check that before you pay a partner.
+        A person counts in the quarter of the first enquiry, for the partner of
+        their refund; asking for a guide alone does not count. With refunds
+        under two partners, for example an own one and a widow&apos;s claim, a
+        person is listed under both and once in the total. Several claims for
+        one refund count once. Website only: no link, tag or placement of the
+        partner is known, so it earns no commission. A refund counts on the day
+        the client confirmed that the money arrived. Our fee is without VAT and
+        only covers refunds that count. The platform does not record whether the
+        fee was collected: check that before you pay a partner.
       </p>
     </section>
   );

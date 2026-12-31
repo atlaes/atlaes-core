@@ -86,10 +86,11 @@ async function run(problem: NoteProblem) {
   const review = await runReviewDaily(problem);
   const identityInvitations = await runInvitations(problem);
   const paperOriginals = await runPaperOriginalsDaily(problem);
-  const milestones = await runMilestonesDaily(problem);
   try {
     const result = await ClientUpdatesService.runDaily();
     const staffTasks = await runTasksDaily(problem);
+    // Last: it reads every claim, and may not hold up the others.
+    const milestones = await runMilestonesDaily(problem);
     return {
       statusCode: 200,
       body: JSON.stringify({
@@ -107,6 +108,7 @@ async function run(problem: NoteProblem) {
     logger.error('Client updates cron failed', toErrorMeta(error));
     problem('Client updates', error);
     const staffTasks = await runTasksDaily(problem);
+    const milestones = await runMilestonesDaily(problem);
     return {
       statusCode: 500,
       body: JSON.stringify({

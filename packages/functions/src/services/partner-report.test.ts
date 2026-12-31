@@ -5,11 +5,11 @@ import {
   currentQuarter,
   netCents,
   parseQuarter,
-  termsOn,
   termsView,
   type ClaimFact,
   type ContactFact,
 } from './partner-report';
+import { termsOn } from './partner-terms';
 
 const range = parseQuarter('2026-Q4')!;
 const terms = (o: Partial<PartnerTermsRow>): PartnerTermsRow => ({
@@ -21,6 +21,7 @@ const terms = (o: Partial<PartnerTermsRow>): PartnerTermsRow => ({
   countedEvent: null,
   startsOn: null,
   note: null,
+  backdatedReason: null,
   createdBy: null,
   createdAt: new Date('2026-01-01'),
   withdrawnAt: null,
@@ -38,8 +39,15 @@ const contact = (o: Partial<ContactFact>): ContactFact => ({
   websiteOnly: false,
   ...o,
 });
+let n = 0;
+// Each a refund of its own, unless a test says otherwise.
 const claim = (o: Partial<ClaimFact>): ClaimFact => ({
   person: 'p1',
+  refund: `r${n++}`,
+  own: true,
+  corrected: false,
+  introducedOn: null,
+  createdOn: '2026-11-02',
   partner: 'creet',
   placement: 'creet',
   orderedOn: '2026-11-03',
@@ -49,13 +57,14 @@ const claim = (o: Partial<ClaimFact>): ClaimFact => ({
   releases: [],
   ...o,
 });
-const build = (
+const report = (
   contacts: ContactFact[],
   claims: ClaimFact[] = [],
-  all: PartnerTermsRow[] = []
-) => {
-  const rows = buildPartnerReport({
-    range,
+  all: PartnerTermsRow[] = [],
+  when = range
+) =>
+  buildPartnerReport({
+    range: when,
     partners: [
       { id: 'creet', label: 'Creet', terms: 'paid' },
       { id: 'phoebe', label: 'Phoebe', terms: 'paid' },
@@ -64,9 +73,10 @@ const build = (
     terms: all,
     contacts,
     claims,
+    staffNames: new Map([['m1', 'Test Manager']]),
   });
-  return Object.fromEntries(rows.map((r) => [r.partner, r]));
-};
+const build = (...args: Parameters<typeof report>) =>
+  Object.fromEntries(report(...args).rows.map((r) => [r.partner, r]));
 
 describe('partner report', () => {
   it('uses Berlin calendar quarters', () => {
@@ -200,6 +210,153 @@ describe('partner report', () => {
       completedCounted: 0,
       feeNetEur: '0.00',
     });
+  });
+
+  it('follows a correction to no partner', () => {
+    const r = report(
+      [contact({}), contact({ account: true })],
+      [claim({ partner: null, placement: null, corrected: true })]
+    );
+    expect(r.rows[0]).toMatchObject({ persons: 0, personsCounted: 0 });
+    expect(r.totals).toMatchObject({ persons: 0, orders: 0 });
+    // The same where only the account was corrected.
+    expect(
+      build([contact({}), contact({ account: true, partner: null })]).creet
+        .persons
+    ).toBe(0);
+  });
+
+  it('moves person and order together to the corrected partner', () => {
+    // The account stays with Creet, because of a VBL claim.
+    const r = build(
+      [contact({}), contact({ account: true })],
+      [
+        claim({
+          partner: 'phoebe',
+          placement: null,
+          corrected: true,
+          introducedOn: '2026-10-20',
+        }),
+      ]
+    );
+    expect(r.creet).toMatchObject({ persons: 0, orders: 0 });
+    expect(r.phoebe).toMatchObject({ persons: 1, orders: 1 });
+  });
+
+  it('shows a person with refunds under two partners at each, once in total', () => {
+    const r = report(
+      [contact({ account: true })],
+      [claim({}), claim({ own: false, partner: 'phoebe', placement: null })]
+    );
+    expect(r.rows[0]).toMatchObject({ persons: 1, orders: 1 });
+    expect(r.rows[1]).toMatchObject({ persons: 1, orders: 1 });
+    expect(r.totals).toMatchObject({
+      persons: 1,
+      personsCounted: 1,
+      orders: 2,
+    });
+    // Two refunds under one partner, at two placements.
+    const two = report(
+      [contact({ account: true })],
+      [claim({}), claim({ own: false, placement: 'creet-blog' })]
+    );
+    expect(two.rows[0]).toMatchObject({ persons: 1, orders: 2 });
+    expect(two.rows[0].placements.map((p) => p.persons)).toEqual([1, 1]);
+  });
+
+  it('counts several claims for one refund once', () => {
+    const paid = {
+      receiptConfirmedOn: '2026-12-01',
+      closedUnconfirmedOn: null,
+      feeNetCents: 100,
+    };
+    const claims = [
+      claim({ refund: 'own', orderedOn: '2026-10-01', open: true }),
+      claim({ refund: 'own', orderedOn: '2026-12-01', releases: [paid] }),
+    ];
+    expect(build([contact({})], claims).creet).toMatchObject({
+      persons: 1,
+      orders: 1,
+      ordersCounted: 1,
+      pending: 0,
+      completed: 1,
+      feeNetEur: '1.00',
+    });
+    // Ordered again a quarter later: not a new order.
+    expect(
+      build([], [{ ...claims[0], orderedOn: '2026-09-30' }, claims[1]]).creet
+        .orders
+    ).toBe(0);
+    // One of them disputed: the refund does not count.
+    expect(
+      build([contact({})], [{ ...claims[0], onHold: true }, claims[1]]).creet
+    ).toMatchObject({
+      personsCounted: 0,
+      orders: 1,
+      ordersCounted: 0,
+      completedCounted: 0,
+      feeNetEur: '0.00',
+      onHold: 1,
+    });
+  });
+
+  it('shows a quarter with the terms of each part of it', () => {
+    const q2 = parseQuarter('2026-Q2')!;
+    const first = terms({
+      id: 'a',
+      rateEur: '75.00',
+      countedEvent: 'order',
+      startsOn: '2026-01-01',
+      createdAt: new Date('2025-12-20'),
+    });
+    const second = terms({
+      id: 'b',
+      rateEur: '20.00',
+      countedEvent: 'order',
+      startsOn: '2026-05-15',
+      createdAt: new Date('2026-05-10'),
+    });
+    const at = (quarter: string, all: PartnerTermsRow[]) =>
+      build([], [], all, parseQuarter(quarter)!).creet;
+    const r = at('2026-Q2', [first, second]);
+    expect(r.termsPeriods.map((p) => [p.from, p.to, p.terms.rateEur])).toEqual([
+      [q2.from, '2026-05-14', '75.00'],
+      ['2026-05-15', q2.to, '20.00'],
+    ]);
+    // Agreed ahead of time, so nothing was changed afterwards.
+    expect(r.termsChanges).toEqual([]);
+
+    // Entered in August, for a time from 15 May.
+    const late = {
+      ...second,
+      createdAt: new Date('2026-08-03T10:00:00Z'),
+      createdBy: 'm1',
+      backdatedReason: 'Contract signed late',
+    };
+    expect(at('2026-Q2', [first, late]).termsChanges).toMatchObject([
+      {
+        action: 'added',
+        at: '2026-08-03T10:00:00.000Z',
+        by: 'Test Manager',
+        reason: 'Contract signed late',
+        terms: { rateEur: '20.00', startsOn: '2026-05-15' },
+      },
+    ]);
+    expect(at('2026-Q1', [first, late]).termsChanges).toEqual([]);
+    expect(at('2026-Q4', [first, late]).termsChanges).toEqual([]);
+
+    // Withdrawn later: the quarter goes back, and says so.
+    const gone = {
+      ...second,
+      withdrawnAt: new Date('2026-09-01T10:00:00Z'),
+      withdrawnBy: 'm1',
+      withdrawnReason: 'Typed wrongly',
+    };
+    const back = at('2026-Q2', [first, gone]);
+    expect(back.termsPeriods).toHaveLength(1);
+    expect(back.termsChanges).toMatchObject([
+      { action: 'withdrawn', by: 'Test Manager', reason: 'Typed wrongly' },
+    ]);
   });
 
   it('takes VAT out to the cent', () => {

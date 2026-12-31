@@ -235,6 +235,9 @@ describe('partner register', () => {
       { ratePercent: '101' },
       { rateEur: '1.234' },
       { startsOn: '2026-02-30' },
+      // In the past, without a reason.
+      { rateEur: '20', startsOn: '2026-01-01' },
+      { rateEur: '20', startsOn: '2026-01-01', reason: ' ' },
     ])
       expect(
         (await call('manager', 'POST', `/manage/${NEW}/terms`, bad)).status,
@@ -244,11 +247,13 @@ describe('partner register', () => {
       ratePercent: '20',
       countedEvent: 'refund_completed',
       startsOn: '2026-01-01',
+      reason: 'Agreed before the register',
     });
     const two = await call('manager', 'POST', `/manage/${NEW}/terms`, {
       ratePercent: '25',
       countedEvent: 'refund_completed',
       startsOn: '2026-11-01',
+      reason: 'New contract',
     });
     expect(own(two.json).terms.map((t: Json) => t.ratePercent)).toEqual([
       '25.00',
@@ -262,9 +267,58 @@ describe('partner register', () => {
     );
     expect(own(gone.json).terms).toHaveLength(2);
     const after = await call('manager', 'GET', '/report?quarter=2026-Q4');
+    const shown = after.json.rows.find((r: Json) => r.partner === NEW);
+    expect(shown.terms).toMatchObject({
+      status: 'complete',
+      ratePercent: '20.00',
+    });
+    expect(shown.termsPeriods).toHaveLength(1);
+    // All entered after the quarter's days had begun: each is named.
     expect(
-      after.json.rows.find((r: Json) => r.partner === NEW).terms
-    ).toMatchObject({ status: 'complete', ratePercent: '20.00' });
+      shown.termsChanges.map((c: Json) => [
+        c.action,
+        c.terms.ratePercent,
+        c.reason,
+      ])
+    ).toEqual([
+      ['added', '20.00', 'Agreed before the register'],
+      ['added', '25.00', 'New contract'],
+      ['withdrawn', '25.00', 'Typed wrongly'],
+    ]);
+    expect(shown.termsChanges.every((c: Json) => c.by && c.at)).toBe(true);
+    // A start from today on needs no reason.
+    const ahead = await call('manager', 'POST', `/manage/${NEW}/terms`, {
+      rateEur: '10',
+      startsOn: '2099-01-01',
+    });
+    expect(ahead.status).toBe(200);
+    await call(
+      'manager',
+      'POST',
+      `/manage/${NEW}/terms/${own(ahead.json).terms[0].id}/withdraw`,
+      { reason: 'Test' }
+    );
+  });
+
+  it('keeps the kind of partner a past quarter had', async () => {
+    const kind = async (quarter: string) =>
+      (
+        await call('manager', 'GET', `/report?quarter=${quarter}`)
+      ).json.rows.find((r: Json) => r.partner === NEW).kind;
+    const before = await kind('2025-Q1');
+    const other = before === 'paid' ? 'track' : 'paid';
+    const [log] = await db
+      .insert(auditLogs)
+      .values({
+        action: 'partner_changed',
+        resource: 'partner',
+        details: { partner: NEW, from: { kind: other }, to: { kind: before } },
+        createdAt: new Date('2025-05-01T10:00:00Z'),
+      })
+      .returning();
+    expect(await kind('2025-Q1')).toBe(other);
+    expect(await kind('2025-Q2')).toBe(before);
+    await db.delete(auditLogs).where(eq(auditLogs.id, log.id));
   });
 
   it('checks a source list and names missing columns', async () => {

@@ -192,6 +192,15 @@ export interface LegacyImportResult {
   imported: number;
   byPartner: Record<string, number>;
   accounts: Record<ApplyOutcome, number>;
+  /** Claims whose partner changes, or that a manager has to decide on. */
+  claims: Array<{
+    row: number;
+    email: string;
+    claimId: string;
+    from: string | null;
+    to: string | null;
+    result: string;
+  }>;
   skipped: Array<{ row: number; reason: string }>;
   /** Kept rows (first 200) to check before importing. */
   rows: LegacyPreviewRow[];

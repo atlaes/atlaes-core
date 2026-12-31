@@ -876,6 +876,13 @@
       "when": 1799009600000,
       "tag": "0154_refund_introductions",
       "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1799009700000,
+      "tag": "0155_partner_terms_reason",
+      "breakpoints": true
     }
   ]
 }

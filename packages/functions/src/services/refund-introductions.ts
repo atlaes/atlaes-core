@@ -15,7 +15,7 @@
  * and the other services are separate.
  */
 
-import { and, asc, eq, isNotNull, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import {
   refundIntroductionChanges,
@@ -37,6 +37,7 @@ import {
   type AttributionResolution,
   type AttributionTouch,
 } from './partner-attribution';
+import { friendReferralClaims } from './partner-friend-join';
 import { holdsOf, openPartnerHold } from './partner-holds';
 import { todayBerlin, type IsoDate } from './payout-flow/deadlines';
 import { isSurvivorClaim } from './survivor-claim';
@@ -369,6 +370,23 @@ async function change(
     actorId: why.actorId,
     at: now,
   });
+  await flagFriend(tx, row.claimId, next.partner);
+}
+
+/** A partner on a claim with a friend's referral: a manager decides. */
+async function flagFriend(
+  tx: any,
+  claimId: string,
+  partner: string | null
+): Promise<void> {
+  if (!partner || !(await friendReferralClaims([claimId], tx)).has(claimId))
+    return;
+  await openPartnerHold(tx, {
+    claimId,
+    reason: `A friend's referral is on record too; the claim has ${name(partner)}`,
+    source: 'system',
+    actorId: null,
+  });
 }
 
 const name = (id: string | null) =>
@@ -382,6 +400,27 @@ const REASON: Partial<Record<IntroductionResult, string>> = {
   earlier_date: 'The same partner introduced the client earlier',
 };
 
+/** What an introduction does, or would do, to one claim. */
+export interface ClaimEffect {
+  claimId: string;
+  /** The partner on the claim before, and the one introduced. */
+  from: string | null;
+  to: string | null;
+  result: IntroductionResult;
+}
+
+const effectOf = (
+  claimId: string,
+  current: IntroductionFacts,
+  candidate: IntroductionFacts,
+  result: IntroductionResult
+): ClaimEffect => ({
+  claimId,
+  from: current.partner,
+  to: candidate.partner,
+  result,
+});
+
 /** One more thing that names a partner, for one claim. Twice is once. */
 async function weigh(
   tx: any,
@@ -390,7 +429,7 @@ async function weigh(
   key: string,
   candidate: IntroductionFacts,
   actorId: string | null
-): Promise<IntroductionResult | null> {
+): Promise<ClaimEffect | null> {
   const row = await rowOf(tx, claim, account);
   if (row.signals.some((s) => s.key === key)) return null;
   const { result, next } = compareIntroductions(
@@ -423,10 +462,73 @@ async function weigh(
       source: 'system',
       actorId: null,
     });
-  return result;
+  return effectOf(claim.id, factsOf(row), candidate, result);
 }
 
 export const introductionKey = (id: string) => `introduction:${id}`;
+
+export interface PersonEffect {
+  result: IntroductionResult;
+  /** The account's partner before. */
+  current: string | null;
+  claims: ClaimEffect[];
+}
+
+/** What weighForPerson would do with a new introduction. Writes nothing. */
+export async function previewForPerson(
+  userId: string,
+  candidate: IntroductionFacts
+): Promise<PersonEffect> {
+  const account = await accountOf(userId, db);
+  const own = (await claimsOf(userId, db)).filter(isOwnRefund);
+  const rows = new Map(
+    (
+      await whenTableExists<RefundIntroductionRow[]>(
+        async () =>
+          own.length
+            ? db
+                .select()
+                .from(refundIntroductions)
+                .where(
+                  inArray(
+                    refundIntroductions.claimId,
+                    own.map((c) => c.id)
+                  )
+                )
+            : [],
+        []
+      )
+    ).map((r) => [r.claimId, r])
+  );
+  return {
+    result: weighAccount(account, own, candidate).result,
+    current: account.partner,
+    claims: own.map((c) => {
+      const row = rows.get(c.id);
+      const current = row ? factsOf(row) : claimIntroduction(c, account);
+      return effectOf(
+        c.id,
+        current,
+        candidate,
+        compareIntroductions(current, candidate, orderedOn(c)).result
+      );
+    }),
+  };
+}
+
+const weighAccount = (
+  account: StoredAccount,
+  own: LoadedClaim[],
+  candidate: IntroductionFacts
+) =>
+  compareIntroductions(
+    accountIntroduction(account),
+    candidate,
+    own
+      .map(orderedOn)
+      .filter((d) => d !== null)
+      .sort()[0] ?? null
+  );
 
 /**
  * A stored introduction, weighed for the account and for the person's own
@@ -438,7 +540,7 @@ export async function weighForPerson(
   candidate: IntroductionFacts,
   credit: unknown,
   actorId: string | null
-): Promise<{ result: IntroductionResult; current: string | null }> {
+): Promise<PersonEffect> {
   return db.transaction(async (tx: any) => {
     await tx
       .select({ id: users.id })
@@ -447,10 +549,11 @@ export async function weighForPerson(
       .for('update');
     const account = await accountOf(userId, tx);
     const own = (await claimsOf(userId, tx)).filter(isOwnRefund);
+    const claims: ClaimEffect[] = [];
     try {
       await tx.transaction(async (sp: any) => {
-        for (const claim of own)
-          await weigh(
+        for (const claim of own) {
+          const effect = await weigh(
             sp,
             claim,
             account,
@@ -458,16 +561,13 @@ export async function weighForPerson(
             candidate,
             actorId
           );
+          if (effect) claims.push(effect);
+        }
       });
     } catch (error) {
       if (!isMissingTable(error)) throw error;
     }
-    const first = own.map(orderedOn).filter((d) => d !== null);
-    const { result, next } = compareIntroductions(
-      accountIntroduction(account),
-      candidate,
-      first.sort()[0] ?? null
-    );
+    const { result, next } = weighAccount(account, own, candidate);
     if (result === 'applied' || result === 'replaced') {
       const prior = (account.attribution ?? {}) as Stored;
       const fresh = credit as Stored;
@@ -487,7 +587,7 @@ export async function weighForPerson(
         })
         .where(eq(users.id, userId));
     }
-    return { result, current: account.partner };
+    return { result, current: account.partner, claims };
   });
 }
 
@@ -509,7 +609,7 @@ export async function startRefundIntroduction(
       const claim = all.find((c) => c.id === claimId);
       if (!claim) return;
       let row = await rowOf(tx, claim, account);
-      if (!isOwnRefund(claim)) return;
+      if (!isOwnRefund(claim)) return flagFriend(tx, claimId, row.partner);
       const sibling = all.find((c) => c.id !== claimId && isOwnRefund(c));
       if (sibling) {
         const of = await rowOf(tx, sibling, account);
@@ -596,6 +696,8 @@ export async function startRefundIntroduction(
           null
         );
       }
+      row = await rowOf(tx, claim, account);
+      await flagFriend(tx, claimId, row.partner);
     });
   } catch (error) {
     if (!isMissingTable(error))

@@ -389,8 +389,9 @@ describe('partner tag on leads, accounts and claims', () => {
     const sib = body.rows.find((r: Json) => r.partner === 'settleinberlin');
     expect(sib).toMatchObject({
       persons: 1,
-      orders: 2,
-      pending: 1,
+      // Two claims of one person are one refund, here a paid one.
+      orders: 1,
+      pending: 0,
       completed: 1,
       // 975.00 with VAT; the cancelled release is not counted.
       feeNetEur: '819.33',

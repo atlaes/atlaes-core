@@ -64,6 +64,12 @@ const CHANNELS: Array<[IntroductionChannel, string]> = [
   ['manual', 'Other documented introduction'],
 ];
 
+const IMPORT_EFFECTS: Record<string, string> = {
+  applied: 'Gets the partner of the sheet',
+  replaced: 'Partner replaced',
+  conflict: 'Stays; a manager decides',
+};
+
 const SEARCH_DELAY_MS = 300;
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -538,14 +544,52 @@ function PartnersContent() {
                 </div>
               </details>
             )}
-            {!preview.dryRun && (
-              <p>
-                Accounts: {preview.accounts.applied} credited now,{' '}
-                {preview.accounts.no_account} without an account yet,{' '}
-                {preview.accounts.already_credited} already credited,{' '}
-                {preview.accounts.after_order} ordered before the introduction,{' '}
-                {preview.accounts.conflict} with another partner.
-              </p>
+            <p>
+              {preview.dryRun ? 'Accounts after an import' : 'Accounts'}:{' '}
+              {preview.accounts.applied} credited now,{' '}
+              {preview.accounts.replaced} with the partner replaced,{' '}
+              {preview.accounts.no_account} without an account yet,{' '}
+              {preview.accounts.already_credited} already credited,{' '}
+              {preview.accounts.after_order} ordered before the introduction,{' '}
+              {preview.accounts.conflict} with another partner.
+            </p>
+            {preview.claims.length > 0 && (
+              <div className="mt-2">
+                <p className="font-medium text-gray-900">
+                  {preview.dryRun
+                    ? 'Claims this import would change or question'
+                    : 'Claims this import changed or questioned'}
+                </p>
+                <Table minWidth={760}>
+                  <TableHead>
+                    <Th>Row</Th>
+                    <Th>E-mail</Th>
+                    <Th>Claim</Th>
+                    <Th>Partner on the claim</Th>
+                    <Th>Partner in the sheet</Th>
+                    <Th>Result</Th>
+                  </TableHead>
+                  <TableBody>
+                    {preview.claims.map((c) => (
+                      <tr key={c.claimId}>
+                        <Td>{c.row}</Td>
+                        <Td>{c.email}</Td>
+                        <Td>
+                          <a
+                            href={`/claims/${c.claimId}#partner`}
+                            className="underline"
+                          >
+                            {c.claimId.slice(0, 8)}
+                          </a>
+                        </Td>
+                        <Td>{label(c.from)}</Td>
+                        <Td>{label(c.to)}</Td>
+                        <Td>{IMPORT_EFFECTS[c.result] ?? c.result}</Td>
+                      </tr>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )}
             {preview.skipped.length > 0 && (
               <details className="mt-1">

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   recentQuarters,
+  termsChangeText,
+  termsLines,
   shortName,
   termsState,
   termsText,
@@ -24,12 +26,43 @@ const row = (id: string, startsOn: string | null, withdrawn = false) => ({
   countedEvent: null,
   startsOn,
   note: null,
+  backdatedReason: null,
   createdAt: '2026-01-01',
   withdrawnAt: withdrawn ? '2026-02-01' : null,
   withdrawnReason: null,
 });
 
 describe('Partners page wording', () => {
+  it('names each part of a quarter and what was changed afterwards', () => {
+    const same = (d: string) => d.slice(0, 10);
+    const part = { from: '2026-04-01', to: '2026-05-14', terms: view };
+    expect(termsLines([part], same)[0].text).toBe(termsText(view));
+    expect(
+      termsLines(
+        [part, { ...part, from: '2026-05-15', to: '2026-06-30' }],
+        same
+      ).map((l) => l.text)
+    ).toEqual([
+      `2026-04-01 to 2026-05-14: ${termsText(view)}`,
+      `2026-05-15 to 2026-06-30: ${termsText(view)}`,
+    ]);
+    const text = termsChangeText(
+      {
+        action: 'added',
+        at: '2026-08-03T10:00:00Z',
+        by: 'Test Manager',
+        reason: 'Contract signed late',
+        placement: null,
+        terms: view,
+      },
+      same
+    );
+    expect(text).toContain('Terms from 2026-01-01 (');
+    expect(text).toContain(
+      'were entered on 2026-08-03 by Test Manager. Reason: Contract signed late'
+    );
+  });
+
   it('says what is missing instead of a rate', () => {
     expect(termsText(view)).toBe(
       '20% of our service fee without VAT · A refund the client confirmed'

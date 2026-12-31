@@ -29,6 +29,7 @@ export interface PartnerTermsRow {
   countedEvent: CountedEvent | null;
   startsOn: string | null;
   note: string | null;
+  backdatedReason: string | null;
   createdAt: string;
   withdrawnAt: string | null;
   withdrawnReason: string | null;
@@ -69,16 +70,29 @@ export interface PartnerCounts {
   onHold: number;
 }
 
-export interface PartnerReportRow extends PartnerCounts {
+interface QuarterTerms {
+  terms: TermsView;
+  /** The terms of each part of the quarter. */
+  termsPeriods: { from: string; to: string; terms: TermsView }[];
+}
+
+export interface TermsChange {
+  action: 'added' | 'withdrawn';
+  at: string;
+  by: string | null;
+  reason: string | null;
+  placement: string | null;
+  terms: TermsView;
+}
+
+export interface PartnerReportRow extends PartnerCounts, QuarterTerms {
   partner: string;
   label: string;
   kind: PartnerKind;
   inactiveSince: string | null;
-  terms: TermsView;
-  placements: (PartnerCounts & {
-    placement: string | null;
-    terms: TermsView;
-  })[];
+  /** Entered or withdrawn after days of this quarter they apply to. */
+  termsChanges: TermsChange[];
+  placements: (PartnerCounts & QuarterTerms & { placement: string | null })[];
 }
 
 export interface PartnerReport {
@@ -86,6 +100,8 @@ export interface PartnerReport {
   from: string;
   to: string;
   rows: PartnerReportRow[];
+  /** Every person and refund once. */
+  totals: PartnerCounts;
 }
 
 const BASE = '/admin/partners';
@@ -133,6 +149,8 @@ export const addPartnerTerms = (
     countedEvent: CountedEvent | null;
     startsOn: string | null;
     note: string | null;
+    /** Needed when the terms start in the past. */
+    reason: string | null;
   }
 ) => partnersOf(apiClient.post(`${BASE}/manage/${id}/terms`, input));
 

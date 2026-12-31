@@ -2,6 +2,7 @@ import type {
   CountedEvent,
   PartnerLinkKind,
   PartnerTermsRow,
+  TermsChange,
   TermsGap,
   TermsView,
 } from './partner-register-api';
@@ -53,6 +54,38 @@ export function termsText(t: TermsView): string {
   return [rateText(t), t.countedEvent && EVENTS[t.countedEvent]]
     .filter(Boolean)
     .join(' · ');
+}
+
+/** One line for each part of the quarter with terms of its own. */
+export function termsLines(
+  periods: { from: string; to: string; terms: TermsView }[],
+  date: (day: string) => string
+): { text: string; missing: boolean }[] {
+  return periods.map((p) => ({
+    text:
+      periods.length > 1
+        ? `${date(p.from)} to ${date(p.to)}: ${termsText(p.terms)}`
+        : termsText(p.terms),
+    missing: p.terms.status === 'missing',
+  }));
+}
+
+/** "Terms from 1 Jan 2026 (€99 · An order) were entered on …". */
+export function termsChangeText(
+  c: TermsChange,
+  date: (day: string) => string
+): string {
+  const start = c.terms.startsOn ? ` from ${date(c.terms.startsOn)}` : '';
+  const place = c.placement ? ` for ${c.placement}` : '';
+  const what = [
+    rateText(c.terms),
+    c.terms.countedEvent && EVENTS[c.terms.countedEvent],
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return `Terms${place}${start}${what ? ` (${what})` : ''} were ${
+    c.action === 'added' ? 'entered' : 'withdrawn'
+  } on ${date(c.at)} by ${c.by ?? 'an unknown person'}. Reason: ${c.reason ?? 'none given'}`;
 }
 
 /** The version that applies today, per placement; others are history. */

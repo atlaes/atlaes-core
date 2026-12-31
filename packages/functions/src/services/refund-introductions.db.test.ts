@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
 import { leads } from '../drizzle/schema/leads';
 import {
@@ -19,7 +19,9 @@ import {
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { db } from '../utils/db';
 import { ClaimsApplicationService } from './claims-application';
+import * as friends from './partner-friend-join';
 import { holdsOf, resolvePartnerHold } from './partner-holds';
+import { parseQuarter, partnerReport } from './partner-report';
 import {
   importLegacySheet,
   recordIntroduction,
@@ -207,7 +209,27 @@ describe('one introduction per refund', () => {
     const csv = `Received,Email,Landing page,utm_source\n2026-02-01T09:00:00Z,${mail('import')},https://www.germanypensionrefund.com/,allaboutberlin\n`;
     const run = () =>
       importLegacySheet(csv, 'leads', { dryRun: false, actorId: actor });
-    expect((await run()).accounts.conflict).toBe(1);
+    // The check before the import names the claim and changes nothing.
+    const listed = [
+      {
+        row: 2,
+        email: mail('import'),
+        claimId: claim,
+        from: 'creet',
+        to: 'allaboutberlin',
+        result: 'conflict',
+      },
+    ];
+    const dry = await importLegacySheet(csv, 'leads', {
+      dryRun: true,
+      actorId: actor,
+    });
+    expect(dry.claims).toEqual(listed);
+    expect(dry.accounts.conflict).toBe(1);
+    expect(await holdsOf(claim)).toHaveLength(0);
+    const first = await run();
+    expect(first.accounts.conflict).toBe(1);
+    expect(first.claims).toEqual(listed);
     expect((await claimOf(claim)).partner).toBe('creet');
     const [hold] = await holdsOf(claim);
     expect(hold).toMatchObject({ source: 'system', resolvedAt: null });
@@ -218,6 +240,52 @@ describe('one introduction per refund', () => {
     const second = await order(user);
     expect(await holdsOf(second)).toHaveLength(0);
     expect((await claimOf(second)).partner).toBe('creet');
+  });
+
+  it('an import names the claims whose partner it replaces', async () => {
+    const user = await person('import-tag');
+    const claim = await order(user, {
+      touches: [
+        {
+          at: '2026-05-01T10:00:00Z',
+          referrer: 'expatica.com',
+          landingPage: '/',
+        },
+      ],
+    });
+    // As a claim from before the table.
+    await db
+      .delete(refundIntroductions)
+      .where(eq(refundIntroductions.claimId, claim));
+    const csv = `Received,Email,Landing page,utm_source\n2026-02-01T09:00:00Z,${mail('import-tag')},https://www.germanypensionrefund.com/,creet\n`;
+    const run = (dryRun: boolean) =>
+      importLegacySheet(csv, 'leads', { dryRun, actorId: actor });
+    const listed = [
+      {
+        row: 2,
+        email: mail('import-tag'),
+        claimId: claim,
+        from: 'expatica',
+        to: 'creet',
+        result: 'replaced',
+      },
+    ];
+    const dry = await run(true);
+    expect(dry.claims).toEqual(listed);
+    expect(dry.accounts.replaced).toBe(1);
+    expect((await claimOf(claim)).partner).toBe('expatica');
+    expect(
+      await db
+        .select()
+        .from(refundIntroductions)
+        .where(eq(refundIntroductions.claimId, claim))
+    ).toHaveLength(0);
+
+    const done = await run(false);
+    expect(done.claims).toEqual(listed);
+    expect(done.accounts.replaced).toBe(1);
+    expect((await claimOf(claim)).partner).toBe('creet');
+    expect((await run(false)).claims).toEqual([]);
   });
 
   it('does not credit an introduction made after the order', async () => {
@@ -305,6 +373,164 @@ describe('one introduction per refund', () => {
     // The next claim of this refund follows the refund, not the account.
     expect(await partnerOf(await order(user))).toBe('phoebe');
   });
+});
+
+const joined = (user: string, at: string) =>
+  db
+    .update(users)
+    .set({ createdAt: new Date(at) })
+    .where(eq(users.id, user));
+
+describe('the partner report after a correction', () => {
+  // A quarter that no other test uses.
+  const range = parseQuarter('2019-Q1')!;
+  const count = async (partner: string) => {
+    const r = await partnerReport(range);
+    const { persons, personsCounted, orders, ordersCounted } = r.rows.find(
+      (x) => x.partner === partner
+    )!;
+    return [persons, personsCounted, orders, ordersCounted];
+  };
+  const total = async () => (await partnerReport(range)).totals.persons;
+  const ordered = async (user: string, partner: string) => {
+    await joined(user, '2019-01-10T10:00:00Z');
+    const claim = await order(user, visit(partner, '2019-01-10T10:00:00Z'));
+    await db
+      .update(claimsTable)
+      .set({
+        status: 'submitted',
+        createdAt: new Date('2019-01-20T10:00:00Z'),
+        submittedAt: new Date('2019-02-01T10:00:00Z'),
+      })
+      .where(eq(claimsTable.id, claim));
+    return claim;
+  };
+  const correct = (claim: string, partner: string | null) =>
+    setPartnerByStaff(
+      claim,
+      {
+        partner,
+        placement: null,
+        reason: 'Checked with the partner',
+        evidence: 'P-2',
+        introducedOn: partner ? '2019-01-05' : null,
+      },
+      actor
+    );
+
+  it('counts nobody for the old partner after "no partner"', async () => {
+    const user = await person('rep-none');
+    const claim = await ordered(user, 'creet');
+    expect(await count('creet')).toEqual([1, 1, 1, 1]);
+    await correct(claim, null);
+    expect(await count('creet')).toEqual([0, 0, 0, 0]);
+    expect(await total()).toBe(0);
+  });
+
+  it('moves person and order together, also with a VBL claim', async () => {
+    const user = await person('rep-move');
+    const claim = await ordered(user, 'creet');
+    const vbl = await order(user, null, 'vbl_refund');
+    await correct(claim, 'phoebe');
+    expect((await claimOf(vbl)).partner).toBe('creet');
+    expect(await count('creet')).toEqual([0, 0, 0, 0]);
+    expect(await count('phoebe')).toEqual([1, 1, 1, 1]);
+    expect(await total()).toBe(1);
+    await correct(claim, null);
+  });
+
+  it('counts two claims for one refund once, a survivor claim apart', async () => {
+    const user = await person('rep-two');
+    const one = await ordered(user, 'creet');
+    await ordered(user, 'creet');
+    expect(await count('creet')).toEqual([1, 1, 1, 1]);
+    const survivor = await ordered(user, 'creet');
+    await db
+      .update(claimsTable)
+      .set({ claimType: 'surviving_spouse' })
+      .where(eq(claimsTable.id, survivor));
+    await correct(survivor, 'phoebe');
+    expect(await count('creet')).toEqual([1, 1, 1, 1]);
+    expect(await count('phoebe')).toEqual([1, 1, 1, 1]);
+    expect(await total()).toBe(1);
+    await correct(survivor, null);
+    await correct(one, null);
+  });
+});
+
+/**
+ * JOIN Y8: friendReferralClaims is mocked here. At the merge, fill in the
+ * todos with real friend referrals.
+ */
+describe('a friend referral on the same claim', () => {
+  const referred = (...ids: string[]) =>
+    vi
+      .spyOn(friends, 'friendReferralClaims')
+      .mockImplementation(
+        async (asked) => new Set(asked.filter((id) => ids.includes(id)))
+      );
+
+  it('gives a manager a task when the claim gets a partner', async () => {
+    const user = await person('friend');
+    const claim = await order(user);
+    const before = await claimOf(claim);
+    const spy = referred(claim);
+    await introduce('friend', { introducedOn: '2026-02-02' });
+    spy.mockRestore();
+    const [hold] = await holdsOf(claim);
+    expect(hold).toMatchObject({ source: 'system', resolvedAt: null });
+    expect(JSON.stringify(hold)).toContain('friend');
+    const after = await claimOf(claim);
+    expect(after.partner).toBe('afarly');
+    // The case itself goes on.
+    expect([after.status, after.workflowState]).toEqual([
+      before.status,
+      before.workflowState,
+    ]);
+  });
+
+  it('is left alone while the claim has no partner', async () => {
+    const user = await person('friend-only');
+    const spy = vi
+      .spyOn(friends, 'friendReferralClaims')
+      .mockImplementation(async (asked) => new Set(asked));
+    const claim = await order(user);
+    spy.mockRestore();
+    expect(await holdsOf(claim)).toHaveLength(0);
+  });
+
+  it('does not count in the partner report', async () => {
+    const user = await person('friend-report');
+    await joined(user, '2018-01-10T10:00:00Z');
+    const claim = await order(user, visit('phoebe', '2018-01-10T10:00:00Z'));
+    await db
+      .update(claimsTable)
+      .set({
+        status: 'submitted',
+        submittedAt: new Date('2018-02-01T10:00:00Z'),
+      })
+      .where(eq(claimsTable.id, claim));
+    const row = async () =>
+      (await partnerReport(parseQuarter('2018-Q1')!)).rows.find(
+        (r) => r.partner === 'phoebe'
+      );
+    expect(await row()).toMatchObject({ persons: 1, ordersCounted: 1 });
+    const spy = referred(claim);
+    const flagged = await row();
+    spy.mockRestore();
+    expect(flagged).toMatchObject({
+      persons: 1,
+      personsCounted: 0,
+      orders: 1,
+      ordersCounted: 0,
+    });
+  });
+
+  it.todo('JOIN Y8: partner first, then a friend code: refund held, one task');
+  it.todo('JOIN Y8: approved friend reward, then an imported partner: task');
+  it.todo("JOIN Y8: the same through a manager's correction");
+  it.todo('JOIN Y8: friend referral declined: the refund counts again');
+  it.todo('JOIN Y8: neither side changes the progress of the claim');
 });
 
 describe('milestones', () => {
