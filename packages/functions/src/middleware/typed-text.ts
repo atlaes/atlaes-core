@@ -46,7 +46,7 @@ export async function blankTypedText(c: Context, next: Next): Promise<void> {
   )
     return;
   const { status, headers } = c.res;
-  const body = await c.res.json();
+  const body = (await c.res.json()) as Record<string, unknown>;
   headers.delete('content-length');
   c.res = new Response(
     JSON.stringify({ ...body, accountNumberRemoved: true }),
