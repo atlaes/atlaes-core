@@ -8,103 +8,94 @@ import type {
 // Client for /api/law-firm/payouts — payout queue and statement upload.
 // Scoped server-side to the caller's firm.
 
-export interface QueueLine {
-  id: string;
-  kind: 'atlaes' | 'client';
-  recipient: string;
-  amount: number;
-  account: string;
-  bic: string | null;
-  bank: string | null;
-  transferMethod: string;
-  reference: string;
-  currency: string | null;
-  route: string | null;
-  /** SWIFT: the receiving bank's address. */
-  bankAddress: string | null;
-  status: 'open' | 'paid';
-  paidOn: string | null;
-  remarks: string | null;
-  part: number;
-  parts: number;
-  plannedOn: string | null;
-  /** Day the transfer fits the daily limit, and what it leaves free. */
-  forecast: { date: string; leftAfter: number } | null;
-  /** Over the daily limit: the transfers to confirm first. */
-  proposal: TransferPart[] | null;
-  /** Needs more than two days: ATLAES sets the plan. */
-  needsPlan: boolean;
-}
-
 export interface TransferPart {
   amount: number;
   date: string;
 }
 
-export interface QueueCase {
+/** One outgoing transfer (backend services/payout-queue/firm-queue.ts). */
+export interface QueueLine {
+  id: string;
+  kind: 'atlaes' | 'client';
+  route: string | null;
+  currency: string | null;
+  part: number;
+  parts: number;
+  recipient: string;
+  account: string;
+  bic: string | null;
+  bank: string | null;
+  /** SWIFT only. */
+  bankAddress: string | null;
+  routing: { label: string; value: string } | null;
+  transferMethod: string;
+  amount: number;
+  reference: string;
+  plannedOn: string | null;
+  leftAfter: number | null;
+  state: 'open' | 'split' | 'plan' | 'earlier_part' | 'no_account';
+  split: TransferPart[] | null;
+}
+
+export interface QueueRelease {
   claimId: string;
   releaseId: string;
+  instructionVersion: number;
   clientName: string;
-  zeSignedAt: string | null;
-  invoiceNumber: string | null;
-  valueDate: string;
-  totalReceived: number;
+  aktenzeichen: string | null;
+  signedAt: string | null;
+  priority: boolean;
+  instructionChanged: boolean;
+  onHold: boolean;
+  holdReason: string | null;
+  hasInstruction: boolean;
+  hasDecision: boolean;
+  receivedOn: string;
+  received: number;
   lawFirmFee: number;
   atlaesShare: number;
-  sumOk: boolean;
-  hasZe: boolean;
-  hasBescheid: boolean;
-  /** ATLAES payout hold: do not transfer, Mark paid is refused. */
-  onHold: boolean;
-  /** Why, in German; null = no reason was given. */
-  holdReason: string | null;
-  /** A new signed instruction replaced an earlier one. */
-  instructionChanged: boolean;
-  /** Requested by ATLAES; the order stays the same. */
-  priority: boolean;
-  clientAmount: number;
-  clientSent: number;
   lines: QueueLine[];
 }
 
-export interface QueueView {
-  cases: QueueCase[];
-  /** Queue transfers and other debits recorded for today (Berlin). */
-  paidTodayEur: number;
-  otherDebitsTodayEur: number;
-  remainingTodayEur: number;
-  dailyLimitEur: number;
-  today: string;
-  nextDay: { date: string; freeEur: number; plannedEur: number };
-  overruns: { date: string; totalEur: number }[];
-  debits: {
-    id: string;
-    paidOn: string;
-    amount: number;
-    note: string | null;
-  }[];
-  recent: RecentTransfer[];
+export interface QueueGroup {
+  mandates: number;
+  transfers: number;
+  totalEur: number;
+  releases: QueueRelease[];
 }
 
-export interface RecentTransfer {
+export interface OtherDebit {
+  id: string;
+  paidOn: string;
+  amount: number;
+  note: string | null;
+}
+
+export interface QueueView {
+  today: string;
+  dailyLimitEur: number;
+  recordedTodayEur: number;
+  remainingTodayEur: number;
+  afterTodayEur: number;
+  due: QueueGroup;
+  onHold: QueueRelease[];
+  later: QueueGroup;
+  debits: OtherDebit[];
+  overruns: { date: string; totalEur: number }[];
+}
+
+export interface RecordedTransfer {
   id: string;
   clientName: string;
+  aktenzeichen: string | null;
   kind: 'atlaes' | 'client';
+  route: string | null;
+  currency: string | null;
   part: number;
   parts: number;
   amount: number;
   paidOn: string;
 }
-
-export type MatchReason =
-  | 'az+name'
-  | 'az'
-  | 'vsnr+name'
-  | 'vsnr'
-  | 'az_only'
-  | 'name_only'
-  | 'ambiguous'
-  | 'none';
 
 const BASE = '/law-firm/payouts';
 
@@ -115,16 +106,29 @@ export async function getPayoutQueue(): Promise<QueueView> {
 
 export async function markLinePaid(
   line: QueueLine,
-  paidOn: string,
-  confirmOverrun = false
+  instructionVersion: number,
+  paidOn: string
 ) {
   const { data } = await apiClient.post(`${BASE}/lines/${line.id}/paid`, {
     paidOn,
-    // What was on screen; refused if the transfer has changed since.
-    seen: { amount: line.amount, part: line.part, parts: line.parts },
-    confirmOverrun,
+    // What was on screen; refused if any of it has changed since.
+    seen: {
+      amount: line.amount,
+      part: line.part,
+      parts: line.parts,
+      recipient: line.recipient,
+      account: line.account,
+      reference: line.reference,
+      instructionVersion,
+    },
   });
-  return data as { caseClosed: boolean; invoicePaid: boolean };
+  return data as { repeated: boolean; paidOn: string | null };
+}
+
+/** Recorded transfers to correct: by text or by day, never a full list. */
+export async function findRecorded(search: { q?: string; day?: string }) {
+  const { data } = await apiClient.get(`${BASE}/recorded`, { params: search });
+  return data as { transfers: RecordedTransfer[]; debits: OtherDebit[] };
 }
 
 export async function splitLine(lineId: string, parts: TransferPart[]) {
@@ -141,6 +145,8 @@ export async function correctLine(
 }
 
 export async function addDebit(input: {
+  /** Kept for a repeated save, so that it stays one debit. */
+  id: string;
   paidOn: string;
   amount: number;
   note: string | null;
@@ -166,13 +172,16 @@ export async function downloadPayoutCsv(): Promise<void> {
   URL.revokeObjectURL(url);
 }
 
-export async function getCaseDownload(
+export type PayoutDocumentKind = 'ze' | 'bescheid';
+
+export async function getPayoutDocument(
   claimId: string,
   releaseId: string,
-  kind: 'ze' | 'bescheid'
+  kind: PayoutDocumentKind,
+  mode: 'view' | 'download'
 ) {
   const { data } = await apiClient.get(`${BASE}/claims/${claimId}/${kind}`, {
-    params: { release: releaseId },
+    params: { release: releaseId, mode },
   });
   return data as { url: string; fileName: string };
 }
@@ -189,10 +198,4 @@ export async function uploadStatement(file: File): Promise<StatementReceipt> {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
   return data.receipt;
-}
-
-/** The day goes over the limit; the firm can confirm it did. */
-export function isOverLimit(e: unknown): boolean {
-  const err = e as { response?: { data?: { code?: string } } };
-  return err?.response?.data?.code === 'over_limit';
 }

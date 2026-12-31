@@ -6,13 +6,13 @@ import { DateInput } from '@/components/portal/ui';
 import { SAVE_FAILED, portalError } from '@/lib/portal/errors';
 import { ReloadButton } from '@/components/portal/reload-button';
 import { amountDe, euro } from '@/lib/portal/format';
+import { parseEuro } from '@/lib/portal/transfers';
 import {
   splitLine,
   type QueueLine,
   type QueueView,
   type TransferPart,
 } from './api';
-import { parseEuro } from './DailyCapacity';
 
 const field =
   'h-9 rounded-md border border-[#c6c6c6] bg-white px-2 text-[13px] text-[#181818] focus:border-[#002691] focus:outline-none';
@@ -30,7 +30,7 @@ export function SplitTransfer({
 }: {
   line: QueueLine;
   parts: TransferPart[];
-  view: QueueView;
+  view: Pick<QueueView, 'today' | 'dailyLimitEur'>;
   onClose: () => void;
 }) {
   const qc = useQueryClient();

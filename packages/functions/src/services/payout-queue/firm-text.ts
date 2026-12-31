@@ -71,3 +71,20 @@ export function firmLineText(text: string | null): string | null;
 export function firmLineText(text: string | null): string | null {
   return text === null ? null : text.split(' · ').map(partDe).join(' · ');
 }
+
+/**
+ * The [Grund] after "Überweisung gesperrt. Bitte nicht überweisen." when
+ * staff gave none for the firm. Drafts: ATLAES has to approve them. The
+ * internal reason of a hold is never shown to the firm.
+ */
+const HOLD_REASON = 'ATLAES prüft die Auszahlung.';
+const HOLD_REASON_RETURNED = 'Eine frühere Überweisung kam zurück.';
+
+export function firmHoldReason(
+  hold: { firmReason: string | null; kind: string } | null | undefined
+): string {
+  return (
+    hold?.firmReason?.trim() ||
+    (hold?.kind === 'returned_payment' ? HOLD_REASON_RETURNED : HOLD_REASON)
+  );
+}

@@ -8,6 +8,8 @@
 import { DATA_CHECK } from './correction-texts';
 import { fmtDate } from './format';
 import { ORIGINALS_DEFECT } from './originals-texts';
+import { transferBlockedText } from './payout-hold';
+import { beforeSignature, limitTooSmall } from './transfers';
 
 export const SESSION_EXPIRED =
   'Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.';
@@ -162,18 +164,22 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
   [/^This transfer has changed since you opened the page\./, ORDER_CHANGED],
   [/^Part of this payout has already been sent\./, CHANGED],
   [
-    /before the client signed/,
-    'Das Ausführungsdatum darf nicht vor dem Datum der Zahlungsanweisung liegen.',
+    /before the client signed the payment instruction \((\d{4}-\d{2}-\d{2})\)/,
+    (m) => beforeSignature(m[1]),
   ],
+  [
+    /This transfer has no account yet/,
+    'Für diese Überweisung ist noch kein Konto hinterlegt. Bitte wenden Sie sich an ATLAES.',
+  ],
+  [/^This debit has already been saved with other details/, CHANGED],
   [
     /transfer date is in the future/,
     'Das Ausführungsdatum darf nicht in der Zukunft liegen.',
   ],
   [/Invalid date/, 'Bitte geben Sie ein gültiges Ausführungsdatum ein.'],
   [
-    /This would bring (\d{4}-\d{2}-\d{2}) to EUR/,
-    (m) =>
-      `Das Tageslimit für den ${fmtDate(m[1])} reicht nicht aus. Bitte prüfen Sie das Datum oder bestätigen Sie, dass die Überweisung an diesem Tag ausgeführt wurde.`,
+    /over the daily limit for (\d{4}-\d{2}-\d{2}): EUR (\d+\.\d{2}) left/,
+    (m) => limitTooSmall(m[1], m[2]),
   ],
   [
     /Confirm the separate transfers first/,
@@ -210,6 +216,8 @@ interface ApiErrorLike {
     data?: {
       error?: unknown;
       code?: string;
+      /** Of a stopped transfer: German, written for the firm. */
+      reason?: string | null;
       issues?: { message?: string }[];
     };
   };
@@ -224,6 +232,8 @@ export function portalError(error: unknown, fallback: string): string {
   if (status === 403)
     return data?.code === 'ip_not_allowed' ? NETWORK_BLOCKED : NO_ACCESS;
   if (status === 429) return TOO_MANY;
+  if (data?.code === 'on_hold' && data.reason)
+    return transferBlockedText(data.reason);
   const said = [data?.issues?.[0]?.message, data?.error].filter(
     (t): t is string => typeof t === 'string'
   );

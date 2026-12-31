@@ -40,6 +40,20 @@ export function fmtDate(v: DateInput): string {
   return berlin(v)?.day ?? '—';
 }
 
+/** "Dienstag, 29. Dezember 2026" for "2026-12-29". */
+export function fmtLongDate(iso: string): string {
+  const d = new Date(`${iso}T12:00:00Z`);
+  return Number.isNaN(d.getTime())
+    ? '—'
+    : new Intl.DateTimeFormat('de-DE', {
+        timeZone: 'UTC',
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }).format(d);
+}
+
 /** "29.12.2026, 14:05 Uhr" */
 export function fmtDateTime(v: DateInput): string {
   const b = berlin(v);
