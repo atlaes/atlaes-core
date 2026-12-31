@@ -61,6 +61,8 @@ export interface DirectSubmissionState {
     recordedBy: string | null;
   } | null;
   paymentConfirmedAt: string | null;
+  /** Released, but the details changed since: it must not be sent. */
+  packOutOfDate: boolean;
   releaseBlockers: string[];
   submittedToDrv: boolean;
   postalAgent: {
@@ -116,7 +118,13 @@ export async function withdrawDirectRelease(
 
 export async function recordDirectDispatch(
   claimId: string,
-  input: { sender: string; method: DispatchMethod; date: string; note?: string }
+  input: {
+    sender: string;
+    method: DispatchMethod;
+    date: string;
+    note?: string;
+    sentOutdated?: boolean;
+  }
 ): Promise<DirectSubmissionState> {
   const { data } = await apiClient.post(`${base(claimId)}/dispatch`, {
     ...input,

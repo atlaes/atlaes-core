@@ -8,6 +8,7 @@ import {
   getSigningState,
   signedFileUrl,
   type AskBody,
+  type ScanBody,
   type SigningDocument,
   type SigningState,
 } from '@/lib/document-signing-api';
@@ -59,8 +60,7 @@ export function DocumentSigningCard({
     ...after,
   });
   const scan = useMutation({
-    mutationFn: (body: { paper: string; documentId: string }) =>
-      confirmSignedScan(claimId, body),
+    mutationFn: (body: ScanBody) => confirmSignedScan(claimId, body),
     ...after,
   });
   const file = useMutation({
@@ -95,8 +95,13 @@ export function DocumentSigningCard({
                 document={d}
                 files={state.files}
                 busy={scan.isPending}
-                onSave={(documentId) =>
-                  scan.mutate({ paper: d.paper, documentId })
+                onSave={(documentId, note) =>
+                  scan.mutate({
+                    paper: d.paper,
+                    documentId,
+                    note,
+                    opened: true,
+                  })
                 }
               />
             )}
@@ -185,10 +190,12 @@ function ScanForm({
   document: SigningDocument;
   files: SigningState['files'];
   busy: boolean;
-  onSave: (documentId: string) => void;
+  onSave: (documentId: string, note: string) => void;
 }) {
   const [documentId, setDocument] = useState('');
   const [checked, setChecked] = useState(false);
+  const [note, setNote] = useState('');
+  const ready = !!documentId && checked && !!note.trim() && !busy;
   const id = `signed-scan-${d.paper}`;
   return (
     <details className="rounded-md bg-gray-50 p-3">
@@ -199,7 +206,7 @@ function ScanForm({
         className="mt-3 space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (documentId && checked && !busy) onSave(documentId);
+          if (ready) onSave(documentId, note.trim());
         }}
       >
         <Field label="Scan on file" htmlFor={id}>
@@ -231,11 +238,16 @@ function ScanForm({
           I opened the scan. It shows the details as they are now, and the
           client’s signature.
         </label>
-        <Button
-          type="submit"
-          size="sm"
-          disabled={!documentId || !checked || busy}
-        >
+        <Field label="Note: how and when the paper came" htmlFor={`${id}-note`}>
+          <input
+            id={`${id}-note`}
+            maxLength={2000}
+            className={inputClass}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+        </Field>
+        <Button type="submit" size="sm" disabled={!ready}>
           {busy ? 'Saving…' : 'Use this scan'}
         </Button>
       </form>

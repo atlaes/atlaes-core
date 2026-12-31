@@ -5,6 +5,7 @@
  * fallback of the screen.
  */
 
+import { DATA_CHECK } from './correction-texts';
 import { fmtDate } from './format';
 
 export const SESSION_EXPIRED =
@@ -48,12 +49,15 @@ export const needsReload = (message: string | null): boolean =>
 const A1002_TOO_OLD =
   'Die Beglaubigung des Formulars A1002 ist zu alt. Bitte versenden Sie diesen Antrag nicht. ATLAES wurde informiert.';
 const RAN_OUT = /certification of the A1002 is too old/;
+const OUT_OF_DATE = /this pack is out of date/;
 
 /** Next to the closed download button. */
 export const downloadStopText = (reason: string): string =>
   RAN_OUT.test(reason)
     ? A1002_TOO_OLD
-    : 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.';
+    : OUT_OF_DATE.test(reason)
+      ? DATA_CHECK
+      : 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.';
 
 /** Server answer → German. First match wins. */
 const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
@@ -91,6 +95,7 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
       `${PACK_INCOMPLETE} ${missingDataAction(/ATLAES has been informed/.test(m.input ?? ''))}`,
   ],
   [RAN_OUT, A1002_TOO_OLD],
+  [OUT_OF_DATE, DATA_CHECK],
   [/Versand gesperrt/, 'Bitte versenden Sie diesen Antrag nicht.'],
   [
     /not released to|not routed via/,

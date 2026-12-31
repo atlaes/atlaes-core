@@ -1,5 +1,5 @@
 /**
- * What the card "Signed documents" shows and sends, apart from React.
+ * What the card "Sign again" shows and sends, apart from React.
  * Tested in packages/functions/src/utils/document-signing-rules.test.ts
  * (this app has no test runner), so import types only.
  */

@@ -709,7 +709,7 @@ export default function ClaimDetailPage() {
               onChanged={invalidate}
             />
 
-            {isDrv && claim.status !== 'draft' && <DocumentSigningCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="sign-again" title="Signed documents"><ClosedCaseLock control="documentSigning" note>{body}</ClosedCaseLock></Section>} />}
+            {isDrv && claim.status !== 'draft' && <DocumentSigningCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="sign-again" title="Sign again"><ClosedCaseLock control="documentSigning" note>{body}</ClosedCaseLock></Section>} />}
             {isLawFirmClaim && isDrv && (
               <CorrectionHoldCard
                 claimId={claim.id}

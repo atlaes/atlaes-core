@@ -33,6 +33,24 @@ export interface SigningState {
   allowed: { ask: boolean; confirmScan: boolean };
 }
 
+export interface ScanBody {
+  paper: string;
+  documentId: string;
+  note: string;
+  /** The tick "I opened the scan…"; the server refuses without it. */
+  opened: true;
+}
+
+/** Changed by staff between the signature and the first saved versions. */
+export interface ChangedClaim {
+  claimId: string;
+  name: string;
+  reason: 'details' | 'route';
+  documents: string[];
+  signedAt: string;
+  changedAt: string;
+}
+
 export interface AskBody {
   message: string;
   dueDate: string | null;
@@ -56,7 +74,7 @@ export async function askToSign(
 
 export async function confirmSignedScan(
   claimId: string,
-  body: { paper: string; documentId: string }
+  body: ScanBody
 ): Promise<void> {
   await apiClient.post(`${url(claimId)}/scan`, body);
 }
@@ -69,4 +87,18 @@ export async function signedFileUrl(
     `${url(claimId)}/versions/${versionId}/file`
   );
   return data.url;
+}
+
+export async function getChangedAfterSigning(): Promise<ChangedClaim[]> {
+  const { data } = await apiClient.get(
+    '/admin/document-signing/changed-after-signing'
+  );
+  return data.claims;
+}
+
+export async function markSignedDetailsChecked(
+  claimId: string,
+  note: string
+): Promise<void> {
+  await apiClient.post(`${url(claimId)}/checked`, { note });
 }
