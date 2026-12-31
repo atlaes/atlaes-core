@@ -3,6 +3,7 @@ import {
   checkInactive,
   decisionProblem,
   hasMoved,
+  mayOpenAgain,
   stoppedDays,
   type InactiveFacts,
   type Owed,
@@ -16,11 +17,14 @@ const owed = (over: Partial<Owed> = {}): Owed => ({
   expectedDate: null,
   ...over,
 });
+const mails = (...days: string[]) =>
+  days.map((on) => ({ subjectKey: 'a1002', on }));
 const facts = (over: Partial<InactiveFacts> = {}): InactiveFacts => ({
   owed: [owed()],
   lastAnswerOn: null,
+  restartsOn: null,
   stops: [],
-  reminders: ['2027-02-22'],
+  reminders: mails('2027-02-22'),
   standsStill: null,
   ...over,
 });
@@ -33,9 +37,50 @@ describe('when an order counts as inactive', () => {
     expect(state(facts(), '2029-02-15')).toBe('due');
     expect(checkInactive(facts(), 12, '2028-02-15')?.state).toBe('due');
     const two = [owed(), owed({ subjectKey: 'b', since: '2026-12-01' })];
-    expect(checkInactive(facts({ owed: two }), 24, '2029-01-01')).toMatchObject(
-      { owedSince: '2026-12-01', dueOn: '2028-12-01', state: 'due' }
-    );
+    const reminders = [{ subjectKey: 'b', on: '2026-12-08' }];
+    expect(
+      checkInactive(facts({ owed: two, reminders }), 24, '2029-01-01')
+    ).toMatchObject({
+      owedSince: '2026-12-01',
+      dueOn: '2028-12-01',
+      state: 'due',
+    });
+  });
+
+  it('a reminder counts only for the item it names', () => {
+    const f = facts({
+      owed: [owed({ subjectKey: 'old', since: '2026-12-01' }), owed()],
+    });
+    // Two years for the old item, but only the other one was reminded.
+    expect(checkInactive(f, 24, '2029-01-01')).toMatchObject({
+      state: 'no_reminder',
+      reminders: [],
+    });
+    expect(checkInactive(f, 24, '2029-02-15')).toMatchObject({
+      state: 'due',
+      countedFrom: '2027-02-15',
+      firstCountedFrom: '2026-12-01',
+    });
+  });
+
+  it('a reopening starts the count again', () => {
+    const f = facts({ restartsOn: '2028-12-15' });
+    expect(checkInactive(f, 24, '2029-02-15')?.state).toBe('counting');
+    expect(checkInactive(f, 24, '2030-12-15')?.state).toBe('no_reminder');
+  });
+
+  it('a new review after "goes on", or once the client moved', () => {
+    const now = { firstCountedFrom: '2029-03-01' };
+    const again = (
+      state: 'open' | 'decided' | 'answered',
+      decision: 'continue' | 'end' | null,
+      countedFrom = '2029-03-01'
+    ) => mayOpenAgain({ state, decision, countedFrom }, now);
+    expect(again('open', 'continue')).toBe(false);
+    expect(again('answered', null)).toBe(true);
+    expect(again('decided', 'continue')).toBe(true);
+    expect(again('decided', 'end')).toBe(false);
+    expect(again('decided', 'end', '2027-02-15')).toBe(true);
   });
 
   it('owes nothing: never', () => {
@@ -47,7 +92,10 @@ describe('when an order counts as inactive', () => {
     expect(state(f, '2029-05-31')).toBe('counting');
     expect(state(f, '2029-06-01')).toBe('no_reminder');
     expect(
-      state({ ...f, reminders: ['2027-02-22', '2027-07-01'] }, '2029-06-01')
+      state(
+        { ...f, reminders: mails('2027-02-22', '2027-07-01') },
+        '2029-06-01'
+      )
     ).toBe('due');
   });
 
@@ -57,7 +105,7 @@ describe('when an order counts as inactive', () => {
 
   it("the client's own date and a date ahead come first", () => {
     const asked = [owed({ expectedDate: '2027-04-15' })];
-    const f = facts({ owed: asked, reminders: ['2027-05-01'] });
+    const f = facts({ owed: asked, reminders: mails('2027-05-01') });
     expect(state(f, '2029-04-14')).toBe('counting');
     expect(state(f, '2029-04-15')).toBe('due');
     expect(

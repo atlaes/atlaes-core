@@ -81,7 +81,7 @@ function SettingForm({ setting }: { setting: OpsSetting }) {
       <Field
         label="Months without an answer"
         htmlFor="inactive-orders-months"
-        hint="6 to 120. Open reviews keep the number they were opened with."
+        hint="6 to 120. Counts again from a decision that the order goes on. Open reviews keep their number."
       >
         <input
           id="inactive-orders-months"

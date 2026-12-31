@@ -17,6 +17,7 @@ export interface InactiveOrder {
   reminders: string[];
   stoppedDays: number;
   standsStill: string | null;
+  /** With 'due', 'no_reminder' and 'stopped': the review before, if any. */
   review: {
     version: number;
     openedOn: string;
@@ -27,6 +28,8 @@ export interface InactiveOrder {
     effectiveOn: string | null;
     decidedAt: string | null;
     decidedBy: string | null;
+    /** Why "to be ended" cannot be recorded today. */
+    blocksEnding: string | null;
     answeredSince: boolean;
     ended: boolean;
   } | null;
@@ -93,8 +96,13 @@ export function orderStatus(
 export const mayOpen = (o: Pick<InactiveOrder, 'state'>): boolean =>
   o.state === 'no_reminder' || o.state === 'due';
 
+/** Once per review: a decision is not changed afterwards. */
 export const mayDecide = (o: InactiveOrder): boolean =>
-  !!o.review && !o.review.ended;
+  o.state === 'open' && !!o.review && !o.review.ended;
+
+/** The box with the decision: of this review or of one before. */
+export const decisionTitle = (o: Pick<InactiveOrder, 'state'>): string =>
+  o.state === 'decided' ? 'Decision' : 'Decision of the review before';
 
 export interface DecisionForm {
   decision: InactiveDecision | '';

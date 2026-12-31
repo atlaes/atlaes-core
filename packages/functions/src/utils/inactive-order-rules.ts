@@ -35,13 +35,21 @@ export interface Stop {
   to: IsoDate | null;
 }
 
+/** An e-mail counts only for what it named. */
+export interface Reminder {
+  subjectKey: string;
+  on: IsoDate;
+}
+
 export interface InactiveFacts {
   /** What the client owes today; empty: nothing. */
   owed: Owed[];
   lastAnswerOn: IsoDate | null;
+  /** The claim was reopened, or a manager let the order go on. */
+  restartsOn: IsoDate | null;
   stops: Stop[];
-  /** Days of e-mails about what is still owed that the mail service took. */
-  reminders: IsoDate[];
+  /** E-mails about what is still owed that the mail service took. */
+  reminders: Reminder[];
   /** Why it stands still today, for staff. */
   standsStill: string | null;
 }
@@ -57,14 +65,16 @@ export type InactiveState =
 
 export interface InactiveCheck {
   state: InactiveState;
-  /** The earliest day of what is owed today. */
+  /** The day of the item that sets the clock. */
   owedSince: IsoDate;
-  /** That day, or the client's last answer or own date after it. */
+  /** That day, or a later answer, own date or reopening. */
   countedFrom: IsoDate;
+  /** The same for what is owed the longest, whatever sets the clock. */
+  firstCountedFrom: IsoDate;
   /** Days that do not count. */
   stoppedDays: number;
   dueOn: IsoDate;
-  /** Reminders since `countedFrom`. */
+  /** Reminders of that item since `countedFrom`. */
   reminders: IsoDate[];
   standsStill: string | null;
 }
@@ -92,51 +102,83 @@ export function stoppedDays(
   return days;
 }
 
-/** Null: the client owes nothing. */
+/**
+ * Null: the client owes nothing. Every item has its own period and its own
+ * reminders; the first one that is due opens the review.
+ */
 export function checkInactive(
   f: InactiveFacts,
   months: number,
   today: IsoDate
 ): InactiveCheck | null {
   if (!f.owed.length) return null;
-  const owedSince = f.owed.map((o) => o.since).sort()[0];
   // The client asked for more time: until their day nobody waits for them.
   const ownDates = f.owed.map((o) => o.expectedDate);
-  const countedFrom = max([
-    owedSince,
-    f.lastAnswerOn,
-    ...ownDates.filter((d) => !!d && d <= today),
-  ]);
-  const stopped = stoppedDays(f.stops, countedFrom, today);
-  const dueOn = addDaysIso(addMonthsIso(countedFrom, months), stopped);
   const ahead = max([...ownDates, ...f.owed.map((o) => o.dueDate)]);
   const standsStill =
     f.standsStill ??
     (ahead > today ? `The client has time until ${ahead}` : null);
-  const reminders = f.reminders.filter((d) => d >= countedFrom).sort();
+  const items = [...f.owed]
+    .sort((a, b) => a.since.localeCompare(b.since))
+    .map((o) => {
+      const countedFrom = max([
+        o.since,
+        f.lastAnswerOn,
+        f.restartsOn,
+        ...ownDates.filter((d) => !!d && d <= today),
+      ]);
+      const stopped = stoppedDays(f.stops, countedFrom, today);
+      const dueOn = addDaysIso(addMonthsIso(countedFrom, months), stopped);
+      const reminders = f.reminders
+        .filter((r) => r.subjectKey === o.subjectKey && r.on >= countedFrom)
+        .map((r) => r.on)
+        .sort();
+      const state: InactiveState =
+        today < dueOn
+          ? 'counting'
+          : standsStill
+            ? 'stopped'
+            : reminders.length
+              ? 'due'
+              : 'no_reminder';
+      return {
+        state,
+        owedSince: o.since,
+        countedFrom,
+        stoppedDays: stopped,
+        dueOn,
+        reminders,
+        standsStill,
+      };
+    });
   return {
-    state:
-      today < dueOn
-        ? 'counting'
-        : standsStill
-          ? 'stopped'
-          : reminders.length
-            ? 'due'
-            : 'no_reminder',
-    owedSince,
-    countedFrom,
-    stoppedDays: stopped,
-    dueOn,
-    reminders,
-    standsStill,
+    ...(items.find((i) => i.state === 'due') ?? items[0]),
+    firstCountedFrom: items[0].countedFrom,
   };
 }
 
-/** The client answered, or what was owed then is settled. */
+/** The client answered, the claim was reopened, or nothing is owed. */
 export const hasMoved = (
   opened: { countedFrom: IsoDate },
-  now: InactiveCheck | null
-): boolean => !now || now.countedFrom > opened.countedFrom;
+  now: Pick<InactiveCheck, 'firstCountedFrom'> | null
+): boolean => !now || now.firstCountedFrom > opened.countedFrom;
+
+/**
+ * Whether the next period can open a new review. A decision that the order
+ * goes on starts one; a decision to end stands until the client moves.
+ */
+export const mayOpenAgain = (
+  review: {
+    state: ReviewState;
+    decision: InactiveDecision | null;
+    countedFrom: IsoDate;
+  },
+  now: Pick<InactiveCheck, 'firstCountedFrom'>
+): boolean =>
+  review.state !== 'open' &&
+  (review.state !== 'decided' ||
+    review.decision === 'continue' ||
+    hasMoved(review, now));
 
 export interface DecisionInput {
   decision: InactiveDecision;

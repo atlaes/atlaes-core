@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   DECISION_LABELS,
   decisionBody,
+  decisionTitle,
   mayDecide,
   mayOpen,
   orderStatus,
@@ -55,6 +56,7 @@ export function InactiveOrderItem({
   );
   const status = orderStatus(o, startsOn, todayBerlin(), formatDate);
   const r = o.review;
+  const current = o.state === 'open' || o.state === 'decided';
   return (
     <section className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-700">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -67,8 +69,8 @@ export function InactiveOrderItem({
           </Link>
           <p className="text-xs text-gray-500">
             {o.orderedOn ? `Ordered ${formatDate(o.orderedOn)} · ` : ''}
-            owes something since {formatDate(o.owedSince)} · no answer since{' '}
-            {formatDate(o.countedFrom)}
+            owes something since {formatDate(o.owedSince)} · no answer recorded
+            in the platform since {formatDate(o.countedFrom)}
           </p>
         </div>
         <StatusDot tone={status.tone} wrap>
@@ -81,16 +83,23 @@ export function InactiveOrderItem({
         ))}
       </ul>
       <p className="text-xs text-gray-500">
-        {o.reminders.length
-          ? `Reminders since then: ${o.reminders.map((d) => formatDate(d)).join(', ')}`
-          : 'No reminder since then on record'}
-        {o.stoppedDays > 0 &&
-          ` · ${o.stoppedDays} days of holds and pauses not counted`}
-        {r && ` · review opened ${formatDate(r.openedOn)}`}
+        {o.state !== 'decided' &&
+          `${
+            o.reminders.length
+              ? `Reminders since then: ${o.reminders.map((d) => formatDate(d)).join(', ')}`
+              : 'No reminder since then on record'
+          }${
+            o.stoppedDays > 0
+              ? ` · ${o.stoppedDays} days of holds and pauses not counted`
+              : ''
+          }`}
+        {o.state === 'open' && r && ' · '}
+        {current && r && `review opened ${formatDate(r.openedOn)}`}
       </p>
-      {r?.openedNote && <p>Opened by a manager: {r.openedNote}</p>}
+      {current && r?.openedNote && <p>Opened by a manager: {r.openedNote}</p>}
       {r?.decision && (
         <div className="rounded-md bg-gray-50 p-3">
+          <p className="text-xs text-gray-500">{decisionTitle(o)}</p>
           <p className="font-medium text-gray-900">
             {DECISION_LABELS[r.decision]}
             {r.effectiveOn && ` from ${formatDate(r.effectiveOn)}`}
@@ -103,17 +112,13 @@ export function InactiveOrderItem({
           </p>
         </div>
       )}
-      {form === 'decide' && r ? (
+      {form === 'decide' && mayDecide(o) ? (
         <DecideForm order={o} onClose={() => setForm(null)} />
       ) : form === 'open' ? (
         <OpenForm order={o} onClose={() => setForm(null)} />
       ) : mayDecide(o) ? (
-        <Button
-          size="sm"
-          variant={r?.decision ? 'secondary' : 'primary'}
-          onClick={() => setForm('decide')}
-        >
-          {r?.decision ? 'Change the decision' : 'Decide'}
+        <Button size="sm" onClick={() => setForm('decide')}>
+          Decide
         </Button>
       ) : (
         mayOpen(o) && (
@@ -196,6 +201,7 @@ function DecideForm({
   });
   const set = (part: Partial<DecisionForm>) => setForm({ ...form, ...part });
   const today = todayBerlin();
+  const blocked = order.review!.blocksEnding;
   const body = decisionBody(form, order.review!.version, today);
   const save = useMutation({
     mutationFn: (value: DecisionBody) =>
@@ -219,12 +225,20 @@ function DecideForm({
               type="radio"
               name={`${id}-decision`}
               checked={form.decision === d}
+              disabled={d === 'end' && !!blocked}
               onChange={() => set({ decision: d })}
             />
             {DECISION_LABELS[d]}
           </label>
         ))}
       </fieldset>
+      <p className="text-xs text-gray-500">
+        {blocked
+          ? `“${DECISION_LABELS.end}” cannot be recorded now: ${blocked}.`
+          : 'Check the mailbox and calls first: only answers in the platform are known here.'}{' '}
+        A decision cannot be changed. If the order goes on, the period starts
+        again.
+      </p>
       <Field label="Reason" htmlFor={`${id}-reason`} hint="Internal.">
         <textarea
           id={`${id}-reason`}

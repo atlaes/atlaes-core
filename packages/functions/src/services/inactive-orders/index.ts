@@ -24,6 +24,7 @@ import {
   checkInactive,
   decisionProblem,
   hasMoved,
+  mayOpenAgain,
   type DecisionInput,
   type InactiveCheck,
   type InactiveDecision,
@@ -40,7 +41,15 @@ import {
   openForSource,
   type Executor,
 } from '../staff-tasks/store';
-import { factsOf, ongoingClaim, quietClaims } from './facts';
+import {
+  basicsOf,
+  factsOf,
+  ongoingClaim,
+  ongoingClaims,
+  openPayouts,
+  quietClaims,
+  type Basics,
+} from './facts';
 
 export const inactiveOrderKey = (claimId: string) =>
   `inactive_order:${claimId}`;
@@ -51,15 +60,32 @@ interface Checked {
   check: InactiveCheck;
 }
 
-/** Null: the claim ended, or the client owes nothing. */
-async function checkClaim(
-  claimId: string,
+/** A decision that the order goes on starts another whole period. */
+function withDecision(
+  basics: Basics,
+  review: InactiveOrderReviewRow | null
+): Basics {
+  const on = review?.decision === 'continue' ? review.effectiveOn : null;
+  return on && on > (basics.restartsOn ?? '')
+    ? { ...basics, restartsOn: on }
+    : basics;
+}
+
+/** Holds only make a period longer: without them it is over or not. */
+const mayBeOver = (basics: Basics, months: number, today: IsoDate): boolean =>
+  checkInactive(
+    { ...basics, stops: [], reminders: [], standsStill: null },
+    months,
+    today
+  )?.state !== 'counting';
+
+async function checkWith(
+  claim: ClaimRow,
+  basics: Basics,
   months: number,
   now: Date
 ): Promise<Checked | null> {
-  const claim = await ongoingClaim(claimId);
-  if (!claim) return null;
-  const facts = await factsOf(claim, now);
+  const facts = await factsOf(claim, basics, now);
   const check = checkInactive(facts, months, berlinDay(now));
   return (
     check && {
@@ -71,6 +97,39 @@ async function checkClaim(
     }
   );
 }
+
+/** Null: the claim ended, or the client owes nothing. */
+async function checkClaim(
+  claimId: string,
+  review: InactiveOrderReviewRow | null,
+  months: number,
+  now: Date
+): Promise<Checked | null> {
+  const claim = await ongoingClaim(claimId);
+  const basics = claim && (await basicsOf([claim], now)).get(claimId);
+  return basics
+    ? checkWith(claim, withDecision(basics, review), months, now)
+    : null;
+}
+
+/** Why "to be ended" cannot be recorded now; null: it can. */
+const endingBlock = (
+  standsStill: string | null,
+  payoutOpen: boolean
+): string | null =>
+  standsStill ?? (payoutOpen ? 'A payout is not completed yet' : null);
+
+const reviewsOf = async (
+  claimIds: string[]
+): Promise<Map<string, InactiveOrderReviewRow>> => {
+  const rows: InactiveOrderReviewRow[] = claimIds.length
+    ? await db
+        .select()
+        .from(inactiveOrderReviews)
+        .where(inArray(inactiveOrderReviews.claimId, claimIds))
+    : [];
+  return new Map(rows.map((r) => [r.claimId, r]));
+};
 
 const reviewOf = async (
   exec: Pick<Executor, 'select'>,
@@ -88,7 +147,7 @@ const reviewOf = async (
 function detailOf({ check, owed }: Checked, note: string | null): string {
   return [
     `The client owes: ${owed.join(', ')}.`,
-    `No answer since ${formatLongDate(check.countedFrom)}.`,
+    `No answer recorded in the platform since ${formatLongDate(check.countedFrom)}: check the mailbox and calls too.`,
     check.stoppedDays
       ? `${check.stoppedDays} days of holds and pauses are not counted.`
       : null,
@@ -102,7 +161,7 @@ function detailOf({ check, owed }: Checked, note: string | null): string {
     .join(' ');
 }
 
-/** False: somebody else was faster, or it was decided already. */
+/** False: somebody else was faster, or a decision still stands. */
 async function open(
   checked: Checked,
   months: number,
@@ -122,8 +181,8 @@ async function open(
       openedNote: by.note,
       closedAt: null,
     };
-    // A second run finds the row; only one the client's answer closed is
-    // used again.
+    // A second run finds the row. One that is over is used again and keeps
+    // the earlier decision until there is a new one.
     let [mine] = await tx
       .insert(inactiveOrderReviews)
       .values({ claimId: claim.id, ...facts })
@@ -135,7 +194,7 @@ async function open(
         .from(inactiveOrderReviews)
         .where(eq(inactiveOrderReviews.claimId, claim.id))
         .for('update');
-      if (!found || !['answered', 'ended'].includes(found.state)) return false;
+      if (!found || !mayOpenAgain(found, check)) return false;
       [mine] = await tx
         .update(inactiveOrderReviews)
         .set({ ...facts, version: found.version + 1 })
@@ -183,22 +242,37 @@ export async function runInactiveOrders(
   const { startsOn, months } = await OpsSettingsService.inactiveOrders();
   const today = berlinDay(now);
   if (!startsOn || today < startsOn) return result;
-  for (const claimId of await quietClaims(months, today)) {
-    if (only && !only.includes(claimId)) continue;
-    result.checked++;
+  const claims = (await quietClaims(months, today)).filter(
+    (c) => !only || only.includes(c.id)
+  );
+  result.checked = claims.length;
+  const problem = (claimId: string, error: unknown) => {
+    logger.error('Inactive order not checked', {
+      claimId,
+      ...toErrorMeta(error),
+    });
+    if (!result.problems.includes(claimId)) result.problems.push(claimId);
+  };
+  // The sequences read every claim; only these are looked at here.
+  const known = new Set(claims.map((c) => c.id));
+  const all = await basicsOf(claims, now, (claimId, error) => {
+    if (known.has(claimId)) problem(claimId, error);
+  });
+  const reviews = await reviewsOf([...all.keys()]);
+  for (const claim of claims) {
+    const found = all.get(claim.id);
+    if (!found || result.problems.includes(claim.id)) continue;
     try {
-      const review = await reviewOf(db, claimId);
-      if (review?.state === 'open' || review?.state === 'decided') continue;
-      const checked = await checkClaim(claimId, months, now);
+      const review = reviews.get(claim.id) ?? null;
+      if (review?.state === 'open') continue;
+      const basics = withDecision(found, review);
+      if (!mayBeOver(basics, months, today)) continue;
+      const checked = await checkWith(claim, basics, months, now);
       if (checked?.check.state !== 'due') continue;
       if (await open(checked, months, now, { actorId: null, note: null }))
         result.opened++;
     } catch (error) {
-      logger.error('Inactive order not checked', {
-        claimId,
-        ...toErrorMeta(error),
-      });
-      result.problems.push(claimId);
+      problem(claim.id, error);
     }
   }
   return result;
@@ -235,7 +309,7 @@ async function closeIfMoved(
   }
   const ended = !(await ongoingClaim(claimId));
   if (!ended) {
-    const checked = await checkClaim(claimId, review.months, now);
+    const checked = await checkClaim(claimId, review, review.months, now);
     if (!hasMoved(review, checked?.check ?? null)) return;
   }
   await exec.transaction(async (tx: any) => {
@@ -296,7 +370,12 @@ export async function openReviewByHand(
   now = new Date()
 ): Promise<void> {
   const { months } = await OpsSettingsService.inactiveOrders();
-  const checked = await checkClaim(claimId, months, now);
+  const checked = await checkClaim(
+    claimId,
+    await reviewOf(db, claimId),
+    months,
+    now
+  );
   const state = checked?.check.state;
   if (!checked || state === 'counting')
     throw new StaffTaskError(
@@ -325,6 +404,21 @@ export async function decideInactiveOrder(
   await closeIfMoved(db, claimId, now);
   if (!(await ongoingClaim(claimId)))
     throw new StaffTaskError('This claim has ended already.', 409);
+  if (input.decision === 'end') {
+    const review = await reviewOf(db, claimId);
+    const checked =
+      review && (await checkClaim(claimId, review, review.months, now));
+    const block = endingBlock(
+      checked?.check.standsStill ?? null,
+      (await openPayouts([claimId])).has(claimId)
+    );
+    if (block)
+      throw new StaffTaskError(
+        `This order cannot be marked as to be ended now: ${block}.`,
+        409,
+        'ending_blocked'
+      );
+  }
   await db.transaction(async (tx: any) => {
     const [review]: InactiveOrderReviewRow[] = await tx
       .select()
@@ -332,7 +426,12 @@ export async function decideInactiveOrder(
       .where(eq(inactiveOrderReviews.claimId, claimId))
       .for('update');
     if (!review) throw new StaffTaskError('There is no review', 404);
-    if (review.state === 'answered' || review.state === 'ended')
+    if (review.state === 'decided')
+      throw new StaffTaskError(
+        'This review is decided already. A decision is not changed; the next one belongs to the next review.',
+        409
+      );
+    if (review.state !== 'open')
       throw new StaffTaskError(
         'The client has answered or owes nothing any more: the review is closed.',
         409
@@ -375,7 +474,7 @@ export async function decideInactiveOrder(
       resourceId: claimId,
       details: {
         ...decided,
-        // A decision can be replaced; the earlier one stays readable here.
+        // Of an earlier review; the row holds the latest one only.
         before: review.decision && {
           decision: review.decision,
           reason: review.reason,
@@ -393,7 +492,10 @@ export interface InactiveOrderView {
   claimId: string;
   name: string | null;
   orderedOn: IsoDate | null;
-  /** 'no_reminder' and 'stopped' have no review; 'due' gets one next. */
+  /**
+   * 'no_reminder' and 'stopped' have no open review; 'due' gets one next.
+   * `review` is then the one before, if any.
+   */
   state: 'open' | 'decided' | 'due' | 'no_reminder' | 'stopped';
   owedSince: IsoDate;
   countedFrom: IsoDate;
@@ -411,6 +513,8 @@ export interface InactiveOrderView {
     effectiveOn: IsoDate | null;
     decidedAt: string | null;
     decidedBy: string | null;
+    /** Why it cannot be marked as to be ended today; open reviews only. */
+    blocksEnding: string | null;
     /** Decided, and the client did something afterwards. */
     answeredSince: boolean;
     /** Decided, and the claim has ended meanwhile. */
@@ -444,33 +548,61 @@ export async function listInactiveOrders(
           .orderBy(desc(inactiveOrderReviews.openedAt)),
       []
     );
-  const known = new Map(reviews.map((r) => [r.review.claimId, r]));
-  const ids = [
-    ...new Set([
-      ...known.keys(),
-      ...(await quietClaims(months, berlinDay(now))),
-    ]),
-  ];
+  const decided = new Map(reviews.map((r) => [r.review.claimId, r]));
+  const today = berlinDay(now);
+  const claims = new Map(
+    (await quietClaims(months, today)).map((c) => [c.id, c])
+  );
+  // With a review, but not quiet any more or ended.
+  const others = [...decided.keys()].filter((id) => !claims.has(id));
+  for (const c of await ongoingClaims(others)) claims.set(c.id, c);
   const orders: InactiveOrderView[] = [];
-  const unreadable: string[] = [];
+  const unreadable = new Set<string>();
+  const problem = (claimId: string, error: unknown) => {
+    logger.error('Inactive order not listed', {
+      claimId,
+      ...toErrorMeta(error),
+    });
+    unreadable.add(claimId);
+  };
+  const all = await basicsOf([...claims.values()], now, (claimId, error) => {
+    if (claims.has(claimId)) problem(claimId, error);
+  });
+  const ids = [...new Set([...decided.keys(), ...all.keys()])];
   const names = await namesOf(ids);
+  const payouts = await openPayouts(
+    reviews.flatMap((r) =>
+      r.review.state === 'open' ? [r.review.claimId] : []
+    )
+  );
   for (const claimId of ids)
     try {
-      const found = known.get(claimId);
-      const checked = await checkClaim(claimId, months, now);
-      const check = checked?.check;
-      const state = found?.review.state ?? check?.state;
-      if (!state || state === 'counting') continue;
-      const who = names.get(claimId);
+      if (unreadable.has(claimId)) continue;
+      const found = decided.get(claimId);
       const r = found?.review;
+      const claim = claims.get(claimId);
+      const own = all.get(claimId);
+      const basics = own && withDecision(own, r ?? null);
+      const checked =
+        claim && basics && (r || mayBeOver(basics, months, today))
+          ? await checkWith(claim, basics, months, now)
+          : null;
+      const check = checked?.check;
+      // The next period after a decision is over: that comes first.
+      const again =
+        !!r && !!check && check.state !== 'counting' && mayOpenAgain(r, check);
+      const state = again ? check.state : (r?.state ?? check?.state);
+      if (!state || state === 'counting') continue;
+      const mine = again ? undefined : r;
+      const who = names.get(claimId);
       orders.push({
         claimId,
         name: who?.name ?? null,
         orderedOn: who?.orderedOn ?? null,
         state: state as InactiveOrderView['state'],
-        owedSince: r?.owedSince ?? check!.owedSince,
-        countedFrom: r?.countedFrom ?? check!.countedFrom,
-        owed: r?.owed ?? checked!.owed,
+        owedSince: mine?.owedSince ?? check!.owedSince,
+        countedFrom: mine?.countedFrom ?? check!.countedFrom,
+        owed: mine?.owed ?? checked!.owed,
         reminders: check?.reminders ?? [],
         stoppedDays: check?.stoppedDays ?? 0,
         standsStill: check?.standsStill ?? null,
@@ -485,27 +617,30 @@ export async function listInactiveOrders(
               effectiveOn: r.effectiveOn,
               decidedAt: r.decidedAt?.toISOString() ?? null,
               decidedBy: found!.by,
+              blocksEnding:
+                r.state === 'open'
+                  ? endingBlock(
+                      check?.standsStill ?? null,
+                      payouts.has(claimId)
+                    )
+                  : null,
               answeredSince:
                 !!r.decidedAt &&
-                !!who?.activityAt &&
-                who.activityAt > r.decidedAt,
-              ended: !checked && !(await ongoingClaim(claimId)),
+                ((who?.activityAt ?? 0) > r.decidedAt ||
+                  (own?.lastAnswerOn ?? '') > berlinDay(r.decidedAt)),
+              ended: !claim,
             }
           : null,
       });
     } catch (error) {
-      logger.error('Inactive order not listed', {
-        claimId,
-        ...toErrorMeta(error),
-      });
-      unreadable.push(claimId);
+      problem(claimId, error);
     }
   orders.sort(
     (a, b) =>
       ORDER.indexOf(a.state) - ORDER.indexOf(b.state) ||
       a.countedFrom.localeCompare(b.countedFrom)
   );
-  return { startsOn, months, orders, unreadable };
+  return { startsOn, months, orders, unreadable: [...unreadable] };
 }
 
 async function namesOf(ids: string[]) {

@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest';
 import {
   decisionBody,
+  decisionTitle,
   mayDecide,
   mayOpen,
   orderStatus,
@@ -21,6 +22,7 @@ const review = {
   effectiveOn: null,
   decidedAt: null,
   decidedBy: null,
+  blocksEnding: null,
   answeredSince: false,
   ended: false,
 };
@@ -64,6 +66,11 @@ it('offers opening without a review and deciding with one', () => {
   expect(mayOpen(order({ state: 'stopped' }))).toBe(false);
   expect(mayDecide(order())).toBe(true);
   expect(mayDecide(order({ review: null }))).toBe(false);
+  // Once decided it stays; the next period is opened, not decided.
+  expect(mayDecide(order({ state: 'decided' }))).toBe(false);
+  expect(mayDecide(order({ state: 'due' }))).toBe(false);
+  expect(decisionTitle({ state: 'decided' })).toBe('Decision');
+  expect(decisionTitle({ state: 'open' })).toContain('before');
   expect(mayDecide(order({ review: { ...review, ended: true } }))).toBe(false);
 });
 
