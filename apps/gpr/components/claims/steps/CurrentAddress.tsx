@@ -16,6 +16,7 @@ import type { LocalPensionAnswer } from '@/lib/eligibility-rules';
 import { useClaimQuery, useUpdateClaimMutation, useCompleteStepMutation } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { COUNTRY_OPTIONS } from '@/content/offices';
+import { suggest, useClaimPrefill } from '@/lib/claim-prefill';
 import { useGooglePlacesAutocomplete } from '@/hooks/useGooglePlacesAutocomplete';
 
 // Full ISO list shared with the eligibility widgets (codes stored as before).
@@ -58,10 +59,12 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   // Google Places suggestions on address line 1. Picking one fills line 1,
   // city, postal code and country; line 2 (apartment etc.) stays as typed.
   // Without NEXT_PUBLIC_GOOGLE_MAPS_API_KEY this is a plain text field.
+  const countryEdited = useRef(false);
   const line1Ref = useRef<HTMLInputElement>(null);
   const attachLine1 = useGooglePlacesAutocomplete(line1Ref, {
     onPlaceSelected: (place) => {
       const known = COUNTRIES.some((c) => c.code === place.countryCode);
+      if (known) countryEdited.current = true;
       setFormData((prev) => ({
         ...prev,
         addressLine1: place.streetAndNumber,
@@ -86,6 +89,17 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
     }
   }, [claim?.currentAddress]);
 
+  // Country of residence from the eligibility check, while it is empty.
+  const prefill = useClaimPrefill(claim);
+  useEffect(() => {
+    const known = COUNTRIES.some((c) => c.code === prefill?.currentCountry);
+    const edited = countryEdited.current;
+    if (known)
+      setFormData((prev) =>
+        suggest(prev, 'country', prefill?.currentCountry, edited)
+      );
+  }, [claim?.currentAddress, prefill]);
+
   // Validate form
   const validate = (): boolean => {
     const newErrors: Partial<FormData> = {};
@@ -108,6 +122,7 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   };
 
   const handleChange = (field: keyof FormData, value: string) => {
+    if (field === 'country') countryEdited.current = true;
     setFormData((prev) => ({ ...prev, [field]: value }));
     // Clear error when user starts typing
     if (errors[field]) {

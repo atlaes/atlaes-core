@@ -38,7 +38,18 @@ import {
   parseAttributionParams,
   type Attribution,
 } from '@/lib/attribution';
-import { countryByCode, resolveCountry } from '@/lib/country-search';
+import {
+  checkAnswers,
+  estimateFieldsOf,
+  toYearMonth,
+} from '@/lib/check-answers';
+import {
+  confirmedMonths,
+  openingStep,
+  parseCheckPrefill,
+  secondFromLink,
+  type CheckPrefill,
+} from '@/lib/check-prefill';
 import {
   loadServiceExclusions,
   recordServiceExclusion,
@@ -47,8 +58,6 @@ import {
 import {
   FIRST_TABLE_YEAR,
   estimateRefund,
-  monthSpan,
-  salaryInDm,
   type Estimate,
   type Region,
 } from '@/lib/refund-estimate';
@@ -56,12 +65,9 @@ import {
   RULE_SET_ID,
   countryBlock,
   decide,
-  formatMonth,
   isComplete,
-  monthIndex,
   toFirstDayIso,
   toMonthString,
-  visibleQuestions,
   type EligibilityAnswers,
   type EligibilityDecision,
   type GermanMonthsAnswer,
@@ -93,7 +99,8 @@ export interface EligibilityFormData {
   /** As typed; only used once `monthsEdited` (auto = the span). */
   contributionMonths: string;
   monthsEdited: boolean;
-  region: Region;
+  /** Empty only after a link that leaves it out: then it is asked. */
+  region: Region | '';
   salary: string;
 }
 
@@ -209,13 +216,6 @@ const initialFormData: EligibilityFormData = {
   salary: '',
 };
 
-function toYearMonth(month: string, year: string): YearMonth | null {
-  const m = Number(month);
-  const y = Number(year);
-  if (!m || !y || m < 1 || m > 12) return null;
-  return { year: y, month: m };
-}
-
 /** A month after the current one cannot be a past contribution month. */
 export function isFutureMonth(ym: YearMonth | null, now = new Date()) {
   if (!ym) return false;
@@ -225,52 +225,6 @@ export function isFutureMonth(ym: YearMonth | null, now = new Date()) {
 /** Years for the First-month select: the rate table starts in 1975. */
 export function getFirstMonthYears(): string[] {
   return getYears().filter((y) => Number(y) >= FIRST_TABLE_YEAR);
-}
-
-/** Brief § 3: the Months field and its validation. */
-function estimateFieldsOf(
-  f: EligibilityFormData,
-  last: YearMonth | null
-): EstimateFields {
-  const first = toYearMonth(f.firstContributionMonth, f.firstContributionYear);
-  const firstAfterLast =
-    !!first && !!last && monthIndex(first) > monthIndex(last);
-  const span = first && last && !firstAfterLast ? monthSpan(first, last) : 0;
-  const monthsValue = f.monthsEdited
-    ? f.contributionMonths
-    : span > 0
-      ? String(span)
-      : '';
-  const trimmed = monthsValue.trim();
-  const n = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
-  const months = Number.isInteger(n) && n >= 1 ? n : null;
-  let monthsError: string | null = null;
-  if (span > 0 && months !== null && months > span && first && last) {
-    monthsError = `That is more months than fit between ${formatMonth(first)} and ${formatMonth(last)} — check the dates or lower the number.`;
-  } else if (span > 0 && trimmed !== '' && months === null) {
-    monthsError = 'Please enter a whole number of months (at least 1).';
-  }
-  const salary = Number(f.salary.replace(/,/g, ''));
-  const valid =
-    span > 0 &&
-    months !== null &&
-    months <= span &&
-    Number.isFinite(salary) &&
-    salary > 0;
-  return {
-    first,
-    last,
-    span,
-    monthsValue,
-    months,
-    salaryDm: !!last && salaryInDm(last),
-    firstError:
-      firstAfterLast && last
-        ? `The first month must be on or before your last month (${formatMonth(last)}).`
-        : null,
-    monthsError,
-    valid,
-  };
 }
 
 /** Latest job end month + total months from the calculator. */
@@ -292,15 +246,6 @@ function calculatorFacts(calc: GPRFormData | null): {
     ? calc.calculationResult.totalMonthsContributed
     : null;
   return { last: best, months };
-}
-
-/** URL prefill value (ISO code or a country name/alias) → ISO code. */
-function prefillCode(v: string | null): string | null {
-  if (!v) return null;
-  const byCode = countryByCode(v.toUpperCase());
-  if (byCode) return byCode.code;
-  const byName = resolveCountry(v);
-  return byName ? byName.code : null;
 }
 
 function attributionFields(a: Attribution | null, search = '') {
@@ -400,42 +345,45 @@ export function EligibilityProvider({
   // Where "Back" on the result screen returns to.
   const [resultFrom, setResultFrom] = useState(0);
 
-  const updateFormData = useCallback((data: Partial<EligibilityFormData>) => {
-    setFormData((prev) => ({ ...prev, ...data }));
-  }, []);
+  const updateFormData = useCallback(
+    (data: Partial<EligibilityFormData>) => {
+      setFormData((prev) => ({ ...prev, ...data }));
+      // A changed answer outdates the result; the next "Next" decides again.
+      if (stepRef.current < resultIndex) setDecision(null);
+    },
+    [resultIndex]
+  );
 
   const setAttestedStamp = useCallback((v: boolean) => {
     setAttested(v);
     setAttestedAt(v ? new Date().toISOString() : null);
   }, []);
 
-  // Prefill from the marketing hero card (?citizenship=…&residence=…):
-  // step-1 answers are never re-asked. Codes and names are both accepted.
+  // The link's answers, and whether the opening screen can be chosen (below).
+  const [link, setLink] = useState<CheckPrefill | null>(null);
+  const [linkReady, setLinkReady] = useState(false);
+
+  // Prefill from the link: the marketing hero card and partner widgets
+  // (lib/check-prefill.ts). The answers are filled in; the visitor confirms
+  // them by pressing Next, and only that decides.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     // First-touch attribution for visitors who land on the funnel directly.
     captureAttribution();
-    const params = new URLSearchParams(window.location.search);
-    const citizenship = prefillCode(params.get('citizenship'));
-    const residence = prefillCode(params.get('residence'));
-    if (!citizenship && !residence) return;
-    const patch: Partial<EligibilityFormData> = {};
-    if (citizenship) patch.citizenship = citizenship;
-    if (residence) patch.residence = residence;
-    setFormData((prev) => ({ ...prev, ...patch }));
-    if (citizenship && residence && !isCalc) {
-      // The configured service exclusions decide too: wait for them (the
-      // defaults apply if they cannot be loaded).
-      void loadServiceExclusions().then(() => {
-        const block = countryBlock({ citizenship, residence });
-        if (block) {
-          setDecision(decide({ citizenship, residence }));
-          setCurrentStep(resultIndex);
-        } else {
-          setCurrentStep(1);
-        }
-      });
-    }
+    const prefill = parseCheckPrefill(window.location.search);
+    if (!Object.keys(prefill).length) return;
+    // The second citizenship waits for the screen that shows it.
+    setFormData((prev) => ({
+      ...prev,
+      ...prefill,
+      secondCitizenship: '',
+      showSecondCitizenship: false,
+    }));
+    if (!prefill.citizenship || !prefill.residence || isCalc) return;
+    setLink(prefill);
+    // The configured service exclusions decide too: wait for them (the
+    // defaults apply if they cannot be loaded).
+    void loadServiceExclusions().then(() => setLinkReady(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -479,42 +427,42 @@ export function EligibilityProvider({
     [formData, lastYm]
   );
 
-  const answers: EligibilityAnswers = useMemo(() => {
-    const a: EligibilityAnswers = {
-      citizenship: formData.citizenship,
-      secondCitizenship:
-        formData.showSecondCitizenship && formData.secondCitizenship
-          ? formData.secondCitizenship
-          : null,
-      residence: formData.residence,
-      lastContribution: lastYm,
-      localPension: formData.localPension || null,
-      localPensionEnd: toYearMonth(
-        formData.localPensionEndMonth,
-        formData.localPensionEndYear
+  const answers: EligibilityAnswers = useMemo(
+    () =>
+      checkAnswers(
+        formData,
+        lastYm,
+        isCalc
+          ? { months: calc.months, always: true }
+          : isEstimateMode
+            ? { months: estimateFields.months }
+            : null
       ),
-      germanMonths: isCalc
-        ? calc.months === null
-          ? null
-          : calc.months >= 60
-            ? '60plus'
-            : 'lt60'
-        : isEstimateMode
-          ? // Calculator mode: the Months field decides (brief § 3).
-            estimateFields.months === null
-            ? null
-            : estimateFields.months >= 60
-              ? '60plus'
-              : 'lt60'
-          : formData.germanMonths || null,
-    };
-    // Answers to questions that are not shown do not count.
-    const v = visibleQuestions(a);
-    if (!v.localPension) a.localPension = null;
-    if (!v.localPensionEnd) a.localPensionEnd = null;
-    if (!v.germanMonths && !isCalc) a.germanMonths = null;
-    return a;
-  }, [formData, isCalc, isEstimateMode, calc, lastYm, estimateFields]);
+    [formData, isCalc, isEstimateMode, calc, lastYm, estimateFields]
+  );
+
+  // Open a link with both countries. The visitor could use the screen while
+  // it loaded, so the answers as they are now count, not those in the link.
+  useEffect(() => {
+    if (!link || !linkReady || currentStep !== 0) return;
+    const opening = openingStep(link, answers);
+    if (opening === 'result') {
+      setDecision(decide(answers));
+      setResultFrom(0);
+    }
+    setCurrentStep(steps.indexOf(opening));
+    // Once, when the link is ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [link, linkReady]);
+
+  // Nothing the visitor cannot see may decide: the link's second citizenship
+  // joins the answers on the work screen, the first time it opens.
+  const secondShown = useRef(false);
+  useEffect(() => {
+    if (!link || step !== 'work' || secondShown.current) return;
+    secondShown.current = true;
+    setFormData((prev) => ({ ...prev, ...secondFromLink(link, prev) }));
+  }, [link, step]);
 
   /**
    * Calculator mode asks M on screen 3, so screen 2 is complete and
@@ -529,7 +477,7 @@ export function EligibilityProvider({
   const estimate: Estimate | null = useMemo(() => {
     if (!isEstimateMode || !estimateFields.valid) return null;
     const { first, last, months } = estimateFields;
-    if (!first || !last || months === null) return null;
+    if (!first || !last || months === null || !formData.region) return null;
     return estimateRefund({
       first,
       last,
@@ -674,11 +622,6 @@ export function EligibilityProvider({
     return () => window.removeEventListener('popstate', onPop);
   }, [steps.length, resultIndex]);
 
-  // A changed answer outdates the result; the next "Next" decides again.
-  useEffect(() => {
-    if (stepRef.current < resultIndex) setDecision(null);
-  }, [formData, resultIndex]);
-
   /** Go to `target` by `back` entries of history when there are that many. */
   const rewindTo = useCallback((target: number, back: number) => {
     const entry =
@@ -726,6 +669,10 @@ export function EligibilityProvider({
   const record = useCallback(() => {
     const d = decision;
     const a = answers;
+    // Exact months from a partner widget; the calculator has its own.
+    const linkMonths = isEstimateMode
+      ? null
+      : confirmedMonths(formData, a.germanMonths);
     return {
       ruleSet: RULE_SET_ID,
       result: d ? d.result : null,
@@ -744,6 +691,7 @@ export function EligibilityProvider({
         effectiveLastMonth:
           d && d.effectiveLast ? toMonthString(d.effectiveLast) : null,
         germanMonths: a.germanMonths || null,
+        ...(linkMonths ? { contributionMonths: linkMonths } : {}),
       },
       // Calculator mode adds the estimate inputs and result (brief § 6).
       estimate:

@@ -176,6 +176,7 @@ export const ANSWER_LABELS: Record<string, string> = {
   localPensionEndMonth: 'Local insurance ended',
   effectiveLastMonth: 'Effective last month',
   germanMonths: 'German contribution months',
+  contributionMonths: 'Months given in the partner widget',
 };
 
 export const ANSWER_VALUE_LABELS: Record<string, Record<string, string>> = {
