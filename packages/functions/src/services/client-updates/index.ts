@@ -154,6 +154,7 @@ import {
   evidenceFor,
   supportedScheduled,
   switchVariables,
+  notWaitingProblem,
   templateProblem,
   REJECTED_HELD,
   WAITING_HELD,
@@ -277,12 +278,16 @@ async function decisionWaits(row: ClaimCaseRow): Promise<boolean> {
   if (!isClientUpdateCase(row)) return false;
   // Nor may a draft say "we are still waiting" once the office rejected.
   if (await hasRecordedRejection(row.id)) return true;
-  const [waiting] = await db
+  return uncheckedDecision(row.id, db);
+}
+
+async function uncheckedDecision(claimId: string, exec: any): Promise<boolean> {
+  const [waiting] = await exec
     .select({ id: payoutDecisions.id })
     .from(payoutDecisions)
     .where(
       and(
-        eq(payoutDecisions.claimId, row.id),
+        eq(payoutDecisions.claimId, claimId),
         isNull(payoutDecisions.publishedAt),
         ne(payoutDecisions.source, UPLOAD_REJECTED)
       )
@@ -989,6 +994,22 @@ export class ClientUpdatesService {
       );
     }
     return result;
+  }
+
+  /**
+   * Why the updates may not start again on a claim that was filed again: the
+   * rule every "we are waiting" text follows. Its rejections are settled by
+   * the caller.
+   */
+  static async notWaiting(
+    row: ClaimCaseRow,
+    exec: any = db
+  ): Promise<string | null> {
+    return notWaitingProblem({
+      decisionOnFile: !!row.decisionReceivedAt,
+      decisionWaiting: await uncheckedDecision(row.id, exec),
+      officeRejected: false,
+    });
   }
 
   /** The M0 draft of an application that was filed again (services/filings). */

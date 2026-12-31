@@ -38,7 +38,7 @@ import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError } from '../staff-tasks';
 import { canPrint } from './letter';
-import { needsPaperOriginals } from './paper-originals';
+import { mayNeedPaperOriginals } from './paper-originals';
 
 export type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -235,7 +235,8 @@ async function paidOrDecided(
       )
     )
     .limit(1);
-  if (decision) return 'A decision on the refund is published';
+  if (decision)
+    return 'A decision on the refund is published, so nothing goes on as before';
   const [receipt] = await exec
     .select({ id: fundsReceipts.id })
     .from(fundsReceipts)
@@ -251,7 +252,38 @@ async function paidOrDecided(
       )
     )
     .limit(1);
-  return receipt || release ? 'A payout is recorded on the claim' : null;
+  return receipt || release
+    ? 'Money or a payout is recorded on the claim, so nothing goes on as before'
+    : null;
+}
+
+/**
+ * What keeps the claim itself from going on, whatever is filed: it ended, a
+ * hold, an objection, a decision or money.
+ */
+export async function claimStops(
+  claim: ClaimRow,
+  ended: EndedState | null,
+  exec: any
+): Promise<string[]> {
+  const out: string[] = [];
+  if (ended) out.push(`The claim is ${ended}`);
+  if (claim.submissionHold) out.push('The claim is on hold');
+  if (await openCorrectionHold(claim.id, exec))
+    out.push('The claim is on hold for a correction: end that hold first');
+  out.push(...(await objections(claim.id, exec)));
+  const paid = await paidOrDecided(claim.id, exec);
+  if (paid) out.push(paid);
+  return out;
+}
+
+/** The same with the claim read here; for the client updates. */
+export async function stopsOf(claimId: string, exec: any): Promise<string[]> {
+  const [found] = await exec
+    .select({ claim: claimsTable, ended: endedState })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  return found ? claimStops(found.claim, found.ended, exec) : [];
 }
 
 /** What is still to do before the release; not asked again after it. */
@@ -308,23 +340,17 @@ export async function blockedReasons(
   const { claim, rejection: r, row, ended } = l;
   const out: string[] = [];
   if (!(await refilingIsOn(exec))) out.push(SWITCHED_OFF);
-  if (ended) out.push(`The claim is ${ended}`);
-  if (claim.submissionHold) out.push('The claim is on hold');
-  if (await openCorrectionHold(claim.id, exec))
-    out.push('The claim is on hold for a correction: end that hold first');
+  out.push(...(await claimStops(claim, ended, exec)));
   if (claim.handlingRoute !== 'law_firm' || !claim.lawFirmId)
     out.push('The claim is not with the law firm');
   if (!l.submissionDate) out.push('No first application was posted');
-  out.push(...(await objections(claim.id, exec)));
-  const paid = await paidOrDecided(claim.id, exec);
-  if (paid) out.push(`${paid}: it cannot be filed again`);
   if (row?.fullPackReason && (await signatureOutdated(claim.id, exec)))
     out.push(
       'The client has to sign again before the full application goes out'
     );
-  if (row?.fullPackReason && (await needsPaperOriginals(claim, exec)))
+  if (row?.fullPackReason && (await mayNeedPaperOriginals(claim, exec)))
     out.push(
-      'This claim needs paper originals (or its pension office has to be verified for them), and new ones cannot be recorded for a second application yet: send the letter with enclosures, not the full application'
+      'The pension office of this claim wants paper originals, or has to be verified for them, and new ones cannot be recorded for a second application yet. Send the letter with enclosures, not the full application'
     );
   if (!r) return [...out, 'No rejection with a planned refiling is recorded'];
   const last = l.filings.at(-1);

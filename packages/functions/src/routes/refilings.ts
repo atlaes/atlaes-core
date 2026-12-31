@@ -117,6 +117,9 @@ const postedSchema = z.object({
   filedOn: day('Enter the day it was posted'),
   evidenceNote: words('Write what proves the posting'),
 });
+const resumeSchema = z.object({
+  reason: words('Write why the client updates can go on'),
+});
 const dateSchema = z.object({
   filedOn: day('Enter the day it was posted'),
   reason: words('Write why the date is corrected'),
@@ -201,7 +204,9 @@ admin.post(
 admin.post(
   `${CLAIM}/resume-updates`,
   id,
-  run((claimId, viewer) => Service.resumeUpdates(claimId, viewer))
+  run(async (claimId, viewer, c) =>
+    Service.resumeUpdates(claimId, resumeSchema.parse(await json(c)), viewer)
+  )
 );
 
 const firmScope = async (c: Context, next: Next) => {

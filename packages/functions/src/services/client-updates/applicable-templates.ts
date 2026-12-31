@@ -127,17 +127,34 @@ export const WAITING_HELD =
 export const REJECTED_HELD =
   'The pension office rejected this application: texts that say we are still waiting are not offered. Write to the client under “DRV rejection” on the claim.';
 
+/** Why no text may say that we wait for a decision; null: it may. */
+export function notWaitingProblem(
+  f: Pick<
+    TemplateFacts,
+    'decisionOnFile' | 'decisionWaiting' | 'officeRejected'
+  >
+): string | null {
+  if (f.decisionOnFile)
+    return 'a decision is on file, and this text says we are waiting for one';
+  if (!f.decisionWaiting) return null;
+  return f.officeRejected
+    ? 'the pension office rejected the application, and this text says we are waiting for its decision'
+    : 'a refund decision waits to be checked; publish or reject it first';
+}
+
 /** Why this template does not fit the case; null: it may be used. */
 export function templateProblem(
   template: ClientUpdateTemplate,
   f: TemplateFacts
 ): string | null {
-  if (WAITING.includes(template) && f.decisionOnFile)
-    return 'a decision is on file, and this text says we are waiting for one';
-  if (f.decisionWaiting && SAYS_WAITING.includes(template))
-    return f.officeRejected
-      ? 'the pension office rejected the application, and this text says we are waiting for its decision'
-      : 'a refund decision waits to be checked; publish or reject it first';
+  const says = SAYS_WAITING.includes(template)
+    ? notWaitingProblem({
+        ...f,
+        // M5 and M6A tell about an event too: they may still go out.
+        decisionOnFile: f.decisionOnFile && WAITING.includes(template),
+      })
+    : null;
+  if (says) return says;
   const sixMonths =
     !!f.submissionDate && isFortnightlyPhase(f.submissionDate, f.today);
   switch (template) {

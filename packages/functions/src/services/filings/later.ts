@@ -56,6 +56,7 @@ import {
   laterFiling,
   saveFirstFiling,
 } from './index';
+import { stopsOf } from '../refilings/blocked';
 import { blockingObjection, filingOf } from './rejections';
 
 const invalid = (message: string, code?: string) =>
@@ -66,7 +67,8 @@ const conflict = (message: string, code?: string) =>
 export interface LaterFilingInput {
   /**
    * The rejection it was prepared for. It answers every rejection of the
-   * applications before it, but not one an objection keeps open.
+   * applications before it that was decided before it went out, but not one
+   * an objection keeps open.
    */
   rejectionId: string;
   /**
@@ -140,7 +142,13 @@ async function sortedOut(
   const answered: DrvRejectionRow[] = [];
   const left: DrvRejectionRow[] = [];
   for (const r of open) {
-    const earlier = r.id === f.rejectionId || filingOf(r, all) !== number;
+    // Decided on that day or later it may be about the new application,
+    // whose date was not on record yet when somebody typed in the first one.
+    const earlier =
+      r.id === f.rejectionId ||
+      (filingOf(r, all) !== number &&
+        !!r.decisionDate &&
+        r.decisionDate < f.filedOn);
     const objection =
       f.stoppedBy.length > 0 && (await blockingObjection(r, exec));
     (earlier && !objection ? answered : left).push(r);
@@ -406,7 +414,7 @@ export async function saveLaterFiling(
 export interface HeldUpdates {
   filing: ClaimFilingRow;
   /** Rejections of earlier applications that end with it. */
-  answers: string[];
+  answers: DrvRejectionRow[];
   /** Why they cannot go on yet; null: a manager may let them. */
   waitsFor: string | null;
 }
@@ -414,7 +422,7 @@ export interface HeldUpdates {
 /**
  * The client updates of a claim that was filed again, stopped although the
  * new application is not rejected: it went out while something stopped it,
- * or a letter about an earlier one came later. Null: they are not held.
+ * or a letter came that may be about an earlier one. Null: they are not held.
  */
 export async function heldUpdates(
   claimId: string,
@@ -435,13 +443,13 @@ export async function heldUpdates(
   const open = await openRejections(claimId, exec);
   const filings = await filingsOf(claimId, exec);
   if (open.some((r) => filingOf(r, filings) === filing.number)) return null;
-  const objections = await Promise.all(
-    open.map((r) => blockingObjection(r, exec))
-  );
+  const stops = await stopsOf(claimId, exec);
+  const untrue = await ClientUpdatesService.notWaiting(row, exec);
+  if (untrue) stops.push(`The client updates cannot go on: ${untrue}`);
   return {
     filing,
-    answers: open.map((r) => r.id),
-    waitsFor: objections.find((x) => !!x) ?? null,
+    answers: open,
+    waitsFor: stops.length ? stops.join('. ') : null,
   };
 }
 
@@ -449,6 +457,7 @@ export async function heldUpdates(
 export async function resumeHeldUpdates(
   claimId: string,
   actorId: string,
+  reason: string,
   /** The task that asked for it. */
   taskKey: (filingId: string) => string
 ): Promise<void> {
@@ -473,7 +482,8 @@ export async function resumeHeldUpdates(
       .where(eq(claimCase.id, claimId))
       .for('update');
     if (stale(locked, p)) throw changed();
-    const { filing, answers } = await mustBeHeld(tx);
+    const { filing, answers: open } = await mustBeHeld(tx);
+    const answers = open.map((r) => r.id);
     if (filing.id !== before.filing.id) throw changed();
     await tx
       .update(claimFilings)
@@ -486,14 +496,14 @@ export async function resumeHeldUpdates(
     await closeForSource(
       tx,
       { dedupeKeys: [taskKey(filing.id), ...nextSteps(answers)] },
-      { actorId, reason: 'A manager let the client updates go on' }
+      { actorId, reason: `Client updates go on: ${reason}` }
     );
     await tx.insert(auditLogs).values({
       userId: actorId,
       action: 'claim_filing_updates_resumed',
       resource: 'claim',
       resourceId: claimId,
-      details: { filing: filing.number, answeredRejections: answers },
+      details: { filing: filing.number, answeredRejections: answers, reason },
     });
   });
 }

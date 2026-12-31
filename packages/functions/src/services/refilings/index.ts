@@ -116,7 +116,12 @@ export interface RefilingView {
   } | null;
   enclosures: EnclosureView[];
   /** The client updates wait for a manager after the last filing. */
-  updatesHeld: { waitsFor: string | null } | null;
+  updatesHeld: {
+    /** Why they cannot go on; null: a manager may let them. */
+    waitsFor: string | null;
+    /** Open rejections that end when they go on. */
+    closes: { decisionDate: IsoDate | null; filedOn: IsoDate | null }[];
+  } | null;
   releaseEnabled: boolean;
   allowed: { contact: boolean; prepare: boolean; decide: boolean };
 }
@@ -324,7 +329,13 @@ export class RefilingsService {
             }
           : null,
       enclosures: files.map(({ type: _t, s3Key: _k, ...f }) => f),
-      updatesHeld: held && { waitsFor: held.waitsFor },
+      updatesHeld: held && {
+        waitsFor: held.waitsFor,
+        closes: held.answers.map(({ decisionDate, filedOn }) => ({
+          decisionDate,
+          filedOn,
+        })),
+      },
       releaseEnabled: on,
       allowed: {
         contact: can(viewer.role, 'customer.contact'),
@@ -612,7 +623,12 @@ export class RefilingsService {
     retry = true
   ): Promise<void> {
     const { rejectionId } = await this.releasedRow(db, claimId);
-    const before = await refilingBlockedBy(claimId, db, input.filedOn);
+    // The switch closes releases; it says nothing about this application.
+    const stops = async (exec: any) =>
+      (await refilingBlockedBy(claimId, exec, input.filedOn)).filter(
+        (reason) => reason !== SWITCHED_OFF
+      );
+    const before = await stops(db);
     const prepared = await prepareLaterFiling(
       claimId,
       input.filedOn,
@@ -628,7 +644,7 @@ export class RefilingsService {
           throw invalid(
             `The file was released on ${todayBerlin(row.releasedAt!)}: it was posted later`
           );
-        const stoppedBy = await refilingBlockedBy(claimId, tx, input.filedOn);
+        const stoppedBy = await stops(tx);
         if (!stoppedBy.length !== !before.length) throw changed();
         const filing = await saveLaterFiling(
           tx,
@@ -696,11 +712,17 @@ export class RefilingsService {
   /** The updates held after a posting that should not have gone out. */
   static async resumeUpdates(
     claimId: string,
+    input: { reason: string },
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
     await load(claimId);
-    await resumeHeldUpdates(claimId, actor.id, postedAlthough);
+    await resumeHeldUpdates(
+      claimId,
+      actor.id,
+      input.reason.trim(),
+      postedAlthough
+    );
     return this.ofClaim(claimId, actor);
   }
 

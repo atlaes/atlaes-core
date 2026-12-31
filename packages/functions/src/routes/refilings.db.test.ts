@@ -11,7 +11,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 
 vi.mock('../utils/s3', async (original) => ({
@@ -44,9 +44,10 @@ import { identityCorrections } from '../drizzle/schema/identity-corrections';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
 import { fundsReceipts } from '../drizzle/schema/payout-queue';
-import { documents } from '../drizzle/schema/shared';
+import { auditLogs, documents } from '../drizzle/schema/shared';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClientUpdatesService } from '../services/client-updates';
+import { claimCase } from '../services/client-updates/case-columns';
 import { addDays } from '../services/client-updates/schedule';
 import { hasRecordedRejection } from '../services/drv-rejections/lookup';
 import { filingsOf } from '../services/filings';
@@ -54,6 +55,7 @@ import { LawFirmService } from '../services/law-firm';
 import { OpsSettingsService } from '../services/ops-settings';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import { RefilingsService } from '../services/refilings';
+import { StaffTasksService } from '../services/staff-tasks';
 
 const w = letterWorld();
 const today = todayBerlin();
@@ -488,7 +490,7 @@ describe('release and posting', () => {
 
 /** What must not go out now, on a claim that is ready but for this. */
 const objection =
-  (disposition: 'objection_submitted' | 'under_review') =>
+  (disposition: 'objection_submitted' | 'under_review' | 'no_objection') =>
   (c: { id: string }) =>
     db
       .update(drvRejections)
@@ -599,6 +601,8 @@ async function prepareNewest(c: { id: string; documentId: string }) {
 }
 const firmPosted = (id: string, date = today) =>
   w.call('firm', 'POST', `/law-firm/refilings/${id}/posted`, { date });
+const goOn = (id: string, reason = 'Settled by phone', who = 'manager') =>
+  w.call(who as 'manager', 'POST', path(id, 'resume-updates'), { reason });
 const postedTask = async (id: string) =>
   (await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))).find(
     (t: any) => t.dedupeKey?.startsWith('refiling_posted_although:')
@@ -731,8 +735,7 @@ describe('what must wait', () => {
     const c = await atFirm();
     await objection('objection_submitted')(c);
     await firmPosted(c.id);
-    const go = (who = 'manager') =>
-      w.call(who as 'manager', 'POST', path(c.id, 'resume-updates'), {});
+    const go = (who = 'manager') => goOn(c.id, 'Settled by phone', who);
     expect((await go('case_manager')).status).toBe(403);
     expect((await go()).body.error).toMatch(/objection is pending/);
     expect((await view(c.id)).updatesHeld.waitsFor).toMatch(/objection/);
@@ -754,7 +757,80 @@ describe('what must wait', () => {
     });
     expect((await postedTask(c.id))!.status).toBe('done');
     expect((await go()).status).toBe(409);
+    const [entry] = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, c.id),
+          eq(auditLogs.action, 'claim_filing_updates_resumed')
+        )
+      );
+    expect(entry.details).toMatchObject({ reason: 'Settled by phone' });
   });
+
+  it('letting them go on needs a reason', async () => {
+    const c = await atFirm();
+    await objection('under_review')(c);
+    await firmPosted(c.id);
+    await objection('no_objection')(c);
+    expect((await goOn(c.id, ' ')).status).toBe(400);
+    expect((await goOn(c.id)).status).toBe(200);
+  });
+
+  it.each([
+    ...BLOCKS.filter(([n]) => /correction|decision|payout|money/.test(n)),
+    [
+      'a hold on the claim',
+      /on hold/,
+      (c: { id: string }) =>
+        db
+          .update(claimsTable)
+          .set({ submissionHold: 'manual_submission_required' })
+          .where(eq(claimsTable.id, c.id)),
+    ],
+    [
+      'a decision nobody checked',
+      /waits to be checked/,
+      (c: { id: string }) =>
+        db.insert(payoutDecisions).values({
+          claimId: c.id,
+          receivedAt: today,
+          clientReviewBy: today,
+        }),
+    ],
+    [
+      'a decision on file',
+      /decision is on file/,
+      (c: { id: string }) =>
+        db
+          .update(claimCase)
+          .set({ decisionReceivedAt: new Date() })
+          .where(eq(claimCase.id, c.id)),
+    ],
+  ] as typeof BLOCKS)(
+    '%s keeps held updates on hold',
+    async (_, reason, block) => {
+      const c = await atFirm();
+      await objection('under_review')(c);
+      await firmPosted(c.id);
+      await objection('no_objection')(c);
+      await block(c);
+      expect((await view(c.id)).updatesHeld.waitsFor).toMatch(reason);
+      const r = await goOn(c.id);
+      expect(r.status).toBe(409);
+      expect(r.body.error).toMatch(reason);
+      // Nothing untrue is written, and the question to staff stays.
+      await heldPosting(c.id, /Whether to object/);
+      // Settled another way, the manager closes the task by hand.
+      await StaffTasksService.close(
+        (await postedTask(c.id))!.id,
+        { note: 'Nothing to correct' },
+        { id: w.ids.manager, role: 'manager' } as never
+      );
+      expect((await postedTask(c.id))!.status).toBe('done');
+    }
+  );
 
   describe('two rejections of one application', () => {
     async function secondRejection(id: string, over: object = {}) {
@@ -822,6 +898,35 @@ describe('what must wait', () => {
       expect(v.refiling.version).toBe(0);
     });
 
+    it.each([0, 1])(
+      'so does one that names the first filing date, decided %s days after the posting',
+      async (days) => {
+        const c = await atFirm();
+        const day = addDays(today, -5);
+        await db
+          .update(claimRefilings)
+          .set({ releasedAt: at(day) })
+          .where(eq(claimRefilings.claimId, c.id));
+        // The posting was not on record yet, so staff saw only the first date.
+        const ids = await secondRejection(c.id, {
+          decisionDate: addDays(day, days),
+        });
+        expect((await firmPosted(c.id, day)).status).toBe(200);
+        expect((await filingsOf(c.id))[1].answeredRejections).toEqual([
+          ids.own,
+        ]);
+        expect(await hasRecordedRejection(c.id)).toBe(true);
+        expect(await ClientUpdatesService.getCase(c.id)).toMatchObject({
+          submissionDate: day,
+          clientUpdateStopReason: 'office_rejection',
+        });
+        // Staff read which one the button would close.
+        expect((await view(c.id)).updatesHeld.closes).toEqual([
+          { decisionDate: addDays(day, days), filedOn: FIRST },
+        ]);
+      }
+    );
+
     it('a rejection of the new application stays open', async () => {
       const c = await atFirm();
       const day = addDays(today, -5);
@@ -864,7 +969,12 @@ describe('what must wait', () => {
       .set({ releasedAt: at(addDays(today, -2)) })
       .where(eq(claimRefilings.claimId, sent.id));
     expect((await firmPosted(sent.id)).status).toBe(200);
-    await heldPosting(sent.id, /switched off/);
+    // The switch says nothing about this claim: no task, nothing is held.
+    expect(await postedTask(sent.id)).toBeUndefined();
+    expect(await ClientUpdatesService.getCase(sent.id)).toMatchObject({
+      submissionDate: today,
+      clientUpdateStoppedAt: null,
+    });
     const day = addDays(today, -1);
     const fixed = await w.call(
       'manager',

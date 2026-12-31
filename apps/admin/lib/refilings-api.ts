@@ -48,7 +48,10 @@ export interface RefilingView {
     problem: string | null;
   }[];
   /** Client updates wait for a manager after the last filing. */
-  updatesHeld: { waitsFor: string | null } | null;
+  updatesHeld: {
+    waitsFor: string | null;
+    closes: { decisionDate: string | null; filedOn: string | null }[];
+  } | null;
   releaseEnabled: boolean;
   allowed: { contact: boolean; prepare: boolean; decide: boolean };
 }

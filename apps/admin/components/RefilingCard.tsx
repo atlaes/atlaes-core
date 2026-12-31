@@ -585,6 +585,7 @@ function HeldUpdates({
   send,
   held,
 }: Parts & { held: NonNullable<RefilingView['updatesHeld']> }) {
+  const [reason, setReason] = useState('');
   return (
     <div className="space-y-2 rounded-md bg-amber-50 p-3">
       <p className="font-medium text-amber-800">
@@ -593,15 +594,37 @@ function HeldUpdates({
       {held.waitsFor ? (
         <p className="text-amber-800">{held.waitsFor}</p>
       ) : view.allowed.decide ? (
-        <Button
-          size="sm"
-          disabled={busy}
-          onClick={() =>
-            send(() => sendRefilingStep(view.claimId, 'resume-updates', {}))
-          }
-        >
-          Let the client updates go on
-        </Button>
+        <>
+          {held.closes.map((r, i) => (
+            <p key={i} className="text-amber-800">
+              This also closes the rejection of {formatDate(r.decisionDate)},
+              recorded for the application of {formatDate(r.filedOn)}. If it is
+              about the last application, correct the filing date in the
+              rejection instead.
+            </p>
+          ))}
+          <Field label="Why they can go on" htmlFor="refiling-resume">
+            <input
+              id="refiling-resume"
+              className={inputClass}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+          <Button
+            size="sm"
+            disabled={busy || !reason.trim()}
+            onClick={() =>
+              send(() =>
+                sendRefilingStep(view.claimId, 'resume-updates', {
+                  reason: reason.trim(),
+                })
+              )
+            }
+          >
+            Let the client updates go on
+          </Button>
+        </>
       ) : (
         <p className="text-gray-500">Waiting for a manager.</p>
       )}
