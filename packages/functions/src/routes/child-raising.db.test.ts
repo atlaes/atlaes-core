@@ -1103,6 +1103,88 @@ describe('after the acceptance', () => {
   });
 });
 
+describe('closing the questionnaire', () => {
+  it.each([
+    ['still open', false],
+    ['with a signed form uploaded', true],
+  ])('ends the request to the other parent too, %s', async (_, uploaded) => {
+    withPdf();
+    const id = await newClaim();
+    const requestId = await start(id);
+    await fill(requestId, 'mother', ['biological'], JOINT);
+    await confirmAll(requestId);
+    const { id: parentId } = (await requestsOf(id)).find(
+      (r) => r.id !== requestId
+    );
+    const uploadSigned = () => {
+      const form = new FormData();
+      form.set('file', w.pdf(null));
+      return w.call(
+        'client',
+        'POST',
+        `/account/tasks/${parentId}/documents`,
+        form
+      );
+    };
+    if (uploaded) good(await uploadSigned());
+    const reason = 'Done by phone';
+    vi.mocked(mail.sendOpsLawFirmActivityEmail).mockClear();
+    good(
+      await w.call(
+        'case_manager',
+        'POST',
+        `/admin/client-requests/${requestId}/close`,
+        { reason }
+      )
+    );
+    expect(
+      await w.one(clientRequests, eq(clientRequests.id, parentId))
+    ).toMatchObject({
+      state: 'closed',
+      closedBy: w.ids.case_manager,
+      closeReason: `The questionnaire was closed: ${reason}`,
+      // Nothing went out about it.
+      emailedRound: 0,
+    });
+    expect(mail.sendOpsLawFirmActivityEmail).not.toHaveBeenCalled();
+    // The client can neither upload nor answer there any more.
+    const late = await uploadSigned();
+    expect(late.status, JSON.stringify(late.body)).toBe(404);
+    const answer = await w.call(
+      'client',
+      'POST',
+      `/account/tasks/${parentId}/answer`,
+      { text: 'x' }
+    );
+    expect(answer.status).toBe(404);
+    expect((await cardOf(id))?.forms[0].parentRequest.state).toBe('closed');
+  });
+});
+
+describe('between the deploy and migration 0143', () => {
+  it('the forwarding card says that the system is being updated', async () => {
+    const id = await newClaim();
+    await db.execute(
+      sql.raw('ALTER TABLE claims.document_dispatch_items DROP COLUMN version')
+    );
+    try {
+      const r = await w.call('case_manager', 'GET', `${DISPATCH}/${id}`);
+      expect(r.status).toBe(503);
+      expect(r.body.error).toContain('We are updating the system');
+    } finally {
+      await db.execute(
+        sql.raw(
+          readFileSync(
+            'src/drizzle/migrations/0143_dispatch_item_version.sql',
+            'utf8'
+          )
+        )
+      );
+    }
+    expect(await offered(id)).toBeDefined();
+  });
+});
+
 describe('words that are not German yet', () => {
   it('are named, and need a tick or a German wording', async () => {
     const id = await newClaim();

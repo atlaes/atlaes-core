@@ -32,6 +32,7 @@ import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
 import { filesChanged } from '../claim-checks';
+import { closeParentRequests } from '../child-raising/closing';
 import type { ClientMessageInput } from '../client-messages';
 import {
   earlierVersions,
@@ -867,6 +868,17 @@ export class StaffRequests {
       await audit(tx, actor, 'client_request_closed', r, {
         reason: input.reason,
       });
+      if (r.accepts === 'children')
+        for (const parent of await closeParentRequests(
+          tx,
+          id,
+          actor.id,
+          `The questionnaire was closed: ${input.reason}`
+        ))
+          await audit(tx, actor, 'client_request_closed', parent, {
+            reason: input.reason,
+            withRequestId: id,
+          });
       if (r.accepts === 'signature') {
         const { syncSignatureTask } =
           await import('../identity-signature-task');
