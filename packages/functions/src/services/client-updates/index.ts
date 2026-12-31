@@ -1251,6 +1251,7 @@ export class ClientUpdatesService {
             resource: 'claim',
             resourceId: claimId,
             details: result,
+            createdAt: new Date(),
           });
           return true;
         });
@@ -1348,6 +1349,7 @@ export class ClientUpdatesService {
           resource: 'claim',
           resourceId: claimId,
           details: { ...result, ...(starts ? {} : { draftOnly: true }) },
+          createdAt: new Date(),
         });
         return inserted as typeof clientUpdateTasks.$inferSelect;
       });
@@ -1392,6 +1394,7 @@ export class ClientUpdatesService {
             resource: 'claim',
             resourceId: claimId,
             details: { submissionDate: date, reason: reason || null },
+            createdAt: new Date(),
           });
         return;
       }
@@ -1528,6 +1531,7 @@ export class ClientUpdatesService {
       resource: 'claim',
       resourceId: claimId,
       details: { submissionDate: date, reason, ...moved },
+      createdAt: new Date(),
     });
   }
 

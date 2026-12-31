@@ -92,7 +92,11 @@ const fits = (built: Content | undefined, now: Content): boolean =>
     ([field, key]) => !(field in now) || now[field] === key
   );
 
-/** What the audit log says each time a posting date was saved. */
+/**
+ * What the audit log says each time a posting date was saved. These entries
+ * set their time under the claim's lock: the default is the start of the
+ * transaction, which can be before an answer it waited for.
+ */
 const DATE_SAVED = [
   'client_updates_submitted',
   'client_updates_submission_moved',
