@@ -6,20 +6,31 @@ import {
   getFriendCode,
   setFriendCode,
 } from '@/lib/friend-referral';
+import { friendCodesOpen } from '@/lib/friend-referral-api';
 
 /**
  * "I have a friend's code": a line that opens a field. Filled in already
  * after a visit through a friend's link. The form next to it sends the code.
+ * Nothing at all while "Refer a friend" is switched off.
  */
 export function FriendCodeInput({ id }: { id: string }) {
+  const [asked, setAsked] = useState(false);
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState('');
+  useEffect(() => {
+    let live = true;
+    void friendCodesOpen().then((on) => live && setAsked(on));
+    return () => {
+      live = false;
+    };
+  }, []);
   useEffect(() => {
     const code = getFriendCode();
     if (!code) return;
     setValue(code);
     setOpen(true);
   }, []);
+  if (!asked) return null;
   if (!open)
     return (
       <button

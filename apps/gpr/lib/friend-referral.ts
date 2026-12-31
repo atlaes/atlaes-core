@@ -98,6 +98,20 @@ export const friendCodeField = (): { friendCode?: string } => {
   return friendCode ? { friendCode } : {};
 };
 
+/** Whether the client's pages ask for a friend's code (from the server). */
+export interface CodeQuestion {
+  /** "Refer a friend" is switched on. */
+  open: boolean;
+  /** A code was given with their address and waits for them to confirm it. */
+  pending: boolean;
+  /** That code, when there is only one. */
+  code: string | null;
+}
+
+/** Before the order everybody can add a code; later only to confirm one. */
+export const asksForCode = (q: CodeQuestion | null, mayAdd: boolean): boolean =>
+  !!q?.open && (q.pending || mayAdd);
+
 /** In the root layout; renders nothing. */
 export function FriendCodeCapture(): null {
   useEffect(() => {

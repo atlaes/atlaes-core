@@ -109,9 +109,11 @@ export default function ClaimsPage() {
           </div>
         )}
 
-        {claims.every((claim) => claim.status === 'draft') ? (
-          <FriendCodeForm />
-        ) : null}
+        {error ? null : (
+          <FriendCodeForm
+            mayAdd={claims.every((claim) => claim.status === 'draft')}
+          />
+        )}
 
         {claims.length === 0 ? (
           <div className="claims-empty-state">

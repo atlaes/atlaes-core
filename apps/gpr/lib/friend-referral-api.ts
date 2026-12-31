@@ -1,5 +1,6 @@
 /** Refer a friend (`/api/account/friend-referral`). */
 import apiClient from './api';
+import type { CodeQuestion } from './friend-referral';
 
 export interface FriendAccount {
   releaseId: string;
@@ -30,6 +31,28 @@ export interface FriendReferralCardData {
 }
 
 const PATH = '/account/friend-referral';
+
+let asked: Promise<boolean> | null = null;
+/**
+ * "Refer a friend" is switched on, so the public forms ask for a code. Not
+ * asked when the answer does not come; the server takes no code either way
+ * while it is off.
+ */
+export function friendCodesOpen(): Promise<boolean> {
+  asked ??= apiClient
+    .get('/friend-referrals', { timeout: 4000 })
+    .then(({ data }) => data?.open === true)
+    .catch(() => {
+      asked = null;
+      return false;
+    });
+  return asked;
+}
+
+export async function getCodeQuestion(): Promise<CodeQuestion | null> {
+  const { data } = await apiClient.get(PATH);
+  return data?.question ?? null;
+}
 
 export async function getFriendReferral(): Promise<FriendReferralCardData | null> {
   const { data } = await apiClient.get(PATH);

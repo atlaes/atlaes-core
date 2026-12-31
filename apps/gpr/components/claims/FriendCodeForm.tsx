@@ -2,15 +2,21 @@
 
 import { useEffect, useState } from 'react';
 import {
+  asksForCode,
   cleanFriendCode,
   forgetFriendCode,
   getFriendCode,
+  type CodeQuestion,
 } from '@/lib/friend-referral';
-import { sendFriendCode } from '@/lib/friend-referral-api';
+import { getCodeQuestion, sendFriendCode } from '@/lib/friend-referral-api';
 import { readStaffView } from '@/lib/staff-view';
 
-/** For a client who has not ordered yet and was referred by a friend. */
-export function FriendCodeForm() {
+/**
+ * For a client who was referred by a friend: to add the code before the
+ * order (`mayAdd`), or to confirm one that was given with their address.
+ */
+export function FriendCodeForm({ mayAdd }: { mayAdd: boolean }) {
+  const [question, setQuestion] = useState<CodeQuestion | null>(null);
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState('');
   const [state, setState] = useState<'idle' | 'sending' | 'done'>('idle');
@@ -35,16 +41,31 @@ export function FriendCodeForm() {
     }
   };
 
-  // A code from the friend's link, for somebody who signed in without the
-  // eligibility form.
   useEffect(() => {
+    let live = true;
+    getCodeQuestion()
+      .then((q) => live && setQuestion(q))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // A code this person brought from the friend's link is sent at once; one
+  // that only came with their address waits for them.
+  const asks = asksForCode(question, mayAdd);
+  useEffect(() => {
+    if (!asks || !question) return;
+    if (question.pending) setOpen(true);
+    if (question.code) setValue(question.code);
     const code = getFriendCode();
     if (!code || readStaffView()) return;
     setValue(code);
     setOpen(true);
     void send(code);
-  }, []);
+  }, [asks, question]);
 
+  if (!asks || !question) return null;
   if (state === 'done')
     return <p role="status">Thank you. Your friend’s code is saved.</p>;
   if (!open)
@@ -67,6 +88,13 @@ export function FriendCodeForm() {
         if (code) void send(code);
       }}
     >
+      {question.pending ? (
+        <p>
+          {question.code
+            ? 'This friend’s code was given with your e-mail address. If it is the code of your friend, please save it.'
+            : 'A friend’s code was given with your e-mail address. If a friend told you about us, please enter their code.'}
+        </p>
+      ) : null}
       <label htmlFor="friend-code">Friend’s code</label>
       <input
         id="friend-code"

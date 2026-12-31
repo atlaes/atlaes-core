@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   FRIEND_KEY,
   applyFriendConsent,
+  asksForCode,
   captureFriendCode,
   cleanFriendCode,
   forgetFriendCode,
@@ -92,6 +93,16 @@ describe('friend code', () => {
     expect(getFriendCode()).toBe('ABCD2345');
     put(91);
     expect(getFriendCode()).toBeNull();
+  });
+
+  it('is asked for only while the programme is on', () => {
+    const q = { open: true, pending: false, code: null };
+    expect(asksForCode(q, true)).toBe(true);
+    // After the order only to confirm one that was given before.
+    expect(asksForCode(q, false)).toBe(false);
+    expect(asksForCode({ ...q, pending: true }, false)).toBe(true);
+    expect(asksForCode({ ...q, open: false, pending: true }, true)).toBe(false);
+    expect(asksForCode(null, true)).toBe(false);
   });
 
   it('can be typed over or cleared', () => {
