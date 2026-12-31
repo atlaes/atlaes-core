@@ -11,7 +11,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq, like } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { letterWorld } from '../test/letters';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
@@ -30,7 +30,9 @@ import { clientRequests } from '../drizzle/schema/client-requests';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { lockClaim } from '../services/client-requests/store';
 import { claimCase } from '../services/client-updates/case-columns';
+import { ClientMessagesService } from '../services/client-messages';
 import { ClientUpdatesService } from '../services/client-updates';
+import { askForNextUpdate } from '../services/next-update-task';
 import * as mail from '../services/client-updates/emails/send';
 import { formatLongDate } from '../services/client-updates/schedule';
 import { publishedStatuses } from '../services/drv-rejections/published';
@@ -183,6 +185,25 @@ describe('a letter that may be a rejection', () => {
     expect(await rowOf(letter.id)).toBeUndefined();
     // By hand it can still be recorded.
     expect((await record(letter.id, { version: null })).status).toBe(200);
+  });
+
+  it('alarms when staff correct the kind of a letter to "rejection"', async () => {
+    const c = await w.newCase(posted);
+    const letter = await w.clientLetter(c, c.letter);
+    expect(await rowOf(letter.id)).toBeUndefined();
+    const corrected = await w.call(
+      'case_manager',
+      'POST',
+      `/admin/letters/${letter.id}/facts`,
+      { field: 'kind', value: 'rejection' }
+    );
+    expect(corrected.status).toBe(200);
+    const row = await rowOf(letter.id);
+    expect(row).toMatchObject({ state: 'possible', claimId: c.id });
+    expect(await task('rejection_review', row.id)).toMatchObject({
+      status: 'open',
+      priority: 'urgent',
+    });
   });
 
   it('"not a rejection" needs a reason and frees the letter', async () => {
@@ -917,6 +938,38 @@ describe('telling the client', () => {
     expect(await shown()).toBe(due);
     expect((await sendIt(id)).body.sent).toBe(true);
     expect(await shown()).toBeNull();
+  });
+
+  it('keeps the promised date for staff, who may promise another one', async () => {
+    const { c, letter } = await rejectedCase();
+    const due = inDays(8);
+    await db
+      .update(claimCase)
+      .set({ submissionDate: inDays(-60), nextClientUpdateDue: due })
+      .where(eq(claimCase.id, c.id));
+    expect((await record(letter.id)).status).toBe(200);
+    const context = await ClientMessagesService.getContext(c.id);
+    expect(context!.nextUpdate).toEqual({ current: due, ended: false });
+    const next = inDays(12);
+    expect(
+      await ClientMessagesService.datesProblem(c.id, {
+        subject: 'Your case',
+        body: `We write to you again by ${formatLongDate(next)}.`,
+        promisedUpdateDate: next,
+      })
+    ).toBeNull();
+    // The rejection has a task of its own: no second one for the date.
+    await askForNextUpdate(db, c.id, new Date(), null);
+    const asked = await db
+      .select({ id: staffTasks.id })
+      .from(staffTasks)
+      .where(
+        and(
+          eq(staffTasks.claimId, c.id),
+          like(staffTasks.dedupeKey, 'next_update_date:%')
+        )
+      );
+    expect(asked).toEqual([]);
   });
 
   it.each(['no_objection', 'objection_submitted'])(
