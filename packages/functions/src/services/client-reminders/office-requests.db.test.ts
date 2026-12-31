@@ -794,6 +794,23 @@ it('one claim that cannot be read does not stop the others', async () => {
   expect(sent.map((m) => m.to)).toEqual([good.user.email]);
 });
 
+/**
+ * The types of all open staff tasks of the claim, without the check of the
+ * whole claim: the order page always starts it with the last paper.
+ */
+const openTypes = async (c: TestClaim): Promise<string[]> =>
+  (
+    await db
+      .select({ type: staffTasks.type })
+      .from(staffTasks)
+      .where(
+        and(eq(staffTasks.claimId, c.claimId), eq(staffTasks.status, 'open'))
+      )
+  )
+    .map((t: any) => t.type)
+    .filter((type: string) => type !== 'application_review')
+    .sort();
+
 it('the certificate sent on the order page answers its request', async () => {
   vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
   const result = async (
@@ -821,7 +838,7 @@ it('the certificate sent on the order page answers its request', async () => {
       state: r.state,
       receivedAt: r.receivedAt,
       files: files.length,
-      tasks: await openTasks(c),
+      tasks: await openTypes(c),
       log: await play(c, '2027-01-09', 50),
       followUps: (await openFollowUps(c)).length,
       stillOpen: (await openTasks(c)).length,
@@ -839,6 +856,8 @@ it('the certificate sent on the order page answers its request', async () => {
       g.upload(c.user.id, c.claimId, 'certified_id_form')
     );
     expect(onOrderPage, kind).toEqual(onRequest);
+    // Staff check what came back.
+    expect(onOrderPage.tasks, kind).toContain('correction_review');
     expect(onOrderPage, kind).toMatchObject({
       state: 'received',
       files: 1,
