@@ -365,7 +365,7 @@ export function Fact({
   return (
     <div className={wide ? 'sm:col-span-2' : ''}>
       <dt className="text-xs text-gray-500">{label}</dt>
-      <dd className="text-sm text-gray-900">{value}</dd>
+      <dd className="break-words text-sm text-gray-900">{value}</dd>
     </div>
   );
 }
