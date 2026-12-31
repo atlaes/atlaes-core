@@ -31,6 +31,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   review: 'documents',
   'client-requests': 'documents',
   'pack-versions': 'documents',
+  'sign-again': 'documents',
   'correction-hold': 'documents',
   'bav-recipient-editor': 'documents',
   'claim-documents': 'documents',

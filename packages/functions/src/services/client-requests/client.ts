@@ -50,11 +50,13 @@ import {
 type ClaimRow = typeof claimsTable.$inferSelect;
 
 const notFound = () => new ClientRequestError('Task not found', 404);
+const signOnly = () =>
+  new ClientRequestError('Please sign the documents in your account.');
 const claimant = (c: Pick<ClaimRow, 'firstName' | 'lastName'>) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim() || 'A claimant';
 
 /** A request of this client's own, submitted claim. */
-async function ownRequest(
+export async function ownRequest(
   userId: string,
   requestId: string
 ): Promise<{ request: ClientRequestRow; claim: ClaimRow }> {
@@ -79,7 +81,7 @@ async function ownRequest(
 }
 
 /** Still wanted from the client. */
-async function activeOwnRequest(userId: string, requestId: string) {
+export async function activeOwnRequest(userId: string, requestId: string) {
   const own = await ownRequest(userId, requestId);
   // A correction asked in the check ends with a rejected claim.
   if (!isActive(own.request.state) || hidden(own.claim, own.request))
@@ -229,6 +231,7 @@ export async function uploadForRequest(
   file: File
 ): Promise<{ documentId: string; taskId: string }> {
   const { request, claim } = await activeOwnRequest(userId, requestId);
+  if (request.accepts === 'signature') throw signOnly();
   if (request.accepts === 'text')
     throw new ClientRequestError('Please answer this request in writing.');
   const ext = file.name.split('.').pop() || 'bin';
@@ -246,6 +249,7 @@ export async function answerRequest(
   answer: string
 ): Promise<{ taskId: string }> {
   const { request, claim } = await activeOwnRequest(userId, requestId);
+  if (request.accepts === 'signature') throw signOnly();
   if (request.accepts === 'files')
     throw new ClientRequestError('Please upload the documents asked for.');
   await answered(userId, request, claim, { answer });

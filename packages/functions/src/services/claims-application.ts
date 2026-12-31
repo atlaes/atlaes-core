@@ -93,6 +93,7 @@ import {
   STEPS_AFTER_ORDER,
 } from './orders';
 import { startIdentityWindow } from './identity-window/state';
+import { recordOrderSignature } from './document-signing/store';
 import {
   IdentityStepClosedError,
   identityStepOpen,
@@ -101,6 +102,7 @@ import {
   onOrderPaperReceived,
 } from './order-papers';
 import { syncUploadTask, uncheckedReasonOnAttach } from './unchecked-uploads';
+import { officeFactsChanged } from './paper-originals/exits';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -1868,6 +1870,7 @@ export class ClaimsApplicationService {
             termsTextVersion: choices.termsTextVersion ?? null,
             consequencesTextVersion: choices.consequencesTextVersion ?? null,
           });
+          await recordOrderSignature(tx, updatedClaim, submittedAt);
           await startIdentityWindow(
             { id: claimId, orderFlow: current.orderFlow },
             fileFrom ?? current.fileFrom ?? null,
@@ -2895,8 +2898,10 @@ export class ClaimsApplicationService {
           })
           .where(eq(claimsTable.id, claimId))
           .returning();
-        if (routeChanged && claim.caseType === 'drv_refund')
+        if (routeChanged && claim.caseType === 'drv_refund') {
           await syncSignatureTask(tx, claimId, adminUserId);
+          await officeFactsChanged(tx, claimId);
+        }
         if (routeChanged && locked.lawFirmStoppedAt)
           await askForNextUpdate(
             tx,

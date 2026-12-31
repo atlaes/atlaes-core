@@ -13,7 +13,10 @@ import type { Context } from 'hono';
 import { authMiddleware } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
-import { PackVersionsService } from '../services/pack-versions';
+import {
+  PackOutOfDateError,
+  PackVersionsService,
+} from '../services/pack-versions';
 import { logger, toErrorMeta } from '../utils/logger';
 
 const router = new Hono();
@@ -47,6 +50,8 @@ router.get(
       if (!file) return c.json({ success: false, error: 'Not found' }, 404);
       return c.json({ success: true, ...file });
     } catch (error) {
+      if (error instanceof PackOutOfDateError)
+        return c.json({ success: false, error: error.message }, 409);
       return failed(c, error);
     }
   }

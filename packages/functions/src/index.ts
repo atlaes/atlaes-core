@@ -57,6 +57,11 @@ import staffHomeAdmin from './routes/staff-home-admin';
 import staffAlertsAdmin from './routes/staff-alerts-admin';
 import staffCoverAdmin from './routes/staff-cover-admin';
 import scheduledRunsAdmin from './routes/scheduled-runs-admin';
+import {
+  accountOriginals,
+  adminOriginals,
+  firmOriginals,
+} from './routes/paper-originals';
 import internalReviewsAdmin from './routes/internal-reviews-admin';
 import privacyAdmin from './routes/privacy-admin';
 import packVersionsAdmin from './routes/pack-versions-admin';
@@ -67,6 +72,9 @@ import applicationReminders, {
 } from './routes/application-reminders';
 import correctionHoldsAdmin from './routes/correction-holds-admin';
 import identityCorrectionsAdmin from './routes/identity-corrections-admin';
+import documentSigningAdmin, {
+  accountSigning,
+} from './routes/document-signing';
 import clientRequestsAdmin from './routes/client-requests-admin';
 import rejectionsAdmin from './routes/rejections-admin';
 import employersRoute from './routes/employers';
@@ -110,6 +118,7 @@ app.route('/api/signatures', signaturesRouter);
 app.route('/api/admin', admin);
 app.route('/api/law-firm/payouts', lawFirmPayouts);
 app.route('/api/law-firm/letters', lawFirmLetters);
+app.route('/api/law-firm/originals', firmOriginals);
 app.route('/api/law-firm', lawFirm);
 app.route('/api/admin/payouts', adminPayouts);
 app.route('/api/admin/funds', fundsReceivedAdmin);
@@ -119,6 +128,7 @@ app.route('/api/payments', payments);
 app.route('/api/leads', leads);
 app.route('/api/eligibility-leads', eligibilityLeads);
 app.route('/api/eligibility-exclusions', eligibilityExclusions);
+app.route('/api/account/originals', accountOriginals);
 app.route('/api/account', account);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/account/payout', payout);
@@ -147,10 +157,13 @@ app.route('/api/admin/eligibility-decisions', eligibilityDecisionsAdmin);
 app.route('/api/admin/correction-holds', correctionHoldsAdmin);
 app.route('/api/admin/identity-corrections', identityCorrectionsAdmin);
 app.route('/api/admin/client-requests', clientRequestsAdmin);
+app.route('/api/admin/document-signing', documentSigningAdmin);
+app.route('/api/account/signing', accountSigning);
 app.route('/api/admin/identity-window', identityWindowAdmin);
 app.route('/api/application-reminders', applicationReminders);
 app.route('/api/admin/application-reminders', applicationRemindersAdmin);
 app.route('/api/admin/rejections', rejectionsAdmin);
+app.route('/api/admin/paper-originals', adminOriginals);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);

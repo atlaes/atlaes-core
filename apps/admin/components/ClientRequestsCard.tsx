@@ -13,6 +13,7 @@ import {
   type RequestAccepts,
 } from '@/lib/client-requests-api';
 import {
+  ACCEPTS_CHOICES,
   ACCEPTS_LABEL,
   askInput,
   changeOf,
@@ -377,7 +378,7 @@ function RequestRow({
                 Accept
               </Button>
             )}
-            {r.state !== 'open' && (
+            {r.state !== 'open' && r.accepts !== 'signature' && (
               <Button
                 size="sm"
                 onClick={() =>
@@ -689,7 +690,7 @@ function AskFields({
                     setItem(n, { accepts: e.target.value as RequestAccepts })
                   }
                 >
-                  {Object.entries(ACCEPTS_LABEL).map(([value, label]) => (
+                  {ACCEPTS_CHOICES.map(({ value, label }) => (
                     <option key={value} value={value}>
                       {label}
                     </option>

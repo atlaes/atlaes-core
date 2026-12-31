@@ -207,6 +207,7 @@ describe('applications at the law firm', () => {
       submitted: 27,
       awaiting: 7,
       overdue: 3,
+      originals: 0,
     });
   });
 
@@ -217,6 +218,7 @@ describe('applications at the law firm', () => {
       'submitted',
       'awaiting',
       'overdue',
+      'originals',
     ] as const)
       expect(await count(list), list).toBe(counts[list]);
     const { cases } = await LawFirmMonitorService.records('awaiting', now);
@@ -295,9 +297,9 @@ describe('uploads of the law firm', () => {
     expect((await overview()).letters.lastOn).toBe('2026-12-14');
 
     // The case page takes no DRV letters any more; the old ones are kept.
-    await expect(
-      upload(gpr, 'bescheid.pdf', at('2026-12-19'))
-    ).rejects.toThrow('Posteingang');
+    await expect(upload(gpr, 'bescheid.pdf', at('2026-12-19'))).rejects.toThrow(
+      'Posteingang'
+    );
     const id = await upload(bav, 'bescheid.pdf', at('2026-12-19'));
     await db
       .update(claimCorrespondence)

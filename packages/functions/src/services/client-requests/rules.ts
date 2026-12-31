@@ -38,7 +38,8 @@ export const ACTIVE_STATES = ['open', 'received'] as const;
 export const isActive = (state: RequestState): boolean =>
   state === 'open' || state === 'received';
 
-export type RequestAccepts = 'files' | 'text' | 'both';
+/** 'signature': opened by services/document-signing only. */
+export type RequestAccepts = 'files' | 'text' | 'both' | 'signature';
 
 export type RequestAction =
   | 'opened'

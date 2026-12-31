@@ -8,7 +8,7 @@
  *   POST /claims/:claimId/preview   { person, values, shown }
  *   POST /claims/:claimId           the same and { reason, evidenceDocumentId }
  *   POST /claims/:claimId/:correctionId/papers
- *                                   { key, evidenceDocumentId, note? }
+ *                                   { key, evidenceDocumentId, note, opened }
  */
 
 import { Hono } from 'hono';
@@ -25,6 +25,7 @@ import {
   IDENTITY_FIELDS,
   type IdentityField,
 } from '../services/identity-correction-rules';
+import { SCAN_NEEDS } from '../services/document-signing/rules';
 import { IdentityCorrectionsService as Service } from '../services/identity-corrections';
 import { StaffTaskError } from '../services/staff-tasks';
 import type { TaskViewer } from '../utils/staff-tasks';
@@ -101,7 +102,12 @@ const correctSchema = z.object({
 const paperSchema = z.object({
   key: z.enum(['a1310', 'poa', 'reply', 'a1002', 'direct_forms']),
   evidenceDocumentId: document,
-  note: z.string().max(2000).nullish(),
+  note: z
+    .string({ required_error: SCAN_NEEDS })
+    .trim()
+    .min(1, SCAN_NEEDS)
+    .max(2000),
+  opened: z.literal(true, { errorMap: () => ({ message: SCAN_NEEDS }) }),
 });
 
 const claim = validateUuidParams('claimId');

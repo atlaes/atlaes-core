@@ -104,7 +104,12 @@ export async function saveCorrection(
 export async function confirmPaper(
   claimId: string,
   correctionId: string,
-  input: { key: string; evidenceDocumentId: string; note: string | null }
+  input: {
+    key: string;
+    evidenceDocumentId: string;
+    note: string;
+    opened: true;
+  }
 ): Promise<IdentityState> {
   const { data } = await apiClient.post(
     `${url(claimId)}/${correctionId}/papers`,

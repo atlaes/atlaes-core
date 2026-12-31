@@ -51,6 +51,7 @@ import {
   statementLines,
 } from '../drizzle/schema/payout-queue';
 import { lawFirmIpAllowlist } from '../drizzle/schema/two-factor';
+import { documentAuthorisations } from '../drizzle/schema/document-authorisations';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { serviceEvents } from '../drizzle/schema/service-events';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
@@ -206,6 +207,16 @@ export class E2eCleanupService {
           .select({ s3Key: submissionPackVersions.s3Key })
           .from(submissionPackVersions)
           .where(inArray(submissionPackVersions.claimId, claimIds))
+      : [];
+
+    const signingRows = claimIds.length
+      ? await db
+          .select({
+            shown: documentAuthorisations.shownS3Key,
+            signed: documentAuthorisations.signedS3Key,
+          })
+          .from(documentAuthorisations)
+          .where(inArray(documentAuthorisations.claimId, claimIds))
       : [];
 
     const documentRows = userIds.length
@@ -511,6 +522,8 @@ export class E2eCleanupService {
       }
     }
     for (const p of packRows) s3Keys.add(p.s3Key);
+    for (const v of signingRows)
+      for (const key of [v.shown, v.signed]) if (key) s3Keys.add(key);
     for (const d of documentRows) if (d.s3Key) s3Keys.add(d.s3Key);
     for (const s of signatureRows) if (s.s3Key) s3Keys.add(s.s3Key);
     for (const key of s3Keys) {

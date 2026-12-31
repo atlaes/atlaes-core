@@ -21,7 +21,13 @@ export const ACCEPTS_LABEL: Record<RequestAccepts, string> = {
   files: 'Documents',
   text: 'A written answer',
   both: 'Documents or a written answer',
+  signature: 'A signature',
 };
+
+/** What a request can be made with here; signatures have their own card. */
+export const ACCEPTS_CHOICES = (['files', 'text', 'both'] as const).map(
+  (value) => ({ value, label: ACCEPTS_LABEL[value] })
+);
 
 export const isActive = (r: Pick<ClientRequest, 'state'>) =>
   r.state === 'open' || r.state === 'received';

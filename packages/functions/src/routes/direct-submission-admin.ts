@@ -138,6 +138,7 @@ const dispatchSchema = z.object({
   method: z.enum(DISPATCH_METHODS),
   date: isoDate,
   note: z.string().trim().max(1000).nullish(),
+  sentOutdated: z.boolean().optional(),
 });
 
 router.post('/claims/:id/dispatch', validateUuidParams('id'), async (c) => {

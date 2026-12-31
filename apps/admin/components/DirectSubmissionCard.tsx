@@ -89,8 +89,9 @@ export function DirectSubmissionCard({
     onSuccess: done,
   });
   const record = useMutation({
-    mutationFn: (input: NonNullable<typeof dispatch>) =>
-      recordDirectDispatch(claimId, input),
+    mutationFn: (
+      input: NonNullable<typeof dispatch> & { sentOutdated?: boolean }
+    ) => recordDirectDispatch(claimId, input),
     onSuccess: (data) => {
       setDispatch(null);
       done(data);
@@ -402,6 +403,13 @@ export function DirectSubmissionCard({
         </div>
       )}
 
+      {s.packOutOfDate && !s.dispatch && (
+        <p role="alert" className="text-sm text-amber-900">
+          The client’s details changed since this pack was made. Do not send it.
+          Withdraw the release, have the documents signed under “Sign again” if
+          that is asked, then generate the pack again.
+        </p>
+      )}
       {s.release && !s.dispatch && !dispatch && (
         <div className="flex flex-wrap gap-2">
           <Button
@@ -416,7 +424,9 @@ export function DirectSubmissionCard({
               })
             }
           >
-            Record dispatch
+            {s.packOutOfDate
+              ? 'It was already sent before the change'
+              : 'Record dispatch'}
           </Button>
           <Button
             variant="ghost"
@@ -477,7 +487,12 @@ export function DirectSubmissionCard({
           <input
             value={dispatch.note}
             onChange={(e) => setDispatch({ ...dispatch, note: e.target.value })}
-            placeholder="Note, e.g. tracking number (optional)"
+            aria-label="Note"
+            placeholder={
+              s.packOutOfDate
+                ? 'Note: when and how the old pack was sent'
+                : 'Note, e.g. tracking number (optional)'
+            }
             className={inputClass}
           />
           <p className="text-xs text-gray-500">
@@ -487,8 +502,18 @@ export function DirectSubmissionCard({
           <div className="flex gap-2">
             <Button
               variant="primary"
-              disabled={busy || !dispatch.sender.trim() || !dispatch.date}
-              onClick={() => record.mutate(dispatch)}
+              disabled={
+                busy ||
+                !dispatch.sender.trim() ||
+                !dispatch.date ||
+                (s.packOutOfDate && !dispatch.note.trim())
+              }
+              onClick={() =>
+                record.mutate({
+                  ...dispatch,
+                  ...(s.packOutOfDate ? { sentOutdated: true } : {}),
+                })
+              }
             >
               {record.isPending ? 'Saving…' : 'Save dispatch'}
             </Button>

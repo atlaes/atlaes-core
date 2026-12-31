@@ -21,12 +21,22 @@ import {
   type PackSupersedeReason,
   type PackVersionRow,
 } from '../drizzle/schema/submission-packs';
+import {
+  PACK_OUT_OF_DATE,
+  packOutOfDate,
+} from './document-signing/pack-current';
 import { submissionPackFileName } from './law-firm-rules';
 
 type Executor = Pick<typeof db, 'select' | 'insert' | 'update'>;
 
 /** Written each time the firm really fetched a pack (services/law-firm). */
 export const PACK_DOWNLOADED = 'law_firm_package_downloaded';
+
+export class PackOutOfDateError extends Error {
+  constructor() {
+    super(PACK_OUT_OF_DATE);
+  }
+}
 
 export interface PackVersionView {
   id: string;
@@ -271,7 +281,11 @@ export class PackVersionsService {
     });
   }
 
-  /** A link to one version for staff; the opening is logged. */
+  /**
+   * A link to one version for staff; the opening is logged. The current one
+   * is refused while it is out of date, as for the firm; replaced ones stay
+   * readable as history. Throws `PackOutOfDateError`.
+   */
   static async openForStaff(
     claimId: string,
     versionId: string,
@@ -282,12 +296,15 @@ export class PackVersionsService {
         v: versions,
         lastName: claimsTable.lastName,
         firstName: claimsTable.firstName,
+        currentKey: claimsTable.submissionPackS3Key,
       })
       .from(versions)
       .innerJoin(claimsTable, eq(claimsTable.id, versions.claimId))
       .where(and(eq(versions.id, versionId), eq(versions.claimId, claimId)))
       .limit(1);
     if (!row) return null;
+    if (row.v.s3Key === row.currentKey && (await packOutOfDate(claimId)))
+      throw new PackOutOfDateError();
     const downloadUrl = await getPresignedUrl(row.v.s3Key, 15 * 60);
     await db.insert(auditLogs).values({
       userId: actorId,

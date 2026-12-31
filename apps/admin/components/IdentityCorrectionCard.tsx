@@ -363,12 +363,16 @@ function PaperRow({
   onDone: () => void;
 }) {
   const [file, setFile] = useState('');
+  const [note, setNote] = useState('');
+  const [opened, setOpened] = useState(false);
+  const id = `paper-${correction.id}-${paper.key}`;
   const save = useMutation({
     mutationFn: () =>
       confirmPaper(claimId, correction.id, {
         key: paper.key,
         evidenceDocumentId: file,
-        note: null,
+        note: note.trim(),
+        opened: true,
       }),
     onSuccess: onDone,
   });
@@ -385,21 +389,40 @@ function PaperRow({
       {canConfirm &&
         (choices.length ? (
           <div className="flex flex-wrap items-center gap-2">
-            <label
-              htmlFor={`paper-${correction.id}-${paper.key}`}
-              className="sr-only"
-            >
+            <label htmlFor={id} className="sr-only">
               New {paper.label}
             </label>
             <FileSelect
-              id={`paper-${correction.id}-${paper.key}`}
+              id={id}
               files={choices}
               value={file}
-              onChange={setFile}
+              onChange={(v) => {
+                setFile(v);
+                setOpened(false);
+              }}
+            />
+            <label className="flex w-full items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={opened}
+                onChange={(e) => setOpened(e.target.checked)}
+              />
+              I opened the file. It shows the details as they are now.
+            </label>
+            <label htmlFor={`${id}-note`} className="w-full">
+              Note: how and when the paper came
+            </label>
+            <input
+              id={`${id}-note`}
+              maxLength={2000}
+              className={inputClass}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
             />
             <Button
               size="sm"
-              disabled={!file || save.isPending}
+              disabled={!file || !opened || !note.trim() || save.isPending}
               onClick={() => save.mutate()}
             >
               {save.isPending ? 'Saving…' : 'I checked it: confirm'}
@@ -408,7 +431,7 @@ function PaperRow({
         ) : (
           <p className="text-xs">
             {paper.key === 'direct_forms'
-              ? 'The client cannot sign online again yet, so the direct pack stays blocked. Ask for the corrected forms signed on paper and upload the scan as proof; the open task says more.'
+              ? 'Ask the client to sign the changed forms in the account, under “Sign again” on this page. The direct pack stays blocked until then.'
               : 'Request the paper or add the file to the claim first.'}
           </p>
         ))}

@@ -53,6 +53,9 @@
  * - "statement_import": `confirm_every_file` (default on): nothing of a bank
  *   statement is booked before a person confirmed its summary
  *   (services/statement-import/confirm.ts).
+ * - "paper_originals": GPR, two originals signed by hand (ch. 03): the law
+ *   firm's checked postal address, from when on it applies, and from when on
+ *   the postal receipt is e-mailed. All empty = off (services/paper-originals).
  *
  * - "identity_window": how many days before the filing date the identity
  *   step of an order opens, and from when on the invitation is e-mailed
@@ -506,6 +509,24 @@ export type LetterTranslationSetting = z.output<
 export const DEFAULT_LETTER_TRANSLATION: LetterTranslationSetting =
   letterTranslationSettingSchema.parse({});
 
+/** GPR: power of attorney and payment declaration on paper (ch. 03). */
+export const paperOriginalsSettingSchema = z.object({
+  /** Where clients post them, one line each; empty = the flow is off. */
+  firmAddress: z
+    .array(line(100).pipe(z.string().min(1)))
+    .max(8)
+    .default([]),
+  /** Applies to orders placed from this day on; null = off. */
+  startsOn: realDate.nullable().default(null),
+  /** E-mails the client about receipts recorded from this day on. */
+  receiptMailFrom: realDate.nullable().default(null),
+});
+export type PaperOriginalsSetting = z.output<
+  typeof paperOriginalsSettingSchema
+>;
+export const DEFAULT_PAPER_ORIGINALS: PaperOriginalsSetting =
+  paperOriginalsSettingSchema.parse({});
+
 export const clientMoreTimeSettingSchema = z.object({
   /** In all per round of a request, from the first time the client asks. */
   maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
@@ -856,6 +877,11 @@ const SETTINGS = {
     schema: letterTranslationSettingSchema,
     fallback: DEFAULT_LETTER_TRANSLATION as unknown,
   },
+  paper_originals: {
+    label: 'Two paper originals to the law firm (GPR)',
+    schema: paperOriginalsSettingSchema,
+    fallback: DEFAULT_PAPER_ORIGINALS as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -1111,6 +1137,17 @@ export class OpsSettingsService {
     }
   }
 
+  /** Fails to "off": no client is told to post anything. */
+  static async paperOriginals(): Promise<PaperOriginalsSetting> {
+    try {
+      return view('paper_originals', await load())
+        .value as PaperOriginalsSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_PAPER_ORIGINALS;
+    }
+  }
+
   /** When it cannot be read: off, so nothing goes out. */
   static async applicationReminders(): Promise<ApplicationRemindersSetting> {
     try {
@@ -1305,6 +1342,17 @@ export class OpsSettingsService {
       if (startsOn && startsOn !== stands && startsOn < todayBerlin(now)) {
         const message = 'The start date cannot be in the past';
         throw new OpsSettingsError(message, [{ path: 'startsOn', message }]);
+      }
+    }
+    if (key === 'paper_originals') {
+      // Orders and receipts of the past stay as they are.
+      const stands = before?.value as Partial<PaperOriginalsSetting>;
+      for (const path of ['startsOn', 'receiptMailFrom'] as const) {
+        const day = (parsed.data as PaperOriginalsSetting)[path];
+        if (day && day !== stands?.[path] && day < todayBerlin(now)) {
+          const message = 'The start date cannot be in the past';
+          throw new OpsSettingsError(message, [{ path, message }]);
+        }
       }
     }
     const value =
