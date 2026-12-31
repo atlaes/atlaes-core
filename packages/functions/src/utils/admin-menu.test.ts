@@ -24,7 +24,7 @@ describe('menu per role', () => {
       ['Start', 'Home'],
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
       ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
-      ['Leads & services', 'Eligibility leads', 'Partners'],
+      ['Leads & services', 'Eligibility leads', 'Partners', 'Friend referrals'],
       ['Administration', 'Privacy requests', 'Settings'],
     ]);
   });

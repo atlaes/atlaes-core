@@ -105,6 +105,7 @@ const REVIEW_TYPES = [
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'friend_reward',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -208,6 +209,12 @@ export function taskTarget(
       path: '/payments?tab=attention',
       hash: 'outside',
       label: 'Open payment',
+    };
+  if (t.source?.type === 'friend_reward')
+    return {
+      path: '/friend-referrals',
+      hash: '',
+      label: 'Open friend referrals',
     };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;

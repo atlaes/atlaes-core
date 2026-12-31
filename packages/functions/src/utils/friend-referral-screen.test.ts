@@ -1,0 +1,59 @@
+/** The friend referral screens of the admin (apps/admin/lib). */
+import { describe, expect, it } from 'vitest';
+import {
+  ENTRY_TEXT,
+  HOLD_TEXT,
+  eur,
+  missingFor,
+  rewardActions,
+  rewardState,
+} from '../../../../apps/admin/lib/friend-referral-rules';
+import { taskTarget } from '../../../../apps/admin/lib/staff-home-rules';
+import { FRIEND_ENTRIES, HOLD_REASONS } from './friend-referral-rules';
+
+describe('friend referral screens', () => {
+  it('have a text for everything the server knows', () => {
+    expect(Object.keys(HOLD_TEXT).sort()).toEqual(
+      Object.keys(HOLD_REASONS).sort()
+    );
+    expect(Object.keys(ENTRY_TEXT).sort()).toEqual([...FRIEND_ENTRIES].sort());
+    expect(eur(5000)).toBe('€50');
+    expect(eur(812345)).toBe('€8,123.45');
+  });
+
+  it('open from the task, not on the claim of the friend', () => {
+    const task = {
+      type: 'friend_reward',
+      source: { type: 'friend_reward', id: 'r1' },
+      claim: { id: 'c1' },
+    } as unknown as Parameters<typeof taskTarget>[0];
+    expect(taskTarget(task, true)?.path).toBe('/friend-referrals');
+  });
+
+  it('offer what the state allows', () => {
+    const at = (status: 'review' | 'held' | 'approved' | 'declined') => ({
+      status,
+      settled: null,
+    });
+    expect(rewardActions(at('held'))).toEqual(['approve', 'decline']);
+    expect(rewardActions(at('declined'))).toEqual(['reopen']);
+    expect(rewardActions(at('approved'))).toEqual(['settle']);
+    const paid = { status: 'approved' as const, settled: {} };
+    expect(rewardActions(paid)).toEqual([]);
+    expect(rewardState(paid).tone).toBe('good');
+  });
+
+  it('ask for the reason and the partner check of a held reward', () => {
+    const form = { note: '', partnerNotPaid: false, day: '' };
+    expect(missingFor('approve', { holdReasons: [] }, form)).toBeNull();
+    expect(missingFor('decline', { holdReasons: [] }, form)).toMatch(/reason/);
+    expect(missingFor('settle', { holdReasons: [] }, form)).toMatch(/day/);
+    const held = { holdReasons: ['partner' as const] };
+    expect(missingFor('approve', held, form)).toMatch(/reason/);
+    const noted = { ...form, note: 'Checked' };
+    expect(missingFor('approve', held, noted)).toMatch(/partner/);
+    expect(
+      missingFor('approve', held, { ...noted, partnerNotPaid: true })
+    ).toBeNull();
+  });
+});

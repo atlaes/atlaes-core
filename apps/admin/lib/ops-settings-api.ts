@@ -31,7 +31,13 @@ export type OpsSettingKey =
   | 'statement_import'
   | 'letter_translation'
   | 'paper_originals'
-  | 'refiling';
+  | 'refiling'
+  | 'friend_referrals';
+
+/** The referral card in the client's account; off by default. */
+export interface FriendReferralsSetting {
+  enabled: boolean;
+}
 
 /** A second application after a rejection; empty and off by default. */
 export interface RefilingSetting {
@@ -447,6 +453,10 @@ export async function saveOpsSetting(
   value: LetterTranslationSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'friend_referrals',
+  value: FriendReferralsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'refiling',
   value: RefilingSetting
 ): Promise<OpsSetting>;
@@ -472,6 +482,7 @@ export async function saveOpsSetting(
     | PayoutSignerSetting
     | SummitFxStallSetting
     | StaffTaskOwnersSetting
+    | FriendReferralsSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
     | LawFirmMonitorSetting

@@ -43,6 +43,7 @@ import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
 import { ObjectionSettingsCard } from '@/components/ObjectionSettingsCard';
+import { FriendReferralsSettingsCard } from '@/components/FriendReferralsSettingsCard';
 import { StatementConfirmCard } from '@/components/StatementConfirmCard';
 import { LetterTranslationCard } from '@/components/letters/LetterTranslationCard';
 import { StatementWarningCard } from '@/components/StatementWarningCard';
@@ -106,6 +107,7 @@ function SettingsContent() {
         <A1002ValidityCard />
         <IntakeChecksCard />
         <RefilingSettingsCard />
+        <FriendReferralsSettingsCard />
         <OfficeCallSettingsCard />
         <ObjectionSettingsCard />
         <AbsenceCoverCard />
