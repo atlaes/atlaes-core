@@ -1,6 +1,7 @@
 'use client';
 
 import type { AccountCase, AccountOpenTask } from '@/lib/account-api';
+import { clarificationHref } from '@/lib/account-clarification';
 import { signHref } from '@/lib/account-signing';
 import { t } from '@/content/tokens';
 import { SmartLink } from '@/components/marketing/ui/SmartLink';
@@ -86,6 +87,7 @@ export const HOME_COPY = {
     uploadDocuments: 'Upload requested documents',
     answer: 'Answer',
     sign: 'Review and sign',
+    questions: 'Answer the questions',
     uploadLetter: 'Upload a letter',
     contact: 'Contact us',
     allClaims: 'See your claims',
@@ -109,6 +111,12 @@ export function taskButton(task: AccountOpenTask) {
     return {
       href: signHref(task.id),
       label: HOME_COPY.buttons.sign,
+    };
+  }
+  if (task.button === 'questions') {
+    return {
+      href: clarificationHref(task.id),
+      label: HOME_COPY.buttons.questions,
     };
   }
   if (task.button === 'upload_letter') {
@@ -189,14 +197,18 @@ function RequestCard({ task }: { task: AccountOpenTask }) {
         <p>
           {(task.accepts === 'signature'
             ? copy.receivedSignature
-            : task.files.length || !task.answers.length
+            : task.accepts !== 'questions' &&
+                (task.files.length || !task.answers.length)
               ? copy.received
               : copy.receivedAnswer)(formatLongDate(task.receivedAt))}
         </p>
         <p className="acc-card-muted">
           {HOME_COPY.anythingToDo.yourRequest}: {task.text}
         </p>
-        {button && task.accepts !== 'text' && task.accepts !== 'signature' ? (
+        {button &&
+        task.accepts !== 'text' &&
+        task.accepts !== 'signature' &&
+        task.accepts !== 'questions' ? (
           <div className="acc-actions">
             <TextLink href={button.href}>
               {HOME_COPY.anythingToDo.addAnother}

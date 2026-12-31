@@ -427,7 +427,12 @@ function RequestRow({
         {!form && (
           <div className="flex flex-wrap gap-2">
             <ForwardLink request={r} />
-            {r.state === 'received' && (
+            {r.accepts === 'questions' && (
+              <a href="#kontenklaerung" className="text-sm underline">
+                Continue under “Kontenklärung”
+              </a>
+            )}
+            {r.state === 'received' && r.accepts !== 'questions' && (
               <Button
                 size="sm"
                 variant="primary"
@@ -438,24 +443,26 @@ function RequestRow({
                 Accept
               </Button>
             )}
-            {r.state !== 'open' && r.accepts !== 'signature' && (
-              <Button
-                size="sm"
-                onClick={() =>
-                  open({
-                    kind: 'reopen',
-                    text: '',
-                    part: r.part ?? '',
-                    dueDate: '',
-                    ...(r.kind !== 'correction' && {
-                      officeDeadline: r.firstOfficeDeadline ?? '',
-                    }),
-                  })
-                }
-              >
-                Ask again
-              </Button>
-            )}
+            {r.state !== 'open' &&
+              r.accepts !== 'signature' &&
+              r.accepts !== 'questions' && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    open({
+                      kind: 'reopen',
+                      text: '',
+                      part: r.part ?? '',
+                      dueDate: '',
+                      ...(r.kind !== 'correction' && {
+                        officeDeadline: r.firstOfficeDeadline ?? '',
+                      }),
+                    })
+                  }
+                >
+                  Ask again
+                </Button>
+              )}
             {isActive(r) && r.helpAskedAt && (
               <Button
                 size="sm"
@@ -488,13 +495,15 @@ function RequestRow({
                 >
                   Change dates
                 </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => open({ kind: 'close', text: '' })}
-                >
-                  Close without it
-                </Button>
+                {r.accepts !== 'questions' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => open({ kind: 'close', text: '' })}
+                  >
+                    Close without it
+                  </Button>
+                )}
               </>
             )}
           </div>

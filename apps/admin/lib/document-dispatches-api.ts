@@ -5,7 +5,14 @@ import apiClient from './api';
  * (backend routes/document-dispatches-admin.ts).
  */
 export type DispatchChannel = 'portal' | 'post';
-export type ItemSource = 'client_file' | 'answer' | 'claim_document' | 'upload';
+export type ItemSource =
+  | 'client_file'
+  | 'answer'
+  | 'claim_document'
+  | 'upload'
+  | 'clarification'
+  | 'clarification_form'
+  | 'clarification_file';
 
 export interface DispatchCandidate {
   source: ItemSource;
