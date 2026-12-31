@@ -695,7 +695,7 @@ export class OldProcessService {
           ? 'It was already sent to the client, and a payment came back. Check under “Returned payment” how much of it is with the law firm. Nothing is sent to the client again.'
           : sent
             ? `EUR ${(paid / 100).toFixed(2)} of it was already sent to the client: clarify how it is recovered. Nothing more is paid out, also when the bank returns a transfer.`
-          : 'It is not booked and not paid to the client.'
+            : 'It is not booked and not paid to the client.'
       } Arrange the return with the law firm and close this task when the money is back with the sender.`;
       const values = {
         claimId,
