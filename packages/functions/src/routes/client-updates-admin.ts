@@ -23,6 +23,10 @@ import {
 import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
+import {
+  DRAFT_CHANGED,
+  historyOf,
+} from '../services/client-updates/draft-version';
 import { PayoutFlowService } from '../services/payout-flow';
 import { REVIEWER_ROLES } from '../services/client-updates/senior-review';
 import { ContactTakeover } from '../services/client-updates/takeover';
@@ -152,22 +156,15 @@ const draftPatchSchema = z.object({
 router.patch('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
   const parsed = await parseJson(c, draftPatchSchema);
   if (!parsed.ok) return parsed.res;
-  const p = parsed.data;
-  // A page from before this rule could save an old text over a new one.
-  if (
-    !p.seenVersion &&
-    (p.draftBody !== undefined ||
-      p.draftSubject !== undefined ||
-      p.evidenceChecked)
-  )
-    return c.json(
-      {
-        success: false,
-        error: 'Copy your text and reload the page, then save the draft again',
-      },
-      409
-    );
   try {
+    const { seenVersion, draftBody, draftSubject } = parsed.data;
+    // A page from before this rule names no version. Its text may be older
+    // than what the engine wrote.
+    if (!seenVersion && (draftBody ?? draftSubject) !== undefined) {
+      const now = await ClientUpdatesService.getTask(c.req.param('taskId'));
+      if (historyOf(now?.variables ?? null).length)
+        throw new Error(DRAFT_CHANGED);
+    }
     const task = await ClientUpdatesService.updateTaskDraft(
       c.req.param('taskId'),
       parsed.data,

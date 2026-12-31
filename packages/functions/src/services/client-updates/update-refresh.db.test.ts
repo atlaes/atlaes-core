@@ -610,11 +610,6 @@ it('the admin page is told why a save was refused (review, must 2)', async () =>
     return { status: res.status, ...((await res.json()) as any) };
   };
   const draftBody = `${t.draftBody}\n\nPS`;
-  // A page from before this release names no version.
-  expect(await patch({ draftBody })).toMatchObject({
-    status: 409,
-    error: expect.stringContaining('reload the page'),
-  });
   expect(await patch({ draftBody, seenVersion: 'old' })).toMatchObject({
     status: 409,
     error: expect.stringContaining('changed in the meantime'),
@@ -622,6 +617,24 @@ it('the admin page is told why a save was refused (review, must 2)', async () =>
   const saved = await patch({ draftBody, seenVersion: draftVersion(t) });
   expect(saved.status).toBe(200);
   expect(saved.task.version).toBe(draftVersion(saved.task));
+
+  // A page from before this release names no version: refused once the
+  // engine has written the draft again.
+  const other = await claim();
+  await history(other, 'M1', 'M2');
+  await ClientUpdatesService.runDaily();
+  const [fresh] = await open(other);
+  await funds(other);
+  const old = await app.request(`/tasks/${fresh.id}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ draftBody: fresh.draftBody }),
+  });
+  expect(old.status).toBe(409);
+  expect((await open(other))[0].templateKey).toBe('F1_FUNDS');
 });
 
 describe('the further interim update (review, must 3)', () => {
