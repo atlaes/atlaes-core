@@ -5,7 +5,7 @@
  * after that. Other services keep their plain ticks (claim-review.ts).
  */
 
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import {
   claimDocuments,
@@ -29,6 +29,7 @@ import {
   type CheckState,
   type SavedAnswer,
 } from './claim-check-rules';
+import { ACCOUNT_FILE_ROLE } from './account-files/rules';
 import { onceMigrated } from './client-requests/store';
 import { isRealDate } from './client-requests/rules';
 import { todayIso } from './client-updates/schedule';
@@ -57,7 +58,13 @@ async function documentsOf(
     })
     .from(claimDocuments)
     .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
-    .where(eq(claimDocuments.claimId, claimId))
+    .where(
+      and(
+        eq(claimDocuments.claimId, claimId),
+        // What staff put into the client's account is not part of the check.
+        ne(claimDocuments.documentRole, ACCOUNT_FILE_ROLE)
+      )
+    )
     .orderBy(asc(claimDocuments.createdAt));
 }
 
