@@ -579,6 +579,8 @@ describe('recorded in error', () => {
     expect((await requestRow(r)).state).toBe('accepted');
     expect((await checkTask(r)).status).toBe('done');
     expect((await actionNow(c)).status).toBe('done');
+    // Shown on the record: the reply deadline it met.
+    expect((await get(c.id)).dispatches[0].replyDue).toBe(step.dueDate);
 
     expect((await takeBack(c, body.dispatchId)).reopened).toEqual({
       requests: 1,
@@ -701,6 +703,87 @@ describe('the record is the only way', () => {
     expect((await mark(c.id, input({ items, proofIds: [anew] }))).status).toBe(
       200
     );
+  });
+
+  it('keeps the expiry of the access code apart from every deadline', async () => {
+    const c = await filed();
+    const step = {
+      id: randomUUID(),
+      type: 'send_response' as const,
+      label: 'Send the requested information',
+      dueDate: addDaysIso(today, 5),
+      owner: 'Team',
+      status: 'open' as const,
+    };
+    await db
+      .update(claimCase)
+      .set({ nextOfficeAction: step } as any)
+      .where(eq(claimCase.id, c.id));
+    const open = await ask(c.id, {
+      title: 'proof of deregistration',
+      dueDate: addDaysIso(today, 14),
+      officeDeadline: addDaysIso(today, 21),
+    });
+    await upload(c, open);
+    const sent = await add(c.id, 'sent');
+    // Everything that carries a deadline, a task or a text for the client.
+    const rest = async () => ({
+      claim: await w.one(claimCase, eq(claimCase.id, c.id)),
+      request: await requestRow(open),
+      tasks: await rows(staffTasks, c.id),
+      mails: await rows(clientUpdateTasks, c.id),
+      contacts: await rows(clientContactLog, c.id),
+    });
+    const before = await rest();
+    expect(before.tasks.length).toBeGreaterThan(0);
+
+    // Expired before the documents went out: recorded all the same.
+    const expired = addDaysIso(today, -3);
+    const body = input({
+      items: [{ source: 'upload', id: sent.body.documentId, label: 'form' }],
+      proofIds: [await proofFor(c.id)],
+      accessCodeExpiresOn: 'soon',
+    });
+    expect((await mark(c.id, body)).status).toBe(400);
+    const { status, body: saved } = await mark(c.id, {
+      ...body,
+      accessCodeExpiresOn: expired,
+    });
+    expect(status).toBe(200);
+    expect((await get(c.id)).dispatches[0]).toMatchObject({
+      accessCodeExpiresOn: expired,
+      replyDue: null,
+    });
+    const recorded = await rest();
+    expect(recorded.tasks).toEqual(before.tasks);
+    expect(recorded.request).toEqual(before.request);
+    expect((recorded.claim as any).nextOfficeAction).toEqual(step);
+
+    const path = `${base(c.id)}/${saved.dispatchId}/access-code`;
+    const put = (expiresOn: unknown, who: Who = 'case_manager') =>
+      call(who, 'PUT', path, { expiresOn });
+    const later = addDaysIso(today, 83);
+    expect((await put(later)).status).toBe(200);
+    expect((await get(c.id)).dispatches[0].accessCodeExpiresOn).toBe(later);
+    expect(await rest()).toEqual(recorded);
+    for (const day of [expired, later]) {
+      const text = JSON.stringify(recorded);
+      expect(text).not.toContain(day);
+      expect(text).not.toContain(formatLongDate(day));
+    }
+
+    for (const who of ['caller', 'client', 'firm'] as const)
+      expect((await put(null, who)).status, who).toBe(403);
+    for (const bad of ['2027-02-30', '', undefined])
+      expect((await put(bad)).status, String(bad)).toBe(400);
+    const other = await filed();
+    const wrong = `${base(other.id)}/${saved.dispatchId}/access-code`;
+    expect(
+      (await call('manager', 'PUT', wrong, { expiresOn: null })).status
+    ).toBe(404);
+    expect((await get(c.id)).dispatches[0].accessCodeExpiresOn).toBe(later);
+    expect((await put(null, 'manager')).status).toBe(200);
+    expect((await get(c.id)).dispatches[0].accessCodeExpiresOn).toBeNull();
   });
 
   it('is closed to callers, clients and the firm, and to other claims', async () => {

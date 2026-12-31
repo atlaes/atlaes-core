@@ -31,6 +31,10 @@ export interface DispatchRecord {
   officeReference: string | null;
   submittedBy: string;
   notes: string | null;
+  /** YYYY-MM-DD, until when the office's portal access code works. */
+  accessCodeExpiresOn: string | null;
+  /** The reply deadline of the step with the office that it closed. */
+  replyDue: string | null;
   recordedAt: string;
   recordedBy: string | null;
   items: {
@@ -72,6 +76,7 @@ export interface DispatchInput {
   items: { source: ItemSource; id: string; label: string }[];
   proofIds: string[];
   officeActionId: string | null;
+  accessCodeExpiresOn: string | null;
   sentAgain: boolean;
 }
 
@@ -136,4 +141,14 @@ export async function takeBackDispatch(
     { reason }
   );
   return data;
+}
+
+export async function setAccessCodeExpiry(
+  claimId: string,
+  dispatchId: string,
+  expiresOn: string | null
+): Promise<void> {
+  await apiClient.put(`${base(claimId)}/${dispatchId}/access-code`, {
+    expiresOn,
+  });
 }

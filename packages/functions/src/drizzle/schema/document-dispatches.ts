@@ -71,6 +71,11 @@ export const documentDispatches = claims.table(
     draftTaskId: uuid('draft_task_id').references(() => clientUpdateTasks.id, {
       onDelete: 'set null',
     }),
+    /**
+     * Until when the office's portal access code works. For staff to read
+     * only: it is not the reply deadline, and no task or e-mail uses it.
+     */
+    accessCodeExpiresOn: date('access_code_expires_on'),
     undo: jsonb('undo').$type<DispatchUndo>(),
     recordedBy: uuid('recorded_by').references(() => users.id, {
       onDelete: 'set null',

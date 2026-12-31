@@ -32,6 +32,7 @@ export interface DispatchForm {
   letterId: string | null;
   submittedBy: string;
   notes: string;
+  accessCodeExpiresOn: string;
   /** candidateKey → its name in the e-mail to the client. */
   chosen: Record<string, string>;
   /** Added in this form. */
@@ -77,6 +78,7 @@ export function newForm(
       ? from.userId!
       : '',
     notes: '',
+    accessCodeExpiresOn: '',
     chosen: Object.fromEntries(ready.map((c) => [candidateKey(c), c.label])),
     uploads: [],
     proofs: [],
@@ -164,6 +166,7 @@ export function dispatchInput(
       letterId: form.letterId,
       submittedBy: form.submittedBy,
       notes: form.notes.trim() || null,
+      accessCodeExpiresOn: form.accessCodeExpiresOn || null,
       items,
       proofIds: form.proofs.map((p) => p.documentId),
       officeActionId: (form.officeActionDone && page.officeAction?.id) || null,
@@ -171,6 +174,28 @@ export function dispatchInput(
     },
   };
 }
+
+/** A warning only: the documents did go out. */
+export const accessCodeWarning = (
+  forwardedOn: string,
+  expiresOn: string | null
+): string | null =>
+  forwardedOn && expiresOn && forwardedOn > expiresOn
+    ? 'The access code had expired on the day the documents were sent. Check that the office received them.'
+    : null;
+
+/** Two different dates of the office, each under its own name. */
+export const officeDates = (
+  d: Pick<DispatchRecord, 'replyDue' | 'accessCodeExpiresOn'>,
+  formatDate: FormatDate
+): string =>
+  [
+    d.replyDue && `Reply deadline ${formatDate(d.replyDue)}`,
+    d.accessCodeExpiresOn &&
+      `Portal access code expires on ${formatDate(d.accessCodeExpiresOn)}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
 /** Under the name of something that can be chosen. */
 export function candidateNote(

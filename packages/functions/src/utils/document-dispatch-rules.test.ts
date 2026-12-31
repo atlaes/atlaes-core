@@ -1,12 +1,14 @@
 /** The rules of the card "Forwarded to the pension office" (apps/admin). */
 import { describe, expect, it } from 'vitest';
 import {
+  accessCodeWarning,
   candidateNote,
   dispatchInput,
   mailLine,
   mayForward,
   takenBackMessage,
   newForm,
+  officeDates,
   toggle,
   type DispatchForm,
 } from '../../../../apps/admin/lib/document-dispatch-rules';
@@ -121,6 +123,26 @@ it('says what is open again', () => {
   expect(text(1, 'reopened')).toContain('The request is open for staff again.');
   expect(text(1, 'reopened')).toContain('step with the office is open again');
   expect(text(0, 'changed', true)).toMatch(/another step.*write to them/);
+});
+
+it('the access code has its own date, and only warns', () => {
+  const late = filled({ accessCodeExpiresOn: '2027-01-03' });
+  expect(dispatchInput(late, page, today)).toMatchObject({
+    input: { accessCodeExpiresOn: '2027-01-03', forwardedOn: '2027-01-04' },
+  });
+  expect(dispatchInput(filled(), page, today)).toMatchObject({
+    input: { accessCodeExpiresOn: null },
+  });
+  expect(accessCodeWarning('2027-01-04', '2027-01-03')).toContain('expired');
+  expect(accessCodeWarning('2027-01-04', '2027-01-04')).toBeNull();
+  expect(accessCodeWarning('2027-01-04', null)).toBeNull();
+  expect(accessCodeWarning('', '2027-01-03')).toBeNull();
+  const show = (replyDue: string | null, accessCodeExpiresOn: string | null) =>
+    officeDates({ replyDue, accessCodeExpiresOn }, (d) => d!);
+  expect(show('2027-01-09', '2027-01-03')).toBe(
+    'Reply deadline 2027-01-09 · Portal access code expires on 2027-01-03'
+  );
+  expect(show(null, null)).toBe('');
 });
 
 it('says where each thing stands', () => {

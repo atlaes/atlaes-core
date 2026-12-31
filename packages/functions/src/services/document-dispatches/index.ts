@@ -107,6 +107,8 @@ export interface DispatchInput {
   proofIds: string[];
   /** The open action "send the requested information" this settles. */
   officeActionId: string | null;
+  /** Never the reply deadline: see the column. */
+  accessCodeExpiresOn: string | null;
   /** Something of it went out before, and was sent once more. */
   sentAgain: boolean;
 }
@@ -128,6 +130,10 @@ export interface DispatchCandidate {
 }
 
 export interface DispatchView {
+  /** Until when the office's portal access code works. */
+  accessCodeExpiresOn: string | null;
+  /** The reply deadline of the step with the office that it closed. */
+  replyDue: string | null;
   id: string;
   forwardedOn: string;
   channelLabel: string;
@@ -346,6 +352,12 @@ export function firstDayOf(
 const letterDay = (l: { receivedDate: string | null; createdAt: Date }) =>
   l.receivedDate ?? todayBerlin(l.createdAt);
 
+/** Any real day: one that has passed is a warning on the screen only. */
+function checkAccessCodeDay(day: string | null): void {
+  if (day !== null && !isIsoDate(day))
+    throw new DispatchError('Enter the day the access code expires as a date');
+}
+
 const openResponse = (action: unknown): NextOfficeAction | null => {
   const a = action as NextOfficeAction | null;
   return a?.type === 'send_response' && a.status !== 'done' ? a : null;
@@ -457,6 +469,8 @@ export class DocumentDispatchesService {
             officeReference: d.officeReference,
             submittedBy: d.submittedByName,
             notes: d.notes,
+            accessCodeExpiresOn: d.accessCodeExpiresOn,
+            replyDue: d.undo?.officeAction?.dueDate ?? null,
             recordedAt: d.createdAt.toISOString(),
             recordedBy: by,
             items: items
@@ -613,6 +627,7 @@ export class DocumentDispatchesService {
       throw new DispatchError(
         'The day is in the future. Record it once the documents were sent.'
       );
+    checkAccessCodeDay(input.accessCodeExpiresOn);
     if (!input.items.length)
       throw new DispatchError('Choose what was sent to the office');
     if (!input.proofIds.length)
@@ -726,6 +741,7 @@ export class DocumentDispatchesService {
           submittedBy: submitter.id,
           submittedByName: submitter.name ?? submitter.email,
           notes: input.notes?.trim() || null,
+          accessCodeExpiresOn: input.accessCodeExpiresOn,
           contactLogId: contact.id,
           draftTaskId: task.id,
           recordedBy: actor.id,
@@ -1093,6 +1109,47 @@ export class DocumentDispatchesService {
         details: { dispatchId, reason, draft: draft?.status ?? null, reopened },
       });
       return { clientWasTold: draft?.status === 'sent', reopened };
+    });
+  }
+
+  /** Sets, corrects or clears it. Nothing else changes with it. */
+  static async setAccessCode(
+    claimId: string,
+    dispatchId: string,
+    expiresOn: string | null,
+    actor: DispatchActor
+  ): Promise<{ accessCodeExpiresOn: string | null }> {
+    await gprClaim(claimId);
+    checkAccessCodeDay(expiresOn);
+    return db.transaction(async (tx: any) => {
+      const [row]: DocumentDispatchRow[] = await tx
+        .select()
+        .from(documentDispatches)
+        .where(
+          and(
+            eq(documentDispatches.id, dispatchId),
+            eq(documentDispatches.claimId, claimId)
+          )
+        )
+        .for('update')
+        .limit(1);
+      if (!row) throw new DispatchError('Record not found', 404);
+      if (row.voidedAt)
+        throw new DispatchError('This record was taken back already', 409);
+      if (row.accessCodeExpiresOn !== expiresOn) {
+        await tx
+          .update(documentDispatches)
+          .set({ accessCodeExpiresOn: expiresOn })
+          .where(eq(documentDispatches.id, row.id));
+        await tx.insert(auditLogs).values({
+          userId: actor.id,
+          action: 'documents_forwarded_access_code',
+          resource: 'claim',
+          resourceId: claimId,
+          details: { dispatchId, from: row.accessCodeExpiresOn, to: expiresOn },
+        });
+      }
+      return { accessCodeExpiresOn: expiresOn };
     });
   }
 

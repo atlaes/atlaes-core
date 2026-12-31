@@ -10,6 +10,7 @@
  *   GET  /claims/:claimId/files/:documentId
  *   POST /claims/:claimId            "Mark as forwarded" (DispatchInput)
  *   POST /claims/:claimId/:dispatchId/take-back  { reason }
+ *   PUT  /claims/:claimId/:dispatchId/access-code  { expiresOn: day | null }
  *
  * Marking with the same `key` again answers `repeated: true` and changes
  * nothing. 409 `sent_before`: send it again with `sentAgain: true` once
@@ -111,7 +112,14 @@ const recordSchema = z.object({
     .default([]),
   proofIds: z.array(z.string().uuid()).max(LIMITS.proofs).default([]),
   officeActionId: optional(100),
+  accessCodeExpiresOn: optional(10),
   sentAgain: z.boolean().default(false),
+});
+const accessCodeSchema = z.object({
+  expiresOn: z
+    .string({ required_error: 'Enter the day, or null to clear it' })
+    .max(10)
+    .nullable(),
 });
 const takeBackSchema = z.object({
   reason: z
@@ -171,6 +179,20 @@ router.post(
       param(c, 'claimId'),
       param(c, 'dispatchId'),
       takeBackSchema.parse(await json(c)).reason,
+      actorOf(c)
+    )
+  )
+);
+
+router.put(
+  '/claims/:claimId/:dispatchId/access-code',
+  validateUuidParams('claimId', 'dispatchId'),
+  mayWork,
+  run(async (c) =>
+    Service.setAccessCode(
+      param(c, 'claimId'),
+      param(c, 'dispatchId'),
+      accessCodeSchema.parse(await json(c)).expiresOn,
       actorOf(c)
     )
   )

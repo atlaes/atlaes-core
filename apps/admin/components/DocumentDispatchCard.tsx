@@ -11,6 +11,7 @@ import {
   getDispatches,
   openDispatchFile,
   recordDispatch,
+  setAccessCodeExpiry,
   takeBackDispatch,
   uploadDispatchFile,
   type DispatchChannel,
@@ -19,6 +20,7 @@ import {
 } from '@/lib/document-dispatches-api';
 import {
   CHANNELS,
+  accessCodeWarning,
   candidateKey,
   candidateNote,
   dispatchInput,
@@ -26,6 +28,7 @@ import {
   mailLine,
   mayForward,
   newForm,
+  officeDates,
   sentBefore,
   takenBackMessage,
   toggle,
@@ -199,6 +202,16 @@ function DispatchRow({
     mutationFn: () => takeBackDispatch(claimId, d.id, reason!.trim()),
     onSuccess: (result) => onSaved(takenBackMessage(result)),
   });
+  const [expiry, setExpiry] = useState<string | null>(null);
+  const saveExpiry = useMutation({
+    mutationFn: () => setAccessCodeExpiry(claimId, d.id, expiry || null),
+    onSuccess: () => {
+      setExpiry(null);
+      onSaved('Saved. No deadline, task or e-mail changed.');
+    },
+  });
+  const dates = officeDates(d, formatDate);
+  const late = accessCodeWarning(d.forwardedOn, d.accessCodeExpiresOn);
   const mail = mailLine(d);
   const file = (
     f: { documentId: string; fileName: string; fileType: string | null },
@@ -271,6 +284,8 @@ function DispatchRow({
           .filter(Boolean)
           .join(' · ')}
       </p>
+      {dates && <p className="text-xs text-gray-600">{dates}</p>}
+      {late && <p className="text-sm text-amber-900">{late}</p>}
       {d.notes && (
         <p className="whitespace-pre-wrap break-words text-sm text-gray-700">
           {d.notes}
@@ -278,10 +293,62 @@ function DispatchRow({
       )}
       {!d.voidedAt && (
         <ClosedCaseLock control="clientRequests">
+          {expiry !== null && (
+            <form
+              className="mb-2 space-y-3 rounded-md border border-gray-200 p-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveExpiry.mutate();
+              }}
+            >
+              <Field
+                label="Portal access code expires on"
+                htmlFor={`access-code-${d.id}`}
+                hint="Not the reply deadline. Leave it empty to clear it."
+              >
+                <input
+                  id={`access-code-${d.id}`}
+                  type="date"
+                  className={inputClass}
+                  value={expiry}
+                  onChange={(e) => setExpiry(e.target.value)}
+                />
+              </Field>
+              {saveExpiry.isError && (
+                <ErrorText error={saveExpiry.error} fallback="Could not save" />
+              )}
+              <div className="flex gap-2">
+                <Button type="submit" size="sm" disabled={saveExpiry.isPending}>
+                  Save
+                </Button>
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setExpiry(null)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
           {reason === null ? (
-            <Button size="sm" variant="ghost" onClick={() => setReason('')}>
-              Recorded in error
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {expiry === null && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setExpiry(d.accessCodeExpiresOn ?? '')}
+                >
+                  {d.accessCodeExpiresOn
+                    ? 'Correct access code expiry'
+                    : 'Add access code expiry'}
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setReason('')}>
+                Recorded in error
+              </Button>
+            </div>
           ) : (
             <form
               className="space-y-3 rounded-md border border-gray-200 p-3"
@@ -358,6 +425,7 @@ function DispatchFields({
     setForm((f) => ({ ...f, ...over }));
   const today = todayBerlin();
   const ready = dispatchInput(form, page, today);
+  const expired = accessCodeWarning(form.forwardedOn, form.accessCodeExpiresOn);
   const again = sentBefore(form, page.candidates);
   const add = useMutation({
     mutationFn: async (v: { files: File[]; purpose: 'proof' | 'sent' }) => {
@@ -560,6 +628,28 @@ function DispatchFields({
             </select>
           </Field>
         )}
+        <Field
+          label="Portal access code expires on (optional)"
+          htmlFor="forwarded-access-code"
+          hint={
+            page.officeAction
+              ? `Not the reply deadline, which is ${formatDate(page.officeAction.dueDate)}.`
+              : 'Not the reply deadline.'
+          }
+        >
+          <input
+            id="forwarded-access-code"
+            type="date"
+            className={inputClass}
+            value={form.accessCodeExpiresOn}
+            onChange={(e) => set({ accessCodeExpiresOn: e.target.value })}
+          />
+          {expired && (
+            <span role="status" className="mt-1 block text-sm text-amber-900">
+              {expired}
+            </span>
+          )}
+        </Field>
         <Field label="Office" htmlFor="forwarded-office">
           <input
             id="forwarded-office"

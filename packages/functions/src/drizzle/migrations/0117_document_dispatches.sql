@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS "claims"."document_dispatches" (
   "contact_log_id" uuid REFERENCES "claims"."client_contact_log"("id") ON DELETE SET NULL,
   "draft_task_id" uuid REFERENCES "claims"."client_update_tasks"("id") ON DELETE SET NULL,
   "undo" jsonb,
+  "access_code_expires_on" date,
   "recorded_by" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
   "voided_at" timestamp with time zone,
