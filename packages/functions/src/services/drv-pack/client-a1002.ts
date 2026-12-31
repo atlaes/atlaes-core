@@ -12,6 +12,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { passportIsNationalId } from '../intake-checks';
 import { identityStepRefusal } from '../order-papers';
 import { countryIso, countryNameDe } from '../law-firm-pack';
 import { COUNTRY_NAME_DE } from './register';
@@ -151,6 +152,10 @@ export async function buildClientA1002(
       `Complete your personal details first (missing: ${missing.join(', ')})`,
       422
     );
+
+  // Part B would tick "Reisepass" next to the number of an ID card; the
+  // office fills it in from the document it sees.
+  if (await passportIsNationalId(claimId)) data.passport = null;
 
   const { doc, language } = await buildA1002(data);
   const bytes = await doc.save();

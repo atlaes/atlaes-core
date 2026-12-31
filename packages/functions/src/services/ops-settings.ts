@@ -516,6 +516,22 @@ export type ClientMoreTimeSetting = z.output<
 export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
   clientMoreTimeSettingSchema.parse({});
 
+/**
+ * Intake checks of a GPR claim (services/intake-check-rules.ts): "warn" lets
+ * the client go on and staff look at it, "refuse" stops the client there.
+ */
+const intakeMode = z.enum(['warn', 'refuse']).default('warn');
+export const intakeChecksSettingSchema = z.object({
+  national_id: intakeMode,
+  expired_passport: intakeMode,
+  po_box: intakeMode,
+  /** Pays into the state pension system of Türkiye or an ex-Yugoslav state. */
+  paying_abroad: intakeMode,
+});
+export type IntakeChecksSetting = z.output<typeof intakeChecksSettingSchema>;
+export const DEFAULT_INTAKE_CHECKS: IntakeChecksSetting =
+  intakeChecksSettingSchema.parse({});
+
 /** How long a certified A1002 can be filed (services/claim-check-rules.ts). */
 export const a1002ValiditySettingSchema = z.object({
   /** Whole calendar months after the certification, that day included. */
@@ -856,6 +872,11 @@ const SETTINGS = {
     schema: letterTranslationSettingSchema,
     fallback: DEFAULT_LETTER_TRANSLATION as unknown,
   },
+  intake_checks: {
+    label: 'Checks in the application: warn or refuse (GPR)',
+    schema: intakeChecksSettingSchema,
+    fallback: DEFAULT_INTAKE_CHECKS as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -1168,6 +1189,18 @@ export class OpsSettingsService {
       .where(eq(opsSettings.key, 'a1002_validity'));
     const parsed = a1002ValiditySettingSchema.safeParse(row?.value ?? {});
     return parsed.success ? parsed.data : DEFAULT_A1002_VALIDITY;
+  }
+
+  /** Read through the caller's transaction, never from the cache. */
+  static async intakeChecks(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<IntakeChecksSetting> {
+    const [row] = await executor
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'intake_checks'));
+    const parsed = intakeChecksSettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data : DEFAULT_INTAKE_CHECKS;
   }
 
   /** When it cannot be read, a person confirms every file. */

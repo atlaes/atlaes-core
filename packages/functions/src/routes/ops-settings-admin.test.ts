@@ -123,6 +123,7 @@ describe('admin ops settings', () => {
       'statement_warning',
       'statement_import',
       'letter_translation',
+      'intake_checks',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

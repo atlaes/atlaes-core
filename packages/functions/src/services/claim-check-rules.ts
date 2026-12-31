@@ -93,6 +93,21 @@ export function gprChecks(survivor: boolean): GprCheck[] {
   return [...COMMON, ...(survivor ? SURVIVOR : [DEREGISTRATION])];
 }
 
+/**
+ * Only on a claim whose intake left something to look at (intake-checks.ts).
+ * Answered again when the passport file or the findings change.
+ */
+export const INTAKE_ITEM = 'intake_findings';
+export function intakeCheck(notes: readonly { text: string }[]): GprCheck {
+  return check(
+    INTAKE_ITEM,
+    `From the application, please decide if the case can go on: ${notes
+      .map((n) => n.text)
+      .join('; ')}`,
+    ['passport']
+  );
+}
+
 /** The tick of the old list that stood for this point. */
 const oldTickOf = (key: string) => (key.startsWith('a1002_') ? 'a1002' : key);
 
@@ -162,10 +177,17 @@ export function checkStates(input: {
   /** The latest answer per point. */
   saved: ReadonlyMap<string, SavedAnswer>;
   earlier: EarlierApproval;
+  /** What the intake left for staff; none: no such point. */
+  intake?: readonly { key: string; text: string }[];
 }): CheckState[] {
-  const { docs, saved, earlier } = input;
-  return gprChecks(input.survivor).map((c) => {
-    const version = versionOf(docs, c.roles);
+  const { docs, saved, earlier, intake = [] } = input;
+  return [
+    ...gprChecks(input.survivor),
+    ...(intake.length ? [intakeCheck(intake)] : []),
+  ].map((c) => {
+    const version =
+      versionOf(docs, c.roles) +
+      (c.key === INTAKE_ITEM ? `|${intake.map((n) => n.key).join(',')}` : '');
     const mine = saved.get(c.key);
     const base = {
       key: c.key,

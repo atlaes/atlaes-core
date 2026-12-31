@@ -39,12 +39,29 @@ export interface AbmeldungOcrResult {
   reason?: 'not_deregistration_certificate' | 'unavailable';
   data?: AbmeldungOcrData;
   error?: string;
+  /** The refused file is the certificate of the move in (Anmeldung). */
+  registration?: boolean;
 }
 
 const DEFAULT_OCR_MODEL = 'mistral-ocr-latest';
 const DEFAULT_EXTRACTION_MODEL = 'mistral-large-latest';
 const NOT_CERTIFICATE_ERROR =
   'This does not look like a German deregistration certificate (Abmeldebestätigung). Please upload the certificate, or choose “I deregistered but don’t have the certificate”.';
+
+const REGISTRATION_ERROR =
+  'This is a registration certificate (Anmeldung), the paper for moving in. Please upload the deregistration certificate (Abmeldebestätigung), or choose “I deregistered but don’t have the certificate”.';
+
+/** Speaks of a move in and nowhere of a move out. */
+export function isRegistrationText(text: string): boolean {
+  return (
+    /anmelde?(?:best[äa]e?tigung|bescheinigung)|\banmeldung\b|\beinzug|tag des einzugs|\beingezogen/i.test(
+      text
+    ) &&
+    !/abmeld|abgemeldet|auszug|ausgezogen|wegzug|weggezogen|verzogen/i.test(
+      text
+    )
+  );
+}
 
 export async function extractAbmeldungData(
   fileBuffer: Buffer,
@@ -75,20 +92,19 @@ export async function extractAbmeldungData(
       label: 'Abmeldung',
     });
 
-    const isCertificate = await classifyAbmeldung({
-      rawText,
-      apiKey,
-      model,
-      deadline,
-    });
-    if (!isCertificate) {
+    const answer = isRegistrationText(rawText)
+      ? 'registration'
+      : await classifyAbmeldung({ rawText, apiKey, model, deadline });
+    if (answer !== 'deregistration') {
       logger.warn('Uploaded file is not a deregistration certificate', {
         fileName,
       });
       return {
         success: false,
         reason: 'not_deregistration_certificate',
-        error: NOT_CERTIFICATE_ERROR,
+        ...(answer === 'registration'
+          ? { error: REGISTRATION_ERROR, registration: true }
+          : { error: NOT_CERTIFICATE_ERROR }),
       };
     }
 
@@ -122,16 +138,19 @@ async function classifyAbmeldung(args: {
   apiKey: string;
   model: string;
   deadline: MistralDeadline;
-}): Promise<boolean> {
+}): Promise<'deregistration' | 'registration' | 'other'> {
   const response = await requestMistralJson({
     ...args,
     context: 'abmeldung',
     systemPrompt:
-      'Decide whether OCR text is a German residence deregistration document: an Abmeldebestätigung / Abmeldebescheinigung, or a Meldebescheinigung that records a move out of an address in Germany (Auszug, Wegzug ins Ausland). Return only JSON with keys: isDeregistration boolean, documentType string.',
+      'Decide whether OCR text is a German residence deregistration document: an Abmeldebestätigung / Abmeldebescheinigung, or a Meldebescheinigung that records a move out of an address in Germany (Auszug, Wegzug ins Ausland). An Anmeldebestätigung / Anmeldung (a move INTO an address, Einzug, without a move out of Germany) is not a deregistration. Return only JSON with keys: isDeregistration boolean, documentType string. Use documentType deregistration, registration (the Anmeldung), or other.',
     userPrompt: `Classify this OCR text before extraction:\n\n${args.rawText}`,
     errorContext: 'Mistral Abmeldung classification failed',
   });
-  return response.isDeregistration === true;
+  if (response.isDeregistration === true) return 'deregistration';
+  return /^(registration|anmeld)/i.test(stringField(response.documentType))
+    ? 'registration'
+    : 'other';
 }
 
 async function extractAbmeldungDetails(args: {

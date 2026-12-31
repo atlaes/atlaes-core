@@ -2,6 +2,17 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
+import {
+  IntakeWarnings,
+  LocalPensionQuestion,
+  useIntakeChecks,
+} from '../IntakeChecks';
+import {
+  asksLocalPensionFor,
+  intakeApi,
+  knownLocalPension,
+} from '@/lib/intake-checks';
+import type { LocalPensionAnswer } from '@/lib/eligibility-rules';
 import { useClaimQuery, useUpdateClaimMutation, useCompleteStepMutation } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { COUNTRY_OPTIONS } from '@/content/offices';
@@ -27,6 +38,11 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   const updateMutation = useUpdateClaimMutation();
   const completeMutation = useCompleteStepMutation();
   const { goToNextStep } = useClaimsStore();
+  const intake = useIntakeChecks(claimId, 'currentAddress');
+  // Chosen here, per country; before that the answer the server knows.
+  const [pension, setPension] = useState<
+    Partial<Record<string, LocalPensionAnswer>>
+  >({});
 
   const [formData, setFormData] = useState<FormData>({
     addressLine1: '',
@@ -103,6 +119,11 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
 
+  const asksPension = asksLocalPensionFor(intake.view, formData.country);
+  const pensionAnswer =
+    pension[formData.country] ??
+    knownLocalPension(intake.view, formData.country);
+
   const handleContinue = async () => {
     // Mark all fields as touched
     setTouched({
@@ -127,6 +148,9 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
         },
       },
     });
+    if (asksPension && pensionAnswer)
+      await intakeApi.saveLocalPension(claimId, formData.country, pensionAnswer);
+    if (!(await intake.mayGoOn())) return;
     await completeMutation.mutateAsync({ claimId, stepName: 'currentAddress' });
     goToNextStep();
   };
@@ -137,7 +161,8 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
     formData.country &&
     formData.addressLine1.trim() &&
     formData.city.trim() &&
-    formData.postalCode.trim()
+    formData.postalCode.trim() &&
+    (!asksPension || pensionAnswer)
   );
 
   return (
@@ -250,6 +275,17 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
             <span className="claims-error-text">{errors.country}</span>
           )}
         </div>
+        {asksPension && (
+          <LocalPensionQuestion
+            country={formData.country}
+            value={pensionAnswer}
+            onChange={(answer) =>
+              setPension((p) => ({ ...p, [formData.country]: answer }))
+            }
+            disabled={isSubmitting}
+          />
+        )}
+        <IntakeWarnings warnings={intake.shown} />
       </form>
     </ClaimsStepContainer>
   );

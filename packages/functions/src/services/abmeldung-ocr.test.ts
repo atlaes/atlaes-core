@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   abmeldungFields,
   extractAbmeldungData,
+  isRegistrationText,
   normalizeAbmeldungExtraction,
 } from './abmeldung-ocr';
 
@@ -91,6 +92,44 @@ describe('Abmeldung OCR service', () => {
     expect(result.success).toBe(false);
     expect(result.reason).toBe('not_deregistration_certificate');
     expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('names a registration certificate, from the text or the answer', async () => {
+    vi.stubEnv('MISTRAL_API_KEY', 'test-mistral-key');
+    const run = async (markdown: string, answer?: unknown) => {
+      global.fetch = vi
+        .fn()
+        .mockResolvedValueOnce(json({ pages: [{ markdown }] }))
+        .mockResolvedValueOnce(chat(answer));
+      return extractAbmeldungData(Buffer.from('x'), 'a.pdf');
+    };
+    const refused = {
+      success: false,
+      reason: 'not_deregistration_certificate',
+      registration: true,
+      error: expect.stringContaining('registration certificate (Anmeldung)'),
+    };
+    // Even if the model would call it a deregistration.
+    expect(
+      await run('Anmeldebestätigung\nTag des Einzugs: 01.02.2015', {
+        isDeregistration: true,
+      })
+    ).toEqual(refused);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(
+      await run('Meldebestätigung', {
+        isDeregistration: false,
+        documentType: 'registration',
+      })
+    ).toEqual(refused);
+  });
+
+  it('does not take a certificate with a move out for a registration', () => {
+    expect(isRegistrationText(OCR_TEXT)).toBe(false);
+    expect(isRegistrationText('Einzug 01.02.2015, Auszug 30.06.2025')).toBe(
+      false
+    );
+    expect(isRegistrationText('Anmeldung, Einzug 01.02.2015')).toBe(true);
   });
 
   it('reports OCR as unavailable without a key, saying nothing about the file', async () => {
