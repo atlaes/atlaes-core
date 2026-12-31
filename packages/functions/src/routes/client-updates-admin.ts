@@ -648,6 +648,17 @@ const contactSchema = z.object({
   forwardedFileIds: z.array(z.string().uuid()).max(100).optional(),
 });
 
+/** Forwarding needs its proof and its list (routes/document-dispatches). */
+const needsDispatch = (c: any) =>
+  c.json(
+    {
+      success: false,
+      error:
+        'Record this on the claim under "Forwarded to the pension office", with the proof and the documents that were sent',
+    },
+    400
+  );
+
 router.get('/claims/:id/contacts', validateUuidParams('id'), async (c) => {
   try {
     const contacts = await ClientUpdatesService.listContacts(c.req.param('id'));
@@ -666,6 +677,7 @@ router.post('/claims/:id/contacts', validateUuidParams('id'), async (c) => {
   if (!parsed.ok) return parsed.res;
   const denied = await denyCaller(c, () => callerContactProblem(parsed.data));
   if (denied) return denied;
+  if (parsed.data.type === 'documents_forwarded') return needsDispatch(c);
   try {
     const result = await ClientUpdatesService.logContact(
       c.req.param('id'),
@@ -687,6 +699,7 @@ router.patch(
   async (c) => {
     const parsed = await parseJson(c, contactSchema.partial());
     if (!parsed.ok) return parsed.res;
+    if (parsed.data.type === 'documents_forwarded') return needsDispatch(c);
     try {
       const contact = await ClientUpdatesService.updateContact(
         c.req.param('contactId'),

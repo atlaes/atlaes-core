@@ -29,6 +29,7 @@ import {
   TEMPLATES,
   type EmailTemplate,
 } from './emails/templates';
+import { e3Paragraphs } from './emails/forwarded';
 import { isFortnightlyPhase, type IsoDate } from './schedule';
 
 // ---------------------------------------------------------------------------
@@ -305,7 +306,7 @@ export function renderTemplate(input: RenderInput): RenderedEmail {
 
   const button = { label: template.button, url: input.accountUrl };
   const paragraphs: string[] = [];
-  for (const p of template.paragraphs) {
+  for (const p of e3Paragraphs(input.template, template.paragraphs, vars)) {
     if (p === BUTTON_TOKEN) {
       paragraphs.push(`${button.label}: ${button.url}`);
       continue;

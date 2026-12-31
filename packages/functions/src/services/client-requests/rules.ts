@@ -46,6 +46,7 @@ export type RequestAction =
   | 'file_removed'
   | 'answered'
   | 'accepted'
+  | 'forwarded'
   | 'closed'
   | 'reopened'
   | 'dates_changed'

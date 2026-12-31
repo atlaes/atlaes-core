@@ -154,6 +154,8 @@ import {
 } from './applicable-templates';
 import { promisedDates, promiseOfText, promiseVariable } from './promise';
 import { shownBeforeRule } from './shown-dates';
+import { NO_NEXT_UPDATE, SENT_FROM_FILE } from './emails/forwarded';
+import { contactOfDispatch } from '../document-dispatches/lookup';
 import { personalSigner, takeoverProblem } from './takeover';
 import {
   EVIDENCE_CHECKED,
@@ -290,6 +292,9 @@ function clientVariables(variables: TemplateVariables = {}): TemplateVariables {
     Object.entries(variables).filter(([key]) => !key.startsWith('__'))
   );
 }
+
+const KEPT_BY_DISPATCH =
+  'this entry belongs to a record of forwarded documents. Take the record back under "Forwarded to the pension office"';
 
 /** A send that takes longer than this was cut off (crash, restart). */
 const SEND_INTERRUPTED_MS = 60 * 60_000;
@@ -2000,9 +2005,11 @@ export class ClientUpdatesService {
       v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? formatLongDate(v) : (v ?? null);
     const contactDate = formatLongDate(contact.contactDate);
     const action = officeActionOf(row);
-    const promised = row.nextClientUpdateDue
-      ? formatLongDate(row.nextClientUpdateDue)
-      : null;
+    // A day that has passed is no promise any more.
+    const promised =
+      row.nextClientUpdateDue && row.nextClientUpdateDue >= todayIso()
+        ? formatLongDate(row.nextClientUpdateDue)
+        : null;
     const nextPromise = formatLongDate(
       latestNextUpdate(row.submissionDate ?? contact.contactDate, todayIso())
     );
@@ -2060,6 +2067,14 @@ export class ClientUpdatesService {
       residencePensionName: d.residencePensionName ?? null,
       residencePensionAuthority: d.residencePensionAuthority ?? null,
       residencePensionAdjective: d.residencePensionAdjective ?? null,
+      // The office it was sent to, whatever office has the case later.
+      ...(input.type === 'documents_forwarded' && d.pensionOffice
+        ? {
+            pensionOffice: d.pensionOffice,
+            [SENT_FROM_FILE]: d[SENT_FROM_FILE] ?? null,
+            [NO_NEXT_UPDATE]: d[NO_NEXT_UPDATE] ?? null,
+          }
+        : {}),
     };
     return vars;
   }
@@ -2071,6 +2086,8 @@ export class ClientUpdatesService {
   ) {
     const existing = await this.getContact(contactId);
     if (!existing) throw new Error('Contact not found');
+    if (await contactOfDispatch(contactId))
+      throw new Error(`Invalid change: ${KEPT_BY_DISPATCH}`);
     const clean = Object.fromEntries(
       Object.entries(patch).filter(([, v]) => v !== undefined)
     );
@@ -2091,6 +2108,8 @@ export class ClientUpdatesService {
   static async deleteContact(contactId: string, actor: Actor): Promise<void> {
     const existing = await this.getContact(contactId);
     if (!existing) throw new Error('Contact not found');
+    if (await contactOfDispatch(contactId))
+      throw new Error(`Invalid change: ${KEPT_BY_DISPATCH}`);
     if (existing.draftTaskId) {
       await db
         .update(clientUpdateTasks)
@@ -2231,6 +2250,34 @@ export class ClientUpdatesService {
       return created;
     });
     if (task) await this.sendDraftNotice(row, task);
+  }
+
+  /**
+   * The E3 draft of a dispatch (services/document-dispatches), to be saved
+   * together with its contact. Reads only; `forwardingDraftReady` tells the
+   * owner afterwards.
+   */
+  static async forwardingDraft(
+    row: ClaimCaseRow,
+    contact: { contactDate: IsoDate; details: Record<string, string | null> }
+  ): Promise<typeof clientUpdateTasks.$inferInsert> {
+    return this.renderDraft({
+      row,
+      template: 'E3',
+      trigger: 'contact',
+      dueDate: todayIso(),
+      variables: this.contactVariables(
+        row,
+        contact as typeof clientContactLog.$inferSelect,
+        { ...contact, type: 'documents_forwarded' } as ContactInput
+      ),
+    });
+  }
+
+  static async forwardingDraftReady(taskId: string): Promise<void> {
+    const task = await this.getTask(taskId);
+    if (task)
+      await this.sendDraftNotice(await this.requireCase(task.claimId), task);
   }
 
   /** A newer answer stands: what an older call proposed leaves the drafts. */
