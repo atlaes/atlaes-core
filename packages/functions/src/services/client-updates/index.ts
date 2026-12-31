@@ -160,7 +160,9 @@ import { interimOf, interimStates, type Interim } from './interim';
 import {
   actionAhead,
   chooseScheduled,
+  followUpReason,
   intervalLimit,
+  outdatedReason,
   updatePrompts,
 } from './scheduled-choice';
 import {
@@ -168,8 +170,17 @@ import {
   confirmOutdated,
   dropOutdated,
   OUTDATED,
+  OUTDATED_KEY,
   refreshDrafts,
+  unchanged,
 } from './refresh';
+import {
+  DRAFT_CHANGED,
+  draftVersion,
+  HISTORY,
+  historyOf,
+} from './draft-version';
+import { newsTold } from './told';
 import { PAST_SIX_MONTHS, UPDATE_TEXTS } from './emails/update-texts';
 import { personalSigner, takeoverProblem } from './takeover';
 import {
@@ -679,9 +690,16 @@ export class ClientUpdatesService {
     );
     const last = (tasks as DraftRow[]).find((t) => t.status === 'sent');
     const since = last?.sentAt?.getTime() ?? 0;
+    const missing = interim === undefined ? await interimOf(row) : interim;
     const facts: TemplateFacts = {
       ...(await this.sinceLastUpdate(row.id, contacts, since)),
-      interim: interim === undefined ? await interimOf(row) : interim,
+      interim: missing,
+      told: missing
+        ? await newsTold(
+            row,
+            (tasks as DraftRow[]).filter((t) => t.status === 'sent')
+          )
+        : [],
       officeKnown: !!(row.pensionOffice || row.drvOffice),
       today,
       submissionDate: row.submissionDate,
@@ -854,12 +872,13 @@ export class ClientUpdatesService {
     if (!some) return 0;
     const today = todayIso(opts.now);
     const { facts, tasks } = await this.templateFacts(row, today, opts.interim);
+    const byHand = await this.changedByHand(claimId);
     return refreshDrafts(
       { ...row, nextOfficeAction: visibleOfficeAction(row) },
       tasks,
       facts,
       {
-        edited: (d) => this.draftEdited(d),
+        edited: (d) => this.draftEdited(d) || byHand(d),
         write: async () => {
           const input = await this.scheduledInput(
             row,
@@ -926,6 +945,36 @@ export class ClientUpdatesService {
       },
       opts
     );
+  }
+
+  /**
+   * Drafts a person saved, although their text is what the template gives:
+   * they filled in a value or picked a paragraph. Also those from before
+   * this release, whose own marks do not say so.
+   */
+  private static async changedByHand(
+    claimId: string
+  ): Promise<(draft: DraftRow) => boolean> {
+    const saves: { details: unknown }[] = await db
+      .select({ details: auditLogs.details })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, claimId),
+          eq(auditLogs.action, 'client_updates_draft_edited')
+        )
+      );
+    const entries = saves.map(
+      (s) => (s.details ?? {}) as Record<string, unknown>
+    );
+    return (draft) =>
+      entries.some(
+        (d) =>
+          d.taskId === draft.id &&
+          !d.textUnchanged &&
+          // A template they picked has a mark of its own.
+          !(d.template && draft.variables?.[CHOSEN_BY])
+      );
   }
 
   /** For the hooks: a problem is logged and never stops what caused it. */
@@ -2546,7 +2595,7 @@ export class ClientUpdatesService {
     sentence: string | null
   ): Promise<void> {
     const variables = {
-      ...(draft.variables ?? {}),
+      ...((this.asWritten(draft) ?? draft).variables ?? {}),
       [CALL_SENTENCE]: sentence,
     };
     const rendered = renderStoredDraft(
@@ -2790,8 +2839,10 @@ export class ClientUpdatesService {
       replaceEdits?: boolean;
       /** Staff checked the text against what was logged after it. */
       evidenceChecked?: boolean;
-      /** The template staff had in front of them when they typed. */
-      seenTemplate?: string | null;
+      /** The draft staff had in front of them (`draftVersion`). */
+      seenVersion?: string;
+      /** The reason they saw why it is outdated (`OUTDATED_KEY`). */
+      seenOutdated?: string | null;
       variables?: TemplateVariables;
       statusParagraph?: M4StatusParagraph | null;
       lastContactKind?: 'confirmed' | 'asked' | null;
@@ -2803,12 +2854,22 @@ export class ClientUpdatesService {
     },
     actor: Actor
   ) {
-    const task = await this.getTask(taskId);
-    if (!task) throw new Error('Task not found');
+    const shown = await this.getTask(taskId);
+    if (!shown) throw new Error('Task not found');
+    // A confirmation stands for what is on file now.
+    if (patch.evidenceChecked) await this.refreshQuietly(shown.claimId);
+    const task = (await this.getTask(taskId))!;
     if (task.status !== 'open') throw new Error('Task is not open');
-    if (patch.seenTemplate && patch.seenTemplate !== task.templateKey)
+    if (patch.seenVersion && patch.seenVersion !== draftVersion(task))
+      throw new Error(DRAFT_CHANGED);
+    const outdatedNow = task.variables?.[OUTDATED_KEY] ?? null;
+    if (patch.evidenceChecked && outdatedNow !== (patch.seenOutdated ?? null))
       throw new Error(
-        'This draft was changed in the meantime, because of news on the case: copy your text, reload the page and check it'
+        `This changed in the meantime, so it was not confirmed. ${
+          outdatedNow
+            ? `The draft is outdated: ${task.variables?.[OUTDATED]}`
+            : 'The reason you saw no longer applies.'
+        } Reload the page and check the text again`
       );
     const row = await this.requireCase(task.claimId);
 
@@ -2898,6 +2959,8 @@ export class ClientUpdatesService {
             }
           : {}),
       };
+      if (task.variables?.[HISTORY])
+        set.variables[HISTORY] = task.variables[HISTORY];
       if (switched)
         set.variables = dropOutdated(set.variables!) as Record<
           string,
@@ -2943,15 +3006,19 @@ export class ClientUpdatesService {
         ...patch.draftBody.matchAll(/\{\{([a-zA-Z0-9_]+)\}\}/g),
       ].map((m) => m[1]);
     }
-    // Not over a draft that is being sent or was flagged in the meantime.
+    // Not over a draft that is being sent, or that was written again or
+    // marked in the meantime.
     const [updated] = await db
       .update(clientUpdateTasks)
       .set(set)
-      .where(and(eq(clientUpdateTasks.id, taskId), this.stillOpen(task)))
+      .where(unchanged(task))
       .returning();
     if (!updated) {
       throw new Error('Task is not open any more or was changed; reload it');
     }
+    const textChanged =
+      updated.draftSubject !== task.draftSubject ||
+      updated.draftBody !== task.draftBody;
     await this.audit(actor, 'client_updates_draft_edited', task.claimId, {
       taskId,
       ...(switching
@@ -2963,8 +3030,14 @@ export class ClientUpdatesService {
           }
         : {}),
       ...(patch.evidenceChecked ? { evidenceChecked: true } : {}),
+      ...(patch.evidenceChecked && outdatedNow
+        ? { confirmed: task.variables?.[OUTDATED] }
+        : {}),
+      ...(!switching && !patch.variables && !textChanged
+        ? { textUnchanged: true }
+        : {}),
     });
-    return updated;
+    return { ...updated, version: draftVersion(updated) };
   }
 
   /**
@@ -3020,14 +3093,36 @@ export class ClientUpdatesService {
 
   /** The text is not what the template gives: staff changed it. */
   private static draftEdited(task: DraftRow): boolean {
-    // Written while the client had something to do, or while not.
-    return ![true, false].some((todo) => {
-      const rendered = renderStoredDraft(task, todo);
-      return (
-        rendered.subject === task.draftSubject &&
-        rendered.body === task.draftBody
-      );
-    });
+    return !this.asWritten(task);
+  }
+
+  /**
+   * The draft with the values its text was written from; null: a person
+   * changed the text. Drafts from before 30 Dec 2026 do not say which
+   * paragraph about the last contact they have.
+   */
+  private static asWritten(task: DraftRow): DraftRow | null {
+    const kinds = task.variables?.__lastContactKind
+      ? [task.variables.__lastContactKind]
+      : [null, 'confirmed', 'asked'];
+    for (const kind of kinds) {
+      const draft = kind
+        ? {
+            ...task,
+            variables: { ...(task.variables ?? {}), __lastContactKind: kind },
+          }
+        : task;
+      // Written while the client had something to do, or while not.
+      for (const todo of [true, false]) {
+        const rendered = renderStoredDraft(draft, todo);
+        if (
+          rendered.subject === task.draftSubject &&
+          rendered.body === task.draftBody
+        )
+          return draft;
+      }
+    }
+    return null;
   }
 
   /**
@@ -3127,24 +3222,59 @@ export class ClientUpdatesService {
   }
 
   /**
-   * Marks the draft as being sent, in one statement, if it is still the one
-   * that was checked: a posting-date correction saved since then flagged it
-   * or rebuilt its text. No connection is held while the e-mail goes out.
+   * Marks the draft as being sent if it is still the one that was checked:
+   * a correction, a renewal or a mark ("outdated") saved since then stops
+   * it. Under the lock of the claim, so that an event being recorded is
+   * waited for. No connection is held while the e-mail goes out.
    */
   private static async claimForSending(task: DraftRow): Promise<boolean> {
-    const claimed = await db
-      .update(clientUpdateTasks)
-      .set({ status: 'sending', updatedAt: new Date() })
-      .where(
-        and(
-          eq(clientUpdateTasks.id, task.id),
-          this.stillOpen(task),
-          sql`${clientUpdateTasks.draftSubject} is not distinct from ${task.draftSubject}::text`,
-          sql`${clientUpdateTasks.draftBody} is not distinct from ${task.draftBody}::text`
-        )
-      )
-      .returning({ id: clientUpdateTasks.id });
-    return claimed.length > 0;
+    return db.transaction(async (tx: any) => {
+      await this.lockCase(tx, task.claimId);
+      const claimed = await tx
+        .update(clientUpdateTasks)
+        .set({ status: 'sending', updatedAt: new Date() })
+        .where(unchanged(task))
+        .returning({ id: clientUpdateTasks.id });
+      return claimed.length > 0;
+    });
+  }
+
+  /**
+   * What was recorded on the case while the checks ran, whose refresh of
+   * the drafts has not happened or failed; null: nothing.
+   */
+  private static async changedWhileSending(
+    task: DraftRow,
+    row: ClaimCaseRow,
+    facts: TemplateFacts
+  ): Promise<string | null> {
+    const now = await this.requireCase(row.id);
+    const { facts: f } = await this.templateFacts(now, facts.today);
+    const stamp = (r: ClaimCaseRow, x: TemplateFacts) =>
+      JSON.stringify([
+        x.interim,
+        x.decisionOnFile,
+        x.decisionWaiting,
+        x.officeRejected,
+        x.heard,
+        x.told,
+        x.sent.length,
+        x.contacts.length,
+        r.status,
+        r.clientUpdateStoppedAt,
+        visibleOfficeAction(r),
+      ]);
+    if (stamp(now, f) === stamp(row, facts)) return null;
+    const why = outdatedReason(
+      {
+        templateKey: task.templateKey,
+        body: task.draftBody ?? '',
+        statedAction: task.variables?.actionDate ?? undefined,
+      },
+      f,
+      actionAhead(visibleOfficeAction(now), f.today)
+    );
+    return `Something new was recorded on the case while this was being sent, so it did not go out. ${why ? `${why.reason} ` : ''}Reload the case and check the text`;
   }
 
   /** The e-mail did not go out: the draft can be edited and sent again. */
@@ -3162,6 +3292,8 @@ export class ClientUpdatesService {
         )
       );
     await this.dropEndedDrafts(claimId);
+    // What arrived in the meantime passed over a draft being sent.
+    await this.refreshQuietly(claimId);
   }
 
   /**
@@ -3235,6 +3367,8 @@ export class ClientUpdatesService {
       statedContactDates?: IsoDate[];
       /** The address staff saw next to the draft. */
       expectedTo?: string | null;
+      /** The draft staff had in front of them (`draftVersion`). */
+      seenVersion?: string;
     } = {}
   ): Promise<{
     sent: boolean;
@@ -3251,6 +3385,13 @@ export class ClientUpdatesService {
     if (shown.status !== 'open') throw new Error('Task is not open');
     if (shown.kind !== 'client_update_draft')
       throw new Error('Not an e-mail task');
+    if (options.seenVersion && options.seenVersion !== draftVersion(shown))
+      return {
+        sent: false,
+        problems: [DRAFT_CHANGED],
+        nextClientUpdateDue: (await this.requireCase(shown.claimId))
+          .nextClientUpdateDue,
+      };
     // Not quietly: a draft that could not be checked does not go out.
     await this.refreshOpenDrafts(shown.claimId);
     const task = (await this.getTask(taskId))!;
@@ -3386,6 +3527,17 @@ export class ClientUpdatesService {
           (k.createdAt?.getTime() ?? 0) > checkedAt
       ),
       promisedUpdateDate: options.promisedUpdateDate,
+      // Also after "I have checked the text": this date is checked last.
+      followUpProblem:
+        followUpReason(
+          {
+            templateKey: task.templateKey,
+            body: task.draftBody ?? '',
+            statedAction: task.variables?.actionDate ?? undefined,
+          },
+          facts,
+          actionAhead(visibleOfficeAction(row), facts.today)
+        )?.reason ?? null,
     });
     if (problems.length)
       return {
@@ -3457,21 +3609,25 @@ export class ClientUpdatesService {
         problems: [
           change
             ? datesChangedProblem(change)
-            : 'The draft changed while it was being sent: reload it and check the text',
+            : now.variables?.[OUTDATED]
+              ? `This draft is outdated. ${now.variables[OUTDATED]} Correct the text and confirm it, or choose another template`
+              : 'The draft changed while it was being sent: reload it and check the text',
         ],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
     }
     let ok = false;
+    let late: string | null = null;
     try {
-      ok = await sendClientUpdateEmail(mail);
+      late = await this.changedWhileSending(task, row, facts);
+      ok = !late && (await sendClientUpdateEmail(mail));
     } finally {
       if (!ok) await this.reopenAfterSending(taskId, row.id);
     }
     if (!ok) {
       return {
         sent: false,
-        problems: ['E-mail delivery failed; the task stays open'],
+        problems: [late ?? 'E-mail delivery failed; the task stays open'],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
     }
@@ -4035,6 +4191,9 @@ export class ClientUpdatesService {
       contacts,
       tasks: tasks.map((t) => ({
         ...t,
+        version: draftVersion(t),
+        /** The texts the engine replaced, the latest first. */
+        history: historyOf(t.variables).reverse(),
         /** Staff changed the text; another template would replace it. */
         edited:
           t.status === 'open' &&
@@ -4242,11 +4401,15 @@ export class ClientUpdatesService {
     const closed = status === 'closed' || status === 'ended';
     const tasks = await accountRequests(row);
     const task = tasks[0] ?? null;
-    // A decision or payment that is still internal is not hinted at.
+    // A decision or payment that is still internal is not hinted at. Once
+    // the client knows, a step that ended with it is gone here too.
+    const knows = await newsTold(row, sent);
     const action = visibleOfficeAction({
       ...row,
-      decisionReceivedAt: null,
-      fundsReceivedAt: null,
+      decisionReceivedAt: knows.includes('decision')
+        ? row.decisionReceivedAt
+        : null,
+      fundsReceivedAt: knows.includes('funds') ? row.fundsReceivedAt : null,
     });
     // What the client was last told; contact notes stay with the team.
     const latestUpdate = sent.find((t) => t.sentSubject && t.sentAt) ?? null;

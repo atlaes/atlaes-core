@@ -39,7 +39,7 @@ import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
 import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
-import { keepTyped, needsEvidenceCheck, outdatedNote } from '@/lib/client-update-rules';
+import { keepTyped, needsEvidenceCheck, outdatedKey, outdatedNote, setAsideBecause } from '@/lib/client-update-rules';
 
 function Problems({ outcome }: { outcome: SendOutcome | undefined }) {
   if (!outcome || outcome.sent || outcome.repeated) return null;
@@ -159,6 +159,25 @@ function Composer({
   );
 }
 
+/** What stood in a draft before the platform wrote it again. */
+function EarlierTexts({ task }: { task: ClientUpdateTask }) {
+  if (!task.history?.length) return null;
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer text-gray-700">Written again by the platform: earlier text ({task.history.length})</summary>
+      <ul className="mt-2 space-y-3">
+        {task.history.map((h) => (
+          <li key={h.at} className="text-gray-600">
+            <p className="text-xs text-gray-500">{formatDate(h.at, true)} · {h.because}</p>
+            <p className="mt-1 font-medium">{h.subject}</p>
+            <p className="whitespace-pre-line">{h.body}</p>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** One open draft from the client-update engine. */
 function DraftTask({
   task,
@@ -180,8 +199,8 @@ function DraftTask({
   const [body, setBody] = useState(task.draftBody ?? '');
   const [promise, setPromise] = useState(emptyPromise);
   const incoming = { subject: task.draftSubject ?? '', body: task.draftBody ?? '' };
-  // The text on screen as it came from the server, and its template.
-  const [loaded, setLoaded] = useState({ ...incoming, template: task.templateKey });
+  // The text on screen as it came from the server, and which one it is.
+  const [loaded, setLoaded] = useState({ ...incoming, version: task.version });
   // A new template or deadline replaces the text on purpose.
   const replace = useRef(false);
   const load = () => {
@@ -189,16 +208,16 @@ function DraftTask({
     setPromise((form) => promiseAfterLoad(form, body, incoming.body));
     setSubject(incoming.subject);
     setBody(incoming.body);
-    setLoaded({ ...incoming, template: task.templateKey });
+    setLoaded({ ...incoming, version: task.version });
   };
   const newer = keepTyped(loaded, { subject, body }, incoming);
   useEffect(() => {
     if (replace.current || !newer) load();
     // Only when another text arrives, not while staff type.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [task.draftSubject, task.draftBody, task.templateKey]);
+  }, [task.version]);
   const dirty = subject !== incoming.subject || body !== incoming.body;
-  const typed = { draftSubject: subject, draftBody: body, seenTemplate: loaded.template };
+  const typed = { draftSubject: subject, draftBody: body, seenVersion: loaded.version };
 
   const save = useMutation({
     mutationFn: () => updateTaskDraft(task.id, typed),
@@ -207,19 +226,19 @@ function DraftTask({
   const old = isOldDeadlineDraft(task);
   const [deadline, setDeadline] = useState('');
   const putDeadline = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { customerActionDue: deadline }),
+    mutationFn: () => updateTaskDraft(task.id, { customerActionDue: deadline, seenVersion: loaded.version }),
     onSuccess: () => { replace.current = true; onChanged(); },
   });
   const send = useMutation({
     mutationFn: async () => {
-      if (dirty) await updateTaskDraft(task.id, typed);
-      return sendTask(task.id, { ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to });
+      const saved = dirty ? await updateTaskDraft(task.id, typed) : null;
+      return sendTask(task.id, { seenVersion: saved?.version ?? loaded.version, ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to });
     },
     // Also when it was refused: the server may have written the draft again.
     onSuccess: () => onChanged(),
   });
   const checked = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? typed : { seenTemplate: loaded.template }), evidenceChecked: true }),
+    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? typed : { seenVersion: loaded.version }), evidenceChecked: true, seenOutdated: outdatedKey(task) }),
     onSuccess: () => { send.reset(); onChanged(); },
   });
   const outdated = outdatedNote(task);
@@ -272,6 +291,7 @@ function DraftTask({
           <Button size="sm" onClick={load}>Show the new text</Button>
         </div>
       )}
+      <EarlierTexts task={task} />
       <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} heldReason={data.templatesHeldReason} unsaved={dirty} onChanged={() => { replace.current = true; onChanged(); }} />
       {(task.templateKey === 'M5' || task.templateKey === 'M6B') && (
         <DraftReviewer task={task} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} disabled={dirty} onChanged={onChanged} />
@@ -396,6 +416,7 @@ export function ClientEmailsCard({
   const data = caseQuery.data;
   const templates = new Map((data?.templates ?? []).map((t) => [t.key, t]));
   const open = (data?.tasks ?? []).filter((t) => t.status === 'open');
+  const setAside = (data?.tasks ?? []).filter((t) => setAsideBecause(t));
   const sent = (data?.tasks ?? [])
     .filter((t) => t.status === 'sent' || t.status === 'done')
     .sort((a, b) => new Date(b.sentAt ?? 0).getTime() - new Date(a.sentAt ?? 0).getTime());
@@ -461,6 +482,24 @@ export function ClientEmailsCard({
               </ul>
             )}
           </div>
+
+          {setAside.length > 0 && (
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-gray-900">Drafts set aside ({setAside.length})</h3>
+              <ul className="divide-y divide-gray-100 text-sm">
+                {setAside.map((t) => (
+                  <li key={t.id} className="py-2">
+                    <details>
+                      <summary className="cursor-pointer text-gray-900">{t.draftSubject ?? 'Update'}</summary>
+                      <p className="mt-2 text-xs text-gray-500">Not sent. {setAsideBecause(t)}</p>
+                      <p className="mt-1 whitespace-pre-line text-gray-600">{t.draftBody}</p>
+                      <EarlierTexts task={t} />
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {sent.length > 0 && (
             <div>

@@ -37,6 +37,23 @@ export function outdatedNote(task: {
   return task.variables?.__outdated ?? null;
 }
 
+/** The name of that reason: a confirmation is for the one on screen. */
+export function outdatedKey(task: {
+  variables?: Record<string, string | null> | null;
+}): string | null {
+  return task.variables?.__outdatedKey ?? null;
+}
+
+/** Why the platform set a draft aside; null: it did not. */
+export function setAsideBecause(task: {
+  status: string;
+  variables?: Record<string, string | null> | null;
+}): string | null {
+  return task.status === 'superseded'
+    ? (task.variables?.__supersededBecause ?? null)
+    : null;
+}
+
 export interface DraftText {
   subject: string;
   body: string;

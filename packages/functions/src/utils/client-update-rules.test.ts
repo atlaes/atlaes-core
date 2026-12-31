@@ -3,8 +3,10 @@ import { expect, it } from 'vitest';
 import {
   keepTyped,
   needsEvidenceCheck,
+  outdatedKey,
   outdatedNote,
   reviewMissing,
+  setAsideBecause,
   switchNeedsConfirm,
   templateChoices,
   templateHint,
@@ -75,4 +77,18 @@ it('shows why an edited draft is outdated', () => {
     'Money came.'
   );
   expect(outdatedNote({ variables: null })).toBeNull();
+});
+
+it('names the reason on screen, and why a draft was set aside', () => {
+  const variables = {
+    __outdatedKey: 'funds',
+    __supersededBecause: 'The refund has arrived.',
+  };
+  expect(outdatedKey({ variables })).toBe('funds');
+  expect(outdatedKey({ variables: null })).toBeNull();
+  expect(setAsideBecause({ status: 'superseded', variables })).toBe(
+    'The refund has arrived.'
+  );
+  expect(setAsideBecause({ status: 'open', variables })).toBeNull();
+  expect(setAsideBecause({ status: 'superseded', variables: {} })).toBeNull();
 });

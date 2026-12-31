@@ -525,7 +525,7 @@ describe('after a decision, before the payout invitation', () => {
         keepSequence: true,
       });
       // Only a date is noted, no checked decision: no standard text may be
-      // written (handover v1.2 ch. 04, "suppress the standard drafts for
+      // written (handover v1.2 ch. 07, "suppress the standard drafts for
       // unclear decisions"). Staff correct the draft they had.
       await ClientUpdatesService.runDaily();
       expect(await updates(id)).toEqual([]);
@@ -539,6 +539,7 @@ describe('after a decision, before the payout invitation', () => {
         {
           draftBody: `${t.draftBody} We are waiting for the decision.`,
           evidenceChecked: true,
+          seenOutdated: 'unclear',
         },
         manager
       );

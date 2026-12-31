@@ -57,6 +57,9 @@ function fail(c: any, error: unknown, label: string) {
   if (/not found/i.test(message) || /^No application/.test(message)) {
     return c.json({ success: false, error: message }, 404);
   }
+  if (/changed in the meantime/.test(message)) {
+    return c.json({ success: false, error: message }, 409);
+  }
   if (/needs|not open|Not an|Invalid|Rescheduling/.test(message)) {
     return c.json({ success: false, error: message }, 400);
   }
@@ -134,7 +137,8 @@ const draftPatchSchema = z.object({
   templateKey: z.enum(CLIENT_UPDATE_TEMPLATES).optional(),
   replaceEdits: z.boolean().optional(),
   evidenceChecked: z.boolean().optional(),
-  seenTemplate: z.string().max(20).nullable().optional(),
+  seenVersion: z.string().max(40).optional(),
+  seenOutdated: z.string().max(200).nullable().optional(),
   variables: stringMap.optional(),
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
@@ -148,6 +152,21 @@ const draftPatchSchema = z.object({
 router.patch('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
   const parsed = await parseJson(c, draftPatchSchema);
   if (!parsed.ok) return parsed.res;
+  const p = parsed.data;
+  // A page from before this rule could save an old text over a new one.
+  if (
+    !p.seenVersion &&
+    (p.draftBody !== undefined ||
+      p.draftSubject !== undefined ||
+      p.evidenceChecked)
+  )
+    return c.json(
+      {
+        success: false,
+        error: 'Copy your text and reload the page, then save the draft again',
+      },
+      409
+    );
   try {
     const task = await ClientUpdatesService.updateTaskDraft(
       c.req.param('taskId'),
@@ -187,6 +206,7 @@ const sendSchema = z.object({
   routineAcknowledgement: z.boolean().optional(),
   statedContactDates: z.array(isoDate).optional(),
   expectedTo: z.string().max(255).nullable().optional(),
+  seenVersion: z.string().max(40).optional(),
 });
 
 /**

@@ -29,6 +29,8 @@ import {
   UPDATE_TEXTS,
 } from './emails/update-texts';
 import type { Interim } from './interim';
+import { promisedDates } from './promise';
+import { datesIn } from './promise-text';
 import {
   addDays,
   formatLongDate,
@@ -80,7 +82,9 @@ export function chooseScheduled(
   if (f.interim === 'funds' || f.interim === 'decision') {
     const [first, further] =
       f.interim === 'funds' ? FUNDS_TEXTS : DECISION_TEXTS;
-    return f.sent.includes(first) ? further : first;
+    return f.sent.includes(first) || f.told?.includes(f.interim)
+      ? further
+      : first;
   }
   if (f.interim === 'unclear' || f.decisionOnFile) return null;
   if (!i.said && f.missedCall) return 'CALL_MISSED';
@@ -125,6 +129,65 @@ const NO_CORRESPONDENCE = /haven't received any further correspondence/i;
 export const saysNoLetters = (body: string): boolean =>
   NO_CORRESPONDENCE.test(body.replace(/[’‘]/g, "'"));
 
+/** The texts that name the next step with the office and its date. */
+const NAMES_STEP: ClientUpdateTemplate[] = [
+  ...UPDATE_TEXTS.filter((t) => !INTERIM_TEXTS.includes(t)),
+  'M3_ONWARD',
+  'M6_ONWARD',
+];
+
+/** The days on which the text says that we follow up with the office. */
+export function statedFollowUps(body: string, today: IsoDate): IsoDate[] {
+  const out = new Set<IsoDate>();
+  for (const sentence of body
+    .replace(/[’‘]/g, "'")
+    .split(/(?<=[.!?])\s+|\n+/)) {
+    const step =
+      (/\bfollow[- ]?ups?\b/i.test(sentence) &&
+        !/\b(?:with|to) you\b/i.test(sentence)) ||
+      // "We'll call the office again by …", not "We'll write again by …".
+      (/\bwe(?:'ll| will)\b/i.test(sentence) &&
+        /\b(?:office|DRV|call|phone|chase|remind)\b/i.test(sentence) &&
+        !/\byou\b/i.test(sentence));
+    if (!step) continue;
+    const ahead = /\b(?:next|will|again|is|have|scheduled|planned)\b|'ll\b/i;
+    const promised = promisedDates(sentence);
+    for (const d of datesIn(sentence, today)) {
+      const [iso] = d.isos;
+      if (!iso || d.loose || d.isos.some((x) => promised.includes(x))) continue;
+      // "Our last follow-up was on 3 May" is history.
+      if (iso < today && !ahead.test(sentence)) continue;
+      out.add(iso);
+    }
+  }
+  return [...out];
+}
+
+/** The text names another follow-up than the one that is planned. */
+export function followUpReason(
+  draft: { templateKey: string | null; body: string; statedAction?: string },
+  f: Pick<TemplateFacts, 'today'>,
+  action: { date: IsoDate } | null
+): Outdated | null {
+  if (!NAMES_STEP.includes(draft.templateKey as ClientUpdateTemplate))
+    return null;
+  const now = action ? formatLongDate(action.date) : null;
+  const { statedAction } = draft;
+  const wrong = [
+    ...(statedAction && draft.body.includes(statedAction)
+      ? [statedAction]
+      : []),
+    ...statedFollowUps(draft.body, f.today).map(formatLongDate),
+  ].find((d) => d !== now);
+  if (!wrong) return null;
+  return {
+    key: `action:${wrong}:${now ?? 'none'}`,
+    reason: now
+      ? `The next step with the pension office is planned for ${now}, not ${wrong}.`
+      : `The step named for ${wrong} has passed, was removed or is not planned.`,
+  };
+}
+
 /** Why an open draft no longer matches what is on file; null: it does. */
 export function outdatedReason(
   draft: { templateKey: string | null; body: string; statedAction?: string },
@@ -134,6 +197,16 @@ export function outdatedReason(
   const t = draft.templateKey as ClientUpdateTemplate;
   const waiting = WAITING.includes(t) || saysWaiting(draft.body);
   const interim = INTERIM_TEXTS.includes(t);
+  if (
+    (f.interim === 'funds' && t === 'F1_FUNDS') ||
+    (f.interim === 'decision' && t === 'F2_DECISION')
+  )
+    if (f.told?.includes(f.interim))
+      return {
+        key: `told:${f.interim}`,
+        reason:
+          'The client has read this news in another message already. Each piece of good news is announced once.',
+      };
   switch (f.interim) {
     case 'funds':
       if (!FUNDS_TEXTS.includes(t) && (waiting || interim))
@@ -178,22 +251,7 @@ export function outdatedReason(
       reason:
         'A letter or a reply came since our last update, and this text says that none did.',
     };
-  const stated = draft.statedAction;
-  const now = action ? formatLongDate(action.date) : null;
-  if (
-    stated &&
-    UPDATE_TEXTS.includes(t) &&
-    !interim &&
-    stated !== now &&
-    draft.body.includes(stated)
-  )
-    return {
-      key: `action:${stated}:${now ?? 'none'}`,
-      reason: now
-        ? `The next step with the pension office is planned for ${now}, not ${stated}.`
-        : `The step planned for ${stated} has passed or was removed.`,
-    };
-  return null;
+  return followUpReason(draft, f, action);
 }
 
 /** An untouched scheduled draft the engine writes again. */

@@ -9,6 +9,7 @@ import type { ClientUpdateTemplate } from '../../drizzle/schema/client-updates';
 import { toIsoDate, type IsoDate } from './schedule';
 import { WAITING } from './applicable-templates';
 import { isRoutineAcknowledgement } from './templates';
+import { hasPlaceholderText, progressProblem } from './text-gaps';
 
 /** In a draft's variables: staff looked at what arrived after it. */
 export const EVIDENCE_CHECKED = '__evidenceCheckedAt';
@@ -44,6 +45,8 @@ export interface DispatchCheckInput {
   /** Contacts recorded after the draft was written or last checked. */
   newerContacts: { contactDate: IsoDate }[];
   promisedUpdateDate?: IsoDate | null;
+  /** The text names another follow-up than the planned one. */
+  followUpProblem?: string | null;
 }
 
 const NAMES_REVIEWER: ClientUpdateTemplate[] = ['M5', 'M6B'];
@@ -155,6 +158,16 @@ export function dispatchProblems(i: DispatchCheckInput): string[] {
 
   if (i.templateProblem)
     problems.push(`"${i.templateTitle}" does not fit: ${i.templateProblem}`);
+  if (hasPlaceholderText(`${i.subject}\n${body}`))
+    problems.push(
+      'The text still has a placeholder ("TODO", "TBD", "..."): write the text it stands for, or remove it'
+    );
+  const gap = progressProblem(i.template, body);
+  if (gap) problems.push(gap);
+  if (i.followUpProblem)
+    problems.push(
+      `${i.followUpProblem} Correct the date in the text, or the planned step, then send it`
+    );
   if (i.decisionOnFile && saysWaiting(body))
     problems.push(
       'The text says we are waiting for the decision, but one is on file: correct the text, then send it'

@@ -10,6 +10,10 @@
  *    cannot go out until somebody confirms the text or picks another one.
  *  - Nothing is sent, and the date promised to the client stays.
  *
+ * What was there before stays readable: a draft written again keeps the old
+ * text in its history (draft-version.ts), one that is set aside keeps its own
+ * text, and the audit log says what happened and why.
+ *
  * Safe to repeat: a second run finds nothing to change.
  */
 
@@ -20,8 +24,13 @@ import {
 } from '../../drizzle/schema/client-updates';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
-import { WAITING, type TemplateFacts } from './applicable-templates';
+import {
+  draftProblem,
+  WAITING,
+  type TemplateFacts,
+} from './applicable-templates';
 import type { ClaimCaseRow } from './case-columns';
+import { HISTORY, withHistory } from './draft-version';
 import { UPDATE_TEXTS } from './emails/update-texts';
 import {
   actionAhead,
@@ -36,7 +45,7 @@ type Values = Partial<typeof clientUpdateTasks.$inferInsert>;
 
 /** In a draft's variables, read by the admin app: why it is outdated. */
 export const OUTDATED = '__outdated';
-const OUTDATED_KEY = '__outdatedKey';
+export const OUTDATED_KEY = '__outdatedKey';
 /** The change a person has confirmed the text against. */
 const OUTDATED_OK = '__outdatedConfirmed';
 /** Staff picked the template: the engine does not pick another one. */
@@ -58,7 +67,19 @@ export function dropOutdated(variables: TemplateVariables) {
   return rest;
 }
 
+/** Open, and nothing in it changed since `draft` was read: text or marks. */
+export const unchanged = (draft: DraftRow) =>
+  and(
+    eq(clientUpdateTasks.id, draft.id),
+    eq(clientUpdateTasks.status, 'open'),
+    sql`${clientUpdateTasks.templateKey} is not distinct from ${draft.templateKey}::text`,
+    sql`${clientUpdateTasks.draftSubject} is not distinct from ${draft.draftSubject}::text`,
+    sql`${clientUpdateTasks.draftBody} is not distinct from ${draft.draftBody}::text`,
+    sql`${clientUpdateTasks.variables}::jsonb is not distinct from ${draft.variables ? JSON.stringify(draft.variables) : null}::jsonb`
+  );
+
 export interface RefreshTools {
+  /** A person changed the text or picked what is in it. */
   edited: (draft: DraftRow) => boolean;
   /** The scheduled update of today; null: no approved text fits. */
   write: () => Promise<Values | null>;
@@ -76,18 +97,28 @@ export async function refreshDrafts(
 ): Promise<number> {
   const ahead = actionAhead(row.nextOfficeAction, facts.today);
   let changes = 0;
-  const save = async (draft: DraftRow, set: Values, what: string) => {
+  const save = async (
+    draft: DraftRow,
+    values: Values,
+    what: string,
+    because: string
+  ) => {
+    const set =
+      values.draftBody === undefined
+        ? values
+        : {
+            ...values,
+            variables: {
+              ...values.variables,
+              [HISTORY]: withHistory(draft, because),
+            },
+          };
     const done = await db
       .update(clientUpdateTasks)
       .set({ ...set, updatedAt: new Date() })
       .where(
-        and(
-          eq(clientUpdateTasks.id, draft.id),
-          eq(clientUpdateTasks.status, 'open'),
-          // Not over what staff saved in the meantime.
-          sql`${clientUpdateTasks.draftBody} is not distinct from ${draft.draftBody}::text`,
-          sql`${clientUpdateTasks.variables}::jsonb is not distinct from ${draft.variables ? JSON.stringify(draft.variables) : null}::jsonb`
-        )
+        // Not over what staff saved in the meantime.
+        unchanged(draft)
       )
       .returning({ id: clientUpdateTasks.id });
     if (!done.length) return;
@@ -100,10 +131,13 @@ export async function refreshDrafts(
       details: {
         taskId: draft.id,
         what,
+        because,
         previousTemplate: draft.templateKey,
-        ...(set.draftBody !== undefined
+        ...(set.draftBody !== undefined || set.status
           ? {
-              template: set.templateKey ?? draft.templateKey,
+              ...(set.draftBody !== undefined
+                ? { template: set.templateKey ?? draft.templateKey }
+                : {}),
               previousSubject: draft.draftSubject,
               previousBody: draft.draftBody,
             }
@@ -138,6 +172,14 @@ export async function refreshDrafts(
           template !== 'CALL_MISSED');
       if (again) {
         const values = await tools.write();
+        const misfit = draftProblem(template, facts);
+        const because =
+          outdated?.reason ??
+          (misfit
+            ? `The text no longer fits: ${misfit}.`
+            : opts.missedCall
+              ? 'The last call to the pension office reached nobody.'
+              : 'There is news from the pension office since our last update.');
         if (!values)
           await save(
             draft,
@@ -145,23 +187,29 @@ export async function refreshDrafts(
               status: 'superseded',
               variables: {
                 ...vars,
-                __supersededBecause: outdated?.reason ?? 'no text fits',
+                __supersededBecause: because,
               },
             },
-            'set aside'
+            'set aside',
+            because
           );
         else if (
           values.templateKey !== draft.templateKey ||
           values.draftBody !== draft.draftBody
         )
-          await save(draft, values, 'written again');
+          await save(draft, values, 'written again', because);
         continue;
       }
     }
     if (own && UPDATE_TEXTS.includes(template)) {
       const values = await tools.renew(draft);
       if (values) {
-        await save(draft, values, 'dates renewed');
+        await save(
+          draft,
+          values,
+          'dates renewed',
+          'A date in the text was no longer the current one.'
+        );
         continue;
       }
     }
@@ -174,16 +222,17 @@ export async function refreshDrafts(
       facts.interim &&
       (WAITING.includes(template) || template === 'M5' || template === 'M6A')
     ) {
+      const because =
+        outdated?.reason ??
+        'A decision or a payment arrived, and this text says that none did.';
       await save(
         draft,
         {
           status: 'superseded',
-          variables: {
-            ...vars,
-            __supersededBecause: outdated?.reason ?? 'no longer true',
-          },
+          variables: { ...vars, __supersededBecause: because },
         },
-        'set aside'
+        'set aside',
+        because
       );
       continue;
     }
@@ -196,7 +245,12 @@ async function mark(
   draft: DraftRow,
   vars: TemplateVariables,
   outdated: Outdated | null,
-  save: (d: DraftRow, set: Values, what: string) => Promise<void>
+  save: (
+    d: DraftRow,
+    set: Values,
+    what: string,
+    because: string
+  ) => Promise<void>
 ) {
   const known = vars[OUTDATED_KEY] ?? null;
   const wanted =
@@ -210,6 +264,7 @@ async function mark(
         ? { ...rest, [OUTDATED]: outdated!.reason, [OUTDATED_KEY]: wanted }
         : rest) as Record<string, string | null>,
     },
-    wanted ? 'marked as outdated' : 'no longer outdated'
+    wanted ? 'marked as outdated' : 'no longer outdated',
+    wanted ? outdated!.reason : 'The text is true again.'
   );
 }

@@ -18,6 +18,7 @@ import {
 } from './schedule';
 import type { TemplateVariables } from './templates';
 import type { Interim } from './interim';
+import type { News } from './told';
 import { INTERIM_TEXTS, ROTATION, UPDATE_TEXTS } from './emails/update-texts';
 
 export interface ContactEvidence {
@@ -53,6 +54,8 @@ export interface TemplateFacts {
   news?: boolean;
   /** Since the last update: a letter or a reply came. */
   heard?: boolean;
+  /** The good news the client has read, in whatever message (told.ts). */
+  told?: News[];
   officeKnown?: boolean;
 }
 
@@ -168,7 +171,9 @@ function interimProblem(
       : 'it is for a decision that arrived without its payment';
   const told = f.sent.includes(funds ? 'F1_FUNDS' : 'F2_DECISION');
   if (template.endsWith('_NEXT'))
-    return told ? null : 'the client has not been told the first news yet';
+    return told || f.told?.includes(funds ? 'funds' : 'decision')
+      ? null
+      : 'the client has not been told the first news yet';
   return told ? 'the client has been told this news already' : null;
 }
 

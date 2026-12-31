@@ -65,6 +65,10 @@ export interface ClientUpdateTask {
   createdAt: string | null;
   /** Staff changed the text; another template would replace it. */
   edited?: boolean;
+  /** Names the text above: a save, a confirmation and a send carry it. */
+  version?: string;
+  /** The texts the platform replaced by itself, the latest first. */
+  history?: { at: string; because: string; templateKey: string | null; subject: string | null; body: string | null }[];
 }
 
 /** How the client e-mails name the person who reviewed the case. */
@@ -198,8 +202,10 @@ export async function updateTaskDraft(
     replaceEdits?: boolean;
     /** The text was checked against what was logged after it. */
     evidenceChecked?: boolean;
-    /** The template of the text on screen; the server compares it. */
-    seenTemplate?: string | null;
+    /** The draft on screen; an older one is refused. */
+    seenVersion?: string;
+    /** The reason on screen why the draft is outdated (outdatedKey). */
+    seenOutdated?: string | null;
   }
 ): Promise<ClientUpdateTask> {
   const { data } = await apiClient.patch(`${BASE}/tasks/${taskId}`, patch);
@@ -222,7 +228,7 @@ export async function confirmDraftDates(taskId: string): Promise<void> {
 
 export function sendTask(
   taskId: string,
-  input: PromiseAnswer & { expectedTo?: string | null }
+  input: PromiseAnswer & { expectedTo?: string | null; seenVersion?: string }
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/tasks/${taskId}/send`, input));
 }
