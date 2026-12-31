@@ -122,7 +122,10 @@ async function blockedFor(claim: Claim): Promise<string | null> {
     return 'The client has not submitted this claim yet, so there is no document list to show a file in.';
   // Loaded on use: the service pulls in most of the claim code.
   const { ClientUpdatesService } = await import('../client-updates');
-  const shown = await ClientUpdatesService.findCaseForUser(claim.userId);
+  const shown = await ClientUpdatesService.findCaseForUser(
+    claim.userId,
+    claim.id
+  );
   return shown?.id === claim.id
     ? null
     : 'The client’s account shows another claim of this client, so a file on this one would not be seen. Upload it there.';

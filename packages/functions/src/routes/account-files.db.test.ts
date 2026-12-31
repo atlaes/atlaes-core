@@ -38,6 +38,7 @@ import {
   clientRequests,
 } from '../drizzle/schema/client-requests';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { payoutReleases } from '../drizzle/schema/payout';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
@@ -578,6 +579,50 @@ it('refuses letters and decisions of other cases and of none', async () => {
   expect((await json(publish(other, decision))).error).toMatch(
     /decision of the pension office/
   );
+});
+
+it('goes to the case it was uploaded on, for an account with two cases', async () => {
+  const c = await newCase();
+  const payout: Case = {
+    who: c.who,
+    id: (
+      await newCase({
+        userId: ids[c.who],
+        payoutOnly: true,
+        status: 'processing',
+      })
+    ).id,
+  };
+  // Nobody was invited to it: the client does not see that case.
+  expect((await publish(payout, pdf())).status).toBe(409);
+  await db.insert(payoutReleases).values({
+    claimId: payout.id,
+    status: 'open',
+    amountReceivedEur: '5000.00',
+    valueDate: '2026-12-01',
+    feeEur: '500.00',
+    lawFirmFeeEur: '100.00',
+    atlaesShareEur: '400.00',
+    clientAmountEur: '4500.00',
+    matchedAt: new Date(),
+    invitedAt: new Date(),
+  } as typeof payoutReleases.$inferInsert);
+  // The account opens on the payout now, and still shows both.
+  for (const [at, title] of [
+    [c, 'For the application'],
+    [payout, 'For the payout'],
+  ] as const) {
+    const res = await publish(at, pdf(), { title });
+    expect(res.status, title).toBe(200);
+    const { documents: list } = await json(
+      get(c.who, `/api/account/documents?claim=${at.id}`)
+    );
+    expect(
+      list
+        .filter((d: any) => d.role === 'account_file')
+        .map((d: any) => d.title)
+    ).toEqual([title]);
+  }
 });
 
 it('does not change who closed a claim, as the client is told', async () => {
