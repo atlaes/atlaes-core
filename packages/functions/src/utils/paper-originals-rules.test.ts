@@ -57,6 +57,14 @@ describe('who needs paper originals', () => {
       source: 'staff' as const,
     });
     expect(originalsApply({ ...c, decision: staff(false) })).toBe(false);
+    // Lapsed at Oldenburg-Bremen: needed, however old the order.
+    const old = { ...c, orderedOn: '2027-01-01' };
+    expect(originalsApply(old)).toBe(false);
+    expect(originalsApply({ ...old, decision: staff(false) })).toBe(false);
+    expect(originalsApply({ ...old, decision: staff(false, true) })).toBe(true);
+    expect(
+      originalsApply({ ...old, need: 'check', decision: staff(false, true) })
+    ).toBe(false);
     const normal = { ...c, need: 'normal' as const, startsOn: null };
     expect(originalsApply({ ...normal, decision: staff(true) })).toBe(true);
     expect(originalsApply({ ...c, need: 'none', decision: staff(true) })).toBe(

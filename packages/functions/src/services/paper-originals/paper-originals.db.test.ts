@@ -57,6 +57,8 @@ import { LawFirmMonitorService } from '../law-firm-monitor';
 import { passChecks } from '../../test/review-checks';
 import correctionHolds from '../../routes/correction-holds-admin';
 import identityRoutes from '../../routes/identity-corrections-admin';
+import { ClientDetailsService } from '../client-details-admin';
+import { DrvPackDataService } from '../drv-pack-data-admin';
 import { runPaperOriginalsDaily } from './daily';
 import { openSignatureTasks } from './exits';
 import { openRequestTasks, resetStalePacks } from './index';
@@ -798,6 +800,85 @@ describe('a decision is for its office and details', () => {
     expect((await post(id)).status).toBe(200);
   });
 
+  const elsewhere = {
+    nationality: 'IN',
+    currentCountry: 'IN',
+    vsnr: '65120390S512',
+  };
+  const checks = async (id: string) =>
+    (await tasksOf(id)).filter((t) => /^Decide whether/.test(t.title));
+
+  it('an older order with a lapsed "not needed" needs them at Oldenburg-Bremen', async () => {
+    const old = { ...older(), ...elsewhere };
+    const id = await makeClaim(old);
+    const untouched = await makeClaim(old);
+    await decide(id, false);
+    for (const c of [id, untouched])
+      await change(c, {
+        nationality: 'AU',
+        currentCountry: 'AU',
+        vsnr: '28120390S512',
+      });
+    expect((await admin(id)).body.originals).toMatchObject({
+      need: 'required',
+      needed: true,
+    });
+    expect((await download(id)).status).toBe(200);
+    expect((await claimOf(id)).submissionPackManifest).toMatchObject({
+      paperOriginals: true,
+    });
+    expect((await post(id)).status).toBe(400);
+    expect(await checks(id)).toHaveLength(1);
+    await receipt(id);
+    expect((await post(id)).status).toBe(200);
+    // Nobody ever decided about it: it goes on as before the flow.
+    await download(untouched);
+    expect((await post(untouched)).status).toBe(200);
+  });
+
+  it.each(['the case page', 'the download', 'the posting'])(
+    'a lapse the rule answers with "not needed" opens its task at %s',
+    async (where) => {
+      const id = await makeClaim(elsewhere);
+      await decide(id, false);
+      if (where === 'the posting') await download(id);
+      await change(id, { currentCountry: 'AU' });
+      expect((await admin(id)).body.originals).toMatchObject({
+        need: 'check',
+        needed: false,
+      });
+      if (where === 'the case page') await detail(id);
+      if (where === 'the download')
+        expect((await download(id)).status).toBe(200);
+      if (where === 'the posting') expect((await post(id)).status).toBe(200);
+      expect(await checks(id)).toHaveLength(1);
+      await openRequestTasks();
+      expect(await checks(id)).toHaveLength(1);
+    }
+  );
+
+  it.each([
+    [
+      'the client details',
+      (id: string) =>
+        ClientDetailsService.update(id, manager.id, { currentCountry: 'AU' }),
+    ],
+    [
+      'the pack data',
+      (id: string) =>
+        DrvPackDataService.update(id, manager.id, { vsnr: '28120390S512' }),
+    ],
+  ])('a change of %s opens the task at once', async (_t, edit) => {
+    const id = await makeClaim(elsewhere);
+    await decide(id, false);
+    await edit(id);
+    expect(await checks(id)).toHaveLength(1);
+    // Without a decision nothing is opened.
+    const other = await makeClaim(elsewhere);
+    await edit(other);
+    expect(await checks(other)).toHaveLength(0);
+  });
+
   it('every lapse opens a task: back and forth, and when the rule takes over', async () => {
     const id = await makeClaim();
     const open = async () =>
@@ -1095,6 +1176,27 @@ describe('after a correction', () => {
     );
     expect((await download(c.id)).status).toBe(400);
     expect((await claimOf(c.id)).submissionPackS3Key).toBeNull();
+  });
+
+  it('a correction that ends a decision opens the task at once', async () => {
+    const c = await signed(elsewhere);
+    await decide(c.id, false);
+    const res = await call(
+      manager.token,
+      'POST',
+      `/api/admin/identity-corrections/claims/${c.id}`,
+      {
+        reason: 'As in the passport',
+        evidenceDocumentId: c.evidence,
+        person: 'applicant',
+        values: { nationality: 'AU' },
+        shown: { nationality: 'IN' },
+      }
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(
+      (await tasksOf(c.id)).filter((t) => /^Decide whether/.test(t.title))
+    ).toHaveLength(1);
   });
 
   it('a claim without paper originals still needs the scans', async () => {

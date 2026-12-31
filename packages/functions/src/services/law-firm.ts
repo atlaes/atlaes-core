@@ -3230,8 +3230,7 @@ export class LawFirmService {
       );
     }
 
-    if (input.event === 'submitted' && !postedAnyway)
-      await checkPosting(claimId);
+    if (input.event === 'submitted' && !postedAnyway) await checkPosting(claim);
 
     const next = nextCaseState(current, input.event);
     const now = new Date();

@@ -50,11 +50,41 @@ export async function formsUnsigned(
   return (await papersMissing(claim.id, exec)).some(([k]) => FORMS.includes(k));
 }
 
-/** Why the firm gets no pack; null: it may. Staff get the task. */
+/**
+ * Why the firm gets no pack; null: it may. Staff get the task, and the one
+ * for a lapsed decision, too: the firm may post before the daily run.
+ */
 export async function unsignedStop(claim: ClaimRow): Promise<string | null> {
-  if (!(await formsUnsigned(claim))) return null;
-  await tellStaff(claim.id);
-  return SIGN_AGAIN;
+  const unsigned = await formsUnsigned(claim);
+  if (unsigned || (await hasLapsed(claim))) await tellStaff(claim.id);
+  return unsigned ? SIGN_AGAIN : null;
+}
+
+const hasLapsed = async (claim: ClaimRow, exec: any = db): Promise<boolean> =>
+  !claim.lawFirmSubmittedAt &&
+  !!(await originalsOf([claim], exec)).get(claim.id)?.lapsed.length;
+
+/**
+ * Called by whoever changes nationality, country, number or route of a
+ * claim, in the same transaction: a decision that lapses by it gets its
+ * task at once.
+ */
+export async function officeFactsChanged(
+  tx: any,
+  claimId: string
+): Promise<void> {
+  const [claim] = await tx
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  if (
+    !claim ||
+    claim.lawFirmSubmittedAt ||
+    !['submitted', 'processing'].includes(claim.status ?? '')
+  )
+    return;
+  const view = (await originalsOf([claim], tx)).get(claimId);
+  if (view?.lapsed.length) await openCheckTask(tx, claimId, view);
 }
 
 /** Under the claim's lock, before a pack becomes or stays the current one. */
@@ -80,8 +110,10 @@ export async function refusePosting(
   await refusePostingWithoutOriginals(claimId, exec);
 }
 
-/** Before the lock: a refusal here also opens the task for staff. */
-export async function checkPosting(claimId: string): Promise<void> {
+/** Before the lock. A refusal or a lapsed decision opens the task for staff. */
+export async function checkPosting(claim: ClaimRow): Promise<void> {
+  const claimId = claim.id;
+  if (await hasLapsed(claim)) await tellStaff(claimId);
   try {
     await refusePosting(claimId);
   } catch (error) {

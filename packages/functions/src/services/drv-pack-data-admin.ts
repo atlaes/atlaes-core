@@ -24,6 +24,7 @@ import {
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { officeFactsChanged } from './paper-originals/exits';
 
 export const DRV_PACK_SEXES = ['male', 'female', 'diverse', 'none'] as const;
 
@@ -214,6 +215,7 @@ export class DrvPackDataService {
         resourceId: claimId,
         details: { before, after: patch },
       });
+      await officeFactsChanged(tx, claimId);
     });
     return stateOf({ ...claim, ...patch } as ClaimRow);
   }

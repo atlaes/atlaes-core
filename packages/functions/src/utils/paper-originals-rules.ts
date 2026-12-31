@@ -66,7 +66,7 @@ export const factsChanged = (
 /**
  * Does the claim need them? "Not needed" by staff counts for the office and
  * the details it was made for. "Needed" by staff stays until staff decide
- * again, whatever changes. Otherwise the rule answers: only for an
+ * again, whatever changes. Otherwise the rule answers. Without a decision: only for an
  * order from the start day on, so that switching the flow on never stops a
  * case that is already under way. What was once needed stays needed as
  * long as the office asks for it, whatever the settings say later.
@@ -90,6 +90,9 @@ export function originalsApply(c: {
   )
     return c.decision.needed;
   if (c.need !== 'required') return false;
+  // Staff had looked at it, and only their reason has gone: the start day
+  // protects the cases nobody looked at.
+  if (c.startsOn && c.decision?.lapsed) return true;
   return (
     !!c.decision?.needed ||
     (!!c.startsOn && !!c.orderedOn && c.orderedOn >= c.startsOn)

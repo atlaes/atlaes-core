@@ -23,6 +23,7 @@ import {
 } from '../drizzle/schema/claims';
 import { frozenReason } from './drv-pack-data-admin';
 import { linkSignupsToAccount } from './partners';
+import { officeFactsChanged } from './paper-originals/exits';
 
 const optionalText = (max: number) =>
   z
@@ -223,6 +224,7 @@ export class ClientDetailsService {
         resourceId: claimId,
         details: { before, after },
       });
+      if (Object.keys(patch).length) await officeFactsChanged(tx, claimId);
     });
 
     return stateOf({

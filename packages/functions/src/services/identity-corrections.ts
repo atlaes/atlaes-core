@@ -66,6 +66,7 @@ import { PackVersionsService } from './pack-versions';
 import { todayBerlin } from './payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
 import { isSurvivorClaim } from './survivor-claim';
+import { officeFactsChanged } from './paper-originals/exits';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 type Values = Partial<Record<IdentityField, string | null>>;
@@ -504,6 +505,7 @@ export class IdentityCorrectionsService {
       });
       if (!packStays(stage)) await checkAgain(tx, claim.id, actor.id);
       await this.tasks(tx, claim, row, actor.id);
+      await officeFactsChanged(tx, claimId);
       return opened?.stopped ? claim : null;
     });
     // An internal e-mail; the firm is not told.
