@@ -55,8 +55,10 @@ import {
   paperLabel,
   type IdentityField,
 } from './identity-correction-rules';
+import { catchUp, isNewerThanChange } from './document-signing/contents';
+import { isSignable, SCAN_NEEDS, SCAN_TOO_OLD } from './document-signing/rules';
 import { recordSignedPaper } from './document-signing/store';
-import { papersToRenew } from './identity-correction-state';
+import { papersMissing, papersToRenew } from './identity-correction-state';
 import {
   DIRECT_FORMS_HELP,
   syncSignatureTask,
@@ -345,11 +347,7 @@ export class IdentityCorrectionsService {
     const blocked = blockedReason(claim);
     const stage = stageOf(claim, await openCorrectionHold(claimId));
     // What is missing now, on the route of today, under its correction.
-    const missing = packStays(stage)
-      ? []
-      : [...(await papersToRenew(claimId))].filter(
-          ([, p]) => !p.evidenceDocumentId
-        );
+    const missing = packStays(stage) ? [] : await papersMissing(claimId);
     return {
       claimId,
       stage: claim.status === 'draft' ? 'draft' : stage,
@@ -555,10 +553,19 @@ export class IdentityCorrectionsService {
   static async settle(
     claimId: string,
     correctionId: string,
-    input: { key: string; evidenceDocumentId: string; note?: string | null },
+    input: {
+      key: string;
+      evidenceDocumentId: string;
+      note: string;
+      /** "I opened it": staff compared it with the details. */
+      opened: boolean;
+    },
     actor: TaskViewer
   ): Promise<IdentityState> {
     mustBeAble(actor);
+    const note = input.note?.trim();
+    if (!note || input.opened !== true) throw invalid(SCAN_NEEDS);
+    await db.transaction((tx: any) => catchUp(tx, claimId));
     await db.transaction(async (tx: any) => {
       const claim = await gprClaim(claimId, tx, true);
       const [row]: IdentityCorrectionRow[] = await tx
@@ -604,6 +611,11 @@ export class IdentityCorrectionsService {
         throw invalid(
           'This file shows the details from before the last change'
         );
+      if (
+        isSignable(doc.key) &&
+        !(await isNewerThanChange(tx, claim, doc.key, file.addedAt))
+      )
+        throw invalid(SCAN_TOO_OLD);
       if (doc.key === 'direct_forms')
         throw conflict(DIRECT_FORMS_HELP, 'online_signature_needed');
       if (!attachmentUsable(file.fileType))
@@ -620,12 +632,16 @@ export class IdentityCorrectionsService {
               settledAt: new Date().toISOString(),
               settledBy: actor.id,
               evidenceDocumentId: file.documentId,
-              note: input.note?.trim() || null,
+              note,
             },
           ],
         })
         .where(eq(table.id, row.id));
-      await recordSignedPaper(tx, claim, doc.key, file.documentId);
+      await recordSignedPaper(tx, claim, doc.key, {
+        documentId: file.documentId,
+        note,
+        confirmedBy: actor.id,
+      });
       await syncSignatureTask(tx, claimId, actor.id);
       await this.record(tx, claim, actor.id, 'client_identity_paper_renewed', {
         correctionId: row.id,

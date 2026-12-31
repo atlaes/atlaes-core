@@ -22,7 +22,8 @@ import {
 } from '../drizzle/schema/identity-corrections';
 import { documents, signatures } from '../drizzle/schema/shared';
 import { papersOnRoute, sameContent } from './document-signing/rules';
-import { versionsOf } from './document-signing/store';
+import { signedByPost } from './document-signing/paper-route';
+import { contentOf, versionsOf } from './document-signing/store';
 import { hasReply, signedPapers } from './identity-correction-rules';
 
 export interface PaperToRenew {
@@ -57,10 +58,9 @@ export async function papersToRenew(
       ),
     []
   );
-  const current = (await versionsOf(claimId, exec)).filter(
-    (v) => v.state === 'authorised'
-  );
-  if (!rows.length && !current.length) return out;
+  const versions = await versionsOf(claimId, exec);
+  const current = versions.filter((v) => v.state === 'authorised');
+  if (!rows.length && !versions.length) return out;
   const [{ claim: row, signedAt }] = await exec
     .select({ claim: claimsTable, signedAt: signatures.createdAt })
     .from(claimsTable)
@@ -119,10 +119,11 @@ export async function papersToRenew(
     }
   }
   // The survivor pack is prepared and signed by hand.
-  if (row.claimType !== 'surviving_spouse')
+  if (row.claimType !== 'surviving_spouse') {
+    const now = await contentOf<typeof row>(row);
     for (const v of current) {
       if (!papersOnRoute(row).includes(v.paper)) continue;
-      const same = sameContent(v.paper, v.details, row);
+      const same = sameContent(v.paper, v.details, now, v.completed);
       // A signed paper stays in the pack until another version replaces it.
       if (same && (v.source !== 'paper' || out.has(v.paper))) continue;
       out.set(v.paper, {
@@ -130,6 +131,12 @@ export async function papersToRenew(
         evidenceDocumentId: same ? v.documentId : null,
       });
     }
+    // Never signed by the client: the forms of another route.
+    if (versions.some((v) => v.source !== 'paper' && v.state !== 'waiting'))
+      for (const paper of papersOnRoute(row))
+        if (!out.has(paper) && !current.some((v) => v.paper === paper))
+          out.set(paper, { correctionId: null, evidenceDocumentId: null });
+  }
   if (!hasReply(claim.nationality, claim.months)) out.delete('reply');
   return out;
 }
@@ -148,12 +155,23 @@ export async function signedAgainOn(
   );
 }
 
+/** What is still missing; not the papers the client signs by hand and posts. */
+export async function papersMissing(
+  claimId: string,
+  exec: any = db
+): Promise<[SignedDocument['key'], PaperToRenew][]> {
+  const missing = [...(await papersToRenew(claimId, exec))].filter(
+    ([, p]) => !p.evidenceDocumentId
+  );
+  if (!missing.length) return missing;
+  const byPost = await signedByPost(claimId, exec);
+  return missing.filter(([key]) => !byPost.has(key));
+}
+
 /** Release gate of every route. */
 export async function signaturesMissing(
   claimId: string,
   exec: any = db
 ): Promise<boolean> {
-  return [...(await papersToRenew(claimId, exec)).values()].some(
-    (p) => !p.evidenceDocumentId
-  );
+  return (await papersMissing(claimId, exec)).length > 0;
 }

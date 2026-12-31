@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_POSTAL_AGENT } from '../ops-settings';
 import {
+  completedSince,
   CONFIRMATION_TEXT,
   needsPaperOriginal,
   papersOnRoute,
@@ -27,6 +29,37 @@ const changedBy = (now: Partial<PaperDetails>, before: PaperDetails = signed) =>
   SIGNABLE_PAPERS.filter((p) => !sameContent(p, before, { ...before, ...now }));
 
 describe('which documents a change touches', () => {
+  it.each<[string, Partial<PaperDetails>]>([
+    ['phone', { phone: '+91 20 0000000' }],
+    ['answers', { v0901Answers: { foreignContributions: true } }],
+    ['bank', { bankName: 'Other Bank' }],
+    ['IBAN', { iban: 'DE02120300000000202051' }],
+    ['BIC', { iban: 'GB82WEST12345698765432', swiftBic: 'WESTGB2L' }],
+    ['account number', { iban: null, accountNumber: '000123' }],
+    ['bank address', { bankCity: 'Bonn' }],
+    ['agent', { postalAgent: { ...DEFAULT_POSTAL_AGENT, street: 'Weg 2' } }],
+  ])('direct route: %s, and only its forms', (_, change) => {
+    const before = {
+      ...signed,
+      bankName: 'Example Bank',
+      iban: 'DE89370400440532013000',
+      postalAgent: DEFAULT_POSTAL_AGENT,
+    };
+    expect(changedBy(change, before)).toEqual(['direct_forms']);
+  });
+
+  it('compares a detail filled in later from then on', () => {
+    const before = { ...signed, vsnr: null };
+    const filled = { ...before, vsnr: '65120390S512' };
+    const completed = completedSince({ details: before }, filled);
+    expect(completed).toEqual({ vsnr: '65120390S512' });
+    expect(completedSince({ details: before, completed }, filled)).toBeNull();
+    const same = (now: PaperDetails) =>
+      sameContent('a1310', before, now, completed);
+    expect(same(filled)).toBe(true);
+    expect(same({ ...filled, vsnr: '65120390S520' })).toBe(false);
+  });
+
   it('only those that print it', () => {
     expect(changedBy({ currentAddressLine1: '2 Example Road' })).toEqual([
       'a1310',

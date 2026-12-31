@@ -44,14 +44,15 @@ import {
   returnRequest,
 } from '../client-requests/store';
 import { isRealDate } from '../client-requests/rules';
-import { openCorrectionHold } from '../correction-hold-state';
 import { paperLabel } from '../identity-correction-rules';
-import { papersToRenew } from '../identity-correction-state';
+import { papersMissing } from '../identity-correction-state';
 import { syncSignatureTask } from '../identity-signature-task';
 import { attachmentUsable } from '../law-firm-pack';
 import { people, type TaskPerson } from '../staff-tasks';
 import { isSurvivorClaim } from '../survivor-claim';
-import { missingData, officeOf, renderDocuments, shownHash } from './render';
+import { catchUp, isNewerThanChange } from './contents';
+import { isPosted } from './pack-current';
+import { missingData, officeOf, renderDocuments } from './render';
 import {
   CLIENT_LABELS,
   CONFIRMATION_TEXT,
@@ -60,10 +61,18 @@ import {
   needsPaperOriginal,
   papersOnRoute,
   printed,
+  SCAN_NEEDS,
+  SCAN_TOO_OLD,
   SIGN_BUTTON,
   type SignablePaper,
 } from './rules';
-import { nextVersion, recordSignedPaper, supersede, versionsOf } from './store';
+import {
+  contentOf,
+  nextVersion,
+  recordSignedPaper,
+  supersede,
+  versionsOf,
+} from './store';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -93,17 +102,13 @@ async function claimRow(claimId: string, exec: any = db): Promise<ClaimRow> {
   return row;
 }
 
-const isPosted = async (claim: ClaimRow, exec: any = db): Promise<boolean> =>
-  !!(claim.lawFirmSubmittedAt || claim.submissionDispatchedAt) ||
-  (await openCorrectionHold(claim.id, exec))?.firmAnswer === 'posted';
-
 /** The signed documents the client has not authorised as they are now. */
 const missingPapers = async (
   claimId: string,
   exec: any = db
 ): Promise<SignablePaper[]> =>
-  [...(await papersToRenew(claimId, exec))].flatMap(([key, p]) =>
-    !p.evidenceDocumentId && isSignable(key) ? [key] : []
+  (await papersMissing(claimId, exec)).flatMap(([key]) =>
+    isSignable(key) ? [key] : []
   );
 
 /** The version on screen is the document as it is now. */
@@ -111,8 +116,7 @@ const isCurrent = async (
   v: DocumentAuthorisationRow,
   claim: ClaimRow
 ): Promise<boolean> =>
-  printed(v.paper, v.details) === printed(v.paper, claim) &&
-  v.shownHash === (await shownHash(claim));
+  printed(v.paper, v.details) === printed(v.paper, await contentOf(claim));
 
 /** The versions the client can sign right now. */
 async function withClient(
@@ -346,20 +350,20 @@ export async function ask(
   if (papers.every((p) => before.some((v) => v.paper === p)))
     throw refuse('The client was asked already', 'already_open');
 
-  const details = detailsOf(claim);
-  const hash = await shownHash(claim);
+  const details = await contentOf(claim);
   const files = await renderDocuments(claim, papers, null, new Date());
   return withFiles(claimId, files, async (keys) => {
     const asked = async (tx: any, request: ClientRequestRow) => {
       const now = await claimRow(claimId, tx);
+      const content = await contentOf(now);
       const still = await missingPapers(claimId, tx);
       if (
         (await isPosted(now, tx)) ||
         now.handlingRoute !== claim.handlingRoute ||
         now.directPackReleasedAt ||
-        hash !== (await shownHash(now)) ||
         papers.some(
-          (p) => !still.includes(p) || printed(p, now) !== printed(p, details)
+          (p) =>
+            !still.includes(p) || printed(p, content) !== printed(p, details)
         )
       )
         throw refuse(
@@ -390,8 +394,7 @@ export async function ask(
           version: await nextVersion(tx, claimId, paper),
           state: 'waiting',
           source: 'online',
-          details,
-          shownHash: hash,
+          details: detailsOf(paper, details),
           shownS3Key: keys.get(paper)!,
           requestId: request.id,
           requestedBy: actor.id,
@@ -434,17 +437,19 @@ export async function ask(
 /** The client signed on paper: staff confirm the file of this claim. */
 export async function confirmScan(
   claimId: string,
-  input: { paper: string; documentId: string },
+  input: { paper: string; documentId: string; note: string; opened: boolean },
   actor: TaskViewer
 ): Promise<void> {
   mustBeAble(actor, 'client_identity.correct');
+  const note = input.note?.trim();
+  if (!note || input.opened !== true) throw new ClientRequestError(SCAN_NEEDS);
   const { evidenceIn, filesOf, IdentityCorrectionsService } =
     await import('../identity-corrections');
   const claim = await gprClaim(claimId);
   const blocked = await blockedReason(claim);
   if (blocked) throw refuse(blocked);
-  const needed = [...(await papersToRenew(claimId))].find(
-    ([key, p]) => key === input.paper && !p.evidenceDocumentId
+  const needed = (await papersMissing(claimId)).find(
+    ([key]) => key === input.paper
   );
   const paper = input.paper;
   if (!needed || !isSignable(paper))
@@ -455,11 +460,12 @@ export async function confirmScan(
     await IdentityCorrectionsService.settle(
       claimId,
       needed[1].correctionId,
-      { key: paper, evidenceDocumentId: input.documentId },
+      { key: paper, evidenceDocumentId: input.documentId, note, opened: true },
       actor
     );
     return;
   }
+  await db.transaction((tx: any) => catchUp(tx, claimId));
   await db.transaction(async (tx: any) => {
     await tx
       .select({ id: claimsTable.id })
@@ -469,19 +475,21 @@ export async function confirmScan(
     if (!(await missingPapers(claimId, tx)).includes(paper))
       throw refuse('This document needs no new signature. Reload.', 'changed');
     const file = evidenceIn(await filesOf(claimId, tx), input.documentId);
-    const last = (await versionsOf(claimId, tx)).find(
-      (v) => v.paper === paper && v.state === 'authorised'
-    );
+    const now = await claimRow(claimId, tx);
     if (
-      !file.addedAt ||
-      file.documentId === last?.documentId ||
-      (last?.authorisedAt && file.addedAt <= last.authorisedAt)
+      (await versionsOf(claimId, tx)).some(
+        (v) => v.documentId === file.documentId && v.paper === paper
+      ) ||
+      !(await isNewerThanChange(tx, now, paper, file.addedAt))
     )
-      throw refuse('This file is older than the change');
+      throw refuse(SCAN_TOO_OLD, 'scan_too_old');
     if (!attachmentUsable(file.fileType))
       throw refuse('The pack takes PDF, JPG and PNG files only');
-    const now = await claimRow(claimId, tx);
-    await recordSignedPaper(tx, now, paper, file.documentId);
+    await recordSignedPaper(tx, now, paper, {
+      documentId: file.documentId,
+      note,
+      confirmedBy: actor.id,
+    });
     await tx
       .update(claimsTable)
       .set({ updatedAt: new Date() })
@@ -492,7 +500,7 @@ export async function confirmScan(
       now,
       { id: actor.id, client: false },
       'signed_paper_confirmed',
-      { paper, evidenceDocumentId: file.documentId }
+      { paper, evidenceDocumentId: file.documentId, note }
     );
   });
 }

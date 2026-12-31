@@ -3,6 +3,7 @@ import {
   index,
   integer,
   jsonb,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -50,6 +51,8 @@ export const documentAuthorisations = claims.table(
       .$type<AuthorisationSource>(),
     /** The claim's details this version was made from. */
     details: jsonb('details').notNull().$type<PaperDetails>(),
+    /** First values of details that were empty then (rules.ts). */
+    completed: jsonb('completed').$type<PaperDetails>(),
     signatureId: uuid('signature_id').references(() => signatures.id, {
       onDelete: 'set null',
     }),
@@ -62,10 +65,13 @@ export const documentAuthorisations = claims.table(
     /** The unsigned PDF the client reads, and the signed one. */
     shownS3Key: varchar('shown_s3_key', { length: 500 }),
     signedS3Key: varchar('signed_s3_key', { length: 500 }),
-    /** Direct route: everything the shown forms were made from. */
-    shownHash: varchar('shown_hash', { length: 64 }),
     /** Source 'paper': the scan. */
     documentId: uuid('document_id').references(() => documents.id, {
+      onDelete: 'set null',
+    }),
+    /** Source 'paper': what staff wrote, and who confirmed it. */
+    note: text('note'),
+    confirmedBy: uuid('confirmed_by').references(() => users.id, {
       onDelete: 'set null',
     }),
     requestId: uuid('request_id').references(() => clientRequests.id, {
@@ -94,6 +100,24 @@ export const documentAuthorisations = claims.table(
       .where(sql`${t.state} = 'waiting'`),
     requestIdx: index('document_authorisations_request_idx').on(t.requestId),
   })
+);
+
+/**
+ * Since when each document of a claim prints what it prints now. A scan
+ * counts only when it was added after that. Written with every change
+ * (services/document-signing/contents.ts).
+ */
+export const documentContents = claims.table(
+  'document_contents',
+  {
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    paper: varchar('paper', { length: 20 }).notNull().$type<SignablePaper>(),
+    contentKey: varchar('content_key', { length: 64 }).notNull(),
+    since: timestamp('since', { withTimezone: true }).notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.claimId, t.paper] }) })
 );
 
 export type DocumentAuthorisationRow =

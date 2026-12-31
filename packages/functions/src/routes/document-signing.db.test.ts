@@ -34,13 +34,23 @@ import { documentAuthorisations } from '../drizzle/schema/document-authorisation
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClientDetailsService } from '../services/client-details-admin';
+import { ClaimsApplicationService } from '../services/claims-application';
 import { DirectSubmissionService } from '../services/direct-submission';
+import { DrvPackDataService } from '../services/drv-pack-data-admin';
+import {
+  DEFAULT_POSTAL_AGENT,
+  OpsSettingsService,
+} from '../services/ops-settings';
+import { V0901AnswersService } from '../services/v0901-answers-admin';
 import { recordOrderSignature } from '../services/document-signing/store';
 import * as drvPack from '../services/drv-pack/pack';
 import * as directPack from '../services/drv-pack/direct-pack';
 import { signaturesMissing } from '../services/identity-correction-state';
 import { LawFirmService } from '../services/law-firm';
 import account from './account';
+import correctionHolds from './correction-holds-admin';
+import directAdmin from './direct-submission-admin';
+import packVersions from './pack-versions-admin';
 import identityCorrections from './identity-corrections-admin';
 import clientRequestsAdmin from './client-requests-admin';
 import signingAdmin, { accountSigning } from './document-signing';
@@ -52,6 +62,9 @@ app.route('/api/account/signing', accountSigning);
 app.route('/api/admin/document-signing', signingAdmin);
 app.route('/api/admin/client-requests', clientRequestsAdmin);
 app.route('/api/admin/identity-corrections', identityCorrections);
+app.route('/api/admin/correction-holds', correctionHolds);
+app.route('/api/admin/direct-submission', directAdmin);
+app.route('/api/admin/pack-versions', packVersions);
 
 const userIds: string[] = [];
 const claimIds: string[] = [];
@@ -233,6 +246,18 @@ async function addFile(id: string, name = 'signed.pdf') {
   return d.id;
 }
 
+const scanOf = (
+  id: string,
+  paper: string,
+  documentId: string,
+  more: object = { note: 'Signed on paper, came by post', opened: true }
+) =>
+  call('case', 'POST', `/api/admin/document-signing/claims/${id}/scan`, {
+    paper,
+    documentId,
+    ...more,
+  });
+
 beforeAll(async () => {
   const doc = await PDFDocument.create();
   doc.addPage([400, 300]).drawText('Specimen');
@@ -309,12 +334,7 @@ describe('claims signed before (migration 0124)', () => {
     const first = await rowsOf(id);
     await migrate();
     expect(await rowsOf(id)).toEqual(first);
-    expect(first.map((r) => r.paper)).toEqual([
-      'a1310',
-      'direct_forms',
-      'poa',
-      'reply',
-    ]);
+    expect(first.map((r) => r.paper)).toEqual(['a1310', 'poa', 'reply']);
     for (const r of first)
       expect(r).toMatchObject({
         state: 'authorised',
@@ -325,7 +345,7 @@ describe('claims signed before (migration 0124)', () => {
         signerId: who.client.id,
       });
     expect(await claimOf(id)).toEqual(before);
-    expect(await rowsOf(posted)).toHaveLength(4);
+    expect(await rowsOf(posted)).toHaveLength(3);
     for (const none of [draft, unsigned, other])
       expect(await rowsOf(none)).toHaveLength(0);
 
@@ -349,6 +369,17 @@ describe('claims signed before (migration 0124)', () => {
     const details = async (id: string) =>
       (await rowsOf(id)).map((r) => r.details);
     expect(await details(old)).toEqual(await details(ordered));
+
+    // Direct: with everything else the forms print. No saved postal agent
+    // means the standard one.
+    const answers = { v0901Answers: { foreignContributions: true } };
+    const oldDirect = await makeClaim({ ...direct, ...answers }, false);
+    await migrate();
+    const [row, ...more] = await rowsOf(oldDirect);
+    expect([row.paper, more]).toEqual(['direct_forms', []]);
+    const [now] = await details(await makeClaim({ ...direct, ...answers }));
+    expect({ ...row.details, postalAgent: DEFAULT_POSTAL_AGENT }).toEqual(now);
+    expect(await signaturesMissing(oldDirect)).toBe(false);
   });
 
   it('a document that waits after a correction stays open', async () => {
@@ -367,10 +398,10 @@ describe('claims signed before (migration 0124)', () => {
     );
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     await migrate();
-    expect((await rowsOf(id)).map((v) => v.paper)).toEqual([
-      'a1310',
-      'direct_forms',
-      'reply',
+    expect((await rowsOf(id)).map((v) => [v.paper, v.state])).toEqual([
+      ['a1310', 'authorised'],
+      ['poa', 'superseded'],
+      ['reply', 'authorised'],
     ]);
     expect(await signaturesMissing(id)).toBe(true);
     expect(await statusOf(id)).toMatchObject({
@@ -622,11 +653,7 @@ describe('who and what', () => {
     const id = await makeClaim();
     await move(id);
     const documentId = await addFile(id);
-    const scan = (paper: string, doc = documentId) =>
-      call('case', 'POST', `/api/admin/document-signing/claims/${id}/scan`, {
-        paper,
-        documentId: doc,
-      });
+    const scan = (paper: string) => scanOf(id, paper, documentId);
     expect((await scan('poa')).status).toBe(409);
     const r = await scan('a1310');
     expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -673,5 +700,434 @@ describe('direct route', () => {
     // Staff can ask for the version of now.
     expect(await statusOf(id)).toEqual({ direct_forms: 'needs_signature' });
     expect((await sign(await asked(id))).status).toBe(200);
+  });
+});
+
+/** The review of this lane, 31 Dec 2026: four ways round the rule. */
+describe('a signature only stands on what the client signed', () => {
+  const staff = () => ({ id: who.manager.id });
+  const generated = async (id: string) => {
+    const build = vi.spyOn(directPack, 'buildDirectSubmissionPack');
+    const state = await DirectSubmissionService.generate(id, staff());
+    const { client } = build.mock.calls.at(-1)![0];
+    build.mockRestore();
+    return { client, state };
+  };
+  const set = (id: string, values: NewClaim) =>
+    db.update(claimsTable).set(values).where(eq(claimsTable.id, id));
+
+  describe('direct route: every field the forms print', () => {
+    const cases: [string, (id: string) => Promise<unknown>][] = [
+      [
+        'a V0901 answer',
+        (id) =>
+          V0901AnswersService.update(id, who.manager.id, {
+            foreignContributions: true,
+          } as any),
+      ],
+      [
+        'the phone',
+        (id) =>
+          ClientDetailsService.update(id, who.manager.id, {
+            phone: '+91 20 0000000',
+          }),
+      ],
+      ['the bank', (id) => set(id, { bankName: 'Other Bank' })],
+      ['the bank city', (id) => set(id, { bankCity: 'Bonn' })],
+    ];
+    it.each(cases)('%s', async (_, change) => {
+      const id = await makeClaim(direct);
+      expect((await generated(id)).client.signaturePng).toBeTruthy();
+      await change(id);
+      expect(await signaturesMissing(id)).toBe(true);
+      const { client, state } = await generated(id);
+      expect(client.signaturePng).toBeNull();
+      expect(state.pack!.signed).toBe(false);
+      expect((await signatureTasks(id))[0]?.status).toBe('open');
+      expect((await sign(await asked(id))).status).toBe(200);
+      expect((await generated(id)).client.signaturePng).toBeTruthy();
+    });
+
+    it('the postal agent of the settings', async () => {
+      const id = await makeClaim(direct);
+      vi.spyOn(OpsSettingsService, 'postalAgent').mockResolvedValue({
+        ...DEFAULT_POSTAL_AGENT,
+        street: 'Musterstraße 2',
+      });
+      expect(await signaturesMissing(id)).toBe(true);
+    });
+
+    it('nothing the forms do not print', async () => {
+      const id = await makeClaim(direct);
+      // An answer set to what the form says anyway, a holder's name only.
+      await V0901AnswersService.update(id, who.manager.id, {
+        foreignContributions: false,
+      } as any);
+      await set(id, { passportNumber: 'X1111111', accountHolderName: 'A S' });
+      expect(await signaturesMissing(id)).toBe(false);
+      // The law-firm papers print neither phone nor bank.
+      const firm = await makeClaim();
+      await set(firm, { phone: '+91 20 0000000', bankName: 'Other Bank' });
+      expect(await signaturesMissing(firm)).toBe(false);
+    });
+  });
+
+  it('another route: its forms were never signed', async () => {
+    const {
+      handlingRoute: _r,
+      lawFirmId: _f,
+      lawFirmRef: _a,
+      ...bank
+    } = direct;
+    const id = await makeClaim(bank);
+    const to = (handlingRoute: 'direct' | 'law_firm') =>
+      ClaimsApplicationService.setHandlingRoute(id, who.manager.id, {
+        handlingRoute,
+      });
+    await to('direct');
+    expect(await statusOf(id)).toEqual({ direct_forms: 'needs_signature' });
+    expect((await generated(id)).client.signaturePng).toBeNull();
+    expect((await signatureTasks(id))[0].status).toBe('open');
+    expect((await sign(await asked(id))).status).toBe(200);
+    expect((await generated(id)).client.signaturePng).toBeTruthy();
+    // Back: these the client did sign, and nothing changed.
+    await to('law_firm');
+    expect(await signaturesMissing(id)).toBe(false);
+
+    const other = await makeClaim(direct);
+    await ClaimsApplicationService.setHandlingRoute(other, who.manager.id, {
+      handlingRoute: 'law_firm',
+    });
+    expect(await statusOf(other)).toMatchObject({
+      a1310: 'needs_signature',
+      poa: 'needs_signature',
+    });
+  });
+
+  describe('a pack that is out of date', () => {
+    const download = (id: string) =>
+      LawFirmService.getDownloadForFirm(firmId, id, who.manager.id, 'package');
+    const posted = (id: string, date = '2026-12-30') =>
+      LawFirmService.recordCaseEvent(firmId, id, who.manager.id, {
+        event: 'submitted',
+        date,
+      });
+    const detail = async (id: string) =>
+      (await LawFirmService.getCaseDetailForFirm(firmId, id, {
+        letters: true,
+        payouts: true,
+      } as any))!.claim;
+    const listed = async (id: string) =>
+      (
+        await LawFirmService.listClaimsForFirm(firmId, { limit: 100 })
+      ).claims.find((c) => c.id === id)!;
+    const downloaded = async () => {
+      const id = await makeClaim({ lawFirmReleasedAt: new Date() });
+      expect((await download(id))!.downloadUrl).toBeTruthy();
+      return { id, key: (await claimOf(id)).submissionPackS3Key! };
+    };
+
+    it('the law firm can neither download nor post it, and sees it', async () => {
+      const { id, key } = await downloaded();
+      expect((await listed(id)).onHold).toBe(false);
+      const packs = `/api/admin/pack-versions/claims/${id}`;
+      const { versions } = (await call('case', 'GET', packs)).body;
+      const forStaff = () =>
+        call('case', 'GET', `${packs}/${versions[0].id}/file`);
+      expect((await forStaff()).status).toBe(200);
+      await move(id);
+      const refused = await forStaff();
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatch(/out of date/);
+      await expect(download(id)).rejects.toThrow(/out of date/);
+      expect(await LawFirmService.fileStillOpen(firmId, id, key)).toBe(false);
+      await expect(posted(id)).rejects.toThrow(/out of date/);
+      expect((await claimOf(id)).lawFirmSubmittedAt).toBeNull();
+      expect(await detail(id)).toMatchObject({
+        onHold: true,
+        dataCheck: true,
+        postingOpen: false,
+        download: { allowed: false },
+      });
+      expect((await listed(id)).onHold).toBe(true);
+      // Staff have the task; the firm gets no mail (there is no sender).
+      const [task] = await signatureTasks(id);
+      expect(task.status).toBe('open');
+      expect(task.detail).toMatch(/law firm can neither download/);
+
+      // Changed back: the pack is right again.
+      await move(id, '1 Example Road');
+      expect((await download(id))!.downloadUrl).toBeTruthy();
+      expect((await posted(id)).caseState).toBe('submitted');
+    });
+
+    it('also after the new paper is in, until the pack is replaced', async () => {
+      const { id } = await downloaded();
+      await move(id);
+      expect((await scanOf(id, 'a1310', await addFile(id))).status).toBe(200);
+      expect(await signaturesMissing(id)).toBe(false);
+      await expect(download(id)).rejects.toThrow(/out of date/);
+      await expect(posted(id)).rejects.toThrow(/out of date/);
+      const tasks = async () =>
+        (
+          await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+        ).filter((t) => t.dedupeKey?.startsWith('pack_outdated:'));
+      expect((await tasks()).map((t) => t.status)).toEqual(['open']);
+      await LawFirmService.resetSubmissionPack(id, who.manager.id, 'x');
+      expect((await tasks()).map((t) => t.status)).toEqual(['done']);
+      expect((await download(id))!.downloadUrl).toBeTruthy();
+      expect((await posted(id)).caseState).toBe('submitted');
+    });
+
+    it('a changed detail that only the unsigned pages print', async () => {
+      const { id } = await downloaded();
+      await ClientDetailsService.update(id, who.manager.id, {
+        currentAddressLine2: 'Flat 4',
+      });
+      expect(await signaturesMissing(id)).toBe(false);
+      await expect(download(id)).rejects.toThrow(/out of date/);
+    });
+
+    it('posted before the change and not reported: staff can record it', async () => {
+      const { id } = await downloaded();
+      await move(id);
+      const hold = (path: string, body: object) =>
+        call(
+          'manager',
+          'POST',
+          `/api/admin/correction-holds/claims/${id}/${path}`,
+          body
+        );
+      const opened = await hold('open', { reason: 'Address changed' });
+      expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+      const holdId = opened.body.correctionHold.open.id;
+      const said = await hold('answer', {
+        holdId,
+        answer: 'posted',
+        note: 'By phone today',
+      });
+      expect(said.status, JSON.stringify(said.body)).toBe(200);
+      expect((await posted(id, '2026-12-20')).caseState).toBe('submitted');
+    });
+
+    it('a posted pack stays as it is', async () => {
+      const { id, key } = await downloaded();
+      await posted(id);
+      await move(id);
+      expect(await LawFirmService.fileStillOpen(firmId, id, key)).toBe(true);
+      expect((await detail(id)).onHold).toBe(false);
+    });
+
+    it('direct route: neither downloaded nor recorded as sent', async () => {
+      const id = await makeClaim(direct);
+      await db.insert(claimDocuments).values({
+        claimId: id,
+        documentId: await addFile(id, 'passport.pdf'),
+        documentRole: 'passport' as any,
+      });
+      await DirectSubmissionService.generate(id, staff());
+      await DirectSubmissionService.release(id, staff());
+      expect(
+        (await DirectSubmissionService.downloadUrl(id, staff())).downloadUrl
+      ).toBeTruthy();
+      await move(id);
+      await expect(
+        DirectSubmissionService.downloadUrl(id, staff())
+      ).rejects.toThrow(/out of date/);
+      const send = (more: object = {}) =>
+        call(
+          'manager',
+          'POST',
+          `/api/admin/direct-submission/claims/${id}/dispatch`,
+          {
+            sender: 'Office',
+            method: 'post',
+            date: new Date().toISOString().slice(0, 10),
+            ...more,
+          }
+        );
+      const refused = await send();
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatch(/out of date/);
+      expect((await claimOf(id)).submissionDispatchedAt).toBeNull();
+      // It had left the house before: a fact, recorded with a note.
+      expect((await send({ sentOutdated: true })).status).toBe(400);
+      const fact = await send({ sentOutdated: true, note: 'Sent at noon' });
+      expect(fact.status, JSON.stringify(fact.body)).toBe(200);
+      const open = (
+        await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+      ).filter((t) => t.status === 'open');
+      expect(open.map((t) => t.title)).toContain(
+        'Sent with the old details: decide how to correct it'
+      );
+      expect((await signatureTasks(id)).some((t) => t.status === 'open')).toBe(
+        false
+      );
+    });
+  });
+
+  describe('a scan', () => {
+    it('from before the change does not count', async () => {
+      const id = await makeClaim();
+      const early = await addFile(id, 'early.pdf');
+      await move(id);
+      const r = await scanOf(id, 'a1310', early);
+      expect(r.status).toBe(409);
+      expect(r.body.error).toMatch(/older than the last change/);
+      const between = await addFile(id, 'between.pdf');
+      await move(id, '3 Example Road');
+      expect((await scanOf(id, 'a1310', between)).status).toBe(409);
+      expect(await signaturesMissing(id)).toBe(true);
+      expect((await scanOf(id, 'a1310', await addFile(id))).status).toBe(200);
+    });
+
+    it('nor when no service reported the change', async () => {
+      const id = await makeClaim();
+      const early = await addFile(id, 'early.pdf');
+      await set(id, { currentCity: 'Goa' });
+      expect((await scanOf(id, 'a1310', early)).status).toBe(409);
+      expect((await scanOf(id, 'a1310', await addFile(id))).status).toBe(200);
+    });
+
+    it('nor after a correction, with an address change on top', async () => {
+      const id = await makeClaim();
+      const path = `/api/admin/identity-corrections/claims/${id}`;
+      const saved = await call('case', 'POST', path, {
+        person: 'applicant',
+        values: { firstName: 'Ashaa' },
+        shown: { firstName: 'Asha' },
+        reason: 'Typing error',
+        evidenceDocumentId: await addFile(id, 'passport.pdf'),
+      });
+      const correction = saved.body.identity.history[0].id;
+      const early = await addFile(id, 'early.pdf');
+      await move(id);
+      const confirm = (evidenceDocumentId: string, more: object = {}) =>
+        call('case', 'POST', `${path}/${correction}/papers`, {
+          key: 'a1310',
+          evidenceDocumentId,
+          note: 'Came by post',
+          opened: true,
+          ...more,
+        });
+      expect((await confirm(early)).status).toBe(400);
+      expect((await scanOf(id, 'a1310', early)).status).toBe(400);
+      const fresh = await addFile(id);
+      expect((await confirm(fresh, { note: ' ' })).status).toBe(400);
+      expect((await confirm(fresh, { opened: false })).status).toBe(400);
+      const r = await confirm(fresh);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    });
+
+    it('needs a note and "I opened it", and keeps both', async () => {
+      const id = await makeClaim();
+      await move(id);
+      const file = await addFile(id);
+      for (const more of [
+        {},
+        { note: 'x' },
+        { opened: true },
+        { note: ' ', opened: true },
+      ])
+        expect((await scanOf(id, 'a1310', file, more)).status).toBe(400);
+      expect(await signaturesMissing(id)).toBe(true);
+      await scanOf(id, 'a1310', file);
+      const row = (await rowsOf(id)).find((v) => v.source === 'paper')!;
+      expect(row).toMatchObject({
+        note: 'Signed on paper, came by post',
+        confirmedBy: who.case.id,
+        documentId: file,
+      });
+      expect(row.confirmationText).toMatch(/^I opened the scan/);
+    });
+  });
+
+  it('a number added after the signature is compared from then on', async () => {
+    const id = await makeClaim({ vsnr: null });
+    const vsnr = (value: string) =>
+      DrvPackDataService.update(id, who.manager.id, { vsnr: value } as any);
+    await vsnr('65120390S512');
+    expect(await signaturesMissing(id)).toBe(false);
+    await vsnr('65120390S520');
+    expect(await statusOf(id)).toEqual({
+      a1310: 'needs_signature',
+      poa: 'signed',
+      reply: 'needs_signature',
+    });
+    await vsnr('65120390S512');
+    expect(await signaturesMissing(id)).toBe(false);
+  });
+
+  it('Oldenburg-Bremen: the task points to the paper route', async () => {
+    const id = await makeClaim({
+      vsnr: '28120390S512',
+      nationality: 'AU',
+      currentCountry: 'AU',
+    });
+    await move(id);
+    const [task] = await signatureTasks(id);
+    expect(task.title).toMatch(/^Sign again/);
+    expect(task.detail).toMatch(/paper original/);
+    expect(task.detail).not.toMatch(/sign .*in the account/);
+  });
+
+  it('lists claims whose details changed between signature and deploy', async () => {
+    const changed = await makeClaim({}, false);
+    const mailOnly = await makeClaim({}, false);
+    const filled = await makeClaim({ vsnr: null }, false);
+    const switched = await makeClaim(direct, false);
+    await move(changed);
+    await ClientDetailsService.update(mailOnly, who.manager.id, {
+      phone: '+91 20 0000000',
+    });
+    await DrvPackDataService.update(filled, who.manager.id, {
+      vsnr: '65120390S512',
+    } as any);
+    await db.insert(auditLogs).values({
+      userId: who.manager.id,
+      action: 'claim_handling_route_updated',
+      resource: 'claim',
+      resourceId: switched,
+      details: { previousRoute: 'law_firm', handlingRoute: 'direct' },
+    });
+    const file = new URL(
+      '../drizzle/migrations/0124_document_authorisations.sql',
+      import.meta.url
+    );
+    for (const part of readFileSync(file, 'utf8').split(
+      '--> statement-breakpoint'
+    ))
+      await db.execute(sql.raw(part));
+    // Nobody is asked by itself.
+    expect(await signaturesMissing(changed)).toBe(false);
+    expect(await signatureTasks(changed)).toHaveLength(0);
+
+    const path = '/api/admin/document-signing/changed-after-signing';
+    const mine = async () =>
+      (await call('case', 'GET', path)).body.claims.filter((c: any) =>
+        [changed, mailOnly, filled, switched].includes(c.claimId)
+      );
+    expect(await mine()).toEqual([
+      expect.objectContaining({
+        claimId: changed,
+        reason: 'details',
+        documents: ['A1310 payment form'],
+      }),
+      expect.objectContaining({ claimId: switched, reason: 'route' }),
+    ]);
+    expect((await call('caller', 'GET', path)).status).toBe(403);
+    // A change after the deploy is not one of them, and a checked one goes.
+    const later = await makeClaim();
+    await move(later);
+    const looked = (note: string) =>
+      call(
+        'case',
+        'POST',
+        `/api/admin/document-signing/claims/${changed}/checked`,
+        { note }
+      );
+    expect((await looked('')).status).toBe(400);
+    expect((await looked('Typing error only')).status).toBe(200);
+    expect((await mine()).map((c: any) => c.claimId)).toEqual([switched]);
   });
 });

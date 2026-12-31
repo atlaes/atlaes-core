@@ -10,7 +10,7 @@ import { claimsTable } from '../../drizzle/schema/claims';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import { closeRequest } from '../client-requests/store';
 import { printed } from './rules';
-import { supersede, versionsOf } from './store';
+import { contentOf, supersede, versionsOf } from './store';
 
 /** Returns since when the client has been asked, per document still open. */
 export async function withdrawOutdated(
@@ -24,10 +24,11 @@ export async function withdrawOutdated(
     (v) => v.state === 'waiting'
   );
   if (!waiting.length) return new Map();
-  const [claim] = await tx
+  const [row] = await tx
     .select()
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
+  const claim = await contentOf<typeof row>(row);
   const ids = waiting.flatMap((v) => (v.requestId ? [v.requestId] : []));
   const requests: { id: string; state: string }[] = ids.length
     ? await tx

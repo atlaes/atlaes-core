@@ -4,8 +4,10 @@
  * /api/admin/document-signing, closed to the caller role:
  *   GET  /claims/:claimId                     SigningState
  *   POST /claims/:claimId/ask                 { message, dueDate?, mail? }
- *   POST /claims/:claimId/scan                { paper, documentId }
+ *   POST /claims/:claimId/scan                { paper, documentId, note, opened }
  *   GET  /claims/:claimId/versions/:id/file   { url }
+ *   GET  /changed-after-signing               { claims }, before versions
+ *   POST /claims/:claimId/checked             { note }: off that list
  *
  * /api/account/signing, the client's own requests only:
  *   GET  /:requestId                          ClientSigning
@@ -24,7 +26,14 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import { CLIENT_MESSAGE_LIMITS } from '../services/client-messages';
 import { ClientRequestError, LIMITS } from '../services/client-requests';
 import * as Signing from '../services/document-signing';
-import { SIGNABLE_PAPERS } from '../services/document-signing/rules';
+import {
+  changedAfterSigning,
+  markChecked,
+} from '../services/document-signing/changed-before';
+import {
+  SCAN_NEEDS,
+  SIGNABLE_PAPERS,
+} from '../services/document-signing/rules';
 import { StaffTaskError } from '../services/staff-tasks';
 import { logger } from '../utils/logger';
 
@@ -88,6 +97,8 @@ const scanSchema = z.object({
   documentId: z
     .string({ required_error: 'Choose the signed document' })
     .uuid('Choose the signed document'),
+  note: required(SCAN_NEEDS, 2000),
+  opened: z.literal(true, { errorMap: () => ({ message: SCAN_NEEDS }) }),
 });
 
 const admin = new Hono();
@@ -130,6 +141,24 @@ admin.get(
   (c) =>
     answer(c, none, () =>
       Signing.fileUrl(param(c, 'claimId'), param(c, 'id'), c.get('user').id)
+    )
+);
+
+admin.get('/changed-after-signing', (c) =>
+  answer(c, none, async () => ({ claims: await changedAfterSigning() }))
+);
+admin.post(
+  '/claims/:claimId/checked',
+  claim,
+  requireCapability('client_identity.correct'),
+  (c) =>
+    answer(
+      c,
+      z.object({ note: required('Write what you checked', 2000) }),
+      async ({ note }) => {
+        await markChecked(param(c, 'claimId'), note, c.get('user').id);
+        return {};
+      }
     )
 );
 

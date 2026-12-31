@@ -141,6 +141,12 @@ import {
   signaturesMissing,
   signedAgainOn,
 } from './identity-correction-state';
+import {
+  PACK_OUT_OF_DATE,
+  packContent,
+  packOutOfDate,
+  sameAsBuilt,
+} from './document-signing/pack-current';
 import { syncSignatureTask } from './identity-signature-task';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
@@ -1342,6 +1348,9 @@ export class LawFirmService {
       .limit(limit)
       .offset(offset);
 
+    const outdated = new Set<string>();
+    for (const r of rows)
+      if (!r.ended && (await this.outdatedStop(r))) outdated.add(r.id);
     return {
       claims: rows.map((r) => ({
         id: r.id,
@@ -1358,7 +1367,10 @@ export class LawFirmService {
         submittedAt: r.submittedAt,
         packageReady: !!r.pdfS3Key,
         blocked: firmBlock(r.ended, r.lawFirmSubmittedAt),
-        onHold: (!!r.submissionHold && !r.lawFirmSubmittedAt) || isStopped(r),
+        onHold:
+          (!!r.submissionHold && !r.lawFirmSubmittedAt) ||
+          isStopped(r) ||
+          outdated.has(r.id),
         releasedAt: r.lawFirmReleasedAt,
         downloadedAt: r.lawFirmDownloadedAt,
         packFrozen: !!r.submissionPackS3Key,
@@ -1467,6 +1479,7 @@ export class LawFirmService {
     return (
       [claim.submissionPackS3Key, claim.copyPdfS3Key].includes(packKey) &&
       !this.holdStop(claim) &&
+      !(await this.outdatedStop(claim)) &&
       !this.downloadStop(claim, await this.endedStateOf(claimId)) &&
       (packKey !== claim.submissionPackS3Key || !(await a1002RanOut(claim)))
     );
@@ -1482,6 +1495,18 @@ export class LawFirmService {
     if (!(await a1002RanOut(claim))) return null;
     await recheckA1002(claim.id);
     return A1002_RAN_OUT;
+  }
+
+  /** A pack the firm has, made from details that changed since. */
+  private static async outdatedStop(
+    claim: Pick<ClaimRow, 'id' | 'submissionPackS3Key' | 'lawFirmSubmittedAt'>,
+    exec: any = db
+  ): Promise<string | null> {
+    return claim.submissionPackS3Key &&
+      !claim.lawFirmSubmittedAt &&
+      (await packOutOfDate(claim.id, exec))
+      ? PACK_OUT_OF_DATE
+      : null;
   }
 
   /**
@@ -1506,8 +1531,12 @@ export class LawFirmService {
     });
     const ended = await this.endedStateOf(claimId);
     const stop = this.downloadStop(claim, ended);
+    const outdated = ended ? null : await this.outdatedStop(claim);
     const refused =
-      stop ?? this.holdStop(claim) ?? (await this.oldA1002Stop(claim));
+      stop ??
+      this.holdStop(claim) ??
+      outdated ??
+      (await this.oldA1002Stop(claim));
     const hold = isStopped(claim) ? await openCorrectionHold(claimId) : null;
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
@@ -1587,10 +1616,13 @@ export class LawFirmService {
         packStopped: !!stop,
         onHold:
           (!!claim.submissionHold && !claim.lawFirmSubmittedAt) ||
-          isStopped(claim),
+          isStopped(claim) ||
+          !!outdated,
         /** On hold after a download; a posting can still be recorded. */
-        dataCheck: isStopped(claim),
-        postingOpen: !postingRefused(hold, !!ended),
+        dataCheck: isStopped(claim) || !!outdated,
+        /** Not of an out-of-date pack: the firm tells ATLAES the date. */
+        postingOpen:
+          !postingRefused(hold, !!ended) && (isStopped(claim) || !outdated),
         /** Resumed after an earlier download: that copy is not valid. */
         dataCorrected:
           !isStopped(claim) &&
@@ -1690,7 +1722,8 @@ export class LawFirmService {
     const refuseStopped = async (row: ClaimRow) => {
       const stop =
         this.downloadStop(row, await this.endedStateOf(claimId)) ??
-        this.holdStop(row);
+        this.holdStop(row) ??
+        (await this.outdatedStop(row));
       if (stop) throw new Error(`Invalid download: ${stop}`);
     };
     await refuseStopped(claim);
@@ -1904,7 +1937,11 @@ export class LawFirmService {
         'Invalid download: the case is not routed via the law firm'
       );
     }
-    if (claim.submissionPackS3Key) return claim.submissionPackS3Key;
+    if (claim.submissionPackS3Key) {
+      const outdated = await this.outdatedStop(claim);
+      if (outdated) throw new Error(`Invalid download: ${outdated}`);
+      return claim.submissionPackS3Key;
+    }
     this.refuseNewPackIfPosted(claim);
     if (resolveCaseType(claim) === 'drv_refund') {
       const { missing } = drvPackClientFromClaim(claim);
@@ -1923,7 +1960,11 @@ export class LawFirmService {
       preview: false,
     });
     if (!built) return null;
-    const { bytes, manifest } = built;
+    const { bytes } = built;
+    const manifest =
+      resolveCaseType(claim) === 'drv_refund'
+        ? { ...(built.manifest as object), content: await packContent(claim) }
+        : built.manifest;
 
     await uploadFile(key, Buffer.from(bytes), 'application/pdf');
     let current: string;
@@ -1985,11 +2026,22 @@ export class LawFirmService {
       this.downloadStop(now, await this.endedStateOf(claim.id, tx)) ??
       this.holdStop(now);
     if (stop) throw new Error(`Invalid download: ${stop}`);
-    if (now.submissionPackS3Key) return now.submissionPackS3Key;
+    if (now.submissionPackS3Key) {
+      const outdated = await this.outdatedStop(now, tx);
+      if (outdated) throw new Error(`Invalid download: ${outdated}`);
+      return now.submissionPackS3Key;
+    }
     this.refuseNewPackIfPosted(now);
     // Changed while the pack was built.
     if (await signaturesMissing(claim.id, tx))
       throw new Error(SIGNATURE_WAITED_FOR);
+    const { content } = (pack.manifest ?? {}) as {
+      content?: Record<string, string>;
+    };
+    if (!(await sameAsBuilt(content, now)))
+      throw new Error(
+        'Invalid download: the pack changed at the same moment; reload the case and try again'
+      );
     await tx
       .update(claimsTable)
       .set({
@@ -2879,6 +2931,8 @@ export class LawFirmService {
         resourceId: claimId,
         details: { firmId: claim.lawFirmId, reason },
       });
+      if (resolveCaseType(claim) === 'drv_refund')
+        await syncSignatureTask(tx, claimId, actorId);
     });
     if (claim.lawFirmReleasedAt && claim.lawFirmId) {
       await this.notifyOpsOfCaseUpdate(claim, 'pack_updated');
@@ -3214,6 +3268,10 @@ export class LawFirmService {
       );
     }
 
+    const fresh = input.event === 'submitted' && !postedAnyway;
+    const outdated = fresh ? await this.outdatedStop(claim) : null;
+    if (outdated) throw new Error(`Invalid event: ${outdated}`);
+
     const next = nextCaseState(current, input.event);
     const now = new Date();
     const when = input.date ? new Date(`${input.date}T12:00:00Z`) : now;
@@ -3238,6 +3296,8 @@ export class LawFirmService {
       // A withdrawal or a new status waits for this lock, or is seen here.
       const [now] = await tx
         .select({
+          id: claimsTable.id,
+          submissionPackS3Key: claimsTable.submissionPackS3Key,
           lawFirmStoppedAt: claimsTable.lawFirmStoppedAt,
           lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
         })
@@ -3247,7 +3307,8 @@ export class LawFirmService {
       if (
         input.event === 'submitted' &&
         (isStopped(now) !== stopped ||
-          (await this.endedStateOf(claimId, tx)) !== ended)
+          (await this.endedStateOf(claimId, tx)) !== ended ||
+          (fresh && (await this.outdatedStop(now, tx))))
       )
         return false;
       const correction =

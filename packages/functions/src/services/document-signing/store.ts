@@ -4,6 +4,7 @@
  * nothing of the packs' services, as the release gates ask here.
  */
 
+import { createHash } from 'crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
@@ -12,23 +13,40 @@ import {
   type AuthorisationSource,
   type DocumentAuthorisationRow,
 } from '../../drizzle/schema/document-authorisations';
+import { DEFAULT_POSTAL_AGENT, OpsSettingsService } from '../ops-settings';
 import {
   detailsOf,
   isSignable,
-  SIGNABLE_PAPERS,
+  printed,
+  SCAN_CONFIRMATION,
   type PaperDetails,
   type SignablePaper,
 } from './rules';
+
+/** The claim with what its forms print from the settings. */
+export const contentOf = async <T extends { handlingRoute?: string | null }>(
+  claim: T
+): Promise<T & Pick<PaperDetails, 'postalAgent'>> => ({
+  ...claim,
+  postalAgent:
+    claim.handlingRoute === 'direct'
+      ? await OpsSettingsService.postalAgent()
+      : null,
+});
+
+/** Names what the document prints, without saying it. */
+export const contentKey = (paper: SignablePaper, d: PaperDetails): string =>
+  createHash('sha256').update(printed(paper, d)).digest('hex');
 
 /**
  * All versions of a claim, the newest first. A savepoint: between a deploy
  * and its migration a missing table must not end the caller's transaction.
  */
-export const versionsOf = (
+export const versionsOf = async (
   claimId: string,
   exec: any = db
-): Promise<DocumentAuthorisationRow[]> =>
-  whenTableExists<DocumentAuthorisationRow[]>(
+): Promise<DocumentAuthorisationRow[]> => {
+  const rows = await whenTableExists<DocumentAuthorisationRow[]>(
     () =>
       exec.transaction((tx: any) =>
         tx
@@ -39,6 +57,13 @@ export const versionsOf = (
       ),
     []
   );
+  // Migration 0124 found no saved agent: the standard one was printed.
+  return rows.map((v) =>
+    v.paper === 'direct_forms' && !v.details.postalAgent
+      ? { ...v, details: { ...v.details, postalAgent: DEFAULT_POSTAL_AGENT } }
+      : v
+  );
+};
 
 export const nextVersion = async (
   tx: any,
@@ -81,6 +106,9 @@ async function authorised(
     signerId: string | null;
     at: Date;
     documentId?: string | null;
+    note?: string;
+    confirmedBy?: string;
+    confirmationText?: string;
   },
   reason: string
 ): Promise<void> {
@@ -105,17 +133,21 @@ async function authorised(
     version: await nextVersion(tx, v.claimId, v.paper),
     state: 'authorised',
     source: v.source,
-    details: detailsOf(v.details),
+    details: detailsOf(v.paper, v.details),
     signatureId: v.signatureId,
     signerId: v.signerId,
     authorisedAt: v.at,
     documentId: v.documentId ?? null,
+    note: v.note ?? null,
+    confirmedBy: v.confirmedBy ?? null,
+    confirmationText: v.confirmationText ?? null,
   });
 }
 
 /**
- * The order carries the client's signature: it authorises the documents as
- * they are now, for either route.
+ * The order carries the client's signature: it authorises the documents of
+ * the claim's route as they are now. Those of another route were not part
+ * of the order: after a change of route the client signs them first.
  */
 export async function recordOrderSignature(
   tx: any,
@@ -123,21 +155,27 @@ export async function recordOrderSignature(
     id: string;
     userId: string | null;
     signatureId: string | null;
+    handlingRoute?: string | null;
   },
   at: Date
 ): Promise<void> {
   if (!claim.signatureId) return;
+  const details = await contentOf(claim);
+  const papers: SignablePaper[] =
+    claim.handlingRoute === 'direct'
+      ? ['direct_forms']
+      : ['a1310', 'poa', 'reply'];
   await whenTableExists(
     () =>
       tx.transaction(async (sp: any) => {
-        for (const paper of SIGNABLE_PAPERS)
+        for (const paper of papers)
           await authorised(
             sp,
             {
               claimId: claim.id,
               paper,
               source: 'order',
-              details: claim,
+              details,
               signatureId: claim.signatureId,
               signerId: claim.userId,
               at,
@@ -154,7 +192,7 @@ export async function recordSignedPaper(
   tx: any,
   claim: PaperDetails & { id: string; userId: string | null },
   key: string,
-  documentId: string
+  scan: { documentId: string; note: string; confirmedBy: string }
 ): Promise<void> {
   if (!isSignable(key)) return;
   await whenTableExists(
@@ -170,7 +208,8 @@ export async function recordSignedPaper(
             signatureId: null,
             signerId: claim.userId,
             at: new Date(),
-            documentId,
+            ...scan,
+            confirmationText: SCAN_CONFIRMATION,
           },
           'Replaced by a signed paper'
         )

@@ -3,7 +3,6 @@
  * that they are word for word what the pension office gets.
  */
 
-import { createHash } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
 import type { claimsTable } from '../../drizzle/schema/claims';
 import { buildDirectSubmissionPack } from '../drv-pack/direct-pack';
@@ -42,16 +41,6 @@ export function officeOf(claim: ClaimRow): CarrierResolution | null {
     : null;
 }
 
-/** On the direct route the forms print more than `printed` compares. */
-export async function shownHash(claim: ClaimRow): Promise<string | null> {
-  if (claim.handlingRoute !== 'direct') return null;
-  const { client, bank } = drvDirectPackClientFromClaim(claim);
-  const agent = await OpsSettingsService.postalAgent();
-  return createHash('sha256')
-    .update(JSON.stringify([client, bank, agent]))
-    .digest('hex');
-}
-
 /** The parts of the direct pack that carry the client's signature. */
 const DIRECT_PARTS = ['cover', 'v0901', 'postal_authority', 'reply'];
 
@@ -69,12 +58,18 @@ export async function renderDocuments(
   let pack;
   if (claim.handlingRoute === 'direct') {
     const { client, bank } = drvDirectPackClientFromClaim(claim);
+    // The cover letter lists the enclosures, as the pack will.
+    const { LawFirmService } = await import('../law-firm');
+    const docs = await LawFirmService.loadClaimAttachments(claim.id);
     pack = await buildDirectSubmissionPack({
       date,
       client: { ...client!, ...signed },
       bank,
       resolution,
       postalAgent: await OpsSettingsService.postalAgent(),
+      payslipPdf: docs.payslip,
+      idCopyPdf: docs.passport,
+      abmeldebestaetigungPdf: docs.abmeldung,
     });
   } else {
     const { client } = drvPackClientFromClaim(claim);
