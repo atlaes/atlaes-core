@@ -34,6 +34,7 @@ import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { leads } from '../drizzle/schema/leads';
 import type { ClientRequestRow } from '../drizzle/schema/client-requests';
 import { putCurrentDocument } from './claim-document-versions';
+import { readReplacedPassport } from './intake-checks';
 import {
   activeRequests,
   claimEmail,
@@ -1095,7 +1096,8 @@ export class ClaimReviewService {
     }
     const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
-    await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+    const buffer = Buffer.from(await file.arrayBuffer());
+    await uploadFile(s3Key, buffer, file.type);
     const documentId = await db.transaction(async (tx: any) => {
       const [doc] = await tx
         .insert(documents)
@@ -1138,6 +1140,12 @@ export class ClaimReviewService {
       });
       return doc.id as string;
     });
+    if (role === 'passport')
+      void readReplacedPassport(claimId, documentId, {
+        buffer,
+        name: file.name,
+        type: file.type,
+      });
     await startCheckIfComplete(claimId, 'admin', adminUserId);
     // bAV: the stored letter package encloses the uploads; rebuild it so
     // the preview shows the new file (the firm's download rebuilds anyway).

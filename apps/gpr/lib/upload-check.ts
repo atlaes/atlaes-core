@@ -4,11 +4,17 @@
  * it. A failed transfer is neither: nothing arrived, so it is a retry.
  */
 type UploadError = {
-  response?: { data?: { code?: unknown; error?: unknown } };
+  response?: { data?: { code?: unknown; error?: unknown; detail?: unknown } };
 };
 
 export const isNotRecognised = (error: unknown): boolean =>
   (error as UploadError | null)?.response?.data?.code === 'not_recognised';
+
+/** What the file is instead, when the check could name it (an Anmeldung). */
+export function namedRefusal(error: unknown): string | null {
+  const data = (error as UploadError | null)?.response?.data;
+  return data?.detail && typeof data.error === 'string' ? data.error : null;
+}
 
 /** The server's reason instead of axios' text. */
 export function uploadErrorMessage(error: unknown): string {

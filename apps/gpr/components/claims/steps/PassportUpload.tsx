@@ -4,6 +4,8 @@ import React, { useState, useEffect } from 'react';
 import { Calendar, ChevronDown, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import UploadZone from '../UploadZone';
+import { IntakeWarnings, useIntakeChecks } from '../IntakeChecks';
+import { PLACE_OF_BIRTH_HINT } from '@/lib/intake-checks';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import {
   useClaimQuery,
@@ -104,6 +106,8 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
   const uploadMutation = useUploadDocumentMutation();
   const updateMutation = useUpdateClaimMutation();
   const completeMutation = useCompleteStepMutation();
+
+  const intake = useIntakeChecks(claimId, 'passportUpload');
 
   // Zustand for navigation
   const { goToNextStep } = useClaimsStore();
@@ -235,6 +239,8 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
         formerNames: previousSurname ? formerNames.trim() : '',
       },
     });
+
+    if (!(await intake.mayGoOn())) return;
 
     // Mark step as complete
     await completeMutation.mutateAsync({
@@ -459,6 +465,9 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
                 handleInputChange('placeOfBirth', e.target.value)
               }
             />
+            {!formData.placeOfBirth.trim() && (
+              <p className="claims-help-text">{PLACE_OF_BIRTH_HINT}</p>
+            )}
           </div>
           <div className="claims-form-group">
             <label className="claims-form-label">Nationality</label>
@@ -519,6 +528,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
             }
           />
         </div>
+        <IntakeWarnings warnings={intake.shown} />
       </div>
     </ClaimsStepContainer>
   );

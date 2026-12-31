@@ -19,6 +19,8 @@ import {
   type IdentityStepView,
 } from '../services/identity-window/state';
 import identityStepRoutes from './identity-step';
+import intakeCheckRoutes from './intake-checks';
+import { IntakeCheckError } from '../services/intake-checks';
 import { isOrderFirst } from '../services/orders';
 import {
   publishedStatuses,
@@ -1001,6 +1003,8 @@ claims.put(
         completedSteps: updatedClaim?.completedSteps ?? {},
       });
     } catch (error) {
+      if (error instanceof IntakeCheckError)
+        return c.json({ success: false, error: error.message }, error.status);
       logger.error('Update step error:', error);
       return c.json(
         {
@@ -1426,5 +1430,6 @@ claims.get(
 
 // "Has anything changed?" and "Resend email" of the identity step.
 claims.route('/', identityStepRoutes);
+claims.route('/', intakeCheckRoutes);
 
 export default claims;

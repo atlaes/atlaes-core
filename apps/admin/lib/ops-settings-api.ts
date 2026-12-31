@@ -24,6 +24,7 @@ export type OpsSettingKey =
   | 'office_call_rules'
   | 'client_more_time'
   | 'a1002_validity'
+  | 'intake_checks'
   | 'statement_warning'
   | 'statement_import'
   | 'letter_translation'
@@ -148,6 +149,12 @@ export interface StaffTaskOwnersSetting {
   /** Approved GPR claims whose filing date has come. */
   firm_release: string | null;
 }
+
+/** GPR application: warn the client, or refuse to go on. */
+export type IntakeChecksSetting = Record<
+  'national_id' | 'expired_passport' | 'po_box' | 'paying_abroad',
+  'warn' | 'refuse'
+>;
 
 /** How long a certified A1002 can be filed. */
 export interface A1002ValiditySetting {
@@ -372,6 +379,10 @@ export async function saveOpsSetting(
   value: A1002ValiditySetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'intake_checks',
+  value: IntakeChecksSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_import',
   value: StatementImportSetting
 ): Promise<OpsSetting>;
@@ -406,6 +417,7 @@ export async function saveOpsSetting(
     | OfficeCallRulesSetting
     | ClientMoreTimeSetting
     | A1002ValiditySetting
+    | IntakeChecksSetting
     | StatementWarningSetting
     | StatementImportSetting
     | LetterTranslationSetting

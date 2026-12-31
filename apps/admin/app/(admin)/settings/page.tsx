@@ -46,6 +46,7 @@ import { StatementWarningCard } from '@/components/StatementWarningCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { A1002ValidityCard } from '@/components/A1002ValidityCard';
+import { IntakeChecksCard } from '@/components/IntakeChecksCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
@@ -96,6 +97,7 @@ function SettingsContent() {
         <LetterTranslationCard />
         <LawFirmMonitorSettingsCard />
         <A1002ValidityCard />
+        <IntakeChecksCard />
         <OfficeCallSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />

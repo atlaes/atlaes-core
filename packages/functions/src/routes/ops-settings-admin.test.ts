@@ -124,6 +124,7 @@ describe('admin ops settings', () => {
       'statement_import',
       'letter_translation',
       'paper_originals',
+      'intake_checks',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

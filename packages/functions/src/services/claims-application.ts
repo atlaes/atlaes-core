@@ -108,6 +108,12 @@ import {
   claimListConditions,
   type ClaimListFilters,
 } from './claims-list/filters';
+import {
+  IntakeCheckError,
+  intakeStops,
+  localPensionToV0901,
+  startIntakeChecks,
+} from './intake-checks';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -870,6 +876,7 @@ export class ClaimsApplicationService {
             ],
           })
           .returning();
+        await startIntakeChecks(tx, newClaim);
 
         // Create initial workflow state
         await tx.insert(claimWorkflowStates).values({
@@ -1116,6 +1123,8 @@ export class ClaimsApplicationService {
         throw new Error('Claim not found');
       }
       assertDraft(existing);
+      const [stop] = await intakeStops(existing, step);
+      if (stop) throw new IntakeCheckError(stop);
 
       const updatedSteps: CompletedSteps = {
         ...existing.completedSteps,
@@ -1138,6 +1147,7 @@ export class ClaimsApplicationService {
       logger.info(`Step marked complete: ${step} for claim: ${claimId}`);
       return updatedSteps;
     } catch (error) {
+      if (error instanceof IntakeCheckError) throw error;
       logger.error('Error marking step complete:', error);
       throw error;
     }
@@ -1613,7 +1623,13 @@ export class ClaimsApplicationService {
         }
       }
       if (!claim.nationality) errors.push('Nationality is required');
-      if (!claim.placeOfBirth) errors.push('Place of birth is required');
+      // Spaces only: missing for GPR; the other services stay as they were.
+      if (
+        !(claim.caseType === 'drv_refund'
+          ? claim.placeOfBirth?.trim()
+          : claim.placeOfBirth)
+      )
+        errors.push('Place of birth is required');
       if (!claim.passportNumber) errors.push('Passport number is required');
       if (!claim.currentAddressLine1)
         errors.push('Current address is required');
@@ -1663,6 +1679,7 @@ export class ClaimsApplicationService {
       // claim with a German address is still a VBL claim.
       if (claim.caseType === 'drv_refund') {
         if (!claim.claimType) errors.push('Claim type is required');
+        errors.push(...(await intakeStops(claim, null)));
         // Surviving spouse (F2 S01–S13): the late spouse is the insured
         // person and the flow has no last-address step of its own.
         const survivor = isSurvivorClaim(claim);
@@ -1885,6 +1902,7 @@ export class ClaimsApplicationService {
             fileFrom ?? current.fileFrom ?? null,
             tx
           );
+          await localPensionToV0901(tx, updatedClaim);
         }
 
         // Record workflow transition

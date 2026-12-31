@@ -7,6 +7,10 @@ import {
   type MistralDeadline,
 } from './mistral-chat';
 import { verifyPassportFields } from './passport-mrz';
+import {
+  identityDocumentType,
+  type IdentityDocumentType,
+} from './intake-check-rules';
 
 export interface PassportOCRResult {
   success: boolean;
@@ -29,6 +33,8 @@ export interface PassportOCRResult {
     issuingCountry: string;
     mrz1?: string;
     mrz2?: string;
+    /** Passport or ID card; missing when the check could not tell. */
+    documentType?: IdentityDocumentType;
   };
   error?: string;
 }
@@ -118,9 +124,13 @@ export async function extractPassportData(
       hasPassportNumber: !!extractedData.passportNumber,
     });
 
+    const documentType = identityDocumentType(
+      classification.documentType,
+      extractedData.mrz1
+    );
     return {
       success: true,
-      data: extractedData,
+      data: { ...extractedData, ...(documentType ? { documentType } : {}) },
     };
   } catch (error) {
     const errorDetail =
