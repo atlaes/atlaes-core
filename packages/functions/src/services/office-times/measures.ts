@@ -12,9 +12,10 @@
  *   transfer it stays there as "transferred before decision" and leaves that
  *   office's times. The clock starts with the first complaint to the office,
  *   overall with the first to any office.
- * - "Within N days" is asked only of rows at least N days old. All of those
- *   are in the denominator, and only a decision with a usable date within
- *   the N days is a success. The money received is never a decision date.
+ * - "Within N days" is asked only of rows at least N days old, decided or
+ *   still open. Rows without a usable decision date, and those that ended
+ *   without a decision, are apart, as under DRV performance
+ *   (services/management). The money received is never a decision date.
  */
 
 import { diffDays, type IsoDate } from '../client-updates/schedule';
@@ -325,7 +326,7 @@ export function median(values: number[]): number | null {
   return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
 }
 
-const inTime = (e: Entry) => e.state !== 'transferred' && e.state !== 'later';
+const known = (e: Entry) => e.state === 'decided' || e.state === 'open';
 const age = (e: Entry, today: IsoDate) => diffDays(e.startedOn, today);
 
 /** The lists behind the figures, by name. */
@@ -338,7 +339,7 @@ export const LISTS: Record<string, (e: Entry, today: IsoDate) => boolean> = {
   ...Object.fromEntries(
     [...HANDLING_WINDOWS, ...COMPLAINT_WINDOWS].flatMap((n) => {
       const mature = (e: Entry, today: IsoDate) =>
-        inTime(e) && age(e, today) >= n;
+        known(e) && age(e, today) >= n;
       return [
         [`mature_${n}`, mature],
         [
@@ -348,12 +349,12 @@ export const LISTS: Record<string, (e: Entry, today: IsoDate) => boolean> = {
         ],
         [
           `pending_${n}`,
-          (e: Entry, today: IsoDate) => inTime(e) && !mature(e, today),
+          (e: Entry, today: IsoDate) => known(e) && !mature(e, today),
         ],
         [
           `undated_${n}`,
           (e: Entry, today: IsoDate) =>
-            mature(e, today) &&
+            age(e, today) >= n &&
             (e.state === 'missing_date' || e.state === 'inconsistent_date'),
         ],
       ];
@@ -364,9 +365,9 @@ export const LISTS: Record<string, (e: Entry, today: IsoDate) => boolean> = {
 export interface WindowFigure {
   days: number;
   within: number;
-  /** Denominator: rows at least that old. */
+  /** Denominator: decided and open rows at least that old. */
   mature: number;
-  /** Of those, without a usable decision date. */
+  /** As old, but without a usable decision date: not in the denominator. */
   undated: number;
   /** Too recent to say. */
   pending: number;

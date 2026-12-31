@@ -17,6 +17,7 @@ import {
   several,
   windowText,
 } from '@/lib/management-figures-rules';
+import { dayText } from '@/lib/management-rules';
 import {
   Pagination,
   StatTile,
@@ -25,7 +26,6 @@ import {
   TableHead,
   Td,
   Th,
-  formatDate,
 } from '@/components/ui';
 import {
   FiguresBlock,
@@ -190,7 +190,7 @@ function Documents({
         <TableBody>
           {q.data?.rows.map((r) => (
             <tr key={r.id}>
-              <Td>{formatDate(r.date)}</Td>
+              <Td>{dayText(r.date)}</Td>
               <Td>
                 {r.pdfUrl ? (
                   <a

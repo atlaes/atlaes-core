@@ -15,6 +15,7 @@ import {
   euros,
   windowText,
 } from '@/lib/management-figures-rules';
+import { dayText } from '@/lib/management-rules';
 import {
   Pagination,
   StatTile,
@@ -23,7 +24,6 @@ import {
   TableHead,
   Td,
   Th,
-  formatDate,
 } from '@/components/ui';
 import {
   FiguresBlock,
@@ -108,7 +108,7 @@ export function RefundFiguresBlock(props: PeriodProps) {
               value={euros(f.allTime.amountCents)}
               hint={
                 f.allTime.since
-                  ? `${f.allTime.count} since ${formatDate(f.allTime.since)}`
+                  ? `${f.allTime.count} since ${dayText(f.allTime.since)}`
                   : 'None recorded yet'
               }
             />
@@ -161,7 +161,7 @@ function Credits({
         <TableBody>
           {q.data?.rows.map((r) => (
             <tr key={r.id}>
-              <Td>{formatDate(r.valueDate)}</Td>
+              <Td>{dayText(r.valueDate)}</Td>
               <Td>
                 <Link
                   href={`/claims/${r.claimId}`}
@@ -185,7 +185,7 @@ function Credits({
                   {r.correction.kind === 'taken_back'
                     ? 'Taken back from this case'
                     : 'Paid twice by the sender'}
-                  {r.correction.on && `, ${formatDate(r.correction.on)}`}
+                  {r.correction.on && `, ${dayText(r.correction.on)}`}
                   {r.correction.reason && (
                     <div className="text-xs text-gray-500">
                       {r.correction.reason}

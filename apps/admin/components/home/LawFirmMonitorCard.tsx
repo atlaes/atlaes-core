@@ -14,8 +14,8 @@ import {
   shortFirmName,
   uploadAgeText,
 } from '@/lib/law-firm-monitor-rules';
-import { monthLabel } from '@/lib/management-rules';
-import { ErrorText, Spinner, formatDate } from '@/components/ui';
+import { dayText, monthLabel } from '@/lib/management-rules';
+import { ErrorText, Spinner } from '@/components/ui';
 
 const TONE = {
   none: 'border-gray-200 bg-white',
@@ -126,7 +126,7 @@ export function LawFirmMonitorCard({ month }: { month?: string }) {
             list="letters"
             label={label('letters')}
             value={uploadAgeText(o.letters)}
-            note={o.letters.lastOn ? formatDate(o.letters.lastOn) : undefined}
+            note={o.letters.lastOn ? dayText(o.letters.lastOn) : undefined}
             tone={o.letters.late ? 'amber' : 'none'}
           />
           <Figure
@@ -136,9 +136,9 @@ export function LawFirmMonitorCard({ month }: { month?: string }) {
             value={uploadAgeText(o.statements)}
             note={
               o.statements.coveredThrough
-                ? `Bank activity covered through ${formatDate(o.statements.coveredThrough)}`
+                ? `Bank activity covered through ${dayText(o.statements.coveredThrough)}`
                 : o.statements.lastOn
-                  ? formatDate(o.statements.lastOn)
+                  ? dayText(o.statements.lastOn)
                   : undefined
             }
             tone={o.statements.late ? 'red' : 'none'}

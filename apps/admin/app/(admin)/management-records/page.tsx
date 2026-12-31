@@ -6,6 +6,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
 import { MANAGEMENT_KEY, getManagementRecords } from '@/lib/management-api';
 import {
+  dayText,
   METRICS,
   SERVICE_LABELS,
   bucketLabel,
@@ -30,7 +31,6 @@ import {
   TableHead,
   Td,
   Th,
-  formatDate,
 } from '@/components/ui';
 
 /** The cases behind one figure of Home → Management. */
@@ -121,8 +121,8 @@ function Records() {
                     </div>
                   </Td>
                   {text.stage && <Td nowrap={false}>{r.stage ?? '—'}</Td>}
-                  {text.date && <Td>{formatDate(r.date)}</Td>}
-                  {text.until && <Td>{formatDate(r.until)}</Td>}
+                  {text.date && <Td>{dayText(r.date)}</Td>}
+                  {text.until && <Td>{dayText(r.until)}</Td>}
                   {text.amount && (
                     <Td align="right">
                       {r.amountCents == null

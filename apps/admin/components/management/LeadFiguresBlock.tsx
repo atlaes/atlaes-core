@@ -22,6 +22,7 @@ import {
   windowText,
   type PeriodKind,
 } from '@/lib/management-figures-rules';
+import { dayText } from '@/lib/management-rules';
 import {
   Pagination,
   StatTile,
@@ -30,7 +31,6 @@ import {
   TableHead,
   Td,
   Th,
-  formatDate,
 } from '@/components/ui';
 import {
   FiguresBlock,
@@ -234,7 +234,7 @@ function Leads({
           {q.data?.rows.map((l) => (
             <tr key={l.id}>
               <Td>
-                {formatDate(l.at.slice(0, 10))}, {l.at.slice(11, 16)}
+                {dayText(l.at.slice(0, 10))}, {l.at.slice(11, 16)}
               </Td>
               <Td>
                 {l.claimId ? (

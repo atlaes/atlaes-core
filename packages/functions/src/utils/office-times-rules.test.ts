@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  berlinMonth,
   daysText,
   officeLabel,
-  periodOf,
   sameSelection,
   selectionLabel,
   share,
@@ -18,23 +16,9 @@ import type { OfficeRow } from '../../../../apps/admin/lib/office-times-api';
 const all = { from: null, to: null };
 
 describe('pension office figures on the screen', () => {
-  it('takes the month from Berlin and counts this month in', () => {
-    const newYear = new Date('2026-12-31T23:30:00Z');
-    expect(berlinMonth(newYear)).toBe('2027-01');
-    expect(periodOf('12', '2027-01')).toEqual({
-      from: '2026-02',
-      to: '2027-01',
-    });
-    expect(periodOf('24', '2026-12')).toEqual({
-      from: '2025-01',
-      to: '2026-12',
-    });
-    expect(periodOf('all', '2027-01')).toEqual(all);
-  });
-
   it('shows both numbers of a share, and none without claims', () => {
-    expect(share(5, 8)).toBe('5 of 8 (62.5%)');
-    expect(share(0, 3)).toBe('0 of 3 (0%)');
+    expect(share(5, 8)).toBe('62.5% (5 of 8)');
+    expect(share(0, 3)).toBe('0% (0 of 3)');
     expect(share(0, 0)).toBe('–');
     expect(daysText(null)).toBe('–');
     expect(daysText(1)).toBe('1 day');

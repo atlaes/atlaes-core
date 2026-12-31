@@ -2,6 +2,7 @@ import type { ComponentType } from 'react';
 import type { ManagementService, Scope } from '@/lib/management-api';
 import { dayOfMonth, yearUpTo, type BlockPlace } from '@/lib/management-rules';
 import { LeadFiguresBlock } from './LeadFiguresBlock';
+import { OfficeTimesBlock } from './OfficeTimesBlock';
 import { RefundFiguresBlock } from './RefundFiguresBlock';
 import { RevenueSlot } from './RevenueSlot';
 
@@ -63,7 +64,7 @@ export const MANAGEMENT_BLOCKS: ManagementBlock[] = [
     capability: 'team.view',
     services: ['gpr'],
     props: ({ month }) => ({ period: yearUpTo(month) }),
-    component: null,
+    component: OfficeTimesBlock,
   }),
   slot({
     key: 'revenue',

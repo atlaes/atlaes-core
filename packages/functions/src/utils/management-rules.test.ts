@@ -9,6 +9,7 @@ import {
   metricLabel,
   monthLabel,
   monthOptions,
+  dayText,
   observedText,
   parseScope,
   periodText,
@@ -100,7 +101,10 @@ describe('words', () => {
     expect(shareText(5, 8)).toBe('62.5% (5 of 8)');
     expect(shareText(0, 0)).toBe('No cases old enough');
     expect(eurText(1139252)).toBe('€11,392.52');
-    expect(observedText(now.toISOString())).toBe('29.12.2026, 15:00 (Berlin)');
+    expect(observedText(now.toISOString())).toBe('29 Dec 2026, 15:00 (Berlin)');
+    expect(dayText('2026-12-29')).toBe('29 Dec 2026');
+    expect(dayText('2026-12-29T23:30:00Z')).toBe('30 Dec 2026');
+    expect(dayText(null)).toBe('—');
   });
 });
 

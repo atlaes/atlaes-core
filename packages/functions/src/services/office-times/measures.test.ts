@@ -263,11 +263,16 @@ describe('complaints', () => {
     expect(LISTS.mature_14(at('2026-12-18'), TODAY)).toBe(false);
   });
 
-  it('keeps a decision without a date in the denominator, not as a success', () => {
+  it('leaves a decision without a date out of the share and counts it apart', () => {
     const f = row([
       m({ complaints: [sent('2026-06-01')], decisions: [decided(null)] }),
     ]).complaints;
-    expect(f.windows[0]).toMatchObject({ within: 0, mature: 1, undated: 1 });
+    expect(f.windows[0]).toMatchObject({
+      within: 0,
+      mature: 0,
+      undated: 1,
+      pending: 0,
+    });
     expect(f.states).toMatchObject({ missing_date: 1, open: 0 });
   });
 

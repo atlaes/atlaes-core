@@ -239,15 +239,23 @@ export function shareText(within: number, of: number): string {
 /** "€11,392.52", as in all blocks of the dashboard and on Payouts. */
 export const eurText = euros;
 
-/** "29.12.2026, 15:00 (Berlin)" */
-export const observedText = (iso: string): string =>
-  `${new Date(iso).toLocaleString('de-DE', {
+/** "29 Dec 2026": every date on the management page, by the Berlin day. */
+export function dayText(value: string | null | undefined): string {
+  if (!value) return '—';
+  const day = new Date(value);
+  if (Number.isNaN(day.getTime())) return value;
+  return day.toLocaleDateString('en-GB', {
     timeZone: 'Europe/Berlin',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
+    dateStyle: 'medium',
+  });
+}
+
+/** "29 Dec 2026, 15:00 (Berlin)" */
+export const observedText = (iso: string): string =>
+  `${new Date(iso).toLocaleString('en-GB', {
+    timeZone: 'Europe/Berlin',
+    dateStyle: 'medium',
+    timeStyle: 'short',
   })} (Berlin)`;
 
 // ------------------------------------------------------------------- blocks

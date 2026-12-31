@@ -15,20 +15,16 @@ import {
 } from '@/lib/office-times-api';
 import {
   GAP_LABEL,
-  PERIOD_CHOICES,
   STATE_LABEL,
-  berlinMonth,
   daysText,
-  monthLabel,
   officeLabel,
-  periodOf,
   sameSelection,
   selectionLabel,
   share,
   tooFew,
   windowNote,
-  type PeriodChoice,
 } from '@/lib/office-times-rules';
+import { dayText, monthLabel, observedText } from '@/lib/management-rules';
 import {
   Button,
   ErrorText,
@@ -39,18 +35,9 @@ import {
   TableHead,
   Td,
   Th,
-  formatDate,
-  inputClass,
 } from '@/components/ui';
 
 type Open = (selection: OfficeSelection, office: string) => void;
-
-const berlinTime = (iso: string) =>
-  new Date(iso).toLocaleString('de-DE', {
-    timeZone: 'Europe/Berlin',
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
 
 /** A figure that opens its claims; plain text when there are none. */
 function Figure({
@@ -265,21 +252,21 @@ function ClaimList({
                     </Link>
                   </Td>
                   <Td nowrap={false}>{r.officeName ?? 'Not recorded'}</Td>
-                  <Td>{formatDate(r.filedOn)}</Td>
+                  <Td>{dayText(r.filedOn)}</Td>
                   <Td nowrap={false}>
                     {complaints
-                      ? r.sentOn.map((d) => formatDate(d)).join(', ')
-                      : formatDate(r.startedOn)}
+                      ? r.sentOn.map((d) => dayText(d)).join(', ')
+                      : dayText(r.startedOn)}
                   </Td>
                   <Td nowrap={false}>
                     {STATE_LABEL[r.state]}
                     {r.transferredOn && (
                       <span className="block text-xs text-gray-500">
-                        Transferred {formatDate(r.transferredOn)}
+                        Transferred {dayText(r.transferredOn)}
                       </span>
                     )}
                   </Td>
-                  <Td>{formatDate(r.decidedOn)}</Td>
+                  <Td>{dayText(r.decidedOn)}</Td>
                   <Td align="right">{daysText(r.days)}</Td>
                   <Td nowrap={false} className="text-xs">
                     {r.gaps.map((g) => GAP_LABEL[g]).join('; ') || '—'}
@@ -301,22 +288,13 @@ function ClaimList({
 }
 
 /**
- * Pension office times and complaints, complete in itself: loads its own
- * figures and opens the claims behind each one. With `month`, "YYYY-MM", the
- * page around it writes the title and the period ends with that month; without,
- * with the current one. Shows nothing to staff who may not see it.
+ * Pension office times and complaints on the management dashboard. The time
+ * of all offices together stands under DRV performance, so here only the
+ * complaints have that line. Shows nothing to staff who may not see it.
  */
-export function OfficeTimesBlock({
-  month,
-}: {
-  /** Pension refunds only; accepted so that it fits the dashboard's slots. */
-  service?: string;
-  month?: string;
-}) {
+export function OfficeTimesBlock({ period }: { period: OfficePeriod }) {
   const allowed = useCan()('team.view');
-  const [choice, setChoice] = useState<PeriodChoice>('12');
-  const last = month ?? berlinMonth(new Date());
-  const { from, to } = periodOf(choice, last);
+  const { from, to } = period;
   const [opened, setOpened] = useState<{
     selection: OfficeSelection;
     title: string;
@@ -371,32 +349,16 @@ export function OfficeTimesBlock({
 
   return (
     <section className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          {!month && (
-            <h2 className="text-base font-semibold text-gray-900">
-              Pension offices and complaints
-            </h2>
-          )}
-          <p className="text-sm text-gray-500">
-            German pension refunds only, by the month the application was first
-            posted. Days are calendar days.
-            {from && to && ` ${monthLabel(from)} to ${monthLabel(to)}.`}
-            {o && ` As of ${berlinTime(o.observedAt)} (Berlin).`}
-          </p>
-        </div>
-        <select
-          aria-label="Period"
-          className={`${inputClass} sm:w-64`}
-          value={choice}
-          onChange={(e) => setChoice(e.target.value as PeriodChoice)}
-        >
-          {PERIOD_CHOICES.map((c) => (
-            <option key={c.value} value={c.value}>
-              {c.label}
-            </option>
-          ))}
-        </select>
+      <div>
+        <h2 className="text-base font-semibold text-gray-900">
+          Pension offices and complaints
+        </h2>
+        <p className="text-sm text-gray-500">
+          German pension refund. Applications first submitted
+          {from && to && ` from ${monthLabel(from)} to ${monthLabel(to)}`}. Days
+          are calendar days.
+          {o && ` As of ${observedText(o.observedAt)}.`}
+        </p>
       </div>
 
       {q.isLoading ? (
@@ -423,9 +385,9 @@ export function OfficeTimesBlock({
 
           <div>
             <h3 className="mb-2 text-sm font-semibold text-gray-900">
-              From posting to the decision
+              From posting to the decision, by pension office
             </h3>
-            {table('handling', 'Pension office', lines)}
+            {table('handling', 'Pension office', lines.slice(1))}
           </div>
 
           <div>
@@ -441,16 +403,16 @@ export function OfficeTimesBlock({
             )}
           </div>
 
-          <details>
-            <summary className="cursor-pointer text-sm font-semibold text-gray-900">
-              By month of posting
-            </summary>
-            <div className="mt-2 space-y-4">
-              {table('handling', 'Posted in', months)}
-              {o.overall.complaints.total > 0 &&
-                table('complaints', 'Posted in', months)}
-            </div>
-          </details>
+          {o.overall.complaints.total > 0 && (
+            <details>
+              <summary className="cursor-pointer text-sm font-semibold text-gray-900">
+                Complaints by month of posting
+              </summary>
+              <div className="mt-2">
+                {table('complaints', 'Posted in', months)}
+              </div>
+            </details>
+          )}
 
           {o.gaps.length > 0 && (
             <div>
@@ -493,14 +455,14 @@ export function OfficeTimesBlock({
                 or a rejection. The day the money arrived is never used.
               </li>
               <li>
-                All offices: from the first posting. One office: from the day it
-                took the claim on, so a claim that moved is in more than one
-                line.
+                The time of an office starts on the day it took the claim on, so
+                a claim that moved is in more than one line. The time of all
+                offices together is under DRV performance.
               </li>
               <li>
                 “Within 90 days” is asked only of claims at least 90 days old.
-                Claims without a usable decision date count in the second number
-                but not in the first.
+                Claims without a usable decision date, and those that ended
+                without a decision, are in no time or percentage.
               </li>
               <li>
                 A complaint belongs to the office that had the claim on that

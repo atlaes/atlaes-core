@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { PERIOD_LABELS, type PeriodKind } from '@/lib/management-figures-rules';
+import { observedText } from '@/lib/management-rules';
 import { ErrorText, Spinner } from '@/components/ui';
 
 /** Shared by the figures blocks of this folder. */
@@ -85,7 +86,7 @@ export function FiguresBlock({
       </div>
       <p className="mb-3 text-sm text-gray-500">
         German pension refund. {intro}
-        {observedAt && ` As of ${berlin(observedAt)} (Berlin).`}
+        {observedAt && ` As of ${observedText(observedAt)}.`}
       </p>
       {query.isLoading ? (
         <Spinner />
@@ -97,13 +98,6 @@ export function FiguresBlock({
     </section>
   );
 }
-
-const berlin = (iso: string) =>
-  new Date(iso).toLocaleString('en-GB', {
-    timeZone: 'Europe/Berlin',
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
 
 /** What the figures above do not cover. */
 export function Limits({ lines }: { lines: readonly string[] }) {

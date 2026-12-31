@@ -27,9 +27,9 @@ export type OfficeMeasure = 'handling' | 'complaints' | 'gaps';
 export interface WindowFigure {
   days: number;
   within: number;
-  /** Denominator: claims at least that old. */
+  /** Denominator: decided and open claims at least that old. */
   mature: number;
-  /** Of those, without a usable decision date. */
+  /** As old, without a usable decision date: not in the denominator. */
   undated: number;
   /** Too recent to say. */
   pending: number;

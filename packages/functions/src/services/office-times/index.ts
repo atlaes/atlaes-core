@@ -33,6 +33,7 @@ import {
   type Measured,
   type OfficeRow,
 } from './measures';
+import { testClaimIds } from '../test-claims';
 import type { OfficeChange } from './timeline';
 
 /** First and last month of posting, "YYYY-MM"; null: no limit. */
@@ -82,7 +83,7 @@ const run = async (query: SQL): Promise<Row[]> =>
   (await db.execute(query)) as unknown as Row[];
 
 /** GPR as resolveCaseType; the posting as services/filings. */
-const cohort = (period: Period) => sql`
+const cohort = (period: Period, test: string) => sql`
   select * from (
     select c.id, c.first_name, c.last_name, c.status, c.pension_office,
       c.drv_office, c.decision_received_at is not null as decision_noted,
@@ -100,12 +101,11 @@ const cohort = (period: Period) => sql`
           at time zone 'Europe/Berlin')::date
       ) as filed_on
     from claims.claims c
-    join shared.users u on u.id = c.user_id
     where (c.case_type = 'drv_refund' or (c.case_type is null
         and c.pension_type is distinct from 'private'
         and c.application_id is not null))
       and not c.payout_only
-      and lower(u.email) not like '%@e2e.test'
+      and c.id <> all(string_to_array(${test}, ',')::uuid[])
   ) posted
   where filed_on is not null
     and (${period.from}::text is null
@@ -114,14 +114,16 @@ const cohort = (period: Period) => sql`
       or filed_on < (${period.to}::text || '-01')::date + interval '1 month')`;
 
 async function load(period: Period): Promise<ClaimFacts[]> {
+  // The same accounts as in every part of the management page.
+  const posted = cohort(period, [...(await testClaimIds())].join(','));
   const inCohort = (column: SQL) =>
-    sql`${column} in (select id from (${cohort(period)}) cohort)`;
+    sql`${column} in (select id from (${posted}) cohort)`;
   const [claims, filings, changes, decisions, complaints] = await Promise.all([
     run(
       sql`select id, first_name, last_name, status, pension_office,
         drv_office, decision_noted, funds_received, withdrawn,
         filed_on::text as posted_on
-        from (${cohort(period)}) cohort order by filed_on, id`
+        from (${posted}) cohort order by filed_on, id`
     ),
     run(sql`select claim_id, filed_on::text as filed_on, answered_rejections
       from claims.claim_filings where number > 1

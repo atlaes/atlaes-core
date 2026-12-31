@@ -25,6 +25,7 @@ import {
   euros,
   several,
 } from '@/lib/management-figures-rules';
+import { dayText } from '@/lib/management-rules';
 import {
   Button,
   ErrorText,
@@ -36,7 +37,6 @@ import {
   TableHead,
   Td,
   Th,
-  formatDate,
   inputClass,
 } from '@/components/ui';
 import { FiguresBlock, Limits, Records } from './parts';
@@ -168,10 +168,10 @@ function Orders({ title, filter, onClose }: Open & { onClose: () => void }) {
                   <div className="text-xs text-gray-500">AZ {r.caseRef}</div>
                 )}
               </Td>
-              <Td>{r.orderedOn ? formatDate(r.orderedOn) : '—'}</Td>
+              <Td>{r.orderedOn ? dayText(r.orderedOn) : '—'}</Td>
               <Td>
                 {r.group === 'future' && r.fileFrom
-                  ? formatDate(r.fileFrom)
+                  ? dayText(r.fileFrom)
                   : 'Now'}
               </Td>
               <Td nowrap={false}>
@@ -180,7 +180,7 @@ function Orders({ title, filter, onClose }: Open & { onClose: () => void }) {
                     {euros(r.estimate.totalCents)}
                     <div className="text-xs text-gray-500">
                       {ESTIMATE_LABELS[r.estimate.basis]}
-                      {r.estimate.on && `, ${formatDate(r.estimate.on)}`}
+                      {r.estimate.on && `, ${dayText(r.estimate.on)}`}
                     </div>
                   </>
                 ) : (
@@ -303,7 +303,7 @@ function EstimateForm({
         <ul className="text-xs text-gray-500">
           {history.data.entries.map((e) => (
             <li key={e.id}>
-              {formatDate(e.at)}:{' '}
+              {dayText(e.at)}:{' '}
               {e.amountCents === null ? 'Taken back' : euros(e.amountCents)},{' '}
               {e.reason}
               {e.by && ` (${e.by})`}
