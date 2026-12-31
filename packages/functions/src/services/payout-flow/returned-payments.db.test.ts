@@ -28,6 +28,7 @@ import { clientDueEur } from './due';
 import { PayoutEscrowService } from './escrow';
 import { PayoutOverviewService } from './overview';
 import { ReturnedPaymentService } from './returned-payments';
+import { PayoutMissingService } from './missing-payment';
 import { PayoutSummaryService } from './summary';
 import { PayoutFlowService } from '.';
 
@@ -494,6 +495,39 @@ describe('a direct payment came back', () => {
     ).toHaveLength(1);
     expect(await clientLines(p.id)).toHaveLength(1);
     expect(await openTasks(p)).toEqual([]);
+  });
+
+  it('parallel runs of the follow-up steps write the log entry once', async () => {
+    const p = await release();
+    await payClient(p);
+    const down = vi
+      .spyOn(PayoutSummaryService, 'withdraw')
+      .mockRejectedValueOnce(new Error('connection lost'));
+    await returnedByFirm(p);
+    down.mockRestore();
+    const id = (await view(p)).open!.id;
+    // Both runs have read the open steps before either writes the entry.
+    let arrived = 0;
+    let go = () => {};
+    const both = new Promise<void>((r) => (go = r));
+    const real = PayoutMissingService.noted.bind(PayoutMissingService);
+    const noted = vi
+      .spyOn(PayoutMissingService, 'noted')
+      .mockImplementation(async (...args) => {
+        if (++arrived === 2) go();
+        await both;
+        return real(...args);
+      });
+    await Promise.all([
+      ReturnedPaymentService.settle(id),
+      ReturnedPaymentService.settle(id),
+    ]);
+    noted.mockRestore();
+    expect(arrived).toBe(2);
+    expect(
+      (await log(p)).filter((x) => /^Payment returned/.test(x.action ?? ''))
+    ).toHaveLength(1);
+    expect(await openTasks(p)).toEqual(['check']);
   });
 
   it('nothing can be signed before it is known how much came back', async () => {

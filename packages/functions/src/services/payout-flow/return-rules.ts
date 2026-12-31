@@ -117,6 +117,16 @@ export function checkProblem(
   return null;
 }
 
+/**
+ * After a short return without a bank change the client does not sign again:
+ * the signed instruction stays, less than it says is sent, and client and
+ * manager see both figures. For the strict rule ("always sign again") set
+ * this to true. The strict rule also needs a way to sign again without a
+ * bank change, for one part of a split transfer: today only a bank change
+ * reopens the instruction, and it covers the whole payout.
+ */
+const SIGN_AGAIN_AFTER_SHORT_RETURN: boolean = false;
+
 export function authoriseProblem(
   r: Row,
   f: ReturnFacts,
@@ -131,7 +141,10 @@ export function authoriseProblem(
     return 'A bank change is under way. Finish it first: the client signs the new instruction and a manager lifts that hold.';
   if (!f.signed) return 'The client has not signed the new instruction yet.';
   // The instruction from before the return names what was sent then.
-  if (f.changedInstruction && f.signedCents !== f.dueCents)
+  if (
+    (f.changedInstruction || SIGN_AGAIN_AFTER_SHORT_RETURN) &&
+    f.signedCents !== f.dueCents
+  )
     return `The client signed for EUR ${eur(f.signedCents)}, but EUR ${eur(f.dueCents)} is to be sent. Reopen the instruction with a bank change, so that the client signs the new amount.`;
   if (f.claimHeld)
     return 'The whole case has a payout hold. A manager lifts that one first.';

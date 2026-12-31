@@ -25,6 +25,9 @@ vi.mock('../../utils/s3', async (original) => ({
     store.files.set(key, bytes);
     return key;
   },
+  deleteFile: async (key: string) => {
+    store.files.delete(key);
+  },
   downloadFile: async (key: string) => {
     const f = store.files.get(key);
     if (!f) throw new Error('no such file');
@@ -477,5 +480,38 @@ describe('the confirmation document', () => {
       .where(eq(refundConfirmations.id, v.id));
     await sync(p.claimId);
     await kept();
+  });
+
+  it('“Replace”: the client keeps the document until the new one is saved', async () => {
+    const p = await payout();
+    await sync(p.claimId);
+    const staff = await person('admin');
+    const replace = () =>
+      RefundConfirmationService.retry(
+        p.claimId,
+        p.releaseId,
+        'Name misspelt',
+        staff
+      );
+    const [first] = await versions(p.releaseId);
+    store.fail = true;
+    await expect(replace()).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('keeps the current one'),
+    });
+    expect(await versions(p.releaseId)).toEqual([first]);
+    expect(await kinds(p)).toContain('confirmation');
+    expect(await tasks(p.releaseId)).toHaveLength(0);
+
+    store.fail = false;
+    const files = store.files.size;
+    // A second click at the same moment makes no second version or file.
+    const both = await Promise.allSettled([replace(), replace()]);
+    expect(both.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect(await versions(p.releaseId)).toMatchObject([
+      { version: 2, status: 'ready' },
+      { version: 1, status: 'withdrawn', withdrawnReason: 'Name misspelt' },
+    ]);
+    expect(store.files.size).toBe(files + 1);
   });
 });

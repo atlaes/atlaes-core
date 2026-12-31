@@ -16,7 +16,7 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { toPdfText } from '../../utils/pdf-text';
-import { getPresignedUrl } from '../../utils/s3';
+import { deleteFile, getPresignedUrl } from '../../utils/s3';
 import {
   refundConfirmations,
   type RefundConfirmation,
@@ -304,17 +304,7 @@ export class RefundConfirmationService {
     }
     try {
       if (!facts) throw new Error(problems.join(' '));
-      const bytes = Buffer.from(
-        await renderConfirmationPdf(facts, todayBerlin(now))
-      );
-      const { PayoutFlowService } = await import('./index');
-      const documentId = await PayoutFlowService.storeFile(
-        claim,
-        'confirmation',
-        { name: row.fileName, type: 'application/pdf', bytes },
-        REFUND_CONFIRMATION_DOCUMENT_TYPE,
-        null
-      );
+      const documentId = await this.store(claim, facts, row.fileName, now);
       const [done] = await db
         .update(refundConfirmations)
         .set({
@@ -365,6 +355,113 @@ export class RefundConfirmationService {
             : `The confirmation document cannot be written. ${problems.join(' ')} The client’s other documents are available.`,
         }
       );
+    }
+  }
+
+  private static async store(
+    claim: ClaimRow,
+    facts: ConfirmationFacts,
+    name: string,
+    now: Date
+  ): Promise<string> {
+    const bytes = Buffer.from(
+      await renderConfirmationPdf(facts, todayBerlin(now))
+    );
+    const { PayoutFlowService } = await import('./index');
+    return PayoutFlowService.storeFile(
+      claim,
+      'confirmation',
+      { name, type: 'application/pdf', bytes },
+      REFUND_CONFIRMATION_DOCUMENT_TYPE,
+      null
+    );
+  }
+
+  /**
+   * The new version is stored first, then takes the place of the current one
+   * in one step. False: someone else changed the current one meanwhile.
+   * Throws when the file cannot be saved; the current one then stays.
+   */
+  private static async replace(
+    claim: ClaimRow,
+    current: RefundConfirmation,
+    facts: ConfirmationFacts,
+    reason: string,
+    actorId: string
+  ): Promise<boolean> {
+    const now = new Date();
+    const fileName = `Vividius-Confirmation-${todayBerlin(now)}.pdf`;
+    const documentId = await this.store(claim, facts, fileName, now);
+    let switched = false;
+    try {
+      switched = await db.transaction(async (tx: any) => {
+        const [old] = await tx
+          .update(refundConfirmations)
+          .set({
+            status: 'withdrawn',
+            withdrawnAt: now,
+            withdrawnBy: actorId,
+            withdrawnReason: reason.slice(0, 300),
+          })
+          .where(
+            and(
+              eq(refundConfirmations.id, current.id),
+              eq(refundConfirmations.status, 'ready')
+            )
+          )
+          .returning({ id: refundConfirmations.id });
+        if (!old) return false;
+        const [row] = await tx
+          .insert(refundConfirmations)
+          .values({
+            claimId: claim.id,
+            releaseId: current.releaseId,
+            // The current version is always the highest one.
+            version: current.version + 1,
+            templateVersion: REFUND_CONFIRMATION_VERSION,
+            facts,
+            status: 'ready',
+            documentId,
+            fileName,
+            createdAt: now,
+            readyAt: now,
+          })
+          .returning();
+        await this.audit(
+          'refund_confirmation_withdrawn',
+          current,
+          actorId,
+          { reason },
+          tx
+        );
+        await this.audit(
+          'refund_confirmation_saved',
+          row,
+          actorId,
+          { documentId },
+          tx
+        );
+        return true;
+      });
+      return switched;
+    } finally {
+      // Nobody refers to the new file then.
+      if (!switched) await this.discard(documentId);
+    }
+  }
+
+  private static async discard(documentId: string): Promise<void> {
+    try {
+      const [doc] = await db
+        .delete(documents)
+        .where(eq(documents.id, documentId))
+        .returning({ s3Key: documents.s3Key });
+      if (doc) await deleteFile(doc.s3Key);
+    } catch (error) {
+      logger.error('[RefundConfirmation] unused file not removed', {
+        documentId,
+        ...toErrorMeta(error),
+      });
     }
   }
 
@@ -443,10 +540,25 @@ export class RefundConfirmationService {
         409
       );
     if (current.status === 'ready' && reason) {
-      const { problems } = await this.content(claim, r);
-      if (problems.length)
+      const { problems, facts } = await this.content(claim, r);
+      if (!facts)
         throw new PayoutFlowError(`${problems.join(' ')}${kept}`, 409);
-      await this.withdraw(current, reason, actor.id);
+      let done: boolean;
+      try {
+        done = await this.replace(claim, current, facts, reason, actor.id);
+      } catch (error) {
+        logger.error('[RefundConfirmation] not replaced', toErrorMeta(error));
+        throw new PayoutFlowError(
+          `The new confirmation could not be saved.${kept} Try again later.`,
+          409
+        );
+      }
+      if (!done)
+        throw new PayoutFlowError(
+          'The confirmation has changed in the meantime. Reload the page.',
+          409
+        );
+      return;
     }
     await this.sync(claimId);
     const [now] = await this.live([releaseId]);
@@ -503,9 +615,10 @@ export class RefundConfirmationService {
     action: string,
     row: RefundConfirmation,
     userId: string | null,
-    details: Record<string, unknown>
+    details: Record<string, unknown>,
+    executor: Pick<typeof db, 'insert'> = db
   ): Promise<void> {
-    await db.insert(auditLogs).values({
+    await executor.insert(auditLogs).values({
       userId,
       action,
       resource: 'claim',

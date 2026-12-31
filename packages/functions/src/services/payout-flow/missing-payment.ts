@@ -193,26 +193,39 @@ export class PayoutMissingService {
     since?: string
   ): Promise<void> {
     const prev = await this.latest(claimId, releaseId);
-    if (since) {
-      const [made] = await db
-        .select({ id: refundFollowUps.id })
-        .from(refundFollowUps)
-        .where(
-          and(
-            eq(refundFollowUps.claimId, claimId),
-            eq(refundFollowUps.itemKey, followUpKey(releaseId)),
-            eq(refundFollowUps.action, action.slice(0, 1000)),
-            gte(refundFollowUps.createdAt, new Date(since))
-          )
-        )
-        .limit(1);
-      if (made) return;
-    }
-    await this.add(claimId, releaseId, {
-      action,
+    const values = {
+      claimId,
+      itemKey: followUpKey(releaseId),
+      action: action.slice(0, 1000),
       owner: prev?.owner ?? (await this.defaultOwner(claimId)),
       nextFollowUpOn: await this.nextCheck(),
-      actorId,
+      createdBy: actorId,
+    };
+    await db.transaction(async (tx: any) => {
+      // Two runs at the same moment: the second one waits and finds it.
+      await tx
+        .select({ id: payoutReleases.id })
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .for('update');
+      if (since) {
+        const [made] = await tx
+          .select({ id: refundFollowUps.id })
+          .from(refundFollowUps)
+          .where(
+            and(
+              eq(refundFollowUps.claimId, claimId),
+              eq(refundFollowUps.itemKey, followUpKey(releaseId)),
+              eq(refundFollowUps.action, values.action),
+              gte(refundFollowUps.createdAt, new Date(since))
+            )
+          )
+          .limit(1);
+        if (made) return;
+      }
+      await tx
+        .insert(refundFollowUps)
+        .values({ ...values, createdAt: new Date() });
     });
   }
 
