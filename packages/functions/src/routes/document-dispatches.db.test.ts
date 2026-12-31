@@ -399,6 +399,26 @@ describe('Mark as forwarded', () => {
     expect((await now()).nextClientUpdateDue).toBe(addDaysIso(today, 9));
   });
 
+  it('promises no update date that has passed', async () => {
+    const c = await filed();
+    const passed = addDaysIso(today, -3);
+    await db
+      .update(claimCase)
+      .set({ nextClientUpdateDue: passed })
+      .where(eq(claimCase.id, c.id));
+    const { body } = await add(c.id, 'sent');
+    await mark(
+      c.id,
+      input({
+        items: [{ source: 'upload', id: body.documentId, label: 'letter' }],
+        proofIds: [await proofFor(c.id)],
+      })
+    );
+    const [draft] = await drafts(c.id);
+    expect(draft.draftBody).toContain('Your next update from me is due by');
+    expect(draft.draftBody).not.toContain(formatLongDate(passed));
+  });
+
   it('is sent by a person, and the account shows the same date', async () => {
     const c = await filed();
     await db
