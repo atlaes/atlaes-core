@@ -23,6 +23,8 @@ export type ContactChoice = 'given' | 'opted_out' | 'cleared';
 export interface ChoiceEntry {
   id: string;
   choice: ContactChoice;
+  /** Staff wrote it down; otherwise the client did it themselves. */
+  byStaff: boolean;
   at: Date;
 }
 export interface PermissionFacts {
@@ -37,7 +39,13 @@ export interface PermissionFacts {
 export type OptOutFrom = 'optional' | 'review' | 'reminders';
 export type Permission =
   | { state: 'given'; id: string; since: Date }
-  | { state: 'opted_out'; from: OptOutFrom; since: Date }
+  | {
+      state: 'opted_out';
+      from: OptOutFrom;
+      since: Date;
+      /** An entry of staff, which staff may take back. */
+      byStaff: boolean;
+    }
   | { state: 'not_given' };
 
 /**
@@ -47,7 +55,12 @@ export type Permission =
 export function permissionOf(f: PermissionFacts): Permission {
   const [last] = f.choices;
   if (last?.choice === 'opted_out')
-    return { state: 'opted_out', from: 'optional', since: last.at };
+    return {
+      state: 'opted_out',
+      from: 'optional',
+      since: last.at,
+      byStaff: last.byStaff,
+    };
   const given = last?.choice === 'given' ? last : null;
   const others = [
     { from: 'review' as const, since: f.reviewOptOutAt },
@@ -56,7 +69,8 @@ export function permissionOf(f: PermissionFacts): Permission {
     .flatMap((o) => (o.since ? [{ from: o.from, since: o.since }] : []))
     .filter((o) => !given || o.since >= given.at)
     .sort((a, b) => b.since.getTime() - a.since.getTime());
-  if (others.length) return { state: 'opted_out', ...others[0] };
+  if (others.length)
+    return { state: 'opted_out', ...others[0], byStaff: false };
   return given
     ? { state: 'given', id: given.id, since: given.at }
     : { state: 'not_given' };
@@ -72,12 +86,20 @@ export interface PlannedDay {
   movedReason: 'spacing' | null;
 }
 
+/** The earlier due date first, then the order of the kinds. */
+export const compareOptional = (a: PlannedItem, b: PlannedItem): number =>
+  a.dueOn.localeCompare(b.dueOn) ||
+  OPTIONAL_EMAIL_KINDS.indexOf(a.kind) - OPTIONAL_EMAIL_KINDS.indexOf(b.kind) ||
+  a.id.localeCompare(b.id);
+
 const later = (a: IsoDate, b: IsoDate | null) => (b && b > a ? b : a);
 
 /**
  * The later of the due date and seven days after the last optional e-mail.
  * Between two services the earlier due date goes first, then the order
  * above; a referral takes the first day that moves no service.
+ * Only a real sending counts for good. A planned e-mail keeps its place in
+ * line until its own day; if it did not go out then, it moves nobody.
  */
 export function scheduleOptional(
   items: PlannedItem[],
@@ -85,13 +107,7 @@ export function scheduleOptional(
   today: IsoDate
 ): Map<string, PlannedDay> {
   const gap = OPTIONAL_EMAIL_SPACING_DAYS;
-  const rank = (i: PlannedItem) => OPTIONAL_EMAIL_KINDS.indexOf(i.kind);
-  const ordered = [...items].sort(
-    (a, b) =>
-      a.dueOn.localeCompare(b.dueOn) ||
-      rank(a) - rank(b) ||
-      a.id.localeCompare(b.id)
-  );
+  const ordered = [...items].sort(compareOptional);
   const result = new Map<string, PlannedDay>();
   const put = (item: PlannedItem, plannedOn: IsoDate) =>
     result.set(item.id, {
@@ -99,14 +115,15 @@ export function scheduleOptional(
       movedReason: plannedOn > item.dueOn ? 'spacing' : null,
     });
 
-  /** Days taken; one that is overdue goes today at the earliest. */
+  /** Days taken by the last sending and by plans from today on. */
   const taken: IsoDate[] = lastSentOn ? [lastSentOn] : [];
   let free = lastSentOn && addDaysIso(lastSentOn, gap);
   for (const item of ordered.filter((i) => i.kind !== 'referral')) {
     const on = later(item.dueOn, free);
     put(item, on);
-    taken.push(later(on, today));
-    free = addDaysIso(later(on, today), gap);
+    if (on < today) continue;
+    taken.push(on);
+    free = addDaysIso(on, gap);
   }
   for (const item of ordered.filter((i) => i.kind === 'referral')) {
     let on = item.dueOn;
@@ -116,7 +133,7 @@ export function scheduleOptional(
         on = addDaysIso(day, gap);
     }
     put(item, on);
-    taken.push(later(on, today));
+    if (on >= today) taken.push(on);
   }
   return result;
 }

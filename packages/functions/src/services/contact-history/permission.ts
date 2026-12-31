@@ -4,7 +4,7 @@
  * The opt-outs from review requests and from reminders are read where they
  * are kept, never copied.
  */
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import { reviewOptOuts } from '../../drizzle/schema/after-payout';
@@ -21,6 +21,7 @@ const newestChoice = (userId: string, exec: Executor) =>
     .select({
       id: optionalContactChoices.id,
       choice: optionalContactChoices.choice,
+      byStaff: sql<boolean>`${optionalContactChoices.source} = 'staff'`,
       at: optionalContactChoices.createdAt,
     })
     .from(optionalContactChoices)
@@ -59,6 +60,9 @@ export async function optionalOptOutAt(userId: string): Promise<Date | null> {
   return last?.choice === 'opted_out' ? last.at : null;
 }
 
+/** `client_only`: the client opted out themselves, so only they undo it. */
+export type RecordResult = 'ok' | 'no_client' | 'client_only';
+
 async function record(
   userId: string,
   choice: ContactChoice,
@@ -69,21 +73,26 @@ async function record(
     staffId?: string | null;
     claimId?: string | null;
   }
-): Promise<boolean> {
-  return db.transaction(async (tx: any) => {
+): Promise<RecordResult> {
+  return db.transaction(async (tx: any): Promise<RecordResult> => {
     // One at a time per person, so that a repeated click adds nothing.
     const [person] = await tx
       .select({ id: users.id })
       .from(users)
       .where(eq(users.id, userId))
       .for('update');
-    if (!person) return false;
+    if (!person) return 'no_client';
     const [last] = await newestChoice(userId, tx);
+    const optedOut = last?.choice === 'opted_out';
+    if (choice === 'cleared' && optedOut && !last.byStaff) return 'client_only';
+    // The client's own word is kept beside an entry of staff.
     const same =
       choice === 'cleared'
-        ? last?.choice !== 'opted_out'
-        : choice === 'opted_out' && last?.choice === 'opted_out';
-    if (same) return true;
+        ? !optedOut
+        : choice === 'opted_out' &&
+          optedOut &&
+          (!last.byStaff || entry.source === 'staff');
+    if (same) return 'ok';
     const now = new Date();
     await tx.insert(optionalContactChoices).values({
       userId,
@@ -101,7 +110,7 @@ async function record(
       resourceId: entry.claimId ?? userId,
       details: { source: entry.source, note: entry.note ?? null },
     });
-    return true;
+    return 'ok';
   });
 }
 
@@ -112,14 +121,14 @@ async function record(
 export const recordPermission = (
   userId: string,
   entry: { source: string; textVersion: string }
-): Promise<boolean> => record(userId, 'given', entry);
+): Promise<RecordResult> => record(userId, 'given', entry);
 
-/** Staff: the client said so, or an entry was a mistake. */
+/** Staff: the client said so, or an entry of staff was a mistake. */
 export const setOptOutByStaff = (
   userId: string,
   input: { optedOut: boolean; note: string },
   by: { staffId: string; claimId: string }
-): Promise<boolean> =>
+): Promise<RecordResult> =>
   record(userId, input.optedOut ? 'opted_out' : 'cleared', {
     source: 'staff',
     note: input.note,
@@ -129,5 +138,34 @@ export const setOptOutByStaff = (
 /** The link in an optional e-mail; false: not one of ours. */
 export async function optOutByLink(token: string): Promise<boolean> {
   const userId = userOfOptionalToken(token);
-  return !!userId && record(userId, 'opted_out', { source: 'email_link' });
+  if (!userId) return false;
+  return (await record(userId, 'opted_out', { source: 'email_link' })) === 'ok';
+}
+
+/** The source of the entry `endPermission` writes. */
+export const REVIEW_TAKEN_BACK = 'review_opt_out_removed';
+
+/** Since when a permission stands. Also answers before migration 0135 ran. */
+export async function permissionGivenAt(userId: string): Promise<Date | null> {
+  const [last] = await whenTableExists(() => newestChoice(userId, db), []);
+  return last?.choice === 'given' ? last.at : null;
+}
+
+/**
+ * Staff took back an opt-out from review requests: the permission from
+ * before it does not come back, the client has to be asked again.
+ */
+export async function endPermission(
+  tx: Executor,
+  userId: string,
+  by: { staffId: string | null; note: string }
+): Promise<void> {
+  await tx.insert(optionalContactChoices).values({
+    userId,
+    choice: 'cleared',
+    source: REVIEW_TAKEN_BACK,
+    note: by.note,
+    createdBy: by.staffId,
+    createdAt: new Date(),
+  });
 }

@@ -8,6 +8,7 @@ import {
   setOptionalOptOut,
 } from '@/lib/contact-history-api';
 import {
+  NOT_LISTED,
   entryTitle,
   optionalEmailText,
   optionalKind,
@@ -82,7 +83,11 @@ export function ContactHistoryCard({
         <p className="text-xs text-gray-500">
           Requests, updates, decisions and payout e-mails always go out.
         </p>
-        {!open ? (
+        {optedOut && !h.permission.byStaff ? (
+          <p className="text-xs text-gray-500">
+            The client opted out by link. Only the client can undo that.
+          </p>
+        ) : !open ? (
           <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
             {optedOut
               ? 'The opt-out was a mistake'
@@ -186,10 +191,7 @@ export function ContactHistoryCard({
           Only the newest {h.entries.length} are shown.
         </p>
       )}
-      <p className="text-xs text-gray-500">
-        Sign-in links and confirmations of the website are not recorded and not
-        listed.
-      </p>
+      <p className="text-xs text-gray-500">{NOT_LISTED}</p>
     </div>
   );
 }

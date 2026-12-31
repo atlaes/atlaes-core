@@ -229,6 +229,15 @@ describe('Contract withdrawal endpoints', () => {
     // Second withdrawal for the same claim is rejected cleanly (409).
     const dup = await request('POST', '/api/withdrawals/confirm', payload);
     expect(dup.status).toBe(409);
+
+    // One confirmation went out; noted for the contact history.
+    const mails = await testClient`
+      DELETE FROM shared.audit_logs
+      WHERE resource_id = ${claimId}
+        AND action = 'withdrawal_confirmation_emailed'
+      RETURNING id
+    `;
+    expect(mails).toHaveLength(1);
   });
 
   it('confirm (already-submitted) creates a revocation task and keeps status', async () => {

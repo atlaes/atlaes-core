@@ -4,7 +4,7 @@ import { permissionOf, scheduleOptional, type PlannedItem } from './rules';
 const at = (day: number) => new Date(Date.UTC(2027, 0, day));
 const none = { choices: [], reviewOptOutAt: null, remindersStoppedAt: null };
 const said = (choice: 'given' | 'opted_out' | 'cleared', day: number) => [
-  { id: 'c', choice, at: at(day) },
+  { id: 'c', choice, byStaff: false, at: at(day) },
 ];
 
 describe('permission for optional e-mails', () => {
@@ -100,19 +100,27 @@ describe('seven days between optional e-mails', () => {
       days([item('referral', '2027-01-10'), item('income_tax', '2027-03-01')])
     ).toEqual({ income_tax: '2027-03-01', referral: '2027-01-10' });
   });
-  it('one that is overdue keeps its day and takes today for itself', () => {
-    expect(
-      days(
-        [
-          item('company_pension', '2027-01-05'),
-          item('income_tax', '2027-01-12'),
-        ],
-        null,
-        '2027-01-10'
-      )
-    ).toEqual({
-      company_pension: '2027-01-05',
-      income_tax: '2027-01-17 moved',
+  it('one that did not go out on its day moves nobody any more', () => {
+    const both = [
+      item('company_pension', '2027-01-15'),
+      item('income_tax', '2027-01-17'),
+      item('referral', '2027-01-16'),
+    ];
+    expect(days(both, null, '2027-01-15')).toEqual({
+      company_pension: '2027-01-15',
+      income_tax: '2027-01-22 moved',
+      referral: '2027-01-29 moved',
+    });
+    expect(days(both, null, '2027-01-16')).toEqual({
+      company_pension: '2027-01-15',
+      income_tax: '2027-01-17',
+      referral: '2027-01-24 moved',
+    });
+    // Only what was really sent counts after that.
+    expect(days(both, null, '2027-03-01')).toEqual({
+      company_pension: '2027-01-15',
+      income_tax: '2027-01-17',
+      referral: '2027-01-16',
     });
   });
 });

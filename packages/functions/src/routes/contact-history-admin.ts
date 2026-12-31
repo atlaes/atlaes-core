@@ -5,7 +5,8 @@
  *
  *   GET /claims/:claimId           ContactHistory
  *   PUT /claims/:claimId/opt-out   { optedOut, note }: the client wants none,
- *                                  or that entry was a mistake
+ *                                  or that entry of staff was a mistake;
+ *                                  409 for an opt-out by the client's link
  *
  * Staff cannot enter a permission: it needs the text the client agreed to.
  */
@@ -70,10 +71,19 @@ router.put(
       const claimId = c.req.param('claimId') as string;
       const userId = await clientOf(claimId);
       if (!userId) return notFound(c);
-      await setOptOutByStaff(userId, parsed.data, {
+      const saved = await setOptOutByStaff(userId, parsed.data, {
         staffId: c.get('user').id,
         claimId,
       });
+      if (saved === 'no_client') return notFound(c);
+      if (saved === 'client_only')
+        return c.json(
+          {
+            success: false,
+            error: 'The client opted out themselves. Only they can undo that.',
+          },
+          409
+        );
       return c.json({ success: true });
     } catch (error) {
       logger.error('Optional e-mail opt-out failed', toErrorMeta(error));

@@ -165,9 +165,19 @@ describe('Claims stop endpoint', () => {
     const wf = await testClient`
       SELECT metadata FROM claims.claim_workflow_states
       WHERE claim_id = ${claimId}::uuid AND state = 'rejected'
+      ORDER BY created_at
     `;
-    expect(wf.length).toBeGreaterThan(0);
-    expect((wf[0].metadata as { action?: string }).action).toBe('confirm_stop');
+    // Nothing after it: the newest row says who closed the claim.
+    expect(wf.map((w) => (w.metadata as { action?: string }).action)).toEqual([
+      'confirm_stop',
+    ]);
+    // The e-mail about it is noted for the contact history.
+    const mails = await testClient`
+      DELETE FROM shared.audit_logs
+      WHERE resource_id = ${claimId} AND action = 'claim_stopped_emailed'
+      RETURNING id
+    `;
+    expect(mails).toHaveLength(1);
   });
 
   it('rejects an empty reasons array (400)', async () => {

@@ -17,7 +17,9 @@ export interface ContactEntryView {
     | 'guide'
     | 'optional'
     | 'office_contact'
+    | 'request'
     | 'answer'
+    | 'ended'
     | 'letter'
     | 'choice';
   code: string | null;
@@ -40,6 +42,8 @@ export interface ContactHistoryView {
   permission: {
     state: 'given' | 'opted_out' | 'not_given';
     from: 'optional' | 'review' | 'reminders' | null;
+    /** Entered by staff, so staff may take it back. */
+    byStaff: boolean;
     since: string | null;
   };
   stop:

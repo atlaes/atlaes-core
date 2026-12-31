@@ -50,6 +50,7 @@ import {
   sendFileFromConfirmEmail,
   sendOpsClaimAttentionEmail,
 } from './email';
+import { recordSentMail } from './contact-history/sent-mail';
 import { mailBrandForClaim } from './mail-brand';
 import { adminClaimUrl } from './claim-holds';
 import { isStopped } from './firm-stop';
@@ -900,7 +901,8 @@ export class ClaimReviewService {
       replyTo: ctx.replyTo,
       brand: ctx.brand,
     }).catch(() => false);
-    if (!emailed) await forgetEmail(mine);
+    if (emailed) await recordSentMail(row.id, 'correction_request_emailed');
+    else await forgetEmail(mine);
     return { emailed, channel };
   }
 

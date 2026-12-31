@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  NOT_LISTED,
   entryTitle,
   optionalEmailText,
   permissionText,
@@ -20,13 +21,31 @@ describe('what staff read in the contact history', () => {
       'Reminder'
     );
   });
+  it('names requests, the end of a claim and what is missing', () => {
+    expect(entryTitle({ kind: 'request', code: 'request_opened' })).toBe(
+      'Request to the client'
+    );
+    expect(entryTitle({ kind: 'ended', code: 'contract_withdrawal' })).toBe(
+      'Withdrew from the contract'
+    );
+    for (const missing of ['sign-in links', 'payout notices', 'identity step'])
+      expect(NOT_LISTED).toContain(missing);
+  });
   it('says where an opt-out was recorded', () => {
     expect(
-      permissionText({ state: 'not_given', from: null, since: null }, date)
+      permissionText(
+        { state: 'not_given', from: null, byStaff: false, since: null },
+        date
+      )
     ).toContain('gets no optional e-mails');
     expect(
       permissionText(
-        { state: 'opted_out', from: 'review', since: '2027-01-04T10:00:00Z' },
+        {
+          state: 'opted_out',
+          from: 'review',
+          byStaff: false,
+          since: '2027-01-04T10:00:00Z',
+        },
         date
       )
     ).toBe(

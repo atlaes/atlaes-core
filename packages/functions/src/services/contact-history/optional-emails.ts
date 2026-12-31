@@ -2,12 +2,13 @@
  * Planning and sending optional e-mails (rules.ts). Nothing here writes an
  * e-mail: whoever builds one (to-do 151)
  *   1. plans it once per occasion with `planOptionalEmail`,
- *   2. on or after its day calls `sendOptionalEmail` with the check of its
- *      own conditions and the sending itself.
+ *   2. every day goes through `optionalEmailsToTry`, in that order, and
+ *      calls `sendOptionalEmail` with the check of its own conditions and
+ *      the sending itself. One that is held today gives way from tomorrow.
  * There is no other way to send one: `sendOptionalEmail` asks for the
  * permission, the holds and the seven days every time, right before.
  */
-import { and, desc, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, lte, or } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -25,6 +26,7 @@ import { PAYMENT_PROBLEMS } from '../payout-emails/review-invitation';
 import { optionalOptOutUrl } from './opt-out-link';
 import { optionalPermission } from './permission';
 import {
+  compareOptional,
   scheduleOptional,
   type OptionalBlock,
   type OptionalEmailKind,
@@ -64,13 +66,13 @@ async function lastSentOn(
   return days[days.length - 1] ?? null;
 }
 
-/** Works out the days of everything still planned; the due dates stay. */
-async function replan(
+/** Everything still planned, with the days as they are now; not saved. */
+async function planOf(
   exec: Executor,
   userId: string,
   now: Date
-): Promise<OptionalEmailRow[]> {
-  const rows = await exec
+): Promise<{ rows: OptionalEmailRow[]; moved: OptionalEmailRow[] }> {
+  const rows: OptionalEmailRow[] = await exec
     .select()
     .from(optionalEmails)
     .where(
@@ -84,19 +86,29 @@ async function replan(
     await lastSentOn(exec, userId),
     todayBerlin(now)
   );
-  for (const row of rows) {
+  const moved = rows.filter((row) => {
     const day = days.get(row.id)!;
-    if (
+    const same =
       row.plannedOn === day.plannedOn &&
-      (row.movedReason ?? null) === day.movedReason
-    )
-      continue;
+      (row.movedReason ?? null) === day.movedReason;
     Object.assign(row, day);
+    return !same;
+  });
+  return { rows, moved };
+}
+
+/** Works out the days of everything still planned; the due dates stay. */
+async function replan(
+  exec: Executor,
+  userId: string,
+  now: Date
+): Promise<OptionalEmailRow[]> {
+  const { rows, moved } = await planOf(exec, userId, now);
+  for (const { id, plannedOn, movedReason } of moved)
     await exec
       .update(optionalEmails)
-      .set({ ...day, updatedAt: now })
-      .where(eq(optionalEmails.id, row.id));
-  }
+      .set({ plannedOn, movedReason, updatedAt: now })
+      .where(eq(optionalEmails.id, id));
   return rows;
 }
 
@@ -243,9 +255,34 @@ export async function optionalEmailBlock(
   if (!row) return 'unknown';
   if (row.status === 'cancelled') return 'cancelled';
   if (row.status !== 'planned') return 'already_sent';
-  return (
-    (await optionalContactStop(row.userId, now)) ??
-    (row.plannedOn > todayBerlin(now) ? 'not_due' : null)
+  const stop = await optionalContactStop(row.userId, now);
+  if (stop) return stop;
+  const { rows } = await planOf(db, row.userId, now);
+  const planned = rows.find((r) => r.id === id);
+  if (!planned) return 'already_sent';
+  return planned.plannedOn > todayBerlin(now) ? 'not_due' : null;
+}
+
+/**
+ * What a daily run tries, in the order that decides who goes first: the
+ * earlier due date, on a tie the company pension, referrals after both.
+ */
+export async function optionalEmailsToTry(
+  now = new Date()
+): Promise<OptionalEmailRow[]> {
+  const rows: OptionalEmailRow[] = await db
+    .select()
+    .from(optionalEmails)
+    .where(
+      and(
+        eq(optionalEmails.status, 'planned'),
+        lte(optionalEmails.dueOn, todayBerlin(now))
+      )
+    );
+  return rows.sort(
+    (a, b) =>
+      Number(a.kind === 'referral') - Number(b.kind === 'referral') ||
+      compareOptional(a, b)
   );
 }
 
@@ -253,7 +290,8 @@ export interface OptionalMail {
   textVersion: string;
   /**
    * The conditions of this e-mail, read again right before. `cancel`: it no
-   * longer applies, for good. `hold`: not now; the ones behind it wait too.
+   * longer applies, for good. `hold`: not now; it is tried again and the
+   * ones behind it do not wait for it after today.
    */
   recheck: () => Promise<null | { cancel: string } | { hold: string }>;
   /**
@@ -276,9 +314,8 @@ export async function sendOptionalEmail(
   now = new Date()
 ): Promise<{ sent: true } | { sent: false; block: OptionalBlock }> {
   const no = (block: OptionalBlock) => ({ sent: false as const, block });
-  // The stored day may be old, so only a final state ends it here.
   const first = await optionalEmailBlock(id, now);
-  if (first && first !== 'not_due') return no(first);
+  if (first) return no(first);
   const relevant = await mail.recheck();
   if (relevant && 'cancel' in relevant)
     await cancelOptionalEmail(id, relevant.cancel, now);
@@ -355,9 +392,17 @@ export async function sendOptionalEmail(
 }
 
 /** For the staff screen: everything planned, sent or cancelled. */
-export const optionalEmailsOf = (userId: string): Promise<OptionalEmailRow[]> =>
-  db
+export async function optionalEmailsOf(
+  userId: string,
+  now = new Date()
+): Promise<OptionalEmailRow[]> {
+  const rows: OptionalEmailRow[] = await db
     .select()
     .from(optionalEmails)
     .where(eq(optionalEmails.userId, userId))
     .orderBy(desc(optionalEmails.createdAt));
+  const planned = new Map(
+    (await planOf(db, userId, now)).rows.map((r) => [r.id, r])
+  );
+  return rows.map((r) => planned.get(r.id) ?? r);
+}

@@ -26,6 +26,14 @@ const CODES: Record<string, string> = {
   identity_invitation_sent_again: 'Invitation to the identity step, sent again',
   identity_link_resent: 'Link to the identity step',
   review_file_from_confirm_sent: 'Filing date confirmed',
+  // What we asked for, and the end of a claim
+  request_opened: 'Request to the client',
+  request_reopened: 'Request to the client, asked again',
+  correction_request_emailed: 'E-mail with the correction request',
+  confirm_stop: 'Stopped the application before sending it',
+  claim_stopped_emailed: 'E-mail that the application was stopped',
+  contract_withdrawal: 'Withdrew from the contract',
+  withdrawal_confirmation_emailed: 'E-mail that confirms the withdrawal',
   // The client in the account
   uploaded: 'Uploaded a file for a request',
   answered: 'Answered a request',
@@ -44,6 +52,8 @@ const CODES: Record<string, string> = {
   optional_given: 'Allowed optional e-mails',
   optional_opted_out: 'Wants no optional e-mails',
   optional_cleared: 'Opt-out from optional e-mails taken back as a mistake',
+  optional_ask_again:
+    'Review opt-out taken back by staff: ask again before optional e-mails',
   review_opted_out: 'Wants no review requests',
   reminders_stopped: 'Stopped the application reminders',
 };
@@ -57,7 +67,9 @@ const KINDS: Record<ContactEntryView['kind'], string> = {
   guide: 'Requested guide or result',
   optional: 'Optional e-mail',
   office_contact: 'Contact with the pension office',
+  request: 'Request to the client',
   answer: 'Answer to a request',
+  ended: 'Claim ended by the client',
   letter: 'Letter uploaded by the client',
   choice: 'Choice about e-mails',
 };
@@ -74,6 +86,10 @@ export function entryTitle(
   if (e.kind === 'client_update') return `${kind} (${e.code})`;
   return CODES[e.code] ?? kind;
 }
+
+/** What nothing on the platform writes down, so the list cannot have it. */
+export const NOT_LISTED =
+  'Not recorded, so not listed: sign-in links, automatic confirmations of the website, the payout notices “You can continue with your payout” and “Your payout details were updated”, and the link to the identity step after a checked change. The e-mails about a correction, a stopped application or a withdrawal are listed from the day this list was added; before that only the request, the stop or the withdrawal itself.';
 
 const FROM = {
   optional: 'wants no optional e-mails',

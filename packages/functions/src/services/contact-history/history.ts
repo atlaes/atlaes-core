@@ -3,16 +3,26 @@
  * to them and what they answered, over all their claims and services, and
  * the calls and letters about them. Read from where each is recorded;
  * nothing is copied. Only what really went out is listed, never a draft or
- * a plan. Not listed, because nobody records them: sign-in links and the
- * confirmations sent by the website.
+ * a plan. What nobody records is named under the list on the claim page
+ * (apps/admin, ContactHistoryCard).
  */
-import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import {
   caseTypeLabel,
   claimsTable,
   claimWorkflowStates,
+  contractWithdrawals,
   resolveCaseType,
 } from '../../drizzle/schema/claims';
 import { reviewOptOuts } from '../../drizzle/schema/after-payout';
@@ -35,9 +45,11 @@ import {
   optionalEmails,
 } from '../../drizzle/schema/optional-contact';
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
-import { users } from '../../drizzle/schema/shared';
+import { auditLogs, users } from '../../drizzle/schema/shared';
+import { mailBrandForClaim } from '../mail-brand';
 import { optionalContactStop, optionalEmailsOf } from './optional-emails';
-import { optionalPermission } from './permission';
+import { optionalPermission, REVIEW_TAKEN_BACK } from './permission';
+import { RECORDED_MAILS } from './sent-mail';
 
 export interface ContactEntry {
   /** Unique in the list. */
@@ -58,7 +70,10 @@ export interface ContactEntry {
     | 'guide'
     | 'optional'
     | 'office_contact'
+    | 'request'
     | 'answer'
+    /** The client stopped the application or withdrew from the contract. */
+    | 'ended'
     | 'letter'
     | 'choice';
   /** Template, type or choice as the source calls it. */
@@ -91,99 +106,160 @@ const TIMELINE_MAILS = [
   'identity_link_resent',
   'review_file_from_confirm_sent',
 ];
+/** The client stopped the application on the last page before sending it. */
+const STOPPED = 'confirm_stop';
+const ASKED = ['opened', 'reopened'] as const;
 const newest = CONTACT_HISTORY_LIMIT + 1;
 
-async function claimEntries(ids: string[]): Promise<ContactEntry[]> {
+type ClaimOf = Pick<
+  typeof claimsTable.$inferSelect,
+  'id' | 'caseType' | 'pensionType' | 'applicationId'
+>;
+
+async function claimEntries(claims: ClaimOf[]): Promise<ContactEntry[]> {
+  const ids = claims.map((c) => c.id);
   if (!ids.length) return [];
+  // Only these clients have an account where they see a request.
+  const account = new Set(
+    claims.filter((c) => mailBrandForClaim(c) === 'gpr').map((c) => c.id)
+  );
   const action = sql<string>`${claimWorkflowStates.metadata}->>'action'`;
   const type = sql<string>`${claimWorkflowStates.metadata}->>'type'`;
-  const [updates, timeline, payouts, reminders, contacts, answers, letters] =
-    await Promise.all([
-      db
-        .select()
-        .from(clientUpdateTasks)
-        .where(
-          and(
-            inArray(clientUpdateTasks.claimId, ids),
-            eq(clientUpdateTasks.status, 'sent'),
-            isNotNull(clientUpdateTasks.sentAt)
+  const [
+    updates,
+    timeline,
+    payouts,
+    reminders,
+    contacts,
+    asked,
+    letters,
+    withdrawn,
+    sent,
+  ] = await Promise.all([
+    db
+      .select()
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          inArray(clientUpdateTasks.claimId, ids),
+          eq(clientUpdateTasks.status, 'sent'),
+          isNotNull(clientUpdateTasks.sentAt)
+        )
+      )
+      .orderBy(desc(clientUpdateTasks.sentAt))
+      .limit(newest),
+    db
+      .select({
+        id: claimWorkflowStates.id,
+        claimId: claimWorkflowStates.claimId,
+        at: claimWorkflowStates.createdAt,
+        action,
+        subject: sql<
+          string | null
+        >`${claimWorkflowStates.metadata}->>'subject'`,
+      })
+      .from(claimWorkflowStates)
+      .where(
+        and(
+          inArray(claimWorkflowStates.claimId, ids),
+          or(
+            eq(type, 'client_message'),
+            inArray(action, [...TIMELINE_MAILS, STOPPED])
           )
         )
-        .orderBy(desc(clientUpdateTasks.sentAt))
-        .limit(newest),
-      db
-        .select({
-          id: claimWorkflowStates.id,
-          claimId: claimWorkflowStates.claimId,
-          at: claimWorkflowStates.createdAt,
-          action,
-          subject: sql<
-            string | null
-          >`${claimWorkflowStates.metadata}->>'subject'`,
-        })
-        .from(claimWorkflowStates)
-        .where(
-          and(
-            inArray(claimWorkflowStates.claimId, ids),
-            or(eq(type, 'client_message'), inArray(action, TIMELINE_MAILS))
+      )
+      .orderBy(desc(claimWorkflowStates.createdAt))
+      .limit(newest),
+    db
+      .select()
+      .from(payoutEmailLog)
+      .where(
+        and(
+          inArray(payoutEmailLog.claimId, ids),
+          eq(payoutEmailLog.status, 'sent')
+        )
+      )
+      .orderBy(desc(payoutEmailLog.sentAt))
+      .limit(newest),
+    whenTableExists(
+      () =>
+        db
+          .select()
+          .from(clientReminderSends)
+          .where(inArray(clientReminderSends.claimId, ids))
+          .orderBy(desc(clientReminderSends.sentAt))
+          .limit(newest),
+      []
+    ),
+    db
+      .select()
+      .from(clientContactLog)
+      .where(inArray(clientContactLog.claimId, ids))
+      .orderBy(desc(clientContactLog.contactDate))
+      .limit(newest),
+    db
+      .select({
+        event: clientRequestEvents,
+        claimId: clientRequests.claimId,
+        title: clientRequests.title,
+        round: clientRequests.round,
+        emailedRound: clientRequests.emailedRound,
+      })
+      .from(clientRequestEvents)
+      .innerJoin(
+        clientRequests,
+        eq(clientRequests.id, clientRequestEvents.requestId)
+      )
+      .where(
+        and(
+          inArray(clientRequests.claimId, ids),
+          or(
+            eq(clientRequestEvents.byClient, true),
+            inArray(clientRequestEvents.action, [...ASKED])
           )
         )
-        .orderBy(desc(claimWorkflowStates.createdAt))
-        .limit(newest),
-      db
-        .select()
-        .from(payoutEmailLog)
-        .where(
-          and(
-            inArray(payoutEmailLog.claimId, ids),
-            eq(payoutEmailLog.status, 'sent')
-          )
+      )
+      .orderBy(desc(clientRequestEvents.createdAt))
+      .limit(newest),
+    db
+      .select()
+      .from(clientLetters)
+      .where(inArray(clientLetters.claimId, ids))
+      .orderBy(desc(clientLetters.createdAt))
+      .limit(newest),
+    db
+      .select({
+        id: contractWithdrawals.id,
+        claimId: contractWithdrawals.claimId,
+        at: contractWithdrawals.receivedAt,
+      })
+      .from(contractWithdrawals)
+      .where(inArray(contractWithdrawals.claimId, ids)),
+    db
+      .select({
+        id: auditLogs.id,
+        claimId: auditLogs.resourceId,
+        action: auditLogs.action,
+        at: auditLogs.createdAt,
+      })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resource, 'claim'),
+          inArray(auditLogs.resourceId, ids),
+          inArray(auditLogs.action, [...RECORDED_MAILS])
         )
-        .orderBy(desc(payoutEmailLog.sentAt))
-        .limit(newest),
-      whenTableExists(
-        () =>
-          db
-            .select()
-            .from(clientReminderSends)
-            .where(inArray(clientReminderSends.claimId, ids))
-            .orderBy(desc(clientReminderSends.sentAt))
-            .limit(newest),
-        []
-      ),
-      db
-        .select()
-        .from(clientContactLog)
-        .where(inArray(clientContactLog.claimId, ids))
-        .orderBy(desc(clientContactLog.contactDate))
-        .limit(newest),
-      db
-        .select({
-          event: clientRequestEvents,
-          claimId: clientRequests.claimId,
-          title: clientRequests.title,
-        })
-        .from(clientRequestEvents)
-        .innerJoin(
-          clientRequests,
-          eq(clientRequests.id, clientRequestEvents.requestId)
-        )
-        .where(
-          and(
-            inArray(clientRequests.claimId, ids),
-            eq(clientRequestEvents.byClient, true)
-          )
-        )
-        .orderBy(desc(clientRequestEvents.createdAt))
-        .limit(newest),
-      db
-        .select()
-        .from(clientLetters)
-        .where(inArray(clientLetters.claimId, ids))
-        .orderBy(desc(clientLetters.createdAt))
-        .limit(newest),
-    ]);
+      )
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(newest),
+  ]);
   const mail = { direction: 'out', channel: 'email' } as const;
+  type Asked = (typeof asked)[number];
+  // A request counts when the client could read it: in the account, or by an
+  // e-mail that is certain, which is known for the present round only.
+  const reached = (a: Asked) =>
+    account.has(a.claimId) ||
+    (a.event.round === a.round && a.emailedRound === a.round);
   return [
     ...updates.map((u: (typeof updates)[number]) =>
       entry({
@@ -199,9 +275,16 @@ async function claimEntries(ids: string[]): Promise<ContactEntry[]> {
     ...timeline.map((t: (typeof timeline)[number]) =>
       entry({
         ...mail,
+        ...(t.action === STOPPED
+          ? { direction: 'in' as const, channel: 'portal' as const }
+          : {}),
         id: `timeline:${t.id}`,
         time: t.at,
-        kind: t.action ? 'identity' : 'message',
+        kind: !t.action
+          ? 'message'
+          : t.action === STOPPED
+            ? 'ended'
+            : 'identity',
         code: t.action,
         text: t.subject,
         claimId: t.claimId,
@@ -239,18 +322,55 @@ async function claimEntries(ids: string[]): Promise<ContactEntry[]> {
         claimId: c.claimId,
       })
     ),
-    ...answers.map((a: (typeof answers)[number]) =>
+    ...sent.map((m: (typeof sent)[number]) =>
       entry({
-        id: `answer:${a.event.id}`,
-        time: a.event.createdAt,
-        direction: 'in',
-        channel: 'portal',
-        kind: 'answer',
-        code: a.event.action,
-        text: [a.title, a.event.text].filter(Boolean).join(': ') || null,
-        claimId: a.claimId,
+        ...mail,
+        id: `mail:${m.id}`,
+        time: m.at,
+        kind: m.action === 'correction_request_emailed' ? 'request' : 'message',
+        code: m.action,
+        claimId: m.claimId,
       })
     ),
+    ...withdrawn.map((w: (typeof withdrawn)[number]) =>
+      entry({
+        id: `withdrawal:${w.id}`,
+        time: w.at,
+        direction: 'in',
+        channel: 'portal',
+        kind: 'ended',
+        code: 'contract_withdrawal',
+        claimId: w.claimId,
+      })
+    ),
+    ...asked
+      .filter((a: Asked) => !a.event.byClient && reached(a))
+      .map((a: Asked) =>
+        entry({
+          id: `request:${a.event.id}`,
+          time: a.event.createdAt,
+          direction: 'out',
+          channel: account.has(a.claimId) ? 'portal' : 'email',
+          kind: 'request',
+          code: `request_${a.event.action}`,
+          text: [a.title, a.event.text].filter(Boolean).join(': ') || null,
+          claimId: a.claimId,
+        })
+      ),
+    ...asked
+      .filter((a: Asked) => a.event.byClient)
+      .map((a: Asked) =>
+        entry({
+          id: `answer:${a.event.id}`,
+          time: a.event.createdAt,
+          direction: 'in',
+          channel: 'portal',
+          kind: 'answer',
+          code: a.event.action,
+          text: [a.title, a.event.text].filter(Boolean).join(': ') || null,
+          claimId: a.claimId,
+        })
+      ),
     ...letters.map((l: (typeof letters)[number]) =>
       entry({
         id: `letter:${l.id}`,
@@ -282,7 +402,11 @@ async function personEntries(
         and(
           or(
             eq(leads.userId, userId),
-            sql`lower(${leads.email}) = ${email.toLowerCase()}`
+            // Another account's request may carry the same address.
+            and(
+              isNull(leads.userId),
+              sql`lower(${leads.email}) = ${email.toLowerCase()}`
+            )
           ),
           or(
             isNotNull(leads.deliveryEmailSentAt),
@@ -360,7 +484,10 @@ async function personEntries(
         ...said,
         id: `choice:${c.id}`,
         time: c.createdAt,
-        code: `optional_${c.choice}`,
+        code:
+          c.source === REVIEW_TAKEN_BACK
+            ? 'optional_ask_again'
+            : `optional_${c.choice}`,
         text: c.note,
       })
     ),
@@ -403,7 +530,7 @@ export async function contactHistoryOf(userId: string, now = new Date()) {
     .where(eq(claimsTable.userId, userId))
     .orderBy(desc(claimsTable.createdAt));
   const entries = [
-    ...(await claimEntries(claims.map((c: { id: string }) => c.id))),
+    ...(await claimEntries(claims)),
     ...(await personEntries(userId, person.email)),
   ].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
   const permission = await optionalPermission(userId);
@@ -411,6 +538,8 @@ export async function contactHistoryOf(userId: string, now = new Date()) {
     permission: {
       state: permission.state,
       from: permission.state === 'opted_out' ? permission.from : null,
+      /** Staff may take the opt-out back: they entered it themselves. */
+      byStaff: permission.state === 'opted_out' && permission.byStaff,
       since:
         permission.state === 'not_given'
           ? null
@@ -418,7 +547,7 @@ export async function contactHistoryOf(userId: string, now = new Date()) {
     },
     /** Why no optional e-mail goes out today, whichever it is. */
     stop: await optionalContactStop(userId, now),
-    optional: (await optionalEmailsOf(userId)).map((o) => ({
+    optional: (await optionalEmailsOf(userId, now)).map((o) => ({
       id: o.id,
       kind: o.kind,
       status: o.status,

@@ -10,7 +10,12 @@ import { Hono } from 'hono';
 import { db } from '../../utils/db';
 import { AuthService } from '../../utils/auth';
 import { reviewOptOuts } from '../../drizzle/schema/after-payout';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
+import {
+  clientRequestEvents,
+  clientRequests,
+} from '../../drizzle/schema/client-requests';
+import { leads } from '../../drizzle/schema/leads';
 import {
   clientReminderSends,
   clientReminderStops,
@@ -32,10 +37,15 @@ import contactHistoryAdmin from '../../routes/contact-history-admin';
 import reviewOptOut from '../../routes/review-opt-out';
 import { reminderStatuses, stopReminders } from '../application-reminders';
 import { ReviewInvitationService } from '../payout-emails/review-invitation';
+import { reviewOptOutToken } from '../payout-emails/review-opt-out-link';
+import { claimEmail, forgetEmail, openRequest } from '../client-requests/store';
 import { contactHistoryOf } from './history';
+import { recordSentMail } from './sent-mail';
 import {
   optionalContactStop,
   optionalEmailBlock,
+  optionalEmailsOf,
+  optionalEmailsToTry,
   planOptionalEmail,
   sendOptionalEmail,
   type OptionalMail,
@@ -466,4 +476,196 @@ it('staff record an opt-out and take back a mistake, never a permission', async 
     'optional_emails_cleared',
     'optional_emails_opted_out',
   ]);
+});
+
+it('one that is held every day does not stop the next one', async () => {
+  const c = await client('held');
+  await recordPermission(c.userId, allow);
+  const pension = await plan(c, 'company_pension', '2027-01-15');
+  const tax = await plan(c, 'income_tax', '2027-01-17');
+  const held = mail({ recheck: async () => ({ hold: 'No answer yet' }) });
+  const sent: number[] = [];
+  for (let d = 15; d <= 30 && !sent.length; d++) {
+    await sendOptionalEmail(pension.id, held, day(d));
+    if ((await sendOptionalEmail(tax.id, mail(), day(d))).sent) sent.push(d);
+  }
+  expect(sent).toEqual([17]);
+  // Now a real sending counts: the held one waits its seven days.
+  expect(await sendOptionalEmail(pension.id, mail(), day(23))).toEqual({
+    sent: false,
+    block: 'not_due',
+  });
+  expect((await sendOptionalEmail(pension.id, mail(), day(24))).sent).toBe(
+    true
+  );
+});
+
+it('one that nobody ever tries does not stop the next one', async () => {
+  const c = await client('untried');
+  await recordPermission(c.userId, allow);
+  await plan(c, 'company_pension', '2027-01-15');
+  const tax = await plan(c, 'income_tax', '2027-01-17');
+  expect(tax.plannedOn).toBe('2027-01-22');
+  // The screen reads the day as it is now, not as it was saved.
+  const shown = (await optionalEmailsOf(c.userId, day(16))).find(
+    (r) => r.id === tax.id
+  );
+  expect(shown).toMatchObject({ plannedOn: '2027-01-17', movedReason: null });
+  expect((await sendOptionalEmail(tax.id, mail(), day(17))).sent).toBe(true);
+});
+
+it('a daily run tries them in the order of the handover', async () => {
+  const c = await client('order');
+  await recordPermission(c.userId, allow);
+  await plan(c, 'referral', '2027-01-10');
+  await plan(c, 'income_tax', '2027-01-15');
+  await plan(c, 'company_pension', '2027-01-15');
+  const mine = async (d: number) =>
+    (await optionalEmailsToTry(day(d)))
+      .filter((r) => r.userId === c.userId)
+      .map((r) => r.kind);
+  expect(await mine(14)).toEqual(['referral']);
+  expect(await mine(20)).toEqual(['company_pension', 'income_tax', 'referral']);
+  const results = [];
+  for (const r of await optionalEmailsToTry(day(20)))
+    if (r.userId === c.userId)
+      results.push((await sendOptionalEmail(r.id, mail(), day(20))).sent);
+  expect(results).toEqual([true, false, false]);
+});
+
+const optOutPut = (claimId: string, optedOut: boolean) =>
+  call('manager', `/claims/${claimId}/opt-out`, { optedOut, note: 'By phone' });
+
+it('only the client undoes an opt-out made by the link', async () => {
+  const c = await client('own-word');
+  await recordPermission(c.userId, allow);
+  // Staff wrote it down first; the link is still the client's own word.
+  expect((await optOutPut(c.claimId, true)).status).toBe(200);
+  expect((await contactHistoryOf(c.userId))!.permission.byStaff).toBe(true);
+  expect((await followLink(optionalOptOutToken(c.userId))).status).toBe(200);
+  expect((await contactHistoryOf(c.userId))!.permission.byStaff).toBe(false);
+  expect((await optOutPut(c.claimId, false)).status).toBe(409);
+  // A new entry of staff does not open the way either.
+  expect((await optOutPut(c.claimId, true)).status).toBe(200);
+  expect((await optOutPut(c.claimId, false)).status).toBe(409);
+  expect((await optionalPermission(c.userId)).state).toBe('opted_out');
+  expect(await ReviewInvitationService.refuses(c.claimId)).toBe(true);
+  await recordPermission(c.userId, allow);
+  expect((await optionalPermission(c.userId)).state).toBe('given');
+});
+
+it('the same for the review link', async () => {
+  const c = await client('review-link');
+  await recordPermission(c.userId, allow);
+  const byStaff = (optedOut: boolean) =>
+    ReviewInvitationService.setOptOut(
+      c.claimId,
+      { optedOut, note: 'By phone' },
+      { id: staff.manager }
+    );
+  await byStaff(true);
+  expect((await followLink(reviewOptOutToken(c.claimId))).status).toBe(200);
+  await byStaff(true);
+  await expect(byStaff(false)).rejects.toMatchObject({ status: 409 });
+  expect(await optionalPermission(c.userId)).toMatchObject({
+    state: 'opted_out',
+    from: 'review',
+  });
+});
+
+it('taking back a review opt-out brings no older permission back', async () => {
+  const c = await client('ask-again');
+  const review = (optedOut: boolean) =>
+    ReviewInvitationService.setOptOut(
+      c.claimId,
+      { optedOut, note: 'By phone' },
+      { id: staff.manager }
+    );
+  await recordPermission(c.userId, allow);
+  await review(true);
+  await review(false);
+  expect(await optionalPermission(c.userId)).toEqual({ state: 'not_given' });
+  expect(await ReviewInvitationService.refuses(c.claimId)).toBe(false);
+  expect(
+    (await contactHistoryOf(c.userId))!.entries.map((e) => e.code)
+  ).toContain('optional_ask_again');
+  // A permission from after the opt-out is the newer word and stays.
+  await review(true);
+  await recordPermission(c.userId, allow);
+  await review(false);
+  expect((await optionalPermission(c.userId)).state).toBe('given');
+});
+
+it('lists requests, a stopped claim and a withdrawal', async () => {
+  const c = await client('asked');
+  const bav = await claim(c.userId, {
+    caseType: 'vbl_refund',
+    status: 'draft',
+  });
+  const ask = async (claimId: string, text: string) =>
+    (
+      await db.transaction((tx: any) =>
+        openRequest(
+          tx,
+          { claimId, kind: 'correction', title: 'Passport', text },
+          { actorId: staff.manager, byClient: false } as never
+        )
+      )
+    ).request.id;
+  await ask(c.claimId, 'Please send page 2');
+  // Without an account the client knows of it by e-mail only.
+  await claimEmail([await ask(bav, 'Please send the contract')]);
+  const failed = await ask(bav, 'This e-mail failed');
+  await claimEmail([failed]);
+  await forgetEmail([failed]);
+  await recordSentMail(c.claimId, 'correction_request_emailed');
+  await recordSentMail(bav, 'claim_stopped_emailed');
+  await db.insert(contractWithdrawals).values({
+    claimId: bav,
+    userId: c.userId,
+    policyVersion: 'test',
+    declarationText: 'test',
+  });
+  const { entries } = (await contactHistoryOf(c.userId))!;
+  const row = (e: (typeof entries)[number]) =>
+    [e.direction, e.kind, e.code, e.text].join(' | ');
+  expect(entries.map(row).sort()).toEqual([
+    'in | ended | contract_withdrawal | ',
+    'out | message | claim_stopped_emailed | ',
+    'out | request | correction_request_emailed | ',
+    'out | request | request_opened | Passport: Please send page 2',
+    'out | request | request_opened | Passport: Please send the contract',
+  ]);
+  expect(
+    await db
+      .select({ id: clientRequestEvents.id })
+      .from(clientRequestEvents)
+      .innerJoin(
+        clientRequests,
+        eq(clientRequests.id, clientRequestEvents.requestId)
+      )
+      .where(inArray(clientRequests.claimId, [c.claimId, bav]))
+  ).toHaveLength(3);
+});
+
+it('a website request of another account stays with that account', async () => {
+  const [a, b] = [await client('lead-a'), await client('lead-b')];
+  const lead = (userId: string | null, email: string) => ({
+    type: 'gpr_guide',
+    email,
+    userId,
+    deliveryEmailSentAt: day(5),
+  });
+  await db
+    .insert(leads)
+    .values([
+      lead(b.userId, a.email),
+      lead(null, a.email.toUpperCase()),
+      lead(a.userId, `other-${a.email}`),
+    ] as never);
+  const guides = async (userId: string) =>
+    (await contactHistoryOf(userId))!.entries.filter((e) => e.kind === 'guide');
+  expect(await guides(a.userId)).toHaveLength(2);
+  expect(await guides(b.userId)).toHaveLength(1);
+  await db.delete(leads).where(sql`${leads.email} ilike ${`%${a.email}`}`);
 });
