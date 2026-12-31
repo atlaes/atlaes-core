@@ -33,7 +33,7 @@ import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { employerSchemeEvidence } from '../drizzle/schema/employer-evidence';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { claimCase } from '../services/client-updates/case-columns';
-import { payoutDecisions } from '../drizzle/schema/payout';
+import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
 import { payoutEmailLog } from '../drizzle/schema/payout-emails';
 import {
   serviceCardChoices,
@@ -53,6 +53,7 @@ import { decisionForChecks, taskKey } from '../services/service-checks/tasks';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { EMPLOYER_EMAIL_VERSION } from '../utils/service-check-texts';
 import { letterWorld } from '../test/letters';
+import { accountFriends } from './friend-referrals';
 import { accountOtherRefunds, serviceChecksAdmin } from './service-checks';
 
 const w = letterWorld({
@@ -535,6 +536,55 @@ it('a staff view of the account records no offer', async () => {
       .from(serviceEvents)
       .where(eq(serviceEvents.originClaimId, c.id))
   ).toHaveLength(0);
+});
+
+it('the card and "Refer a friend" each follow their own switch', async () => {
+  const c = await newCase({ status: 'completed' });
+  // Paid: a client with a finished refund may refer a friend.
+  await db.insert(payoutReleases).values({
+    claimId: c.id,
+    amountReceivedEur: '3000.00',
+    valueDate: today,
+    feeEur: '0',
+    lawFirmFeeEur: '0',
+    atlaesShareEur: '0',
+    clientAmountEur: '3000.00',
+    status: 'signed',
+    route: 'A',
+    signedAt: new Date(),
+    completedAt: new Date(),
+  } as never);
+  const friends = async (enabled: boolean) => {
+    await db.delete(opsSettings).where(eq(opsSettings.key, 'friend_referrals'));
+    if (enabled)
+      await db
+        .insert(opsSettings)
+        .values({ key: 'friend_referrals', value: { enabled } });
+    clearOpsSettingsCache();
+  };
+  const { accessToken } = AuthService.generateTokens({
+    userId: c.userId,
+    email: `client-${c.userId}@example.com`,
+    emailVerified: true,
+    role: 'user',
+  });
+  try {
+    for (const card of [false, true])
+      for (const friend of [false, true]) {
+        await setting(card ? { showCard: true } : null);
+        await friends(friend);
+        const res = await accountFriends.request('/', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const { referral } = (await res.json()) as any;
+        expect({
+          card: !!(await view(c))?.card,
+          friend: !!referral?.offered,
+        }).toEqual({ card, friend });
+      }
+  } finally {
+    await friends(false);
+  }
 });
 
 it('gives the German e-mail to clients only with a current approval', async () => {
