@@ -876,15 +876,20 @@ it('a request for another document stays open', async () => {
     accepts: 'text',
     text: 'Who certified it?',
   });
+  const signature = await ask(c, {
+    documentRole: 'certified_id_form',
+    accepts: 'signature',
+    text: 'Please sign again',
+  });
   await g.upload(c.user.id, c.claimId, 'certified_id_form');
   const rows = await db
     .select()
     .from(clientRequests)
     .where(eq(clientRequests.claimId, c.claimId));
   expect(rows.map((r: any) => r.id).sort()).toEqual(
-    [other, none, written].sort()
+    [other, none, written, signature].sort()
   );
-  expect(rows.map((r: any) => r.state)).toEqual(['open', 'open', 'open']);
+  expect(rows.map((r: any) => r.state)).toEqual(Array(4).fill('open'));
   expect(await play(c, '2027-01-11', 1)).toEqual([`2027-01-11 ${R1}`]);
 });
 

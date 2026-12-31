@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { and, asc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { onlyViewedClaim } from '../../utils/customer-view-context';
 import { clientDateOf } from '../../utils/client-due-date-rules';
@@ -281,8 +281,8 @@ export async function answerWithOrderPaper(
                 eq(clientRequests.claimId, claimId),
                 eq(clientRequests.documentRole, role),
                 eq(clientRequests.state, 'open'),
-                // Only a written answer is wanted: a file is none.
-                ne(clientRequests.accepts, 'text')
+                // A written answer or a signature is wanted: a file is none.
+                inArray(clientRequests.accepts, ['files', 'both'])
               )
             )
             .orderBy(asc(clientRequests.createdAt))
