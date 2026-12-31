@@ -14,6 +14,7 @@ import {
   type PayoutTransferReport,
   type RemovedPayoutLine,
 } from '../../drizzle/schema/payout-holds';
+import { isStoppedByAssignment } from './readiness';
 
 /**
  * How far the money of a release is, from what is recorded. 'funded': the
@@ -70,8 +71,9 @@ export async function openHolds(
 
 /**
  * The one place where a returned payment lets its release go again. Call it
- * after the hold was lifted; while another hold is open the release stays
- * stopped. `set` is written either way.
+ * after the hold was lifted; while another hold is open, or the release is
+ * stopped as a wrong assignment, it stays stopped. `set` is written either
+ * way. The caller holds the lock on the release.
  */
 export async function clearHeldAt(
   tx: any,
@@ -88,10 +90,14 @@ export async function clearHeldAt(
       )
     )
     .limit(1);
-  // MERGE: check U2's stop here
+  const [release] = await tx
+    .select({ assignmentStoppedAt: payoutReleases.assignmentStoppedAt })
+    .from(payoutReleases)
+    .where(eq(payoutReleases.id, releaseId));
+  const stays = !!other || isStoppedByAssignment(release);
   await tx
     .update(payoutReleases)
-    .set({ ...set, ...(other ? {} : { heldAt: null }), updatedAt: new Date() })
+    .set({ ...set, ...(stays ? {} : { heldAt: null }), updatedAt: new Date() })
     .where(eq(payoutReleases.id, releaseId));
 }
 

@@ -108,6 +108,7 @@ describe('the server', () => {
   };
   const facts: ReturnFacts = {
     signed: true,
+    assignmentStopped: false,
     otherHold: false,
     claimHeld: false,
     reviewOpen: false,
@@ -129,6 +130,7 @@ describe('the server', () => {
   it('refuses while anything else is open', () => {
     expect(authoriseProblem(row, facts, null)).toBeNull();
     for (const [over, text] of [
+      [{ assignmentStopped: true }, /paid twice by the sender/],
       [{ otherHold: true }, /bank change/],
       [{ signed: false }, /not signed/],
       [{ claimHeld: true }, /payout hold/],

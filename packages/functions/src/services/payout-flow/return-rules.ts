@@ -22,6 +22,8 @@ export interface ReturnCheck {
 
 export interface ReturnFacts {
   signed: boolean;
+  /** `isStoppedByAssignment` of the release (wrong-assignment.ts). */
+  assignmentStopped: boolean;
   otherHold: boolean;
   claimHeld: boolean;
   reviewOpen: boolean;
@@ -132,6 +134,8 @@ export function authoriseProblem(
   f: ReturnFacts,
   coverOn: string | null
 ): string | null {
+  if (f.assignmentStopped)
+    return 'This payout is stopped, because its payment may belong to another case or was paid twice by the sender. A manager decides that first, under “Does the payment belong to this case?”.';
   if (!r.checkedAt || !r.location)
     return 'Record first where the money is and how much came back.';
   if (r.location === 'unknown')

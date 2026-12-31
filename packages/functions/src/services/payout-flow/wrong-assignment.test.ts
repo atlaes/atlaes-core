@@ -5,6 +5,8 @@ const fine = {
   status: 'open',
   paidLines: 0,
   onwardTransferDate: null,
+  returnOpen: false,
+  returnShortfallEur: null,
   risk: null,
   laterPayout: false,
   invoicePaid: false,
@@ -20,6 +22,8 @@ describe('taking a payment back', () => {
   it.each([
     ['already_undone', { status: 'cancelled', paidLines: 1 }],
     ['transfer_open', { risk: 'A report is open', paidLines: 1 }],
+    ['return_open', { returnOpen: true, paidLines: 1 }],
+    ['return_short', { returnShortfallEur: '12.00' }],
     ['execution_begun', { paidLines: 1 }],
     ['execution_begun', { onwardTransferDate: '2026-12-01' }],
     ['small_refund_settled', { smallRefundSettled: true }],
@@ -35,6 +39,7 @@ describe('taking a payment back', () => {
     const r = { status: 'open', assignmentStopUncertain: false };
     expect(mustConfirmNothingSent(r, 0)).toBe(false);
     expect(mustConfirmNothingSent(r, 1)).toBe(true);
+    expect(mustConfirmNothingSent(r, 0, 1)).toBe(true);
     expect(mustConfirmNothingSent({ ...r, status: 'signed' }, 0)).toBe(true);
     expect(
       mustConfirmNothingSent({ ...r, assignmentStopUncertain: true }, 0)

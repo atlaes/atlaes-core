@@ -32,6 +32,7 @@ import {
 import {
   payoutInstructions,
   payoutReleaseHolds,
+  payoutReturns,
 } from '../../drizzle/schema/payout-holds';
 import {
   fundsReceipts,
@@ -89,6 +90,8 @@ const required = (text: string | null | undefined, message: string) => {
 export interface UndoProblem {
   code:
     | 'already_undone'
+    | 'return_open'
+    | 'return_short'
     | 'transfer_open'
     | 'execution_begun'
     | 'later_payout'
@@ -102,6 +105,10 @@ export function undoProblem(s: {
   /** Lines of the release the bank account of the firm already paid. */
   paidLines: number;
   onwardTransferDate: string | null;
+  /** A payment that came back is still worked on (returned-payments.ts). */
+  returnOpen: boolean;
+  /** What of it never came back, in euros. */
+  returnShortfallEur: string | number | null;
   /** `doublePaymentRisk`: a report or a replaced transfer is open. */
   risk: string | null;
   laterPayout: boolean;
@@ -114,6 +121,17 @@ export function undoProblem(s: {
       text: 'This assignment was already taken back.',
     };
   if (s.risk) return { code: 'transfer_open', text: s.risk };
+  // Its line is open again, so the money that left is not seen below.
+  if (s.returnOpen)
+    return {
+      code: 'return_open',
+      text: 'A payment of this payout came back, and that is not settled yet, so it cannot be taken back now. Everything stays stopped. To settle the returned payment first, a manager has to let this payout go on; stop it again before anything is sent.',
+    };
+  if (Number(s.returnShortfallEur ?? 0) > 0)
+    return {
+      code: 'return_short',
+      text: `${euro(s.returnShortfallEur!)} of this payout did not come back with the returned payment, so it cannot be taken back as if nothing had been sent. Everything that is left stays stopped. Settle the difference with the law firm.`,
+    };
   if (s.paidLines || s.onwardTransferDate)
     return {
       code: 'execution_begun',
@@ -137,11 +155,19 @@ export function undoProblem(s: {
   return null;
 }
 
-/** Whether a transfer might be under way that nobody has recorded. */
+/**
+ * Whether a transfer might be under way that nobody has recorded; also once
+ * a payment came back, whatever the payout says now.
+ */
 export const mustConfirmNothingSent = (
   r: { status: string; assignmentStopUncertain: boolean },
-  lines: number
-): boolean => r.status === 'signed' || lines > 0 || r.assignmentStopUncertain;
+  lines: number,
+  returns = 0
+): boolean =>
+  r.status === 'signed' ||
+  lines > 0 ||
+  returns > 0 ||
+  r.assignmentStopUncertain;
 
 export async function openStaffTask(
   tx: any,
@@ -200,6 +226,10 @@ async function facts(tx: any, s: Locked) {
       )
     )
     .limit(1);
+  const returns: { closedAt: Date | null }[] = await tx
+    .select({ closedAt: payoutReturns.closedAt })
+    .from(payoutReturns)
+    .where(eq(payoutReturns.releaseId, release.id));
   // The settlement belongs to the first small payout of the case.
   const [settled] = await tx
     .select({ id: smallRefundSettlements.id })
@@ -227,10 +257,13 @@ async function facts(tx: any, s: Locked) {
   return {
     receipts,
     issued,
+    returns: returns.length,
     problem: undoProblem({
       status: release.status,
       paidLines: lines.filter((l) => l.status === 'paid').length,
       onwardTransferDate: release.onwardTransferDate,
+      returnOpen: returns.some((x) => !x.closedAt),
+      returnShortfallEur: release.returnShortfallEur,
       risk,
       laterPayout: !!later,
       invoicePaid: issued.some((i) => i.status === 'paid'),
@@ -385,7 +418,7 @@ export class WrongAssignmentService {
     return db.transaction(async (tx: any) => {
       const s = await lockRelease(tx, claimId, releaseId);
       const { release } = s;
-      const { receipts, issued, problem } = await facts(tx, s);
+      const { receipts, issued, returns, problem } = await facts(tx, s);
       const [done] = await tx
         .select({ row: assignmentCorrections, by: users.email })
         .from(assignmentCorrections)
@@ -408,7 +441,11 @@ export class WrongAssignmentService {
         started: startedText(now),
         clientTold: now.clientTold,
         problem,
-        confirmNothingSent: mustConfirmNothingSent(release, s.lines.length),
+        confirmNothingSent: mustConfirmNothingSent(
+          release,
+          s.lines.length,
+          returns
+        ),
         correction: done
           ? {
               at: done.row.correctedAt.toISOString(),
@@ -680,10 +717,13 @@ export class WrongAssignmentService {
       await lockSettlements(tx);
       const s = await lockRelease(tx, claimId, releaseId);
       const { release, claim, lines } = s;
-      const { receipts, issued, problem } = await facts(tx, s);
+      const { receipts, issued, returns, problem } = await facts(tx, s);
       if (problem?.code === 'already_undone') return null;
       if (problem) throw new PayoutFlowError(problem.text, 409, problem.code);
-      if (mustConfirmNothingSent(release, lines.length) && !input.nothingSent)
+      if (
+        mustConfirmNothingSent(release, lines.length, returns) &&
+        !input.nothingSent
+      )
         throw new PayoutFlowError(
           'The client has signed, so the law firm may already be sending this payout. Check with the firm (and with SummitFX, if they convert it) and confirm that nothing was sent. Until then everything stays stopped.',
           409,

@@ -46,7 +46,7 @@ import { PayoutConfirmationService } from './confirmations';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
 import { clientDueCents, signedCents } from './due';
 import { PayoutMissingService } from './missing-payment';
-import { readinessGated } from './readiness';
+import { isStoppedByAssignment, readinessGated } from './readiness';
 import { clearHeldAt } from './release-holds';
 import {
   authoriseProblem,
@@ -59,6 +59,7 @@ import {
   type ReturnCheck,
 } from './return-rules';
 import { PayoutSummaryService } from './summary';
+import { showTask, WrongAssignmentService } from './wrong-assignment';
 import { PayoutFlowError, PayoutFlowService, type Actor } from './index';
 
 const cents = (v: string | number | null) => Math.round(Number(v ?? 0) * 100);
@@ -150,6 +151,7 @@ function facts(
   const mine = queueLines(s.lines, row);
   return {
     signed: s.release.status === 'signed',
+    assignmentStopped: isStoppedByAssignment(s.release),
     otherHold: s.holds.some((h) => !h.liftedAt && h.id !== row.holdId),
     claimHeld: !!s.claim.payoutHoldAt,
     reviewOpen:
@@ -200,7 +202,7 @@ export class ReturnedPaymentService {
         );
       const known = current?.transfers.some((t) => t.lineId === input.lineId);
       if (current && (!input.lineId || known || onward))
-        return { returnId: current.id, created: false };
+        return { returnId: current.id, created: false, stopped: null };
       const line = onward
         ? null
         : input.lineId
@@ -212,6 +214,14 @@ export class ReturnedPaymentService {
           'not_sent'
         );
 
+      // Before the line is open again: where the sender paid twice, nothing
+      // is sent again until a manager decided that (wrong-assignment.ts).
+      const stopped = await WrongAssignmentService.stopReturned(
+        tx,
+        claimId,
+        releaseId,
+        actor
+      );
       const now = new Date();
       let holdId = current?.holdId ?? null;
       if (!holdId) {
@@ -343,12 +353,13 @@ export class ReturnedPaymentService {
         `Payment returned, recorded by ${input.source === 'firm' ? 'the law firm' : 'customer service'} — ${reason}`,
         actor.id
       );
-      return { returnId: id!, created: true };
+      return { returnId: id!, created: true, stopped };
     });
+    await showTask(done.stopped);
     // Also on a repeat: the first try may have stopped half way.
     await this.settle(done.returnId);
     if (done.created) await PayoutEmailService.run(claimId);
-    return done;
+    return { returnId: done.returnId, created: done.created };
   }
 
   /** Where the money is and how much came back; can be corrected. */

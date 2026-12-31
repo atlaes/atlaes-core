@@ -572,6 +572,7 @@ export class OldProcessService {
     let lineId = releaseId ? null : (input.lineId ?? null);
     let invoiceErrors: string[] = [];
     let sent = false;
+    let cameBack = false;
     if (!releaseId && !lineId) {
       const any =
         (await liveReleases([claimId])).length ||
@@ -612,13 +613,13 @@ export class OldProcessService {
           .where(eq(assignmentCorrections.releaseId, releaseId));
         lineId = taken?.lineId ?? null;
       } catch (error) {
-        // Sent, wholly or in part: recorded, not undone. Every other refusal
-        // (a transfer nobody is sure about, the client's signature) stands.
-        if (
-          !(error instanceof PayoutFlowError) ||
-          error.code !== 'execution_begun'
-        )
-          throw error;
+        // Sent, wholly or in part: recorded, not undone. The same when it
+        // came back (returned-payments.ts): that is never sent again. Every
+        // other refusal (a transfer nobody is sure about, the client's
+        // signature) stands.
+        const code = error instanceof PayoutFlowError ? error.code : null;
+        cameBack = code === 'return_open' || code === 'return_short';
+        if (!cameBack && code !== 'execution_begun') throw error;
         sent = true;
       }
     }
@@ -690,8 +691,10 @@ export class OldProcessService {
         .filter((l) => l.kind === 'client' && l.status === 'paid')
         .reduce((s, l) => s + Math.round(Number(l.amount) * 100), 0);
       const detail = `The old process paid this refund already (${entryText(h.entry)}), and the sender paid it again: EUR ${Number(amount).toFixed(2)}, value date ${day}. This money belongs to the sender. ${
-        sent
-          ? `EUR ${(paid / 100).toFixed(2)} of it was already sent to the client: clarify how it is recovered. Nothing more is paid out, also when the bank returns a transfer.`
+        cameBack
+          ? 'It was already sent to the client, and a payment came back. Check under “Returned payment” how much of it is with the law firm. Nothing is sent to the client again.'
+          : sent
+            ? `EUR ${(paid / 100).toFixed(2)} of it was already sent to the client: clarify how it is recovered. Nothing more is paid out, also when the bank returns a transfer.`
           : 'It is not booked and not paid to the client.'
       } Arrange the return with the law firm and close this task when the money is back with the sender.`;
       const values = {
