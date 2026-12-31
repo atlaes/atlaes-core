@@ -69,6 +69,7 @@ async function newCase(caseType = 'drv_refund') {
   n++;
   const lastName = `Ww${tag}${String.fromCharCode(64 + n)}`;
   const vsnr = `${30 + n}030370W${700 + n}`;
+  const lawFirmRef = `${20000 + n}-26`;
   const [c] = await db
     .insert(claimsTable)
     .values({
@@ -78,6 +79,7 @@ async function newCase(caseType = 'drv_refund') {
       firstName: 'Test',
       lastName,
       vsnr,
+      lawFirmRef,
       lawFirmId: firmId,
       handlingRoute: 'law_firm',
     })
@@ -86,7 +88,7 @@ async function newCase(caseType = 'drv_refund') {
     id: c.id,
     lastName,
     row: (amount: string, day: string) =>
-      `${day};${day};ERSTATTUNG ${vsnr} ${lastName};DRV Bund;${amount}`,
+      `${day};${day};ERSTATTUNG AZ ${lawFirmRef} ${vsnr} Test ${lastName};DRV Bund;${amount}`,
   };
 }
 const HEAD = 'Buchungstag;Valuta;Verwendungszweck;Zahler;Betrag';
@@ -240,6 +242,7 @@ describe('bank statements', () => {
     expect(list.statements.find((s: any) => s.id === first.id).totals).toEqual({
       credits: 1133.33,
       booked: 1111.11,
+      outside: 0,
     });
 
     // The unreadable row is looked at and dismissed: all accounted for.

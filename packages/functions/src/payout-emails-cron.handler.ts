@@ -4,6 +4,7 @@
 // action also runs the engine at once, so the cron only catches timers.
 // After that, in the time that is left: matched releases whose Lexware
 // invoice is missing. A Lexware that hangs must not hold up the e-mails.
+import { OldProcessService } from './services/old-process';
 import { PayoutEmailService } from './services/payout-emails';
 import { PayoutFlowService } from './services/payout-flow';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
@@ -14,6 +15,12 @@ interface LambdaContext {
 }
 
 async function run(problem: NoteProblem, context?: LambdaContext) {
+  // First: a payout of somebody the old process paid sends no e-mail.
+  const oldProcess = await OldProcessService.sweep().catch((error: unknown) => {
+    logger.error('Old process check failed', toErrorMeta(error));
+    problem('Comparison with the old process', error);
+    return null;
+  });
   const emails = await PayoutEmailService.runDaily().catch((error: unknown) => {
     logger.error('Payout e-mails cron failed', toErrorMeta(error));
     problem('Payout e-mails', error);
@@ -31,7 +38,10 @@ async function run(problem: NoteProblem, context?: LambdaContext) {
       statusCode: 500,
       body: JSON.stringify({ error: 'Payout e-mails cron failed', invoices }),
     };
-  return { statusCode: 200, body: JSON.stringify({ ...emails, invoices }) };
+  return {
+    statusCode: 200,
+    body: JSON.stringify({ ...emails, invoices, oldProcess }),
+  };
 }
 
 export const handler = (_event: unknown, context?: LambdaContext) =>

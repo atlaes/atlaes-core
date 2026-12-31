@@ -13,11 +13,12 @@
  * record (item key `not_received:<release>`); the latest entry counts.
  */
 
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { refundFollowUps } from '../../drizzle/schema/payout-emails';
+import { claimCase } from '../client-updates/case-columns';
 import { OpsSettingsService } from '../ops-settings';
 import { nextBusinessDay } from '../working-days';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
@@ -132,13 +133,114 @@ export class PayoutMissingService {
   ): Promise<void> {
     const problem = PROBLEM_TEXT[input.problem ?? 'not_received'];
     const note = clip(input.note, 500);
-    const owner = input.by === 'staff' ? await this.who(input.actorId) : null;
+    // A report always has an owner: whoever takes it, the last owner, or the
+    // person who looks after the client.
+    const owner =
+      input.by === 'staff'
+        ? await this.who(input.actorId)
+        : ((await this.latest(claimId, releaseId))?.owner ??
+          (await this.defaultOwner(claimId)));
     await this.add(claimId, releaseId, {
       action: `${input.by === 'client' ? 'Client reported in the account' : 'Customer service marked as not received'}: ${problem}${note ? ` — ${note}` : ''}`,
       owner,
       nextFollowUpOn: await this.nextCheck(),
       actorId: input.actorId,
     });
+  }
+
+  /**
+   * The client or staff report the same missing payment again: it is noted
+   * on the open investigation. The same words, or none, within ten minutes (a
+   * second click) are noted once.
+   */
+  static async reportedAgain(
+    claimId: string,
+    releaseId: string,
+    input: {
+      by: 'client' | 'staff';
+      problem?: ProblemKind;
+      note?: string | null;
+      actorId: string | null;
+    }
+  ): Promise<void> {
+    const problem = PROBLEM_TEXT[input.problem ?? 'not_received'];
+    const note = clip(input.note, 500);
+    const what = `${problem}${note ? ` — ${note}` : ''}`;
+    const prev = await this.latest(claimId, releaseId);
+    if (
+      prev &&
+      (!note || prev.action?.endsWith(`: ${what}`)) &&
+      Date.now() - prev.createdAt.getTime() < 10 * 60_000
+    )
+      return;
+    await this.add(claimId, releaseId, {
+      action: `${input.by === 'client' ? 'Client reported again in the account' : 'Customer service noted a further report'}: ${what}`,
+      nextFollowUpOn:
+        prev?.nextFollowUpOn && prev.nextFollowUpOn >= todayBerlin()
+          ? prev.nextFollowUpOn
+          : await this.nextCheck(),
+      actorId: input.actorId,
+    });
+  }
+
+  /** A step on the investigation that is not a report (returned payment). */
+  static async noted(
+    claimId: string,
+    releaseId: string,
+    action: string,
+    actorId: string | null,
+    /** Repeated after a crash: an entry from then on is not made again. */
+    since?: string,
+    /** Nothing is left to follow up: no next date. */
+    last = false
+  ): Promise<void> {
+    const prev = await this.latest(claimId, releaseId);
+    const values = {
+      claimId,
+      itemKey: followUpKey(releaseId),
+      action: action.slice(0, 1000),
+      owner: prev?.owner ?? (await this.defaultOwner(claimId)),
+      nextFollowUpOn: last ? null : await this.nextCheck(),
+      createdBy: actorId,
+    };
+    await db.transaction(async (tx: any) => {
+      // Two runs at the same moment: the second one waits and finds it.
+      await tx
+        .select({ id: payoutReleases.id })
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .for('update');
+      if (since) {
+        const [made] = await tx
+          .select({ id: refundFollowUps.id })
+          .from(refundFollowUps)
+          .where(
+            and(
+              eq(refundFollowUps.claimId, claimId),
+              eq(refundFollowUps.itemKey, followUpKey(releaseId)),
+              eq(refundFollowUps.action, values.action),
+              gte(refundFollowUps.createdAt, new Date(since))
+            )
+          )
+          .limit(1);
+        if (made) return;
+      }
+      await tx
+        .insert(refundFollowUps)
+        .values({ ...values, createdAt: new Date() });
+    });
+  }
+
+  /** The person who looks after the client, else who gets payout alerts. */
+  private static async defaultOwner(claimId: string): Promise<string | null> {
+    const [c] = await db
+      .select({ owner: claimCase.communicationOwnerEmail })
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId))
+      .limit(1);
+    if (c?.owner) return c.owner;
+    const { payout_alert } = await OpsSettingsService.staffTaskOwners();
+    return this.who(payout_alert);
   }
 
   /** Full receipt confirmed: the follow-up ends (no next date). */

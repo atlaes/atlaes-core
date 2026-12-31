@@ -88,7 +88,8 @@ const GPR: MenuGroup[] = [
         badge: 'payouts',
         badgeHref: '/payouts?focus=attention',
       },
-      // Goes when Claims has the view of missing refund documents.
+      // The list is under Claims (/claims/missing-documents). This entry goes
+      // when the views of Claims are built.
       {
         key: 'outstanding-documents',
         label: 'Outstanding documents',

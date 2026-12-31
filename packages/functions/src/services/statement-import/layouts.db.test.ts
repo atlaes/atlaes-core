@@ -650,6 +650,7 @@ async function newCase(firmId: string) {
   n++;
   const lastName = `Ly${tag}${String.fromCharCode(65 + (n % 26))}${String.fromCharCode(65 + Math.floor(n / 26))}`;
   const vsnr = `${10 + (n % 80)}050590L${100 + n}`;
+  const lawFirmRef = `${20000 + n}-26`;
   const [c] = await db
     .insert(claimsTable)
     .values({
@@ -659,11 +660,12 @@ async function newCase(firmId: string) {
       firstName: 'Test',
       lastName,
       vsnr,
+      lawFirmRef,
       lawFirmId: firmId,
       handlingRoute: 'law_firm',
     })
     .returning();
-  return { id: c.id, text: `${vsnr} ${lastName}` };
+  return { id: c.id, text: `AZ ${lawFirmRef} ${vsnr} Test ${lastName}` };
 }
 
 const xlsxRow = (cells: Cell[], r: number) =>

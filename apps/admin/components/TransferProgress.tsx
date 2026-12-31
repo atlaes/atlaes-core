@@ -616,7 +616,7 @@ function OnwardForm({
             disabled={busy}
             onClick={() => {
               const reason = window.prompt(
-                'The payment came back? The client will see that it is being checked, and the confirmation is withdrawn. What happened:'
+                'The payment came back? The payout is stopped until a manager allows a new payment. The client sees that it is being checked. What happened:'
               );
               if (reason?.trim()) onReturned(reason.trim());
             }}

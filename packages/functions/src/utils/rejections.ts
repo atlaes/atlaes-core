@@ -1,0 +1,109 @@
+/**
+ * Rejections by the pension office: reasons, next actions, the three
+ * choices about the objection deadline and when it alarms (launch handover
+ * v1.2 ch. 06, "Record a DRV rejection"). Pure.
+ */
+
+import { addDaysIso, type IsoDate } from '../services/payout-flow/deadlines';
+
+export const REJECTION_REASONS = [
+  'pension_entitlement',
+  'waiting_period',
+  'disputed_entitlement',
+  'no_contributions',
+  'missing_documents',
+  'previous_refund',
+  'other',
+] as const;
+export type RejectionReason = (typeof REJECTION_REASONS)[number];
+
+export const REASON_LABELS: Record<RejectionReason, string> = {
+  pension_entitlement: 'Future pension entitlement',
+  waiting_period: 'Waiting period incomplete',
+  disputed_entitlement: 'Voluntary insurance or disputed entitlement',
+  no_contributions: 'No refundable contributions',
+  missing_documents: 'Missing documents',
+  previous_refund: 'Previous refund',
+  other: 'Other or unclear grounds',
+};
+
+export const NEXT_ACTIONS = [
+  'explain_close',
+  'schedule_resubmission',
+  'refer',
+  'request_evidence',
+] as const;
+export type NextAction = (typeof NEXT_ACTIONS)[number];
+
+export const NEXT_ACTION_LABELS: Record<NextAction, string> = {
+  explain_close: 'Explain the decision and close the claim',
+  schedule_resubmission:
+    'Submit the application again after the waiting period',
+  refer: 'Have the decision assessed',
+  request_evidence: 'Get the missing evidence',
+};
+
+/** What may follow a reason; the first is the one the handover names. */
+export const ACTIONS_OF: Record<RejectionReason, readonly NextAction[]> = {
+  pension_entitlement: ['explain_close', 'refer'],
+  waiting_period: ['schedule_resubmission', 'refer', 'explain_close'],
+  disputed_entitlement: ['refer', 'request_evidence', 'explain_close'],
+  no_contributions: ['request_evidence', 'refer', 'explain_close'],
+  missing_documents: ['request_evidence', 'refer', 'explain_close'],
+  previous_refund: ['explain_close', 'refer'],
+  other: ['refer', 'request_evidence', 'explain_close'],
+};
+
+export const DISPOSITIONS = [
+  'under_review',
+  'no_objection',
+  'objection_submitted',
+] as const;
+export type Disposition = (typeof DISPOSITIONS)[number];
+
+export const DISPOSITION_LABELS: Record<Disposition, string> = {
+  under_review: 'Under review',
+  no_objection: 'No objection required',
+  objection_submitted: 'Objection submitted',
+};
+
+/** Calendar days before the deadline from which it is urgent. */
+export const DEADLINE_ALERT_DAYS = 14;
+
+/**
+ * Where the monitoring of a deadline stands. Only the three choices and
+ * "not a rejection" end it: the claim's status plays no part.
+ */
+export type DeadlineAlert =
+  /** Nobody entered the verified dates. */
+  | 'unverified'
+  | 'passed'
+  | 'near'
+  | 'monitoring'
+  /** Monitoring of this deadline is over. */
+  | 'closed';
+
+export function deadlineAlert(
+  r: {
+    state: string;
+    disposition: string | null;
+    objectionDeadline: IsoDate | null;
+    deadlineVerifiedAt: Date | null;
+  },
+  today: IsoDate
+): DeadlineAlert {
+  if (
+    r.state === 'dismissed' ||
+    r.disposition === 'no_objection' ||
+    r.disposition === 'objection_submitted'
+  )
+    return 'closed';
+  if (!r.objectionDeadline || !r.deadlineVerifiedAt) return 'unverified';
+  if (r.objectionDeadline < today) return 'passed';
+  return r.objectionDeadline <= addDaysIso(today, DEADLINE_ALERT_DAYS)
+    ? 'near'
+    : 'monitoring';
+}
+
+export const isUrgent = (a: DeadlineAlert) =>
+  a === 'unverified' || a === 'near' || a === 'passed';

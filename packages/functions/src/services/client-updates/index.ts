@@ -75,6 +75,7 @@ import {
   DEFAULT_COMMUNICATION_OWNER,
   isClientUpdateCase,
   isClosedCase,
+  OFFICE_REJECTION_STOP,
   shownOfficeAction,
   openPromiseOf,
   SEND_RESPONSE_LABEL,
@@ -84,6 +85,12 @@ import {
   updatesOff,
   type ClaimCaseRow,
 } from './case-columns';
+import {
+  hasRecordedRejection,
+  rejectionIsInternal,
+} from '../drv-rejections/lookup';
+import { publishedRejections, sentInError } from '../drv-rejections/published';
+import type { ClientStatus } from '../drv-rejections/texts';
 import { claimEndings, type ClaimEnding } from './ended-by';
 import { REVIEW_NOTE, waitingLead, waitingNote } from '../identity-window/copy';
 import {
@@ -141,13 +148,18 @@ import {
   supportedScheduled,
   switchVariables,
   templateProblem,
+  REJECTED_HELD,
   WAITING_HELD,
   type TemplateFacts,
 } from './applicable-templates';
 import { promisedDates, promiseOfText, promiseVariable } from './promise';
 import { shownBeforeRule } from './shown-dates';
 import { personalSigner, takeoverProblem } from './takeover';
-import { EVIDENCE_CHECKED, dispatchProblems } from './send-checks';
+import {
+  EVIDENCE_CHECKED,
+  OFFICE_REJECTED,
+  dispatchProblems,
+} from './send-checks';
 import {
   putReviewer,
   resolveReviewer,
@@ -256,6 +268,8 @@ const DISCARDED_PROMISE = '__discardedPromise';
 /** A refund decision is on the case, and nobody has verified it yet. */
 async function decisionWaits(row: ClaimCaseRow): Promise<boolean> {
   if (!isClientUpdateCase(row)) return false;
+  // Nor may a draft say "we are still waiting" once the office rejected.
+  if (await hasRecordedRejection(row.id)) return true;
   const [waiting] = await db
     .select({ id: payoutDecisions.id })
     .from(payoutDecisions)
@@ -310,7 +324,9 @@ function visibleOfficeAction(row: ClaimCaseRow): NextOfficeAction | null {
 
 /** When and why the sequence stopped; a mere closing gives way to an event. */
 function stopPatch(row: ClaimCaseRow, at: Date, reason: string) {
-  return row.clientUpdateStoppedAt && !stoppedByClosing(row)
+  return row.clientUpdateStoppedAt &&
+    !stoppedByClosing(row) &&
+    row.clientUpdateStopReason !== OFFICE_REJECTION_STOP
     ? {}
     : { clientUpdateStoppedAt: at, clientUpdateStopReason: reason };
 }
@@ -505,6 +521,8 @@ export interface AccountPanel {
     subject: string;
     body: string;
     template: string | null;
+    /** The day we found that this message was wrong. */
+    sentInErrorOn: IsoDate | null;
   }>;
   documents: Array<{
     id: string;
@@ -516,6 +534,15 @@ export interface AccountPanel {
     createdAt: Date | null;
     url: string | null;
   }>;
+  /** The pension office rejected it and the client was told so. */
+  rejection: {
+    status: ClientStatus;
+    label: string;
+    heading: string;
+    paragraphs: string[];
+    promisedDate: IsoDate | null;
+    documentUrl: string | null;
+  } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -626,6 +653,7 @@ export class ClientUpdatesService {
         !!(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
       decisionOnFile: !!row.decisionReceivedAt,
       decisionWaiting: await decisionWaits(row),
+      officeRejected: await hasRecordedRejection(row.id),
       contacts,
       // Reviews finished before 30 Dec 2026 did not record the outcome.
       review: review
@@ -1298,7 +1326,11 @@ export class ClientUpdatesService {
     await syncCallTasks(db, claimId, { actorId: actor?.id });
     const byStatus = reason === 'rejected' || reason === 'completed';
     // The client's own stop or withdrawal outranks every earlier reason.
-    if (!row.clientUpdateStoppedAt || !byStatus)
+    if (
+      !row.clientUpdateStoppedAt ||
+      !byStatus ||
+      row.clientUpdateStopReason === OFFICE_REJECTION_STOP
+    )
       await this.patchCase(claimId, {
         clientUpdateStoppedAt: row.clientUpdateStoppedAt ?? new Date(),
         clientUpdateStopReason: reason,
@@ -1307,6 +1339,47 @@ export class ClientUpdatesService {
       keepContactDrafts: true,
     });
     await this.audit(actor, 'client_updates_case_closed', claimId, { reason });
+  }
+
+  /**
+   * A rejection was recorded (services/drv-rejections): the routine updates
+   * and calls end while it is worked on. Drafts for a specific contact and
+   * a promised date stay.
+   */
+  static async onOfficeRejection(claimId: string, actor: Actor): Promise<void> {
+    const row = await this.requireCase(claimId);
+    if (!isClientUpdateCase(row)) return;
+    if (!row.clientUpdateStoppedAt)
+      await this.patchCase(claimId, {
+        clientUpdateStoppedAt: new Date(),
+        clientUpdateStopReason: OFFICE_REJECTION_STOP,
+      });
+    await syncCallTasks(db, claimId, { actorId: actor.id });
+    await this.cancelOpenTasks(claimId, 'rejected by the pension office', {
+      keepContactDrafts: true,
+    });
+    await this.audit(actor, 'client_updates_office_rejection', claimId, {});
+  }
+
+  /** It was no rejection after all: the updates go on. */
+  static async onOfficeRejectionUndone(
+    claimId: string,
+    actor: Actor
+  ): Promise<void> {
+    const row = await this.requireCase(claimId);
+    if (row.clientUpdateStopReason !== OFFICE_REJECTION_STOP) return;
+    await this.patchCase(claimId, {
+      clientUpdateStoppedAt: null,
+      clientUpdateStopReason: null,
+      ...(row.submissionDate && !row.nextClientUpdateDue
+        ? { nextClientUpdateDue: initialNextUpdateDue(todayIso()) }
+        : {}),
+      ...((await this.reviewWasCancelled(claimId))
+        ? { seniorReviewTaskCreatedAt: null }
+        : {}),
+    });
+    await syncCallTasks(db, claimId, { actorId: actor.id });
+    await this.audit(actor, 'client_updates_resumed', claimId, {});
   }
 
   /**
@@ -1324,6 +1397,11 @@ export class ClientUpdatesService {
     await syncCallTasks(db, claimId, { actorId: actor?.id });
     const row = await this.requireCase(claimId);
     if (!row.clientUpdateStoppedAt || !stoppedByClosing(row)) return;
+    // Opened again with the rejection still on it: nothing routine yet.
+    if (await hasRecordedRejection(claimId))
+      return this.patchCase(claimId, {
+        clientUpdateStopReason: OFFICE_REJECTION_STOP,
+      });
     await this.patchCase(claimId, {
       clientUpdateStoppedAt: null,
       clientUpdateStopReason: null,
@@ -2880,7 +2958,9 @@ export class ClientUpdatesService {
       return {
         sent: false,
         problems: [
-          'The waiting sequence has stopped (decision/funds recorded); use the A1–A3 mails',
+          row.clientUpdateStopReason === OFFICE_REJECTION_STOP
+            ? OFFICE_REJECTED
+            : 'The waiting sequence has stopped (decision/funds recorded); use the A1–A3 mails',
         ],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
@@ -2952,6 +3032,7 @@ export class ClientUpdatesService {
       customerTaskOpen,
       decisionOnFile: facts.decisionOnFile,
       decisionWaiting: facts.decisionWaiting,
+      officeRejected: facts.officeRejected,
       otherDrafts: tasks.filter(
         (t) =>
           t.id !== task.id &&
@@ -3062,10 +3143,15 @@ export class ClientUpdatesService {
       // The field is filled in for every text with a date, receipts too.
       isRoutineAcknowledgement(template);
     // The promised date, or the one the client has already. On a closed
-    // case the news is out, and nothing new can be promised.
+    // case the news is out, and nothing new can be promised. The same while
+    // a rejection is worked on, where a new date may be promised; a receipt
+    // is no news.
+    const newsIsOut =
+      isClosedCase(row) ||
+      (row.clientUpdateStopReason === OFFICE_REJECTION_STOP && !routine);
     const nextDue: IsoDate | null =
-      promise.date ?? (isClosedCase(row) ? null : row.nextClientUpdateDue);
-    const moves = !!promise.date || isClosedCase(row);
+      promise.date ?? (newsIsOut ? null : row.nextClientUpdateDue);
+    const moves = !!promise.date || newsIsOut;
 
     await db.transaction(async (tx: any) => {
       await tx
@@ -3585,7 +3671,11 @@ export class ClientUpdatesService {
       /** Templates staff may switch a draft to (what is on file). */
       applicableTemplates: applicableTemplates(facts),
       /** Why the "still waiting" texts are missing from that list. */
-      templatesHeldReason: facts.decisionWaiting ? WAITING_HELD : null,
+      templatesHeldReason: facts.decisionWaiting
+        ? facts.officeRejected
+          ? REJECTED_HELD
+          : WAITING_HELD
+        : null,
       case: {
         claimId: row.id,
         claimant: claimantName(row),
@@ -3950,6 +4040,25 @@ export class ClientUpdatesService {
         url: await withUrl(d.document.s3Key),
       });
 
+    // A rejection, once its explanation was sent; a refund decision the
+    // client can see comes first.
+    const rejections = await publishedRejections(row.id);
+    const wrong = await sentInError(row.id);
+    for (const { document: d } of rejections)
+      if (d && !documentsOut.some((o) => o.id === d.id))
+        documentsOut.push({
+          id: d.id,
+          fileName: d.fileName,
+          fileType: d.fileType,
+          fileSize: d.fileSize,
+          kind: 'letter',
+          role: 'drv_rejection',
+          createdAt: d.createdAt,
+          url: await withUrl(d.s3Key),
+        });
+    const told =
+      stage === 'decision' || stage === 'payout' ? undefined : rejections[0];
+
     const identity: IdentityStepView =
       stage === 'preparing' && !stopped && !closed
         ? await identityStepView(row)
@@ -3958,10 +4067,16 @@ export class ClientUpdatesService {
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it. Nor a date that is
     // only planned: no e-mail with it has gone out, unless the client saw it
-    // already before this rule came.
+    // already before this rule came. Nor while the case is held at the law
+    // firm: a new date follows when that ends (next-update-task.ts).
+    // What a recorded rejection changes shows once the client was told.
+    const internal =
+      row.clientUpdateStopReason === OFFICE_REJECTION_STOP &&
+      (await rejectionIsInternal(row.id));
     const nextUpdateDate =
-      row.clientUpdateStoppedAt ||
+      (row.clientUpdateStoppedAt && !internal) ||
       updatesOff(row) ||
+      heldAtFirm(row) ||
       (row.nextClientUpdateDue ?? '') < todayBerlin() ||
       !(
         (await this.promiseWasSent(db, row)) ||
@@ -4062,8 +4177,24 @@ export class ClientUpdatesService {
         subject: t.sentSubject ?? '',
         body: t.sentBody ?? '',
         template: t.templateKey,
+        sentInErrorOn: wrong.get(t.id) ?? null,
       })),
       documents: documentsOut,
+      rejection: told
+        ? {
+            status: told.status,
+            label: told.label,
+            heading: told.heading,
+            paragraphs: told.paragraphs,
+            // A day that passed is staff's to settle, as above.
+            promisedDate:
+              heldAtFirm(row) || (told.promisedDate ?? '') < todayBerlin()
+                ? null
+                : told.promisedDate,
+            documentUrl:
+              documentsOut.find((d) => d.id === told.document?.id)?.url ?? null,
+          }
+        : null,
     };
   }
 

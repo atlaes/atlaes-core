@@ -414,3 +414,13 @@ export function illustrationOf(q: PayoutQuote | null) {
 /** "1.5%" / "1.0%" / "0.7%" */
 export const tierText = (q: Pick<PayoutQuote, 'tier'>) =>
   `${(q.tier * 100).toFixed(1)}%`;
+
+/** After a transfer that came back short; null when nothing is missing. */
+export function notReturnedText(t: {
+  amountEur: number;
+  notReturnedEur?: number;
+}): string | null {
+  const missing = t.notReturnedEur ?? 0;
+  if (!(missing > 0)) return null;
+  return `Your payout is ${eur(t.amountEur)} instead of ${eur(t.amountEur + missing)}: an earlier transfer came back, and ${eur(missing)} of it did not come back with it (for example because of bank charges).`;
+}

@@ -87,6 +87,9 @@ interface TypeFilter {
  * "Other task") is under All tasks. A filter whose types do not exist is
  * not offered.
  */
+/** Also found under Rejections, as the letter behind them is. */
+export const REJECTION_TYPES = ['rejection_review', 'objection_deadline'];
+
 const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'customer_updates',
@@ -111,7 +114,7 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'drv_letters',
     label: 'DRV letters',
-    types: ['drv_letter', 'letter_original'],
+    types: ['drv_letter', 'letter_original', ...REJECTION_TYPES],
   },
   {
     key: 'payments',
@@ -140,7 +143,7 @@ export function filtersOf(t: FilterFacts): string[] {
   return [
     ...TYPE_FILTERS.filter((f) => f.types.includes(t.type)).map((f) => f.key),
     ...(t.isNew ? ['new'] : []),
-    ...(t.rejection ? ['rejections'] : []),
+    ...(t.rejection || REJECTION_TYPES.includes(t.type) ? ['rejections'] : []),
     ...(t.covered ? ['cover'] : []),
   ];
 }

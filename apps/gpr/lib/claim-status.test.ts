@@ -22,6 +22,27 @@ describe('claim list label', () => {
     expect(claimStatusLabel({ status: 'rejected' })).toBe('Requires Attention');
   });
 
+  it('an explained rejection reads as in the account, open or closed', () => {
+    const rejection = { status: 'closed', label: 'Refund application closed' };
+    for (const claim of [
+      { status: 'submitted', accountStatus: 'submitted', rejection },
+      { status: 'rejected', accountStatus: 'closed', rejection },
+    ] as const) {
+      expect(claimStatusLabel(claim)).toBe('Refund application closed');
+      expect(claimNotice(claim)).toMatchObject({
+        title: 'Refund application closed',
+        account: true,
+      });
+    }
+    expect(
+      claimStatusLabel({
+        status: 'rejected',
+        accountStatus: 'stopped',
+        rejection,
+      })
+    ).toBe('Stopped');
+  });
+
   it('a rejected claim asks for nothing', () => {
     expect(
       claimStatusLabel({ status: 'rejected', accountStatus: 'closed' })

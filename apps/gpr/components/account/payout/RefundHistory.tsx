@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import payoutApi, { type RefundHistoryEntry } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
+import { RefundDocuments } from './RefundDocuments';
 import { HISTORY_COPY as T, eur } from './copy';
 import { RECEIVED_COPY, historyStatus } from './status';
 
@@ -77,37 +78,39 @@ function Documents({
 }) {
   const t = h.transfer;
   if (!t) return null;
+  // From before the payment summary: the published confirmations.
   const parts = t.summary
-    ? [1]
+    ? []
     : t.confirmations.length
       ? t.confirmations.map((c) => c.part)
       : t.hasReceipt
         ? [1]
         : [];
   return (
-    <span className="pay-doc-links">
-      <button
-        type="button"
-        className="pay-link"
-        onClick={() => onOpen(() => payoutApi.signedZeUrl(h.releaseId))}
-      >
-        {RECEIVED_COPY.download}
-      </button>
-      {parts.map((part) => (
-        <button
-          key={part}
-          type="button"
-          className="pay-link"
-          onClick={() =>
-            onOpen(() => payoutApi.transferReceiptUrl(h.releaseId, part))
-          }
-        >
-          {t.summary ? RECEIVED_COPY.summary : RECEIVED_COPY.confirmation}
-          {!t.summary && t.parts.length > 1
-            ? ` (${part} of ${t.parts.length})`
-            : ''}
-        </button>
-      ))}
-    </span>
+    <>
+      <RefundDocuments
+        releaseId={h.releaseId}
+        summary={t.summary}
+        heading={false}
+        onOpen={onOpen}
+      />
+      {parts.length ? (
+        <span className="pay-doc-links">
+          {parts.map((part) => (
+            <button
+              key={part}
+              type="button"
+              className="pay-link"
+              onClick={() =>
+                onOpen(() => payoutApi.transferReceiptUrl(h.releaseId, part))
+              }
+            >
+              {RECEIVED_COPY.confirmation}
+              {t.parts.length > 1 ? ` (${part} of ${t.parts.length})` : ''}
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </>
   );
 }

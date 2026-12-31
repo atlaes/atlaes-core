@@ -28,6 +28,8 @@ export interface DispatchCheckInput {
   decisionOnFile: boolean;
   /** A decision nobody has verified yet: internal, not for the client. */
   decisionWaiting: boolean;
+  /** What came is a recorded rejection, no refund decision. */
+  officeRejected?: boolean;
   /** Why the template does not fit the case (draftProblem). */
   templateProblem: string | null;
   templateTitle: string;
@@ -120,6 +122,9 @@ export const saysWaiting = (body: string): boolean =>
 export const DECISION_WAITS =
   'A refund decision on this case has not been checked yet: verify and publish it, or reject it, then send this update';
 
+export const OFFICE_REJECTED =
+  'The pension office rejected this application, so routine updates have stopped. Write to the client under “DRV rejection” on the claim';
+
 export function dispatchProblems(i: DispatchCheckInput): string[] {
   const problems: string[] = [];
   const body = i.body.replace(/[’‘]/g, "'");
@@ -149,7 +154,7 @@ export function dispatchProblems(i: DispatchCheckInput): string[] {
     );
   // Routine updates report "no news", whatever staff changed in them.
   if (i.decisionWaiting && (WAITING.includes(i.template) || saysWaiting(body)))
-    problems.push(DECISION_WAITS);
+    problems.push(i.officeRejected ? OFFICE_REJECTED : DECISION_WAITS);
   if (i.customerTaskOpen && NOTHING_TO_DO.test(body))
     problems.push(
       'The text says there is nothing to do while a customer task is open'

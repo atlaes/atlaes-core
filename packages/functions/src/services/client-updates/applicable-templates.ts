@@ -35,6 +35,8 @@ export interface TemplateFacts {
   decisionOnFile: boolean;
   /** A decision nobody has verified yet (internal). */
   decisionWaiting: boolean;
+  /** What came is a recorded rejection, no refund decision. */
+  officeRejected?: boolean;
   /** Newest first, as listContacts gives them. */
   contacts: ContactEvidence[];
   /** The last finished six-month review; null: none yet. */
@@ -122,6 +124,9 @@ const SAYS_WAITING: ClientUpdateTemplate[] = [...WAITING, 'M5', 'M6A'];
 export const WAITING_HELD =
   'A refund decision waits to be checked: texts that say we are still waiting are not offered until it is published or rejected.';
 
+export const REJECTED_HELD =
+  'The pension office rejected this application: texts that say we are still waiting are not offered. Write to the client under “DRV rejection” on the claim.';
+
 /** Why this template does not fit the case; null: it may be used. */
 export function templateProblem(
   template: ClientUpdateTemplate,
@@ -130,7 +135,9 @@ export function templateProblem(
   if (WAITING.includes(template) && f.decisionOnFile)
     return 'a decision is on file, and this text says we are waiting for one';
   if (f.decisionWaiting && SAYS_WAITING.includes(template))
-    return 'a refund decision waits to be checked; publish or reject it first';
+    return f.officeRejected
+      ? 'the pension office rejected the application, and this text says we are waiting for its decision'
+      : 'a refund decision waits to be checked; publish or reject it first';
   const sixMonths =
     !!f.submissionDate && isFortnightlyPhase(f.submissionDate, f.today);
   switch (template) {

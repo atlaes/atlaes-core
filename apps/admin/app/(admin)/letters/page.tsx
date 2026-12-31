@@ -52,6 +52,7 @@ import {
   inputClass,
   type Tone,
 } from '@/components/ui';
+import { LetterRejectionPanel } from '@/components/RejectionCard';
 
 /**
  * The one queue for DRV letters of every route (handover ch. 05): Needs
@@ -472,6 +473,11 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
         )}
         {l.decisionPublishedAt && <DuplicateHint letter={l} />}
         <InternalReview letter={l} passage={passage} />
+        <LetterRejectionPanel
+          letterId={l.id}
+          reads={l.letterType === 'rejection'}
+          onChanged={refresh}
+        />
         {can.nextStep && <NextStep letter={l} />}
         {can.handOver && (
           <OutsideForm item="letter" id={l.id} onChanged={refresh} />

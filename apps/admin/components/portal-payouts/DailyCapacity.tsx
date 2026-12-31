@@ -308,8 +308,8 @@ function Correction({
           checked={kind === 'not_sent'}
           onChange={() => setKind('not_sent')}
         />
-        Die Überweisung wurde nicht ausgeführt oder kam zurück. Sie wird wieder
-        geöffnet und ATLAES wird informiert.
+        Die Überweisung wurde nicht ausgeführt oder kam zurück. ATLAES wird
+        informiert.
       </label>
       <label className="flex flex-col gap-1">
         Was ist passiert?

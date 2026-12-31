@@ -102,6 +102,8 @@ const REVIEW_TYPES = [
   'firm_release',
   'drv_letter',
   'letter_original',
+  'rejection_review',
+  'objection_deadline',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -162,6 +164,14 @@ export function taskTarget(
     };
   if (t.source?.type === 'letter_text')
     return { path: `/letters/${t.source.id}`, hash: '', label: 'Open letter' };
+  if (t.source?.type === 'drv_rejection')
+    return t.claim
+      ? {
+          path: `/claims/${t.claim.id}`,
+          hash: 'rejection',
+          label: 'Open rejection',
+        }
+      : { path: '/letters', hash: '', label: 'Open letters' };
   if (t.source?.type === 'lead')
     return {
       path: `/eligibility-leads?lead=${t.source.id}`,

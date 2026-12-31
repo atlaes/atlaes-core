@@ -24,8 +24,7 @@ import { trustFiles } from '../services/statement-import/test-layout';
 
 const today = todayBerlin();
 const w = letterWorld();
-const { call, clientLetter, handoff, letterOf, newCase, one, queue, taskOf } =
-  w;
+const { call, clientLetter, handoff, letterOf, one, queue, taskOf } = w;
 const has = (page: any, id: string) =>
   page.letters.some((l: { id: string }) => l.id === id);
 
@@ -51,6 +50,12 @@ afterAll(async () => {
 });
 
 beforeEach(trustFiles);
+
+let cases = 0;
+const newCase = async () => {
+  const az = `${40000 + ++cases}-26`;
+  return { ...(await w.newCase({ lawFirmRef: az })), az };
+};
 
 describe('letters', () => {
   it('stay open until the acknowledgement and start nothing', async () => {
@@ -228,6 +233,7 @@ describe('payments', () => {
     expect(again.lines[0].status).toBe('duplicate');
     const assign = await call('manager', 'POST', `${base}/assign`, {
       claimId: c.id,
+      note: 'Name in the bank letter',
     });
     expect(assign.status).toBeGreaterThanOrEqual(400);
     expect(
@@ -359,7 +365,7 @@ describe('payments', () => {
     expect((await mark(outside, 'case_manager')).status).toBe(200);
     // Clearly its case, but the same amount as the payment outside.
     const second = await upload(
-      `29.12.26;29.12.26;ERSTATTUNG ${c.vsnr} ${c.lastName};DRV Bund;833,33`,
+      `29.12.26;29.12.26;ERSTATTUNG AZ ${c.az} Mei ${c.lastName};DRV Bund;833,33`,
       'konto7.csv'
     );
     const { id } = second.lines[0];
@@ -387,7 +393,7 @@ describe('payments', () => {
   it('stay as they are when their upload is undone', async () => {
     const c = await newCase();
     const rows = [
-      `27.12.26;27.12.26;ERSTATTUNG ${c.vsnr} ${c.lastName};DRV Bund;944,44`,
+      `27.12.26;27.12.26;ERSTATTUNG AZ ${c.az} Mei ${c.lastName};DRV Bund;944,44`,
       `27.12.26;27.12.26;ERSTATTUNG ZWEI ${w.tag};DRV Bund;955,55`,
     ].join('\n');
     const { id: importId, lines } = await upload(rows, 'konto8.csv');
@@ -447,7 +453,7 @@ describe('payments', () => {
   it('are refused when booked to a case', async () => {
     const c = await newCase();
     const r = await upload(
-      `22.12.26;22.12.26;ERSTATTUNG ${c.vsnr} ${c.lastName};DRV Bund;500,00`,
+      `22.12.26;22.12.26;ERSTATTUNG AZ ${c.az} Mei ${c.lastName};DRV Bund;500,00`,
       'konto3.csv'
     );
     const { id, status } = r.lines[0];

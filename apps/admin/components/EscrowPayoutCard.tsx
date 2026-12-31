@@ -53,6 +53,7 @@ import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
 import { PayoutReleaseDetail } from './PayoutReleaseDetail';
 import { useCan } from '@/contexts/AuthContext';
+import { ReviewInvitationPanel } from './ReviewInvitationPanel';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
@@ -83,6 +84,7 @@ const TEMPLATE_LABELS: Record<string, string> = {
   E4A: 'E4A payment sent',
   E4B: 'E4B SummitFX payment sent',
   E5: 'E5 arrival check',
+  E5R: 'E5R review invitation',
 };
 
 const ROUTE_LABEL = METHOD_NAMES;
@@ -430,6 +432,10 @@ export function EscrowPayoutCard({
         </div>
       )}
 
+      {s.readinessGated && s.transfers.length > 0 && (
+        <ReviewInvitationPanel claimId={claimId} />
+      )}
+
       {/* Tasks */}
       <div className="space-y-2">
         <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
@@ -451,7 +457,7 @@ export function EscrowPayoutCard({
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   {t.closesItself ? (
                     <Link
-                      href="/outstanding-documents"
+                      href="/claims/missing-documents"
                       className="text-xs text-brand-dark underline"
                     >
                       Record a follow-up

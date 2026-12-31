@@ -1,3 +1,4 @@
+import type { ReturnedPaymentView } from './returned-payments-api';
 import apiClient from './api';
 import type { PayoutOverviewRow } from './payouts-overview-api';
 
@@ -92,6 +93,7 @@ export interface PayoutDetail {
   state: PayoutOverviewRow | null;
   claimHold: { reason: string | null; at: string | null } | null;
   bankChange: BankChangeView | null;
+  returned: ReturnedPaymentView | null;
   instruction: PayoutInstructionView;
   superseded: (PayoutInstructionView & { supersededAt: string | null })[];
   decision: {

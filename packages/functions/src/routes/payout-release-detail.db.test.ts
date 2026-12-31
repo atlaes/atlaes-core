@@ -462,3 +462,84 @@ describe('Payouts list', () => {
     });
   });
 });
+
+describe('a returned payment (ch. 09)', () => {
+  const at = (releaseId: string, step = '') =>
+    `/claims/${claimId}/releases/${releaseId}/returned${step}`;
+  const returned = async () =>
+    (
+      await json(
+        await call(
+          'case_manager',
+          'GET',
+          `/claims/${claimId}/releases/${first}`
+        )
+      )
+    ).detail.returned;
+
+  it('who opens payouts records and checks it; only a manager decides', async () => {
+    const reason = { reason: 'Returned by the bank of the client' };
+    for (const who of ['caller', 'client'] as const) {
+      expect((await call(who, 'POST', at(first), reason)).status).toBe(403);
+      const list = await call(
+        who,
+        'GET',
+        `/claims/${claimId}/returned-payments`
+      );
+      expect(list.status).toBe(403);
+    }
+    const res = await call('case_manager', 'POST', at(first), reason);
+    expect(res.status).toBe(200);
+    const check = {
+      location: 'law_firm',
+      returnedAmount: 13700,
+      returnedOn: null,
+      evidence: 'Statement of the law firm',
+      atlaesError: false,
+    };
+    expect(
+      (await call('caller', 'POST', at(first, '/check'), check)).status
+    ).toBe(403);
+    expect(
+      (await call('case_manager', 'POST', at(first, '/check'), check)).status
+    ).toBe(200);
+    const v = await returned();
+    expect(v.open).toMatchObject({ sentEur: 13750, chargesEur: 50 });
+    const seen = {
+      returnId: v.open.id,
+      instructionVersion: v.instructionVersion,
+      retryEur: v.proposedEur,
+    };
+    const allow = { note: 'Checked with the client', bankDetailsChecked: true };
+    const end = { outcome: 'mistake', note: 'It had arrived', seen };
+    for (const who of ['case_manager', 'caller', 'client'] as const) {
+      expect(
+        (await call(who, 'POST', at(first, '/authorise'), { ...allow, seen }))
+          .status
+      ).toBe(403);
+      expect((await call(who, 'POST', at(first, '/close'), end)).status).toBe(
+        403
+      );
+    }
+    // Without the check of the bank details there is no authority.
+    expect(
+      (
+        await call('manager', 'POST', at(first, '/authorise'), {
+          ...allow,
+          bankDetailsChecked: false,
+          seen,
+        })
+      ).status
+    ).toBe(400);
+    expect((await returned()).open).not.toBeNull();
+    expect(
+      (
+        await call('manager', 'POST', at(first, '/authorise'), {
+          ...allow,
+          seen,
+        })
+      ).status
+    ).toBe(200);
+    expect((await returned()).open).toBeNull();
+  });
+});

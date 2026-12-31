@@ -11,6 +11,7 @@ import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { lawFirmDebits, payoutLines } from '../../drizzle/schema/payout-queue';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
+import { resendReturned } from '../../test/payout';
 import { clearPayoutAccountCache } from '../payout-accounts';
 import { OpsSettingsService } from '../ops-settings';
 import * as deadlines from '../payout-flow/deadlines';
@@ -329,11 +330,14 @@ describe('payout queue: order, limit and split transfers', () => {
       .where(
         and(
           eq(payoutTasks.claimId, big.claimId),
-          eq(payoutTasks.kind, 'transfer_corrected')
+          eq(payoutTasks.kind, 'payment_returned')
         )
       );
     expect(tasks).toHaveLength(1);
     expect(tasks[0].urgent).toBe(true);
+    // Not again before a manager has decided (handover ch. 09).
+    expect(c.onHold).toBe(true);
+    await resendReturned(big.claimId, big.releaseId, { id: staffId });
     await pay(lines[1].id);
   });
 

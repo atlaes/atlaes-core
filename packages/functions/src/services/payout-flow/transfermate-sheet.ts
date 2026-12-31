@@ -18,6 +18,7 @@ import {
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { maskNumber, restrictedClaims } from '../closed-cases';
+import { clientDueEur } from './due';
 
 export const TRANSFERMATE_SHEET_HEADER = [
   'Amount',
@@ -310,7 +311,7 @@ async function pendingTransfers(
       instructionVersion: release.instructionVersion,
       masked: masked.has(claim.id),
       row: transferMateSheetRow({
-        amountEur: Number(release.clientAmountEur),
+        amountEur: clientDueEur(release),
         account: masked.has(claim.id)
           ? maskedAccount(release.account as PayoutAccount)
           : (release.account as PayoutAccount),

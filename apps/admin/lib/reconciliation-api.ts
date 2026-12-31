@@ -38,6 +38,8 @@ export interface UnmatchedPayment {
   reference: string;
   payer: string;
   matchReasonText: string | null;
+  /** What the matching rule compared, and why it did not book it. */
+  matchWhy?: string | null;
   firmSuggestion: string | null;
   /** Why it waits: possible duplicate, booking failed or interrupted. */
   resolutionNote: string | null;
@@ -119,12 +121,12 @@ export function assignQuestion(error: unknown): AssignQuestion | null {
 export async function assignPayment(
   lineId: string,
   claimId: string,
-  note?: string,
+  note: string,
   confirmation: AssignConfirmation = {}
 ): Promise<void> {
   await apiClient.post(`${BASE}/${lineId}/assign`, {
     claimId,
-    note: note || undefined,
+    note,
     ...confirmation,
   });
 }

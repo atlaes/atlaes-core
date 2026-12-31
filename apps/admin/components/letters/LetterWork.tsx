@@ -161,6 +161,7 @@ export function useRefreshLetters() {
   return () => {
     qc.invalidateQueries({ queryKey: ['admin-letters'] });
     qc.invalidateQueries({ queryKey: ['admin-letter-count'] });
+    qc.invalidateQueries({ queryKey: ['admin-rejections'] });
   };
 }
 
@@ -432,8 +433,7 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
       {action === 'record_decision' && isRejection && (
         <p className="text-sm text-red-700">
           This letter reads as a rejection, so it is not recorded as a refund
-          decision. Check the reason and the objection deadline with Anna, then
-          use “Mark handled” with a note.
+          decision. A manager uses “Record DRV rejection” above.
         </p>
       )}
       {action === 'record_decision' && (blocked || override) && (

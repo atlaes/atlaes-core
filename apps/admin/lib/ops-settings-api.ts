@@ -14,6 +14,8 @@ export type OpsSettingKey =
   | 'payout_completion'
   | 'identity_window'
   | 'application_reminders'
+  | 'review_invitation'
+  | 'refund_confirmation'
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
@@ -84,6 +86,28 @@ export interface ApplicationRemindersSetting {
   startsOn: string | null;
 }
 
+/** GPR: the one review invitation per claim. */
+export interface ReviewInvitationSetting {
+  /** Null: off. */
+  startsOn: string | null;
+  destination: 'google' | 'provenexpert';
+  googleUrl: string | null;
+  provenExpertUrl: string | null;
+}
+
+/** GPR: the confirmation document, for payouts completed from this day. */
+export interface RefundConfirmationSetting {
+  /** Null: off. */
+  startsOn: string | null;
+  /** The firm's approval of one version of the text; null: not recorded. */
+  approval: {
+    textVersion: string;
+    approvedOn: string;
+    note: string;
+    recordedAt?: string;
+  } | null;
+}
+
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
 export interface StaffTaskOwnersSetting {
   application_review: string | null;
@@ -95,6 +119,9 @@ export interface StaffTaskOwnersSetting {
   drv_letter: string | null;
   /** A German reader. */
   letter_original: string | null;
+  /** Managers. */
+  rejection_review: string | null;
+  objection_deadline: string | null;
   outside_payment: string | null;
   payout_alert: string | null;
   /** A manager. */
@@ -132,7 +159,11 @@ export interface OfficeCallRulesSetting {
 export type StaffTaskTargetsSetting = Record<
   Exclude<
     keyof StaffTaskOwnersSetting,
-    'privacy_request' | 'retention_review' | 'pension_office_call'
+    | 'privacy_request'
+    | 'retention_review'
+    | 'pension_office_call'
+    | 'rejection_review'
+    | 'objection_deadline'
   >,
   number
 >;
@@ -166,6 +197,8 @@ export interface RefundDocumentsSetting {
   missingDecision: { alertDay: number; escalateDay: number };
   missingPayment: { alertDay: number; escalateDay: number };
   teamLead: { name: string; email: string } | null;
+  /** Staff user ids: who takes the task over on the escalation day. */
+  escalateTo: { first: string | null; second: string | null };
 }
 
 /** Escrow payout e-mail timers per product (days unless noted). */
@@ -228,6 +261,8 @@ export interface OpsSetting {
   source: 'admin' | 'default';
   updatedAt: string | null;
   updatedByEmail: string | null;
+  /** refund_confirmation: the text an approval is recorded for. */
+  textVersion?: string;
 }
 
 export async function getOpsSettings(): Promise<OpsSetting[]> {
@@ -287,6 +322,14 @@ export async function saveOpsSetting(
 export async function saveOpsSetting(
   key: 'application_reminders',
   value: ApplicationRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'review_invitation',
+  value: ReviewInvitationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'refund_confirmation',
+  value: RefundConfirmationSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'staff_task_owners',

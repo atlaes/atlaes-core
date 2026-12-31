@@ -11,6 +11,8 @@ import {
 } from '@/components/account/primitives';
 import { useAccountView } from '@/components/account/useAccountView';
 
+const SENT_IN_ERROR = 'Sent in error – this message no longer applies';
+
 export default function AccountUpdatesPage() {
   const view = useAccountView('/account/updates');
   if (view.state !== 'ready') return <AccountStateView view={view} />;
@@ -44,6 +46,13 @@ export default function AccountUpdatesPage() {
                 <span className="acc-tl-date">{formatShortDate(u.date)}</span>
                 <div className="acc-tl-box">
                   <h3 className="acc-tl-title">{u.title}</h3>
+                  {u.sentInErrorOn ? (
+                    <p className="acc-tl-text">
+                      <strong>
+                        {SENT_IN_ERROR} ({formatLongDate(u.sentInErrorOn)})
+                      </strong>
+                    </p>
+                  ) : null}
                   {u.text ? <p className="acc-tl-text">{u.text}</p> : null}
                 </div>
               </li>

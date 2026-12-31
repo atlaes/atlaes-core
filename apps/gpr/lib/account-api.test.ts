@@ -61,3 +61,18 @@ describe('normalizeAccountCase: open customer task', () => {
     expect(normalizeAccountCase({}).openTasks).toEqual([]);
   });
 });
+
+describe('normalizeAccountCase: a message sent in error', () => {
+  it('keeps the message and says when it was found to be wrong', () => {
+    const update = { date: '2026-12-20', subject: 'An update', body: 'Text' };
+    const { updates } = normalizeAccountCase({
+      updates: [{ ...update, sentInErrorOn: '2026-12-31' }, update],
+    });
+    expect(updates[0]).toMatchObject({
+      title: 'An update',
+      text: 'Text',
+      sentInErrorOn: '2026-12-31',
+    });
+    expect(updates[1].sentInErrorOn).toBeUndefined();
+  });
+});
