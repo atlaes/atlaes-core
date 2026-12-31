@@ -29,6 +29,7 @@ import {
 import { claimFilings } from '../../drizzle/schema/claim-filings';
 import { claimRefilings } from '../../drizzle/schema/claim-refilings';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { correctionHolds } from '../../drizzle/schema/correction-holds';
 import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
@@ -97,7 +98,8 @@ const fits = (built: Content | undefined, now: Content): boolean =>
  * says so. Not while a full second application is being prepared after a
  * rejection: that one needs signatures that are right today. And not on
  * the direct route: there the recorded dispatch says it, and that asks
- * whether the pack was sent before a change.
+ * whether the pack was sent before a change. And not while the case is held
+ * and the firm answered that it did not post: the firm knows.
  */
 export function postedByDate(
   claimIds: string[],
@@ -146,7 +148,19 @@ export function postedByDate(
                 isNull(claimCase.handlingRoute),
                 ne(claimCase.handlingRoute, 'direct')
               ),
-              notExists(fullRefiling)
+              notExists(fullRefiling),
+              notExists(
+                tx
+                  .select({ id: correctionHolds.id })
+                  .from(correctionHolds)
+                  .where(
+                    and(
+                      eq(correctionHolds.claimId, claimCase.id),
+                      isNull(correctionHolds.endedAt),
+                      eq(correctionHolds.firmAnswer, 'not_posted')
+                    )
+                  )
+              )
             )
           );
         return new Set(rows.map((r) => r.id));

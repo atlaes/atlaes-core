@@ -36,6 +36,7 @@ import { documentAuthorisations } from '../drizzle/schema/document-authorisation
 import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClaimReviewService } from '../services/claim-review';
 import { ClientDetailsService } from '../services/client-details-admin';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { DirectSubmissionService } from '../services/direct-submission';
@@ -61,6 +62,7 @@ import { runPaperOriginalsDaily } from '../services/paper-originals/daily';
 import { CorrectionHoldsService } from '../services/correction-holds';
 import { LawFirmService } from '../services/law-firm';
 import { todayBerlin } from '../services/payout-flow/deadlines';
+import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
 import account from './account';
 import clientUpdates from './client-updates-admin';
 import correctionHolds from './correction-holds-admin';
@@ -840,6 +842,42 @@ describe('a posting that staff recorded, not the law firm', () => {
     expect((await claimOf(id)).reviewStatus).toBe('pending');
     expect((await besides(id)).tasks).toContain('Check new application');
     expect(await openTasks(id)).toHaveLength(1);
+  });
+
+  it('the firm says "not posted": signed again and resumed', async () => {
+    const id = await withPack();
+    for (const role of ['passport', 'certified_id_form'])
+      await addClaimFile(id, role);
+    await dateA1002(id, new Date());
+    const holdId = await held(id);
+    await move(id);
+    await asked(id);
+    await record(id);
+    expect((await stateOf(id)).blocked).toBe(blocked);
+    const hold = await CorrectionHoldsService.answer(
+      id,
+      {
+        holdId,
+        answer: 'not_posted',
+        copiesSetAside: true,
+        note: 'By phone',
+      },
+      manager()
+    );
+    expect(hold.resumeBlock).not.toMatch(/posting date/);
+    expect(await stateOf(id)).toMatchObject({
+      blocked: null,
+      allowed: { ask: true },
+    });
+    expect(await openTasks(id)).toHaveLength(1);
+    const again = await asked(id);
+    expect((await sign(again)).status).toBe(200);
+    await passChecks(id, who.manager.id);
+    await ClaimReviewService.approve(id, who.manager.id);
+    const ready = await CorrectionHoldsService.state(id, manager());
+    expect(ready.resumeBlock).toBeNull();
+    await CorrectionHoldsService.resume(id, { holdId }, manager());
+    expect((await claimOf(id)).lawFirmStoppedAt).toBeNull();
   });
 
   it('a full second application can be signed until it is filed', async () => {
