@@ -160,7 +160,7 @@ export type RejectionMessageStatus =
   | 'sending'
   /** Sent, and with it visible in the client's account. */
   | 'sent'
-  /** Was sent; the entry behind it was wrong and the account dropped it. */
+  /** Was sent; the entry behind it was wrong and the account says so. */
   | 'withdrawn'
   /** Another draft took its place before it was sent. */
   | 'replaced';

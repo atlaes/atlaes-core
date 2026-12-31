@@ -297,6 +297,7 @@ router.post(
             .string()
             .nullish()
             .transform((v) => v ?? null),
+          namedRequests: z.array(z.string().max(60)).max(200).default([]),
         })
         .parse(await json(c)),
       viewer

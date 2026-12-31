@@ -1,6 +1,6 @@
 /**
  * What the client may see of a rejection: the last message that was sent,
- * and nothing before. No imports from other services; "nothing" until
+ * and nothing before. From other services only the dates; "nothing" until
  * migration 0108 has run.
  */
 
@@ -9,6 +9,7 @@ import { db } from '../../utils/db';
 import { drvRejectionMessages as messages } from '../../drizzle/schema/drv-rejections';
 import { documents } from '../../drizzle/schema/shared';
 import { whenTableExists } from '../../utils/missing-table';
+import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import {
   CLIENT_STATUSES,
   MESSAGE_TEXTS,
@@ -51,6 +52,28 @@ export async function publishedStatuses(
     []
   );
   return new Map(rows.map((r) => [r.claimId, statusOf(r.kind)]));
+}
+
+/**
+ * Sent updates that told of a rejection that was none, by their id in the
+ * list of client updates, with the day the entry was taken back.
+ */
+export async function sentInError(
+  claimId: string
+): Promise<Map<string, IsoDate>> {
+  const rows = await whenTableExists<{ id: string | null; at: Date }[]>(
+    () =>
+      db
+        .select({ id: messages.clientUpdateTaskId, at: messages.updatedAt })
+        .from(messages)
+        .where(
+          and(eq(messages.claimId, claimId), eq(messages.status, 'withdrawn'))
+        ),
+    []
+  );
+  const out = new Map<string, IsoDate>();
+  for (const r of rows) if (r.id) out.set(r.id, todayBerlin(r.at));
+  return out;
 }
 
 /** Every decision released with a message, the newest first. */

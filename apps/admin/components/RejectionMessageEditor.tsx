@@ -48,10 +48,18 @@ export function RejectionMessageEditor({
   onProblems: (problems: string[]) => void;
   onChanged: () => void;
 }) {
-  const { draft, sent, to, promise } = message;
+  const { draft, sent, to, promise, openRequests } = message;
   const [promisedDate, setPromisedDate] = useState(draft?.promisedDate ?? '');
   const [texts, setTexts] = useState<Partial<Record<TextKey, string>>>({});
   const [confirming, setConfirming] = useState(false);
+  // The tick holds for this text and these requests only.
+  const toConfirm = [
+    draft?.id,
+    draft?.version,
+    ...openRequests.map((q) => q.key),
+  ].join();
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const requestsNamed = !openRequests.length || confirmed === toConfirm;
 
   const write = useMutation({
     mutationFn: () => writeMessage(r.id, promisedDate || null),
@@ -76,7 +84,11 @@ export function RejectionMessageEditor({
   };
   const send = useMutation({
     mutationFn: (m: RejectionMessage) =>
-      sendMessage(r.id, { version: m.version, expectedTo: to }),
+      sendMessage(r.id, {
+        version: m.version,
+        expectedTo: to,
+        namedRequests: requestsNamed ? openRequests.map((q) => q.key) : [],
+      }),
     onSuccess: finish,
   });
   const settle = useMutation({
@@ -106,7 +118,7 @@ export function RejectionMessageEditor({
           </summary>
           <p className="mt-2 text-xs text-gray-500">
             {m.status === 'withdrawn'
-              ? 'Taken back: the account no longer shows it'
+              ? 'Taken back: the account marks it as sent in error'
               : `In the account: “${m.clientStatus}”`}
             {m.promisedDate
               ? ` · news promised by ${formatDate(m.promisedDate)}`
@@ -248,11 +260,35 @@ export function RejectionMessageEditor({
             {draft.clientStatus}”.
             {draft.closesClaim ? ' The claim is closed.' : ''}
           </p>
+          {openRequests.length > 0 && (
+            <div className="space-y-2 rounded-md bg-amber-50 px-3 py-2 text-amber-900">
+              <p>We are still waiting for this from the client:</p>
+              <ul className="list-disc pl-5">
+                {openRequests.map((q) => (
+                  <li key={q.key} className="whitespace-pre-wrap break-words">
+                    {q.text}
+                    {q.dueDate ? ` (by ${formatDate(q.dueDate)})` : ''}
+                  </li>
+                ))}
+              </ul>
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={requestsNamed}
+                  onChange={(e) =>
+                    setConfirmed(e.target.checked ? toConfirm : null)
+                  }
+                  className="mt-0.5"
+                />
+                The text names what the client still has to do
+              </label>
+            </div>
+          )}
           <div className="flex gap-2">
             <Button
               size="sm"
               variant={draft.closesClaim ? 'danger' : 'primary'}
-              disabled={busy || !to}
+              disabled={busy || !to || !requestsNamed}
               onClick={() => send.mutate(draft)}
             >
               {send.isPending

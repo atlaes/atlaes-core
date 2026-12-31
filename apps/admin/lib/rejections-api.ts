@@ -14,7 +14,7 @@ export interface RejectionMessage {
   version: number;
   label: string;
   clientStatus: string;
-  /** withdrawn: sent, but the entry was wrong; the account dropped it. */
+  /** withdrawn: sent, but the entry was wrong; the account says so. */
   status: 'draft' | 'sending' | 'sent' | 'withdrawn';
   /** The sending broke off: a person has to say whether it went out. */
   interrupted: boolean;
@@ -78,6 +78,8 @@ export interface Rejection {
     fits: string;
     promise: boolean;
     to: string | null;
+    /** What the client still has to do; the text has to name it. */
+    openRequests: { key: string; text: string; dueDate: string | null }[];
     draft: RejectionMessage | null;
     sent: RejectionMessage[];
   } | null;
@@ -171,7 +173,12 @@ export interface SendResult {
 }
 export const sendMessage = async (
   id: string,
-  body: { version: number; expectedTo: string | null }
+  body: {
+    version: number;
+    expectedTo: string | null;
+    /** Keys of the open requests that the text names. */
+    namedRequests: string[];
+  }
 ): Promise<SendResult> =>
   (await apiClient.post(`${BASE}/${id}/message/send`, body)).data;
 

@@ -31,7 +31,11 @@ import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { formatLongDate } from '../client-updates/schedule';
 import { invalidLinks, staleDates } from '../client-updates/send-checks';
 import { checkBeforeSend } from '../client-updates/templates';
-import { clientHasSomethingToDo } from '../client-requests/store';
+import {
+  activeRequests,
+  clientHasSomethingToDo,
+  lockClaim,
+} from '../client-requests/store';
 import { EligibilityDecisionsService } from '../eligibility-decisions';
 import { clientReplyTo } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
@@ -43,6 +47,7 @@ import {
   STUCK_AFTER_MS,
   conflict,
   invalid,
+  openRequestsOf,
   mustBeAble,
   type RejectionView,
 } from './index';
@@ -124,6 +129,21 @@ async function claimOf(claimId: string) {
 }
 
 const written = (d: IsoDate | null) => (d ? formatLongDate(d) : null);
+
+/**
+ * While something is asked of the client, the text has to name it. A person
+ * confirms that for the requests they saw; a newer one needs a new look.
+ */
+async function unnamedRequest(
+  claimId: string,
+  named: string[],
+  exec: any = db
+): Promise<string | null> {
+  const open = openRequestsOf(await activeRequests(claimId, exec));
+  return open.some((r) => !named.includes(r.key))
+    ? 'A request to the client is open: read it below, and confirm that the text names what the client still has to do'
+    : null;
+}
 
 /** What has to be right before the client reads it. */
 async function problemsOf(
@@ -299,7 +319,12 @@ export class RejectionMessagesService {
 
   static async send(
     id: string,
-    input: { version: number; expectedTo: string | null },
+    input: {
+      version: number;
+      expectedTo: string | null;
+      /** Keys of the open requests the sender confirmed the text names. */
+      namedRequests: string[];
+    },
     actor: TaskViewer
   ): Promise<SendResult> {
     mustBeAble(actor, 'customer.contact');
@@ -310,13 +335,27 @@ export class RejectionMessagesService {
     const problems = await problemsOf(row, draft!, to, input.expectedTo);
     const closing = draft!.closesClaim ? await closingProblem(row) : null;
     if (closing) problems.push(closing);
-    if (problems.length)
-      return { rejection: await this.view(id), sent: false, problems };
+    const refused = async (why: string[]): Promise<SendResult> => ({
+      rejection: await this.view(id),
+      sent: false,
+      problems: why,
+    });
+    const unnamed = await unnamedRequest(row.claimId!, input.namedRequests);
+    if (unnamed) problems.push(unnamed);
+    if (problems.length) return refused(problems);
 
     const { senderName } = await OpsSettingsService.payoutSigner();
     // Taken by one sender, from exactly the text and record checked above.
-    const taken: DrvRejectionMessageRow | null = await db.transaction(
+    const taken: DrvRejectionMessageRow | string | null = await db.transaction(
       async (tx: any) => {
+        // Requests are opened under this lock, so none slips in between.
+        await lockClaim(tx, row.claimId!);
+        const late = await unnamedRequest(
+          row.claimId!,
+          input.namedRequests,
+          tx
+        );
+        if (late) return late;
         const now = await lockRejection(tx, { id });
         if (now?.version !== row.version) return null;
         const [m] = await tx
@@ -340,6 +379,7 @@ export class RejectionMessagesService {
         return m ?? null;
       }
     );
+    if (typeof taken === 'string') return refused([taken]);
     if (!taken)
       throw conflict(
         'This changed while it was being sent. Reload and check again.',

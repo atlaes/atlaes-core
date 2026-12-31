@@ -101,6 +101,8 @@ export interface AccountUpdate {
   title: string;
   text: string;
   code?: string;
+  /** YYYY-MM-DD: the day we found that this message was wrong. */
+  sentInErrorOn?: string;
 }
 
 export type AccountDocumentGroup =
@@ -336,6 +338,8 @@ function updateOf(v: unknown): AccountUpdate | null {
   const out: AccountUpdate = { date, title, text };
   if (code) out.code = code;
   if (id) out.id = id;
+  const sentInErrorOn = isoDate(v.sentInErrorOn);
+  if (sentInErrorOn) out.sentInErrorOn = sentInErrorOn;
   return out;
 }
 

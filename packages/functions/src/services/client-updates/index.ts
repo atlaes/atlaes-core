@@ -87,7 +87,7 @@ import {
   hasRecordedRejection,
   rejectionIsInternal,
 } from '../drv-rejections/lookup';
-import { publishedRejections } from '../drv-rejections/published';
+import { publishedRejections, sentInError } from '../drv-rejections/published';
 import type { ClientStatus } from '../drv-rejections/texts';
 import { claimEndings, type ClaimEnding } from './ended-by';
 import { identityStepOpen } from '../order-papers';
@@ -489,6 +489,8 @@ export interface AccountPanel {
     subject: string;
     body: string;
     template: string | null;
+    /** The day we found that this message was wrong. */
+    sentInErrorOn: IsoDate | null;
   }>;
   documents: Array<{
     id: string;
@@ -3716,6 +3718,7 @@ export class ClientUpdatesService {
     // A rejection, once its explanation was sent; a refund decision the
     // client can see comes first.
     const rejections = await publishedRejections(row.id);
+    const wrong = await sentInError(row.id);
     for (const { document: d } of rejections)
       if (d && !documentsOut.some((o) => o.id === d.id))
         documentsOut.push({
@@ -3738,8 +3741,7 @@ export class ClientUpdatesService {
       (await identityStepOpen(row));
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it.
-    // What a recorded rejection changes shows once the client was told, or a
-    // manager settled the objection deadline.
+    // What a recorded rejection changes shows once the client was told.
     const internal =
       row.clientUpdateStopReason === OFFICE_REJECTION_STOP &&
       (await rejectionIsInternal(row.id));
@@ -3829,6 +3831,7 @@ export class ClientUpdatesService {
         subject: t.sentSubject ?? '',
         body: t.sentBody ?? '',
         template: t.templateKey,
+        sentInErrorOn: wrong.get(t.id) ?? null,
       })),
       documents: documentsOut,
       rejection: told

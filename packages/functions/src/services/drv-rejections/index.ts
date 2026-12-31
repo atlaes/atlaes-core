@@ -18,6 +18,7 @@ import { logger, toErrorMeta } from '../../utils/logger';
 import { deleteFile, getPresignedUrl, uploadFile } from '../../utils/s3';
 import { whenTableExists } from '../../utils/missing-table';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import type { ClientRequestRow } from '../../drizzle/schema/client-requests';
 import {
   drvRejectionEvents,
   drvRejectionMessages,
@@ -51,6 +52,7 @@ import {
   type Capability,
 } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
+import { activeRequestsOf } from '../client-requests/store';
 import { ClientUpdatesService } from '../client-updates';
 import { claimCase } from '../client-updates/case-columns';
 import { receivedOn } from '../drv-letters/filing';
@@ -196,10 +198,28 @@ export interface RejectionView {
     promise: boolean;
     /** The client's address, shown before sending. */
     to: string | null;
+    /** What the client still has to do; the text has to name it. */
+    openRequests: OpenRequest[];
     draft: MessageView | null;
     sent: MessageView[];
   } | null;
 }
+
+export interface OpenRequest {
+  /** The request in this round; a new round has to be read again. */
+  key: string;
+  text: string;
+  dueDate: IsoDate | null;
+}
+
+export const openRequestsOf = (requests: ClientRequestRow[]): OpenRequest[] =>
+  requests
+    .filter((r) => r.state === 'open')
+    .map((r) => ({
+      key: `${r.id}:${r.round}`,
+      text: r.reopenReason ?? r.text,
+      dueDate: r.dueDate,
+    }));
 
 export interface MessageView {
   id: string;
@@ -367,6 +387,7 @@ const NO_DECISION = {
 };
 
 export const DUPLICATE_REASON = 'Duplicate of the recorded decision';
+const COPY_REOPENED = 'The decision it is a copy of was taken back';
 
 /** The letter needs no next step any more. */
 async function letterHandled(
@@ -413,8 +434,8 @@ async function correctionOwner(
 }
 
 /**
- * The client read about a rejection that was none: the account drops it,
- * and a person tells them. No e-mail goes out here.
+ * The client read about a rejection that was none: the account drops it and
+ * marks the message as sent in error, and a person tells them. No e-mail goes out here.
  */
 async function withdrawMessages(
   tx: any,
@@ -438,7 +459,7 @@ async function withdrawMessages(
     type: 'general',
     title: 'Tell the client the rejection entry was wrong',
     detail: [
-      'The client was told that the pension office rejected the application. That entry was wrong and was taken back; their account no longer shows it. No e-mail about this was sent: write to the client or call.',
+      'The client was told that the pension office rejected the application. That entry was wrong and was taken back; their account shows that message as sent in error. No e-mail about this was sent: write to the client or call.',
       sent.some((m) => m.closesClaim)
         ? 'If the claim was closed with that message, a manager opens it again under Eligibility.'
         : null,
@@ -453,6 +474,38 @@ async function withdrawMessages(
     rule: 'drv_rejection',
   });
   return true;
+}
+
+/**
+ * The recorded decision was taken back, so nothing settles its copies any
+ * more: each is an unrecorded decision again, with its own alarms.
+ */
+async function reopenCopies(
+  tx: any,
+  id: string,
+  actorId: string
+): Promise<DrvRejectionRow[]> {
+  const copies: DrvRejectionRow[] = await tx
+    .update(drvRejections)
+    .set({
+      state: 'possible',
+      dismissedReason: null,
+      duplicateOf: null,
+      version: sql`${drvRejections.version} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(drvRejections.duplicateOf, id),
+        eq(drvRejections.state, 'dismissed')
+      )
+    )
+    .returning();
+  for (const copy of copies) {
+    await logEvent(tx, copy.id, 'copy_reopened', actorId, { duplicateOf: id });
+    await syncRejectionTasks(tx, copy, { actorId, reason: COPY_REOPENED });
+  }
+  return copies;
 }
 
 export const nextStepKey = (id: string) => `rejection_next:${id}`;
@@ -565,6 +618,7 @@ function messageOf(
   r: DrvRejectionRow,
   messages: DrvRejectionMessageRow[],
   to: string | null,
+  openRequests: OpenRequest[],
   person: (id: string | null) => TaskPerson | null
 ): RejectionView['message'] {
   if (r.state !== 'recorded') return null;
@@ -603,6 +657,7 @@ function messageOf(
     fits,
     promise: MESSAGE_TEXTS[fits].promise,
     to,
+    openRequests,
     draft: draft ? view(draft) : null,
     sent: messages
       .filter((m) => ['sent', 'withdrawn'].includes(m.status))
@@ -687,6 +742,9 @@ export class RejectionsService {
       ...events.map((e) => e.actorId),
       ...messages.map((m) => m.sentBy),
     ]);
+    const requests = await activeRequestsOf([
+      ...new Set(rows.flatMap((r) => (r.claimId ? [r.claimId] : []))),
+    ]);
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const today = todayBerlin();
     return Promise.all(
@@ -753,6 +811,7 @@ export class RejectionsService {
             r,
             messages.filter((m) => m.rejectionId === r.id),
             clients.find((c) => c.claimId === r.claimId)?.email ?? null,
+            openRequestsOf((r.claimId && requests.get(r.claimId)) || []),
             person
           ),
         };
@@ -1092,7 +1151,7 @@ export class RejectionsService {
     mustBeAble(actor, 'rejections.decide');
     const reason = text(input.reason);
     if (!reason) throw invalid('Write why this is no rejection');
-    const { row, was } = await db.transaction(async (tx: any) => {
+    const { row, was, copies } = await db.transaction(async (tx: any) => {
       const now = await lockRejection(tx, { id });
       if (!now) throw notFound();
       refuseStale(now, input.version);
@@ -1139,37 +1198,18 @@ export class RejectionsService {
         by,
         'cancelled'
       );
-      return { row: next, was: now.state };
+      return {
+        row: next,
+        was: now.state,
+        copies: await reopenCopies(tx, id, actor.id),
+      };
     });
     if (was === 'recorded' && row.claimId) {
       const claimId = row.claimId;
-      // The letter is open work again.
-      if (row.letterId) {
-        const letterId = row.letterId;
-        await after('opening the letter again', claimId, async () => {
-          await db
-            .update(lawFirmLetters)
-            .set({
-              nextStepStatus: 'pending',
-              nextStepAction: null,
-              handledBy: null,
-              handledAt: null,
-              handledNote: `No rejection: ${reason}`,
-              updatedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(lawFirmLetters.id, letterId),
-                eq(lawFirmLetters.nextStepAction, 'mark_handled')
-              )
-            );
-          await this.restoreUpload(claimId, letterId);
-          await StaffTaskSources.letterChanged(db, letterId, {
-            actorId: actor.id,
-            reason: 'No rejection after all',
-          });
-        });
-      }
+      // The letter is open work again, and so are its copies.
+      await this.reopenLetter(row, `No rejection: ${reason}`, actor);
+      for (const copy of copies)
+        await this.reopenLetter(copy, COPY_REOPENED, actor);
       if (!(await this.recordedOn(claimId)))
         await after('resuming the updates', claimId, async () =>
           ClientUpdatesService.onOfficeRejectionUndone(
@@ -1179,6 +1219,37 @@ export class RejectionsService {
         );
     }
     return (await this.views([row]))[0];
+  }
+
+  private static async reopenLetter(
+    { claimId, letterId }: DrvRejectionRow,
+    reason: string,
+    actor: TaskViewer
+  ): Promise<void> {
+    if (!claimId || !letterId) return;
+    await after('opening the letter again', claimId, async () => {
+      await db
+        .update(lawFirmLetters)
+        .set({
+          nextStepStatus: 'pending',
+          nextStepAction: null,
+          handledBy: null,
+          handledAt: null,
+          handledNote: reason,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(lawFirmLetters.id, letterId),
+            eq(lawFirmLetters.nextStepAction, 'mark_handled')
+          )
+        );
+      await this.restoreUpload(claimId, letterId);
+      await StaffTaskSources.letterChanged(db, letterId, {
+        actorId: actor.id,
+        reason,
+      });
+    });
   }
 
   private static async recordedOn(claimId: string): Promise<boolean> {

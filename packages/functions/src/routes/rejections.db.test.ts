@@ -28,6 +28,7 @@ import {
 } from '../drizzle/schema/client-updates';
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { lockClaim } from '../services/client-requests/store';
 import { claimCase } from '../services/client-updates/case-columns';
 import { ClientUpdatesService } from '../services/client-updates';
 import * as mail from '../services/client-updates/emails/send';
@@ -636,6 +637,20 @@ describe('telling the client', () => {
       .rejection.message.draft;
   const sendIt = (id: string, version = 1, who: any = 'case_manager') =>
     post(`${id}/message/send`, { version }, who);
+  /** With the tick for these open requests. */
+  const sendNamed = (id: string, namedRequests: string[]) =>
+    post(`${id}/message/send`, { version: 1, namedRequests }, 'case_manager');
+  const openRequestsOn = async (c: any) =>
+    (await w.call('case_manager', 'GET', `/admin/rejections/claims/${c.id}`))
+      .body.rejections[0].message.openRequests ?? [];
+  const ask = (claimId: string, exec: any = db) =>
+    exec.insert(clientRequests).values({
+      claimId,
+      kind: 'custom',
+      button: 'Upload',
+      text: 'Please upload your passport',
+      state: 'open',
+    } as any);
 
   it('is a draft first; e-mail, text, file and status come together', async () => {
     const { c, letter, id } = await recordedCase();
@@ -889,20 +904,27 @@ describe('telling the client', () => {
     expect(await shown()).toBeNull();
   });
 
-  it('or until a manager settles the objection deadline', async () => {
-    const { c, letter } = await rejectedCase();
-    await db
-      .update(claimCase)
-      .set({ submissionDate: inDays(-60), nextClientUpdateDue: inDays(8) })
-      .where(eq(claimCase.id, c.id));
-    const { id, version } = (await record(letter.id)).body.rejection;
-    const decide = (disposition: string, v: number) =>
-      post(`${id}/disposition`, { version: v, disposition, reason: 'Clear' });
-    await decide('under_review', version);
-    expect((await owner(c))!.nextUpdate.date).toBe(inDays(8));
-    await decide('no_objection', version + 1);
-    expect((await owner(c))!.nextUpdate.date).toBeNull();
-  });
+  it.each(['no_objection', 'objection_submitted'])(
+    '"%s" does not take the date away either',
+    async (disposition) => {
+      const { c, letter } = await rejectedCase();
+      await db
+        .update(claimCase)
+        .set({ submissionDate: inDays(-60), nextClientUpdateDue: inDays(8) })
+        .where(eq(claimCase.id, c.id));
+      const { id, version } = (await record(letter.id)).body.rejection;
+      const form = new FormData();
+      form.append('version', String(version));
+      form.append('disposition', disposition);
+      form.append('reason', 'Clear');
+      if (disposition === 'objection_submitted') {
+        form.append('filedOn', today);
+        form.append('file', w.pdf(null));
+      }
+      expect((await post(`${id}/disposition`, form)).status).toBe(200);
+      expect((await owner(c))!.nextUpdate.date).toBe(inDays(8));
+    }
+  );
 
   it('never says "nothing to do" in the objection e-mail while a request is open', async () => {
     const objection = async () => {
@@ -923,15 +945,6 @@ describe('telling the client', () => {
       expect((await post(`${r.id}/disposition`, form)).status).toBe(200);
       return r;
     };
-    const ask = (claimId: string) =>
-      db.insert(clientRequests).values({
-        claimId,
-        kind: 'custom',
-        button: 'Upload',
-        text: 'Please upload your passport',
-        state: 'open',
-      } as any);
-
     const { c, id } = await objection();
     const draft = await write(id, inDays(28));
     expect(draft.body).toContain('nothing you need to do at this stage');
@@ -946,7 +959,71 @@ describe('telling the client', () => {
     const again = await write(id, inDays(28));
     expect(again.body).not.toContain('nothing you need to do');
     expect(again.body).toContain('what we have asked you for in your account');
-    expect((await sendIt(id)).body).toMatchObject({ sent: true, problems: [] });
+    const named = (await openRequestsOn(c)).map((q: any) => q.key);
+    expect((await sendNamed(id, named)).body).toMatchObject({
+      sent: true,
+      problems: [],
+    });
+  });
+
+  // ------------------------------------------------ second review (31 Dec)
+
+  it('marks the old message as sent in error in "All updates", with the day', async () => {
+    const { c, id } = await recordedCase();
+    const draft = await write(id);
+    await sendIt(id);
+    const sent = (await owner(c))!.updates;
+    expect(sent).toHaveLength(1);
+    expect(sent[0].sentInErrorOn ?? null).toBeNull();
+    const { version } = await w.one(drvRejections, eq(drvRejections.id, id));
+    await post(`${id}/not-a-rejection`, { version, reason: 'Wrong page' });
+    // Still there to read, and nothing new went out.
+    expect((await owner(c))!.updates).toMatchObject([
+      { subject: draft.subject, body: draft.body, sentInErrorOn: today },
+    ]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends with an open request only when the text is confirmed to name it', async () => {
+    const { c, id } = await recordedCase();
+    await ask(c.id);
+    await write(id);
+    const [open] = await openRequestsOn(c);
+    for (const named of [[], ['another:1']]) {
+      const refused = await sendNamed(id, named);
+      expect(refused.body.sent).toBe(false);
+      expect(refused.body.problems.join()).toContain(
+        'confirm that the text names what the client still has to do'
+      );
+    }
+    expect(open).toMatchObject({ text: 'Please upload your passport' });
+    expect(send).not.toHaveBeenCalled();
+    // A second request was opened after the tick.
+    await ask(c.id);
+    expect((await sendNamed(id, [open.key])).body.sent).toBe(false);
+    const all = (await openRequestsOn(c)).map((q: any) => q.key);
+    expect((await sendNamed(id, all)).body.sent).toBe(true);
+  });
+
+  it('sees a request that is being opened while it sends', async () => {
+    const { c, id } = await recordedCase();
+    await write(id);
+    let sending!: ReturnType<typeof sendIt>;
+    await db.transaction(async (tx: any) => {
+      await lockClaim(tx, c.id);
+      await ask(c.id, tx);
+      sending = sendIt(id);
+      // Past its first checks, which cannot see the request yet.
+      await new Promise((done) => setTimeout(done, 700));
+    });
+    expect((await sending).body.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(
+      await w.one(
+        drvRejectionMessages,
+        eq(drvRejectionMessages.rejectionId, id)
+      )
+    ).toMatchObject({ status: 'draft' });
   });
 
   it('tells staff what to do instead of a routine update', async () => {
@@ -1077,5 +1154,45 @@ describe('records again and copies', () => {
     expect(
       (await mark({ of: row.id, version: second.version + 1 })).status
     ).toBe(409);
+  });
+
+  it('copies open again, once, when the first record is taken back', async () => {
+    const { c, letter, row } = await rejectedCase();
+    const { version } = (await record(letter.id)).body.rejection;
+    const copy = await w.clientLetter(
+      c,
+      c.letter.replace(/Bitte senden.*/, `${REJECTED} Kopie`)
+    );
+    const second = await rowOf(copy.id);
+    await post(`${second.id}/duplicate`, {
+      version: second.version,
+      of: row.id,
+    });
+    expect((await states(second.id)).state).toBe('dismissed');
+
+    await post(`${row.id}/not-a-rejection`, { version, reason: 'Mistake' });
+    expect(await states(second.id)).toMatchObject({
+      state: 'possible',
+      duplicateOf: null,
+      dismissedReason: null,
+    });
+    await StaffTaskSources.daily();
+    await StaffTaskSources.daily();
+    for (const kind of ['rejection_review', 'objection_deadline'])
+      expect(
+        await db
+          .select()
+          .from(staffTasks)
+          .where(eq(staffTasks.dedupeKey, `${kind}:${second.id}`))
+      ).toMatchObject([{ status: 'open' }]);
+    expect(
+      await w.one(lawFirmLetters, eq(lawFirmLetters.id, copy.id))
+    ).toMatchObject({ nextStepStatus: 'pending', handledAt: null });
+    // The first one stays what the manager said it is.
+    expect((await states(row.id)).state).toBe('dismissed');
+    const again = await states(second.id);
+    expect((await record(copy.id, { version: again.version })).status).toBe(
+      200
+    );
   });
 });
