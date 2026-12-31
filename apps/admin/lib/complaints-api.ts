@@ -33,6 +33,8 @@ export interface Complaint {
     recordedBy: TaskPerson | null;
   } | null;
   call: { taskId: string; dueDate: string; owner: TaskPerson | null } | null;
+  /** Given up or ended by itself. */
+  callEnded: { at: string; by: TaskPerson | null; reason: string } | null;
   returned: {
     at: string;
     by: TaskPerson | null;

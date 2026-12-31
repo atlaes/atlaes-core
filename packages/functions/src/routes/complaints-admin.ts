@@ -35,6 +35,7 @@ import {
   COMPLAINT_DECISIONS,
   PROOF_KINDS,
 } from '../utils/complaints';
+import { contentMatchesType } from '../utils/file-content';
 import { logger, toErrorMeta } from '../utils/logger';
 import type { TaskViewer } from '../utils/staff-tasks';
 
@@ -119,12 +120,17 @@ const sentSchema = z.object({
     .transform((v) => v ?? null),
 });
 
-function checkedFile(file: unknown): File | null {
+async function checkedFile(file: unknown): Promise<File | null> {
   if (!(file instanceof File) || !file.size) return null;
   if (file.size > CORRESPONDENCE_MAX_BYTES)
     throw new StaffTaskError('The file is larger than 10 MB', 400);
   if (!CORRESPONDENCE_ALLOWED_TYPES.has(file.type))
     throw new StaffTaskError('Allowed files: PDF, JPG, PNG', 400);
+  if (!(await contentMatchesType(file)))
+    throw new StaffTaskError(
+      `“${file.name}” is not a real PDF, JPG or PNG file. Save it again in one of these formats.`,
+      400
+    );
   return file;
 }
 
@@ -160,11 +166,11 @@ router.post(
       .parseBody()
       .catch(() => ({}));
     const kind = kindSchema.parse(form.kind);
-    const file = checkedFile(form.file);
+    const file = await checkedFile(form.file);
     if (!file) throw new StaffTaskError('Choose the file with the proof', 400);
     await Service.saveProof(
       param(c, 'id'),
-      { kind, file, content: checkedFile(form.content) },
+      { kind, file, content: await checkedFile(form.content) },
       viewer
     );
   })

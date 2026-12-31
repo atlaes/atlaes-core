@@ -310,6 +310,13 @@ function ComplaintItem({
           {c.call.owner ? nameOf(c.call.owner) : 'nobody assigned'}
         </p>
       )}
+      {c.callEnded && (
+        <p>
+          Call no longer planned since {formatDate(c.callEnded.at)}
+          {c.callEnded.by ? ` (${nameOf(c.callEnded.by)})` : ''}:{' '}
+          {c.callEnded.reason}
+        </p>
+      )}
       {c.returned && (
         <p>
           Back to a manager on {formatDate(c.returned.at)} from{' '}

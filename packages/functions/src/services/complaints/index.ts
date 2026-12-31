@@ -109,6 +109,8 @@ export interface ComplaintView {
   } | null;
   /** The call that follows, while it is open. */
   call: { taskId: string; dueDate: IsoDate; owner: TaskPerson | null } | null;
+  /** The call was given up or ended by itself: who and why. */
+  callEnded: { at: string; by: TaskPerson | null; reason: string } | null;
   returned: {
     at: string;
     by: TaskPerson | null;
@@ -172,6 +174,8 @@ function problemOf(
   if (!row.submissionDate)
     return 'The application has not been posted yet, so there is no delay to complain about.';
   if (row.decisionReceivedAt) return 'The refund decision is on file.';
+  if (row.fundsReceivedAt)
+    return 'The refund has arrived, so there is no delay to complain about.';
   if (rejected)
     return 'The pension office rejected the application. What follows is decided under “DRV rejection”.';
   if (current?.status === 'decided' && current.decision === 'file')
@@ -335,9 +339,10 @@ export class ComplaintsService {
         and(
           eq(staffTasks.claimId, rows[0].claimId),
           eq(staffTasks.type, 'pension_office_call'),
-          eq(staffTasks.status, 'open')
+          inArray(staffTasks.status, ['open', 'cancelled'])
         )
-      );
+      )
+      .orderBy(desc(staffTasks.closedAt));
     const who = await people([
       ...rows.flatMap((r) => [
         r.decidedBy,
@@ -346,7 +351,7 @@ export class ComplaintsService {
         r.returnedBy,
         r.withdrawnBy,
       ]),
-      ...calls.map((t) => t.ownerId),
+      ...calls.flatMap((t) => [t.ownerId, t.closedBy]),
     ]);
     const person = (id: string | null) => (id && who.get(id)) || null;
     const url = async (id: string | null) => {
@@ -355,7 +360,9 @@ export class ComplaintsService {
     };
     return Promise.all(
       rows.map(async (r): Promise<ComplaintView> => {
-        const call = calls.find((t) => complaintOfCall(t) === r.id);
+        const own = calls.filter((t) => complaintOfCall(t) === r.id);
+        const call = own.find((t) => t.status === 'open');
+        const given = call ? undefined : own[0];
         const reply = contacts.find(
           (c) =>
             c.type === 'office_reply' && !!r.sentOn && c.contactDate >= r.sentOn
@@ -394,6 +401,13 @@ export class ComplaintsService {
                 taskId: call.id,
                 dueDate: call.dueDate,
                 owner: person(call.ownerId),
+              }
+            : null,
+          callEnded: given?.closedAt
+            ? {
+                at: given.closedAt.toISOString(),
+                by: person(given.closedBy),
+                reason: given.closeReason ?? '',
               }
             : null,
           returned: r.returnedAt
@@ -704,7 +718,11 @@ export class ComplaintsService {
         reason: 'A newer complaint was sent',
       });
       let callDue: IsoDate | null = null;
-      if (!ended(claim) && !claim.decisionReceivedAt) {
+      if (
+        !ended(claim) &&
+        !claim.decisionReceivedAt &&
+        !claim.fundsReceivedAt
+      ) {
         callDue =
           input.callOn ??
           complaintCallDue(input.sentOn, complaintCallDays, today);

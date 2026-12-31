@@ -40,6 +40,7 @@ import {
   addCalendarMonths,
   formatLongDate,
 } from '../services/client-updates/schedule';
+import { ClientMessagesService } from '../services/client-messages';
 import { clearOpsSettingsCache } from '../services/ops-settings';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { letterWorld } from '../test/letters';
@@ -612,5 +613,278 @@ describe('taking it back', () => {
       (await w.one(officeComplaints, eq(officeComplaints.id, complaintId)))
         .status
     ).toBe('sent');
+  });
+});
+
+describe('the text is true on the day it is sent', () => {
+  const who = () => ({ id: w.ids.manager, email: 'm@example.com' });
+  const months = (n: number) => ({
+    submissionDate: addCalendarMonths(today, -n),
+  });
+  const setCall = (id: string, dueDate: string) =>
+    db
+      .update(staffTasks)
+      .set({ dueDate })
+      .where(
+        and(
+          eq(staffTasks.claimId, id),
+          eq(staffTasks.type, 'pension_office_call')
+        )
+      );
+
+  it('never announces a call whose day has passed', async () => {
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    await setCall(id, day(-3));
+    for (let i = 0; i < 3; i += 1)
+      expect((await sendDraft(taskId, who())).sent).toBe(false);
+    const last = await sendDraft(taskId, who());
+    expect(last.problems.join(' ')).toContain('call about the complaint');
+
+    // The draft holds the old date already, and nothing else changed.
+    const m6a = await draftOf(taskId);
+    const past = formatLongDate(day(-3));
+    await db
+      .update(clientUpdateTasks)
+      .set({
+        variables: { ...m6a.variables, actionDate: past },
+        draftBody: m6a.draftBody!.replace(
+          /follow up by [^.]+\./,
+          `follow up by ${past}.`
+        ),
+        unresolvedPlaceholders: [],
+      })
+      .where(eq(clientUpdateTasks.id, taskId));
+    for (let i = 0; i < 2; i += 1)
+      expect((await sendDraft(taskId, who())).sent).toBe(false);
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+
+    await setCall(id, day(5));
+    expect((await sendDraft(taskId, who())).sent).toBe(false);
+    expect((await sendDraft(taskId, who())).sent).toBe(true);
+    expect((await draftOf(taskId)).sentBody).toContain(
+      `follow up by ${formatLongDate(day(5))}`
+    );
+  });
+
+  it('a date that passed is refused in a text staff wrote, too', async () => {
+    const id = await newCase();
+    const { taskId } = await sent(id);
+    const m6a = await draftOf(taskId);
+    await ClientUpdatesService.updateTaskDraft(
+      taskId,
+      {
+        draftBody: `${m6a.draftBody}\n\nWe will follow up by ${formatLongDate(day(-2))}.`,
+      },
+      who()
+    );
+    const res = await sendDraft(taskId, who());
+    expect(res.sent).toBe(false);
+    expect(res.problems.join(' ')).toContain('has passed');
+  });
+
+  it('switched from another draft: the real months and the complaint call', async () => {
+    const id = await newCase({
+      ...months(3),
+      nextOfficeAction: {
+        id: randomUUID(),
+        type: 'status_enquiry',
+        label: 'Ask for the status',
+        dueDate: day(60),
+        status: 'open',
+      },
+    });
+    const { taskId } = await sent(id);
+    await ClientUpdatesService.discardDraft(taskId, 'Not now', who());
+    const [other] = await db
+      .insert(clientUpdateTasks)
+      .values({
+        claimId: id,
+        kind: 'client_update_draft',
+        trigger: 'scheduled',
+        templateKey: 'M3_ONWARD',
+        assignedTo: 'Team',
+        dueDate: day(9),
+        status: 'open',
+        draftSubject: 'Your application',
+        draftBody: 'No news yet.',
+        variables: {
+          actionDate: formatLongDate(day(60)),
+          customerUpdateDate: formatLongDate(day(27)),
+        },
+      } as any)
+      .returning();
+    await ClientUpdatesService.updateTaskDraft(
+      other.id,
+      { templateKey: 'M6A', replaceEdits: true },
+      who()
+    );
+    const body = (await draftOf(other.id)).draftBody!;
+    expect(body).toContain('waiting three months,');
+    expect(body).toContain(`follow up by ${formatLongDate(day(14))}`);
+    expect(body).not.toContain('six months');
+    expect(body).not.toContain(formatLongDate(day(60)));
+    expect(body).not.toContain(formatLongDate(day(27)));
+
+    // From here it follows the call like the first one.
+    await setCall(id, day(6));
+    expect((await sendDraft(other.id, who())).sent).toBe(false);
+    expect((await draftOf(other.id)).draftBody).toContain(
+      `follow up by ${formatLongDate(day(6))}`
+    );
+    expect((await sendDraft(other.id, who())).sent).toBe(true);
+  });
+
+  it('before six months the next update comes within two weeks, and so on', async () => {
+    const id = await newCase({ ...months(2), nextClientUpdateDue: day(27) });
+    const { taskId } = await sent(id);
+    const late = formatLongDate(day(27));
+    expect((await draftOf(taskId)).draftBody).not.toContain(late);
+
+    // A later date typed in by hand does not go out either.
+    const body = (await draftOf(taskId)).draftBody!;
+    await ClientUpdatesService.updateTaskDraft(
+      taskId,
+      {
+        draftBody: body.replace(
+          /next update by [^.]+\./,
+          `next update by ${late}.`
+        ),
+      },
+      who()
+    );
+    for (let i = 0; i < 2; i += 1) {
+      await sendDraft(taskId, who());
+      expect((await draftOf(taskId)).sentBody ?? '').not.toContain(late);
+    }
+    if ((await draftOf(taskId)).status === 'open')
+      expect((await sendDraft(taskId, who())).sent).toBe(true);
+    const [row] = await db.select().from(claimCase).where(eq(claimCase.id, id));
+    expect(row.nextClientUpdateDue! <= day(14)).toBe(true);
+    expect(row.nextClientUpdateDue! > today).toBe(true);
+
+    // The rhythm the client was told stays: also for the next one.
+    expect((await ClientUpdatesService.getAdminCase(id)).nextUpdate?.days).toBe(
+      14
+    );
+    expect(
+      await ClientMessagesService.datesProblem(id, {
+        subject: 'Hello',
+        body: `We write again by ${late}.`,
+        promisedUpdateDate: day(27),
+      })
+    ).toContain('14 days');
+  });
+
+  it('counts the months to today, not to the day of the complaint', async () => {
+    const id = await newCase(months(8));
+    const { taskId } = await sent(id, { sentOn: addCalendarMonths(today, -3) });
+    expect((await draftOf(taskId)).draftBody).toContain(
+      'waiting eight months,'
+    );
+    // The draft waited for a month.
+    await db.update(claimCase).set(months(9)).where(eq(claimCase.id, id));
+    expect((await sendDraft(taskId, who())).sent).toBe(false);
+    expect((await draftOf(taskId)).draftBody).toContain('waiting nine months,');
+  });
+});
+
+describe('after the money, and who gives the call up', () => {
+  it('money received ends the call, and nothing new is decided', async () => {
+    const id = await newCase();
+    await sent(id);
+    await ClientUpdatesService.onFundsReceived(id);
+    expect(await calls(id)).toHaveLength(0);
+    const res = await decide(id);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('refund has arrived');
+  });
+
+  it('a caller cannot give it up; a manager can, and the reason is shown', async () => {
+    const id = await newCase();
+    await sent(id);
+    const [task] = await calls(id);
+    await w.call('manager', 'POST', `/admin/staff-tasks/${task.id}/assign`, {
+      ownerId: w.ids.caller,
+      reason: 'Please call',
+    });
+    const close = (as: Who) =>
+      w.call(as, 'POST', `/admin/staff-tasks/${task.id}/close`, {
+        note: 'The office called us',
+        outcome: 'cancelled',
+      });
+    expect((await close('caller')).status).toBe(403);
+    expect(await calls(id)).toHaveLength(1);
+    expect((await close('manager')).status).toBe(200);
+    expect(await calls(id)).toHaveLength(0);
+    expect((await view(id)).complaints[0]).toMatchObject({
+      call: null,
+      callEnded: { reason: 'The office called us', by: { id: w.ids.manager } },
+    });
+  });
+});
+
+describe('files and entries', () => {
+  it('a proof is what it says it is', async () => {
+    const id = await newCase();
+    const complaintId = (await decide(id)).body.id;
+    const upload = (
+      bytes: BlobPart,
+      name: string,
+      type: string,
+      extra = {}
+    ) => {
+      const form = new FormData();
+      form.set('kind', 'portal_confirmation');
+      form.set('file', new File([bytes], name, { type }));
+      for (const [k, v] of Object.entries(extra)) form.set(k, v as File);
+      return w.call(
+        'case_manager',
+        'POST',
+        `/admin/complaints/${complaintId}/proof`,
+        form
+      );
+    };
+    const html = '<html><script>alert(1)</script></html>';
+    expect((await upload(html, 'a.pdf', 'application/pdf')).status).toBe(400);
+    expect((await upload('%PDF-1.4', 'a.png', 'image/png')).status).toBe(400);
+    expect(
+      (
+        await upload('%PDF-1.4', 'a.pdf', 'application/pdf', {
+          content: new File([html], 'b.pdf', { type: 'application/pdf' }),
+        })
+      ).status
+    ).toBe(400);
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    expect((await upload(png, 'a.png', 'image/png')).status).toBe(200);
+    const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    expect((await upload(jpg, 'a.jpg', 'image/jpeg')).status).toBe(200);
+  });
+
+  it('an entry with a draft can be deleted; the draft goes with it', async () => {
+    const id = await newCase();
+    const actor = { id: w.ids.manager, email: 'm@example.com' };
+    const { contactId, taskId } = await ClientUpdatesService.logContact(
+      id,
+      {
+        type: 'office_reply',
+        contactDate: today,
+        channel: 'phone',
+        outcome: 'They are working on it',
+        summaryEn: 'They are working on it',
+        updateWarranted: true,
+        statusParagraph: 'application_complete',
+      } as any,
+      actor
+    );
+    expect(taskId).toBeTruthy();
+    await ClientUpdatesService.deleteContact(contactId, actor);
+    expect(await ClientUpdatesService.getContact(contactId)).toBeFalsy();
+    expect(await draftOf(taskId!)).toMatchObject({
+      status: 'cancelled',
+      contactLogId: null,
+    });
   });
 });

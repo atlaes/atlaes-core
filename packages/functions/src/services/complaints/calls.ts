@@ -21,6 +21,7 @@ import {
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import type { StaffTaskPriority } from '../../utils/staff-tasks';
+import { lockClaim } from '../office-calls/link';
 import { saveCallPlan } from '../office-calls/plans';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { guarded } from '../staff-tasks/guarded';
@@ -236,12 +237,14 @@ export async function closeComplaintWork(
   );
 }
 
-/** A refund decision came, or the claim ended: nothing left to ask for. */
+/** A decision or the money came, or the claim ended: nothing left to ask. */
 export const endComplaintWork = (
   claimId: string,
   actorId: string | null,
   reason: string
 ): Promise<void> =>
-  guarded(db, 'complaints', { claimId }, (tx) =>
-    closeComplaintWork(tx, claimId, { actorId, reason })
-  );
+  guarded(db, 'complaints', { claimId }, async (tx) => {
+    // The claim first, as everywhere a call changes.
+    await lockClaim(tx, claimId);
+    await closeComplaintWork(tx, claimId, { actorId, reason });
+  });

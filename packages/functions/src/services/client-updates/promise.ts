@@ -49,6 +49,8 @@ export interface PromiseInput extends PromiseAnswer {
   submissionDate: IsoDate | null;
   /** Regular updates are running: the client must always have a date. */
   active: boolean;
+  /** Days until the next update when it is less than the usual interval. */
+  limit?: number | null;
   /** Closed or stopped, at the law firm too: no next update to promise. */
   ended?: boolean;
   /** A receipt or a free message: it may leave the next update out. */
@@ -117,7 +119,7 @@ export function promiseOfText(i: PromiseInput): {
       `The next update is promised by ${formatLongDate(date)}: choose a later day than today`
     );
   if (i.active && i.submissionDate) {
-    const days = updateIntervalDays(i.submissionDate, i.today);
+    const days = updateIntervalDays(i.submissionDate, i.today, i.limit);
     const last = addDays(i.today, days);
     if (date > last)
       return no(

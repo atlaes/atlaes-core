@@ -184,8 +184,11 @@ export function isFortnightlyPhase(
  */
 export function updateIntervalDays(
   submissionDate: IsoDate,
-  sentOn: IsoDate
+  sentOn: IsoDate,
+  /** A shorter limit (`intervalLimit`). */
+  limit: number | null = null
 ): number {
+  if (limit) return Math.min(limit, updateIntervalDays(submissionDate, sentOn));
   const sixMonths = milestones(submissionDate).fortnightlyFrom;
   if (sentOn >= sixMonths) return FORTNIGHTLY_INTERVAL_DAYS;
   if (addDays(sentOn, ROUTINE_INTERVAL_DAYS) >= sixMonths) {
@@ -194,8 +197,12 @@ export function updateIntervalDays(
   return ROUTINE_INTERVAL_DAYS;
 }
 
-const intervalEnd = (submissionDate: IsoDate, sentOn: IsoDate): IsoDate =>
-  addDays(sentOn, updateIntervalDays(submissionDate, sentOn));
+const intervalEnd = (
+  submissionDate: IsoDate,
+  sentOn: IsoDate,
+  limit: number | null
+): IsoDate =>
+  addDays(sentOn, updateIntervalDays(submissionDate, sentOn, limit));
 
 /**
  * The date suggested for the next update after a send: the end of the
@@ -203,9 +210,10 @@ const intervalEnd = (submissionDate: IsoDate, sentOn: IsoDate): IsoDate =>
  */
 export function latestNextUpdate(
   submissionDate: IsoDate,
-  sentOn: IsoDate
+  sentOn: IsoDate,
+  limit: number | null = null
 ): IsoDate {
-  return clientDateOnOrBefore(intervalEnd(submissionDate, sentOn));
+  return clientDateOnOrBefore(intervalEnd(submissionDate, sentOn, limit));
 }
 
 /** The first client date after M0: submission + 28 days, or just before. */
@@ -229,9 +237,10 @@ export function plainFirstUpdateDue(submissionDate: IsoDate): IsoDate {
 export function dueAfterDiscard(
   submissionDate: IsoDate,
   promised: IsoDate,
-  discardedOn: IsoDate
+  discardedOn: IsoDate,
+  limit: number | null = null
 ): IsoDate {
-  return latestNextUpdate(submissionDate, maxIso(promised, discardedOn));
+  return latestNextUpdate(submissionDate, maxIso(promised, discardedOn), limit);
 }
 
 /**

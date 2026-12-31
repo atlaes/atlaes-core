@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { complaintCallDue, waitInWords } from '../../utils/complaints';
 import {
+  complaintProblem,
   complaintVariables,
   oldCallProblem,
   refreshComplaint,
@@ -38,11 +39,50 @@ describe('dates of a complaint', () => {
     ).toBeNull();
   });
 
-  it('nothing moved, or a text from before: it stays', () => {
-    expect(refreshComplaint(draft, false, dates)).toBeNull();
+  it('nothing moved: it stays', () =>
+    expect(refreshComplaint(draft, false, dates)).toBeNull());
+
+  it('a text from before gets the dates of today', () => {
+    const old = {
+      variables: { actionDate: '3 December 2026' },
+      draftBody: "You've been waiting six months, and we follow up.",
+    };
+    const later = { ...dates, today: '2026-12-01', promised: null };
+    expect(refreshComplaint(old, false, later)!.variables).toMatchObject({
+      actionDate: '3 December 2026',
+      customerUpdateDate: '15 December 2026',
+    });
     expect(
-      refreshComplaint({ variables: {}, draftBody: body }, false, dates)
-    ).toBeNull();
+      refreshComplaint(old, true, { ...later, submissionDate: '2026-09-01' })!
+        .body
+    ).toContain('waiting three months,');
+  });
+
+  it('a call whose day has passed is no next step; on its day it still is', () => {
+    const on = (today: string) => complaintVariables({ ...dates, today });
+    expect(on('2026-12-03').actionDate).toBe('3 December 2026');
+    expect(on('2026-12-04').actionDate).toBeNull();
+  });
+
+  it('the client date is ahead and within two weeks, also before six months', () => {
+    for (const promised of [null, '2026-11-10', '2026-11-19', '2026-12-17']) {
+      const date = complaintVariables({
+        ...dates,
+        promised,
+        submissionDate: '2026-09-19',
+      }).customerUpdateDate!;
+      expect(date).toBe('3 December 2026');
+    }
+  });
+
+  it('refuses a wrong wait and a later promise', () => {
+    const says = (text: string, promising: string | null = null) =>
+      complaintProblem({ variables: {}, draftBody: text }, dates, promising);
+    expect(says("You've been waiting three months.")).toContain('six months');
+    expect(says('You have been waiting for 6 months.')).toBeNull();
+    expect(says('We know waiting is hard.')).toBeNull();
+    expect(says('', '2026-12-04')).toContain('3 December 2026 or earlier');
+    expect(says('', '2026-12-03')).toBeNull();
   });
 
   it('in a text staff changed, only the date that moved is replaced', () => {

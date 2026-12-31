@@ -56,7 +56,7 @@ const LONG_DATE =
 
 /** What the client is told will happen; other past dates are history. */
 const FORWARD =
-  /\b(I'll|we'll|you'll|will (arrive|review|contact)|is (due|scheduled)|please (upload|post|send))/i;
+  /\b(I'll|we'll|you'll|will (arrive|review|contact|follow up)|is (due|scheduled)|please (upload|post|send))/i;
 
 /** Past dates the text still announces ("I'll update you by …"). */
 export function staleDates(body: string, today: IsoDate): string[] {

@@ -28,6 +28,7 @@ import {
   takeoverProblem,
 } from './client-updates/takeover';
 import { todayIso } from './client-updates/schedule';
+import { updateLimit } from './client-updates/update-limit';
 import {
   MAIL_BRANDS,
   clientReplyTo,
@@ -140,7 +141,7 @@ export interface ClientMessageInput extends PromiseAnswer {
 type ClaimOfMessage = NonNullable<Awaited<ReturnType<typeof loadClaim>>>;
 
 /** The next update this message promises. Only GPR cases have such updates. */
-function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
+async function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
   if (!isClientUpdateCase(claim) && !input.promisedUpdateDate)
     return { date: null, problem: null };
   const ended = noNextUpdate(claim);
@@ -149,6 +150,7 @@ function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
     current: claim.nextClientUpdateDue,
     today: todayIso(),
     submissionDate: claim.submissionDate,
+    limit: await updateLimit(claim.id),
     active: !ended && !!claim.submissionDate,
     ended,
     acknowledgement: true,
@@ -195,7 +197,7 @@ export class ClientMessagesService {
     input: ClientMessageInput
   ): Promise<string | null> {
     const claim = await loadClaim(claimId);
-    return claim && promiseIn(claim, input).problem;
+    return claim && (await promiseIn(claim, input)).problem;
   }
 
   /** Who the message goes to and where replies land, for the compose box. */
@@ -252,7 +254,7 @@ export class ClientMessagesService {
       );
     }
     if (!context.to) problems.push('The client has no e-mail address');
-    const promise = promiseIn(claim, input);
+    const promise = await promiseIn(claim, input);
     const takeover = await takeoverProblem(claimId, actor.id, body);
     if (takeover.problem) problems.push(takeover.problem);
     if (promise.problem) problems.push(promise.problem);
