@@ -218,6 +218,8 @@ export async function listIntroductions(q: { search?: string; page: number }) {
   });
 }
 
+type RewardMark = Pick<FriendReward, 'status' | 'holdReasons'>;
+
 /**
  * On the claim, for everybody who works on it: who introduced this client,
  * and whether a reward is held. No amounts and no bank data.
@@ -245,13 +247,13 @@ export async function claimReferral(claimId: string) {
     return {
       introductions: intros.map((i) => introduction(i, people)),
       partners: live.length ? await sourcesOf(claim.userId, live[0]) : [],
-      reward: reward ?? null,
+      reward: (reward ?? null) as RewardMark | null,
     };
   };
   return whenTableExists(load, {
     introductions: [],
     partners: [],
-    reward: null as Pick<FriendReward, 'status' | 'holdReasons'> | null,
+    reward: null,
   });
 }
 
