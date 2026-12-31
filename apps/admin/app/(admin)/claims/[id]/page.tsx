@@ -30,6 +30,7 @@ import { employersShown } from '@/lib/claim-employer-rules';
 import { ClientDetailsCard } from '@/components/ClientDetailsCard';
 import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
+import { PayoutCustomerPanel } from '@/components/payout-customers/PayoutCustomerPanel';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
@@ -879,6 +880,8 @@ export default function ClaimDetailPage() {
                 wrap={(body) => <Section id="payout" title="Escrow payout">{body}</Section>}
               />
             )}
+
+            {isDrv && <PayoutCustomerPanel claimId={claim.id} clientName={[claim.firstName, claim.lastName].filter(Boolean).join(' ')} onChanged={invalidate} wrap={(body) => <Section title="Payout customer">{body}</Section>} />}
 
             {isDrv && (
               <DeregistrationSurchargeCard
