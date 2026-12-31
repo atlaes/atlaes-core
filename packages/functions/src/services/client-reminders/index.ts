@@ -20,6 +20,7 @@ import {
   dueStep,
   followUpDue,
   isQuiet,
+  isUsedUp,
 } from '../../utils/client-reminder-rules';
 import { berlinDay } from '../../utils/identity-window-rules';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -35,6 +36,7 @@ import type { IsoDate } from '../payout-flow/deadlines';
 import { syncReminderTasks } from './follow-up';
 import { refreshItems, stateOf } from './items';
 import { REMINDER_KINDS } from './kinds';
+import { objectionPending } from './stops';
 import type { ClaimRow, ReminderConfig, ReminderKind } from './types';
 
 export interface ReminderRun {
@@ -43,6 +45,8 @@ export interface ReminderRun {
   failed: number;
   /** Staff tasks opened. */
   followUps: number;
+  /** Not checked because of an error; without a claim: a whole sequence. */
+  problems: { kind: string; claimId?: string }[];
 }
 
 type Saved = Awaited<ReturnType<typeof refreshItems>>;
@@ -129,7 +133,14 @@ async function remind(
 ): Promise<'none' | 'sent' | 'failed'> {
   const listed = items
     .filter((i) => i.owed.mailable && !stateOf(i).followedUp)
+    // Named often enough, also when it was in the e-mails of others.
+    .filter((i) => !isUsedUp(stateOf(i)))
     .filter((i) => !isQuiet(stateOf(i), today))
+    // With staff since the task of today.
+    .filter(
+      (i) =>
+        !followUpDue(config.plan(i.owed), stateOf(i), config.startsOn, today)
+    )
     .map((i) => {
       const plan = config.plan(i.owed);
       const step = dueStep(plan, stateOf(i), config.startsOn, today);
@@ -178,13 +189,18 @@ async function remind(
     await tx
       .insert(clientReminderMessageItems)
       .values(
-        listed.flatMap((i) =>
-          [...(i.step ? [i.step] : []), ...i.covered].map((s) => ({
+        listed.flatMap((i) => {
+          const steps = [...(i.step ? [i.step] : []), ...i.covered];
+          // In the list without a step of its own: counted all the same.
+          const keys = steps.length
+            ? steps.map((s) => s.key)
+            : [`named:${today}`];
+          return keys.map((stepKey) => ({
             messageId: message.id,
             itemId: i.row.id,
-            stepKey: s.key,
-          }))
-        )
+            stepKey,
+          }));
+        })
       )
       .onConflictDoNothing();
     return message.id;
@@ -213,23 +229,32 @@ async function runClaim(
 ): Promise<void> {
   const today = berlinDay(now);
   const items = await refreshItems(kind, claimId, now, today);
-  if (!items.length) return;
+  if (!items.length)
+    return syncReminderTasks(db, claimId, {
+      actorId: null,
+      reason: 'Not needed any more',
+      now,
+    });
   const [claim] = await db
     .select()
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId))
     .limit(1);
-  // Neither an e-mail nor a task while the case is held: a later run looks
-  // again.
-  if (!claim || (await onHold(claim, today))) return;
+  // Neither an e-mail nor a task while the case is held or an objection is
+  // pending: a later run looks again.
+  if (
+    !claim ||
+    (await onHold(claim, today)) ||
+    (await objectionPending(claimId))
+  )
+    return;
   result.followUps += await followUp(kind, config, claimId, items, now, today);
-  // A pause of an open task began or ended.
-  if (items.some((i) => i.row.followUpAt || i.row.helpAskedAt))
-    await syncReminderTasks(db, claimId, {
-      actorId: null,
-      reason: 'The client still owes this',
-      now,
-    });
+  // A pause of an open task began or ended, or a new round began.
+  await syncReminderTasks(db, claimId, {
+    actorId: null,
+    reason: 'The client still owes this',
+    now,
+  });
   const outcome = await remind(kind, config, claim, items, now, today);
   if (outcome === 'none') return;
   result.due++;
@@ -256,28 +281,65 @@ export async function runDocumentReminders(
   /** For tests: only these claims. */
   only?: readonly string[]
 ): Promise<ReminderRun> {
-  const result: ReminderRun = { due: 0, sent: 0, failed: 0, followUps: 0 };
-  for (const kind of REMINDER_KINDS) {
-    const config = await kind.config();
-    if (!config.startsOn) continue;
-    const claimIds = new Set([
-      ...(await kind.collect(now)).map((i) => i.claimId),
-      ...(await claimsWithItems(kind.key)),
-    ]);
-    for (const claimId of claimIds) {
-      if (only && !only.includes(claimId)) continue;
-      try {
-        await runClaim(kind, config, claimId, now, result);
-      } catch (error) {
-        result.failed++;
-        result.due++;
-        logger.error('Document reminder failed', {
-          claimId,
-          kind: kind.key,
-          ...toErrorMeta(error),
-        });
+  const result: ReminderRun = {
+    due: 0,
+    sent: 0,
+    failed: 0,
+    followUps: 0,
+    problems: [],
+  };
+  // One claim or sequence that fails never stops the others.
+  const failed = (error: unknown, kind: string, claimId?: string) => {
+    if (only && claimId && !only.includes(claimId)) return;
+    logger.error('Document reminders not checked', {
+      kind,
+      claimId,
+      ...toErrorMeta(error),
+    });
+    const known = result.problems.some(
+      (p) => p.kind === kind && p.claimId === claimId
+    );
+    if (!known) result.problems.push({ kind, ...(claimId && { claimId }) });
+  };
+  for (const kind of REMINDER_KINDS)
+    try {
+      const config = await kind.config();
+      if (!config.startsOn) continue;
+      const owed = await kind.collect(now, undefined, (claimId, error) =>
+        failed(error, kind.key, claimId)
+      );
+      const claimIds = new Set([
+        ...owed.map((i) => i.claimId),
+        ...(await claimsWithItems(kind.key)),
+      ]);
+      for (const claimId of claimIds) {
+        if (only && !only.includes(claimId)) continue;
+        await runClaim(kind, config, claimId, now, result).catch((error) =>
+          failed(error, kind.key, claimId)
+        );
       }
+    } catch (error) {
+      failed(error, kind.key);
     }
-  }
   return result;
+}
+
+const NAMED = 10;
+
+/** For the list of scheduled runs: claim ids only, nothing about a person. */
+export function problemText({ problems }: ReminderRun): string | null {
+  const kinds = problems.filter((p) => !p.claimId).map((p) => p.kind);
+  const ids = [...new Set(problems.flatMap((p) => p.claimId ?? []))];
+  const more = ids.length - NAMED;
+  const named = ids.slice(0, NAMED).join(', ');
+  return (
+    [
+      ...kinds.map((kind) => `Reminders "${kind}" could not be checked`),
+      ...(ids.length
+        ? [
+            `Claim ${named}${more > 0 ? ` and ${more} more` : ''} could not be checked`,
+          ]
+        : []),
+    ].join('; ') || null
+  );
 }

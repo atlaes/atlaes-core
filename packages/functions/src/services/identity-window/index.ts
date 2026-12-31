@@ -99,6 +99,18 @@ async function record(
 
 const taskKey = (claimId: string) => `identity_change:${claimId}`;
 
+/** The task for the missing certificate rests while a change is checked. */
+async function syncReminders(
+  tx: Executor,
+  claimId: string,
+  actorId: string | null,
+  reason: string
+): Promise<void> {
+  // Loaded on use: that folder imports this file.
+  const { syncReminderTasks } = await import('../client-reminders/follow-up');
+  await syncReminderTasks(tx, claimId, { actorId, reason });
+}
+
 /** Open while a change the client reported is not checked. */
 export function syncIdentityTask(
   exec: Executor,
@@ -219,6 +231,7 @@ export async function answerIdentityQuestions(
       actorId: null,
       reason: 'The client reported another change',
     });
+    await syncReminders(tx, claimId, null, 'The client answered');
   });
 }
 
@@ -445,6 +458,7 @@ export async function resolveIdentityChange(
       actorId: staffId,
       reason: 'Reported changes checked',
     });
+    await syncReminders(tx, claimId, staffId, 'Reported changes checked');
   });
   if (!input.notify) return { notified: false };
   const state = await identityStepState(claim, now);

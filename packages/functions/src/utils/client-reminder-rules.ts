@@ -50,7 +50,14 @@ export interface ItemState {
   resumedOn: IsoDate | null;
   /** The staff task was opened; no more automatic e-mails after that. */
   followedUp: boolean;
+  /** E-mails that named it so far, its own and those of other items. */
+  messages?: number;
 }
+
+/** No thing the client owes is named in more e-mails than this. */
+export const MAX_MESSAGES = 3;
+export const isUsedUp = (s: Pick<ItemState, 'messages'>): boolean =>
+  (s.messages ?? 0) >= MAX_MESSAGES;
 
 /**
  * A step missed on its day (the e-mail failed, the job did not run) is made
@@ -77,7 +84,7 @@ function openSteps(
   s: ItemState,
   startsOn: IsoDate | null
 ): ReminderStep[] {
-  if (!startsOn || s.followedUp) return [];
+  if (!startsOn || s.followedUp || isUsedUp(s)) return [];
   const quiet = quietUntil(s);
   const lastSent = plan.steps
     .map((x) => x.key)
@@ -129,10 +136,10 @@ export function followUpDay(
   startsOn: IsoDate | null
 ): IsoDate | null {
   if (!startsOn || !plan.followUpOn || s.followedUp) return null;
-  // Past its day before the reminders were switched on: staff know it.
-  if (plan.followUpOn < startsOn) return null;
   const quiet = quietUntil(s);
-  return quiet && quiet > plan.followUpOn ? quiet : plan.followUpOn;
+  const day = quiet && quiet > plan.followUpOn ? quiet : plan.followUpOn;
+  // Past its day before the reminders were switched on: staff know it.
+  return day < startsOn ? null : day;
 }
 
 export const followUpDue = (

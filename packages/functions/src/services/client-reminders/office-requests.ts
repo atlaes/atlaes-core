@@ -36,19 +36,21 @@ import { endedState } from '../claim-ended';
 import { pageUrl } from '../client-mails/gpr-mail';
 import { formatLongDate } from '../client-updates/schedule';
 import { OpsSettingsService } from '../ops-settings';
+import { missingPapersOf } from '../orders';
 import type { IsoDate } from '../payout-flow/deadlines';
 import {
   closeForSource,
   openForSource,
   type Executor,
 } from '../staff-tasks/store';
-import { A1002_ROLE, A1002_SUBJECT, a1002Kind } from './a1002';
+import { A1002_ROLE } from './a1002';
 import { evidenceKind, evidenceRequests, labelOf, subjectOf } from './evidence';
 import type { TaskChange } from './follow-up';
 import {
   OFFICE_REQUEST_COPY_VERSION,
   officeRequestMail,
 } from './office-request-copy';
+import { isStopped, notFiled } from './stops';
 import type { OwedItem, ReminderKind } from './types';
 
 export interface OfficeItem extends OwedItem {
@@ -59,10 +61,37 @@ export type OfficeRules = DueDateRules & { startsOn: IsoDate | null };
 
 type Row = ClientRequestRow & { userId: string | null };
 
+/**
+ * The certificate has its own sequence until it is there or the claim is
+ * filed, also on days when that one rests (the order waits for its day, a
+ * reported change is checked).
+ */
+async function certificateMissing(
+  exec: Executor,
+  claimId: string
+): Promise<boolean> {
+  const [claim] = await exec
+    .select({ id: claimsTable.id, orderFlow: claimsTable.orderFlow })
+    .from(claimsTable)
+    .where(
+      and(
+        eq(claimsTable.id, claimId),
+        inArray(claimsTable.status, ['submitted', 'processing']),
+        notFiled
+      )
+    )
+    .limit(1);
+  return !!claim && (await missingPapersOf(claim, exec)).includes(A1002_ROLE);
+}
+
+type Skip = (claimId: string, error: unknown) => void;
+
 /** Open requests of this sequence, of one claim or of all. */
 export async function officeRequests(
   exec: Executor,
-  claimId?: string
+  claimId?: string,
+  /** Told of a claim that cannot be read; without it that throws. */
+  skip?: Skip
 ): Promise<Row[]> {
   const rows: { request: ClientRequestRow; userId: string | null }[] =
     await exec
@@ -87,13 +116,17 @@ export async function officeRequests(
   const mine: Row[] = [];
   for (const { request, userId } of rows) {
     if (before.has(request.id)) continue;
-    // The certificate has its own sequence while it is missing.
-    if (
-      request.documentRole === A1002_ROLE &&
-      (await a1002Kind.owed(exec, request.claimId)).includes(A1002_SUBJECT)
-    )
-      continue;
-    mine.push({ ...request, userId });
+    try {
+      if (
+        request.documentRole === A1002_ROLE &&
+        (await certificateMissing(exec, request.claimId))
+      )
+        continue;
+      mine.push({ ...request, userId });
+    } catch (error) {
+      if (!skip) throw error;
+      skip(request.claimId, error);
+    }
   }
   return mine;
 }
@@ -183,9 +216,10 @@ export async function officeItems(
   exec: Executor,
   rules: OfficeRules,
   now: Date,
-  claimId?: string
+  claimId?: string,
+  skip?: Skip
 ): Promise<OfficeItem[]> {
-  const rows = await officeRequests(exec, claimId);
+  const rows = await officeRequests(exec, claimId, skip);
   if (!rows.length) return [];
   const asked: { requestId: string; round: number; at: Date }[] = await exec
     .select({
@@ -295,7 +329,8 @@ export async function syncOfficeTasks(
       )
     );
   if (!items.length) return;
-  const requests = await officeRequests(tx, claimId);
+  const stopped = await isStopped(tx, claimId);
+  const requests = stopped ? [] : await officeRequests(tx, claimId);
   const open = new Set<string>();
   for (const r of requests) {
     const item = items.find((i) => i.subjectKey === subjectOf(r));
@@ -326,7 +361,8 @@ export async function syncOfficeTasks(
         id && !open.has(id) ? [dueDateKey(id)] : []
       ),
     },
-    by
+    by,
+    stopped ? 'cancelled' : 'done'
   );
 }
 
@@ -343,9 +379,12 @@ export const officeRequestKind: ReminderKind = {
     return { startsOn, plan: (item) => (item as OfficeItem).plan };
   },
 
-  collect: async (now, claimId) => {
+  collect: async (now, claimId, skip) => {
     const rules = await OpsSettingsService.dueDateReminders(db);
-    return whenTableExists(() => officeItems(db, rules, now, claimId), []);
+    return whenTableExists(
+      () => officeItems(db, rules, now, claimId, skip),
+      []
+    );
   },
 
   owed: async (exec, claimId) =>

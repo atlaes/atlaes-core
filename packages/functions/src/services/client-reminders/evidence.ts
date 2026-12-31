@@ -27,6 +27,7 @@ import { OpsSettingsService } from '../ops-settings';
 import type { Executor } from '../staff-tasks/store';
 import { A1002_ROLE } from './a1002';
 import { documentsMail, DOCUMENT_REMINDER_COPY_VERSION } from './copy';
+import { notFiled } from './stops';
 import type { ReminderKind } from './types';
 
 /** A request opened again is a new one for the reminders: staff asked. */
@@ -66,9 +67,7 @@ export const evidenceRequests = (
         eq(claimsTable.caseType, 'drv_refund'),
         inArray(claimsTable.status, ['submitted', 'processing']),
         sql`${endedState} is null`,
-        // Not filed yet.
-        isNull(claimsTable.lawFirmSubmittedAt),
-        sql`${claimsTable}.submission_date is null`,
+        notFiled,
         // Never in two sequences: with an office deadline once, it stays there.
         notExists(
           exec
@@ -133,7 +132,8 @@ export const evidenceKind: ReminderKind = {
           r.createdAt
       ),
       label: labelOf(r),
-      guidance: r.text,
+      // Asked for again: what is wrong with what came back.
+      guidance: r.reopenReason ?? r.text,
       mailable: r.accepts !== 'text',
       expectedDate: r.expectedDate,
       helpTaskOpen: !!r.helpAskedAt,

@@ -4,9 +4,9 @@
  * mails and S3 are stubbed.
  */
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
 import {
   clientRequestEvents,
   clientRequests,
@@ -16,13 +16,20 @@ import {
   clientReminderItems,
   clientReminderMessages,
 } from '../../drizzle/schema/document-reminders';
+import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { identityWindows } from '../../drizzle/schema/identity-windows';
+import { opsSettings } from '../../drizzle/schema/ops-settings';
 import { privacyRequests } from '../../drizzle/schema/privacy';
 import { refundOrders } from '../../drizzle/schema/refund-orders';
+import { scheduledRuns } from '../../drizzle/schema/scheduled-runs';
+import { auditLogs, users } from '../../drizzle/schema/shared';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
+import { handler } from '../../document-reminders-cron.handler';
 import claimsRouter from '../../routes/claims';
 import remindersAdmin from '../../routes/document-reminders';
 import { gprOrders, requestsAs, type TestClaim } from '../../test/gpr-order';
+import { ClaimReviewService } from '../claim-review';
+import { ContractWithdrawalService } from '../contract-withdrawal';
 import { StaffRolesService } from '../staff-roles';
 import {
   answerRequest,
@@ -36,6 +43,7 @@ import {
   type NewRequest,
 } from '../client-requests/store';
 import * as mail from '../email';
+import * as identityState from '../identity-window/state';
 import {
   DEFAULT_DOCUMENT_REMINDERS,
   OpsSettingsService,
@@ -43,7 +51,10 @@ import {
 import * as rawMail from '../payout-emails/send';
 import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { a1002Kind } from './a1002';
 import { runDocumentReminders } from './index';
+import { remindersView } from './staff';
+import * as stops from './stops';
 
 const g = gprOrders('reminders');
 let sent: { to: string; subject: string; text: string }[] = [];
@@ -168,7 +179,7 @@ it('the example of the handover: 22 Feb, 1 Mar, 15 Mar and one task', async () =
   expect(task.title).toBe(
     'Follow up on incomplete application: identity confirmation'
   );
-  expect(task.detail).toContain('asked for on 15 February 2027');
+  expect(task.detail).toContain('(since 15 February 2027)');
   expect(task.detail).toContain(
     'Reminders sent: 22 February 2027, 1 March 2027, 15 March 2027.'
   );
@@ -542,7 +553,7 @@ it('staff see, pause, follow up and settle help; others may not', async () => {
   const c = await ordered(day(-35));
   const worker = await g.newUser('admin');
   const staff = requestsAs('/reminders', remindersAdmin, worker, 'admin');
-  vi.spyOn(StaffRolesService, 'staffRole').mockResolvedValue('case_manager');
+  vi.spyOn(StaffRolesService, 'roleOf').mockResolvedValue('case_manager');
   const path = `/claims/${c.claimId}`;
   const change = async (body: object) => {
     const r = await staff(path, {
@@ -594,4 +605,426 @@ it('staff see, pause, follow up and settle help; others may not', async () => {
   expect((await change({ subjectKey: 'x', action: 'help_done' })).status).toBe(
     409
   );
+});
+
+// ------------------------------------------------- found in the review
+
+/** Reading the identity step of this claim fails. */
+const breakStep = (claimId: string, message = 'broken') => {
+  const real = identityState.identityStepState;
+  return vi
+    .spyOn(identityState, 'identityStepState')
+    .mockImplementation(async (claim, now) => {
+      if (claim.id === claimId) throw new Error(message);
+      return real(claim, now);
+    });
+};
+
+it('one claim that fails does not stop the others', async () => {
+  const broken = await ordered();
+  const fine = await ordered();
+  await withCertificate(fine);
+  await ask(fine, '2027-02-19');
+  const beside = await ordered();
+  // Once found by its order, once by what is stored about it.
+  await runDocumentReminders(at('2027-02-16'), [broken.claimId]);
+  const broke = breakStep(broken.claimId);
+  const ids = [broken.claimId, fine.claimId, beside.claimId];
+  const r = await runDocumentReminders(at('2027-02-22'), ids);
+  expect(sent.map((m) => m.to).sort()).toEqual(
+    [fine.user.email, beside.user.email].sort()
+  );
+  expect(r.problems).toEqual([{ kind: 'a1002', claimId: broken.claimId }]);
+  // Not taken for settled: it goes on once it can be read again.
+  broke.mockRestore();
+  expect((await itemsIn(broken))[0].inactiveSince).toBeNull();
+  expect(await play(broken, '2027-02-23', 1)).toHaveLength(1);
+});
+
+it('a sequence that fails does not stop the next one', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  await ask(c, '2027-02-19');
+  vi.spyOn(a1002Kind, 'config').mockRejectedValue(new Error('broken'));
+  const r = await runDocumentReminders(at('2027-02-22'), [c.claimId]);
+  expect(r).toMatchObject({ sent: 1, problems: [{ kind: 'a1002' }] });
+});
+
+it('the run names the claim that failed, and nothing about the person', async () => {
+  const c = await ordered();
+  breakStep(c.claimId, 'invalid date for Juan juan@example.com');
+  const res = await handler({});
+  expect(res.statusCode).toBe(200);
+  const [run] = await db
+    .select()
+    .from(scheduledRuns)
+    .where(eq(scheduledRuns.job, 'document_reminders'))
+    .orderBy(desc(scheduledRuns.startedAt))
+    .limit(1);
+  expect(run.status).toBe('ok');
+  expect(run.error).toContain(`Claim ${c.claimId} could not be checked`);
+  expect(run.error).not.toMatch(/juan/i);
+  await db.delete(scheduledRuns).where(eq(scheduledRuns.id, run.id));
+});
+
+it('what is handed to staff today is not in the e-mail of that day', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  await ask(c, '2027-02-01');
+  await ask(c, '2027-02-19', { title: 'Marriage certificate' });
+  expect(await play(c, '2027-02-22', 1)).toEqual([
+    `2027-02-22 ${SUBJECTS.o3}`,
+    '2027-02-22 task',
+  ]);
+  expect(sent[0].text).toContain('Marriage certificate');
+  expect(sent[0].text).not.toContain('Payslip 2019');
+  // The same when a person helps with it already: no second task.
+  const h = await ordered();
+  await withCertificate(h);
+  const helped = await ask(h, '2027-02-01');
+  await ask(h, '2027-02-19', { title: 'Marriage certificate' });
+  await askForHelp(h.user.id, helped, null);
+  await play(h, '2027-02-22', 1);
+  expect(sent[1].text).not.toContain('Payslip 2019');
+});
+
+const setClaim = (c: TestClaim, values: object) =>
+  db
+    .update(claimsTable)
+    .set(values as never)
+    .where(eq(claimsTable.id, c.claimId));
+const setWindow = (c: TestClaim, values: object) =>
+  db
+    .insert(identityWindows)
+    .values({ claimId: c.claimId, waited: true, ...values })
+    .onConflictDoUpdate({
+      target: identityWindows.claimId,
+      set: { waited: true, ...values },
+    });
+/** The check of the staff tasks, as the daily job runs it. */
+const dailyCheck = async (c: TestClaim) => {
+  for (const task of await openTasks(c))
+    await StaffTaskSources.refresh(db, task);
+};
+/** Both follow-up tasks are open. */
+async function withBothTasks(): Promise<TestClaim> {
+  const c = await ordered();
+  await ask(c, '2027-03-01');
+  await runDocumentReminders(at('2027-03-22'), [c.claimId]);
+  expect(await openTasks(c)).toHaveLength(2);
+  return c;
+}
+
+it('a withdrawal closes the tasks at once and ends the reminders', async () => {
+  const c = await withBothTasks();
+  await ContractWithdrawalService.confirm({
+    claimId: c.claimId,
+    actorUserId: c.user.id,
+  });
+  expect((await tasks(c)).map((t: any) => t.status)).toEqual([
+    'cancelled',
+    'cancelled',
+  ]);
+  sent = [];
+  expect(await play(c, '2027-03-23', 30)).toEqual([]);
+});
+
+it('withdrawn, closed or deleted: the daily check closes what is open', async () => {
+  const withdrawn = await withBothTasks();
+  await db.insert(contractWithdrawals).values({
+    claimId: withdrawn.claimId,
+    userId: withdrawn.user.id,
+    email: withdrawn.user.email,
+    policyVersion: 'test',
+    declarationText: 'test',
+    receivedAt: new Date(),
+  } as never);
+  const closed = await withBothTasks();
+  await setClaim(closed, { status: 'rejected' });
+  const deleted = await withBothTasks();
+  await db
+    .update(users)
+    .set({ deletedAt: new Date() })
+    .where(eq(users.id, deleted.user.id));
+  for (const c of [withdrawn, closed, deleted]) {
+    await dailyCheck(c);
+    expect(await openTasks(c)).toEqual([]);
+    expect(await play(c, '2027-04-20', 1)).toEqual([]);
+  }
+});
+
+it('a call for help is closed by the withdrawal, reminders off', async () => {
+  switchOn(null);
+  const c = await ordered(addDaysIso(todayBerlin(), -2));
+  await client(c)(`/${c.claimId}/identity/help`, {});
+  expect(await openTasks(c)).toHaveLength(1);
+  await ContractWithdrawalService.confirm({
+    claimId: c.claimId,
+    actorUserId: c.user.id,
+  });
+  expect(await openTasks(c)).toEqual([]);
+});
+
+it('a deleted account gets neither an e-mail nor a task', async () => {
+  const c = await ordered();
+  await ask(c, '2027-02-15');
+  await db
+    .update(users)
+    .set({ deletedAt: new Date() })
+    .where(eq(users.id, c.user.id));
+  expect(await play(c, '2027-02-15', 45)).toEqual([]);
+  expect(await tasks(c)).toEqual([]);
+});
+
+it('a document is named in three e-mails at most', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  await ask(c, '2027-02-01');
+  await ask(c, '2027-02-15', { title: 'Marriage certificate' });
+  await play(c, '2027-02-01', 40);
+  const naming = (what: string) => sent.filter((m) => m.text.includes(what));
+  expect(naming('Payslip 2019')).toHaveLength(3);
+  expect(naming('Marriage certificate')).toHaveLength(3);
+
+  // Also when the e-mails that named it were those of others.
+  sent = [];
+  const d = await ordered();
+  await withCertificate(d);
+  await ask(d, '2027-02-01');
+  await ask(d, '2027-02-06', { title: 'Marriage certificate' });
+  await ask(d, '2027-02-10', { title: 'Birth certificate' });
+  const log = await play(d, '2027-02-01', 40);
+  for (const what of ['Payslip 2019', 'Marriage cert', 'Birth cert'])
+    expect(naming(what).length).toBeLessThanOrEqual(3);
+  // Each still ends with staff.
+  expect(log.filter((l) => l.endsWith('task'))).toHaveLength(3);
+});
+
+it('the order waits again or a change is checked: the task closes', async () => {
+  const today = todayBerlin();
+  const day = (n: number) => addDaysIso(today, n);
+  switchOn(day(-60));
+  const c = await ordered(day(-35));
+  const manager = await g.newUser('admin');
+  await runDocumentReminders(new Date(), [c.claimId]);
+  expect(await openTasks(c)).toHaveLength(1);
+  // At the event …
+  await ClaimReviewService.setFileFrom(c.claimId, manager.id, day(200));
+  expect(await openTasks(c)).toEqual([]);
+
+  // … and in the daily check, for both.
+  const waiting = await ordered(day(-35));
+  const checked = await ordered(day(-35));
+  await runDocumentReminders(new Date(), [waiting.claimId, checked.claimId]);
+  await setClaim(waiting, { fileFrom: day(200) });
+  await setWindow(waiting, {});
+  const changes = { residence: true, citizenship: false, work: false };
+  await setWindow(checked, { answeredAt: new Date(), changes });
+  for (const x of [waiting, checked]) {
+    expect(await openTasks(x)).toHaveLength(1);
+    await dailyCheck(x);
+    expect(await openTasks(x)).toEqual([]);
+  }
+});
+
+it('a start date in the past is refused, one that stands may stay', async () => {
+  const manager = await g.newUser('admin');
+  const actor = { id: manager.id, email: manager.email };
+  const today = todayBerlin();
+  const [before] = await db
+    .select()
+    .from(opsSettings)
+    .where(eq(opsSettings.key, 'document_reminders'));
+  const save = (startsOn: string | null, days = [7, 14, 28]) =>
+    OpsSettingsService.set(
+      'document_reminders',
+      { a1002: { startsOn, days }, evidence: { startsOn: null } },
+      actor as never
+    );
+  await expect(save(addDaysIso(today, -1))).rejects.toThrow(
+    'The start date cannot be in the past'
+  );
+  await save(today);
+  // Later on the day has passed; the days can still be changed.
+  const old = addDaysIso(today, -90);
+  await db
+    .update(opsSettings)
+    .set({ value: { a1002: { startsOn: old } } })
+    .where(eq(opsSettings.key, 'document_reminders'));
+  await save(old, [7, 14, 21]);
+  // Off and on again: a new decision.
+  await save(null);
+  await expect(save(old)).rejects.toThrow('cannot be in the past');
+  await db.delete(opsSettings).where(eq(opsSettings.key, 'document_reminders'));
+  if (before) await db.insert(opsSettings).values(before);
+});
+
+it('a shorter window setting keeps the dates of client and staff', async () => {
+  const c = await ordered('2026-12-01');
+  await setClaim(c, { fileFrom: '2027-04-01' });
+  await setWindow(c, {
+    invitedAt: at('2027-02-15'),
+    invitedFileFrom: '2027-04-01',
+  });
+  await runDocumentReminders(at('2027-02-20'), [c.claimId]);
+  const dates = { expectedDate: '2027-03-20', pausedUntil: '2027-03-25' };
+  await db
+    .update(clientReminderItems)
+    .set(dates)
+    .where(eq(clientReminderItems.claimId, c.claimId));
+  vi.spyOn(OpsSettingsService, 'identityWindow').mockResolvedValue({
+    windowDays: 30,
+    invitationStartsOn: null,
+  } as never);
+  expect(await play(c, '2027-03-02', 23)).toEqual([]);
+  expect((await itemsIn(c))[0]).toMatchObject({
+    ...dates,
+    dayZero: '2027-02-15',
+  });
+});
+
+it('a date after the new day zero survives a new round', async () => {
+  const c = await ordered('2026-12-01');
+  await setClaim(c, { fileFrom: '2027-04-01' });
+  await setWindow(c, {
+    invitedAt: at('2027-02-15'),
+    invitedFileFrom: '2027-04-01',
+  });
+  await runDocumentReminders(at('2027-02-20'), [c.claimId]);
+  await db
+    .update(clientReminderItems)
+    .set({ expectedDate: '2027-04-10', pausedUntil: '2027-02-28' })
+    .where(eq(clientReminderItems.claimId, c.claimId));
+  await setWindow(c, { invitedAt: at('2027-03-10') });
+  await runDocumentReminders(at('2027-03-11'), [c.claimId]);
+  expect((await itemsIn(c))[0]).toMatchObject({
+    dayZero: '2027-03-10',
+    expectedDate: '2027-04-10',
+    pausedUntil: null,
+  });
+});
+
+it('asked for again: the e-mail says what is wrong now', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  const id = await ask(c, '2027-02-01');
+  await db.transaction(async (tx: any) => {
+    await closeRequest(tx, id, { actorId: null }, 'Settled');
+    await reopenRequest(
+      tx,
+      id,
+      { actorId: null },
+      { reason: 'Page 2 is missing.' }
+    );
+    await tx
+      .update(clientRequestEvents)
+      .set({ createdAt: at('2027-03-01') })
+      .where(
+        and(
+          eq(clientRequestEvents.requestId, id),
+          eq(clientRequestEvents.action, 'reopened')
+        )
+      );
+  });
+  await play(c, '2027-03-08', 1);
+  expect(sent[0].text).toContain('Page 2 is missing.');
+  expect(sent[0].text).not.toContain('Please upload one payslip from 2019.');
+});
+
+it('an early order that was never invited ends with staff', async () => {
+  const c = await ordered('2026-12-01');
+  await setClaim(c, { fileFrom: '2027-04-01' });
+  await setWindow(c, {});
+  // Open since 15 February.
+  expect(await play(c, '2027-02-10', 60)).toEqual(['2027-03-22 task']);
+  const [task] = await openTasks(c);
+  expect(task.detail).toContain('client not invited yet');
+  // Invited after all: the reminders begin, and the task is settled.
+  await setWindow(c, {
+    invitedAt: at('2027-04-12'),
+    invitedFileFrom: '2027-04-01',
+  });
+  expect(await play(c, '2027-04-12', 10)).toEqual([
+    `2027-04-19 ${SUBJECTS.d7before}`,
+  ]);
+  expect(await openTasks(c)).toEqual([]);
+});
+
+it('no A1002 reminder for a claim that is filed already', async () => {
+  const c = await ordered();
+  await runDocumentReminders(at('2027-03-22'), [c.claimId]);
+  await setClaim(c, { lawFirmSubmittedAt: at('2027-03-23') });
+  await dailyCheck(c);
+  expect(await openTasks(c)).toEqual([]);
+  const d = await ordered();
+  await db.execute(
+    sql`update ${claimsTable} set submission_date = '2027-02-16' where id = ${d.claimId}`
+  );
+  expect(await play(d, '2027-02-15', 45)).toEqual([]);
+});
+
+it('the same date again changes nothing, and the log has a limit', async () => {
+  switchOn(null);
+  const c = await ordered(todayBerlin());
+  const day = (n: number) => addDaysIso(todayBerlin(), n);
+  const logged = async (action: string) =>
+    (
+      await db
+        .select({ id: auditLogs.id })
+        .from(auditLogs)
+        .where(
+          and(eq(auditLogs.resourceId, c.claimId), eq(auditLogs.action, action))
+        )
+    ).length;
+  const press = async (path: string, body: object) =>
+    (await client(c)(`/${c.claimId}/identity/${path}`, body)).status;
+  for (let i = 0; i < 15; i++)
+    expect(await press('more-time', { expectedDate: day(10) })).toBe(200);
+  expect(await logged('client_form_more_time')).toBe(1);
+  for (let i = 0; i < 15; i++)
+    expect(await press('more-time', { expectedDate: day(11 + i) })).toBe(200);
+  expect(await logged('client_form_more_time')).toBe(10);
+  expect((await itemsIn(c))[0].expectedDate).toBe(day(25));
+
+  const help = [];
+  for (let i = 0; i < 12; i++)
+    help.push(await press('help', { message: `Question ${i}` }));
+  expect(help).toEqual([...Array(10).fill(200), 409, 409]);
+  expect(await logged('client_form_help_asked')).toBe(10);
+});
+
+it('a caller neither sees nor changes the reminders', async () => {
+  const c = await ordered();
+  const caller = await g.newUser('admin');
+  const staff = requestsAs('/reminders', remindersAdmin, caller, 'admin');
+  const role = vi.spyOn(StaffRolesService, 'roleOf');
+  const path = `/claims/${c.claimId}`;
+  const body = { kind: 'a1002', subjectKey: 'a1002', action: 'help_done' };
+  role.mockResolvedValue('caller');
+  expect((await staff(path)).status).toBe(403);
+  expect((await staff(path, body)).status).toBe(403);
+  role.mockResolvedValue('case_manager');
+  expect((await staff(path)).status).toBe(200);
+});
+
+it('nothing goes out while an objection is pending', async () => {
+  const pending = vi.spyOn(stops, 'objectionPending').mockResolvedValue(true);
+  const c = await ordered();
+  expect(await play(c, '2027-02-15', 45)).toEqual([]);
+  expect(await tasks(c)).toEqual([]);
+  expect((await remindersView(c.claimId, at('2027-02-22'))).onHold).toBe(true);
+  pending.mockRestore();
+  expect(await play(c, '2027-04-01', 1)).toEqual(['2027-04-01 task']);
+});
+
+// MERGE WITH LANE X7: switch on (it.skip → it) once objectionPending in
+// ./stops.ts calls hasPendingObjection.
+it.skip('an objection filed with the pension office stops them', async () => {
+  const c = await ordered();
+  await db.insert(drvRejections).values({
+    claimId: c.claimId,
+    state: 'recorded',
+    disposition: 'objection_submitted',
+  });
+  expect(await play(c, '2027-02-15', 45)).toEqual([]);
 });

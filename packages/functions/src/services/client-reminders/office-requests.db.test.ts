@@ -5,7 +5,7 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { and, eq, like } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
 import { clientReminderStops } from '../../drizzle/schema/client-reminders';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import {
@@ -17,6 +17,7 @@ import {
   clientReminderMessages,
 } from '../../drizzle/schema/document-reminders';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
+import { users } from '../../drizzle/schema/shared';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import requestsAdmin from '../../routes/client-requests-admin';
 import remindersAdmin from '../../routes/document-reminders';
@@ -42,6 +43,7 @@ import {
   documentRemindersSettingSchema,
   OpsSettingsService,
 } from '../ops-settings';
+import * as orders from '../orders';
 import * as rawMail from '../payout-emails/send';
 import { addDaysIso } from '../payout-flow/deadlines';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -49,6 +51,7 @@ import { a1002Kind } from './a1002';
 import { evidenceKind } from './evidence';
 import { runDocumentReminders } from './index';
 import { officeRequestKind } from './office-requests';
+import * as stops from './stops';
 
 const g = gprOrders('due-dates');
 let sent: { to: string; subject: string; text: string }[] = [];
@@ -385,6 +388,7 @@ it('a second run and two at once change nothing', async () => {
     sent: 0,
     failed: 0,
     followUps: 0,
+    problems: [],
   });
   expect(await state()).toEqual(before);
 });
@@ -746,4 +750,122 @@ it('only staff who may contact clients set dates and follow up', async () => {
   expect(await openFollowUps(c)).toEqual([]);
   expect(await play(c, '2027-01-11', 3)).toEqual(['2027-01-12 task']);
   expect(await openFollowUps(c)).toHaveLength(1);
+});
+
+// ---------------------------------------------- the rules of the engine
+
+it('one claim that cannot be read does not stop the others', async () => {
+  const bad = await ordered();
+  const good = await filed();
+  await ask(bad, { kind: 'drv_request', documentRole: 'certified_id_form' });
+  await ask(good);
+  const real = orders.missingPapersOf;
+  vi.spyOn(orders, 'missingPapersOf').mockImplementation((async (
+    claim: any,
+    exec: any
+  ) => {
+    if (claim.id === bad.claimId) throw new Error('Unreadable');
+    return real(claim, exec);
+  }) as never);
+  today('2027-01-11');
+  const r = await runDocumentReminders(at('2027-01-11'), [
+    bad.claimId,
+    good.claimId,
+  ]);
+  expect(r).toMatchObject({ sent: 1 });
+  expect(r.problems).toContainEqual({
+    kind: 'office_request',
+    claimId: bad.claimId,
+  });
+  expect(sent.map((m) => m.to)).toEqual([good.user.email]);
+});
+
+it('a certificate request stays out while that sequence rests', async () => {
+  const c = await ordered(false);
+  await ask(c, { documentRole: 'certified_id_form', dueDate: '2027-01-08' });
+  // The order waits or a change is checked: nothing owed there for now.
+  vi.spyOn(a1002Kind, 'owed').mockResolvedValue([]);
+  expect(await officeRequestKind.owed(db, c.claimId)).toEqual([]);
+  expect(await play(c, '2027-01-04', 2)).toEqual([]);
+  expect(await followUps(c)).toEqual([]);
+});
+
+it('withdrawn or account deleted: no e-mail, the task closes', async () => {
+  const withdrawn = await filed();
+  const deleted = await filed();
+  for (const c of [withdrawn, deleted]) {
+    await ask(c, { dueDate: '2027-01-08' });
+    await ask(c, { text: 'And this' });
+    expect(await openFollowUps(c)).toHaveLength(1);
+  }
+  await db.insert(contractWithdrawals).values({
+    claimId: withdrawn.claimId,
+    userId: withdrawn.user.id,
+    email: withdrawn.user.email,
+    declarationText: 'test',
+    receivedAt: at('2027-01-04'),
+    policyVersion: 'test',
+  } as never);
+  await StaffTaskSources.reviewChanged(db, withdrawn.claimId, {
+    actorId: null,
+    reason: 'Withdrawn',
+  });
+  expect((await followUps(withdrawn))[0].status).toBe('cancelled');
+  await db
+    .update(users)
+    .set({ deletedAt: at('2027-01-05') })
+    .where(eq(users.id, deleted.user.id));
+  for (const c of [withdrawn, deleted]) {
+    expect(await play(c, '2027-01-05', 16)).toEqual([]);
+    expect(await openFollowUps(c)).toEqual([]);
+  }
+});
+
+it('named in three e-mails at most, also in those of others', async () => {
+  const c = await filed();
+  today('2027-01-04');
+  await ask(c, { title: 'The first', dueDate: '2027-03-10' });
+  const log = await play(c, '2027-01-11', 1);
+  // Three more, a week apart: their first reminders name it too.
+  for (const [i, day] of ['2027-01-12', '2027-01-19', '2027-01-26'].entries()) {
+    today(day);
+    await ask(c, { title: `Another ${i}`, dueDate: '2027-03-20' });
+    log.push(...(await play(c, day, i < 2 ? 7 : 45)));
+  }
+  expect(log.filter((x) => x.endsWith(R1))).toHaveLength(4);
+  expect(sent.filter((m) => m.text.includes('The first'))).toHaveLength(3);
+  // Staff follow up on it all the same.
+  expect(log).toContain('2027-03-11 task');
+});
+
+it('a start date in the past is refused, one that stands is kept', async () => {
+  const by = await g.newUser('admin');
+  const save = (startsOn: string, windowDays: number) =>
+    OpsSettingsService.set(
+      'document_reminders',
+      { officeRequests: { startsOn, windowDays } },
+      by
+    );
+  await expect(save('2027-01-02', 14)).rejects.toThrow('cannot be in the past');
+  await expect(save('2027-01-01', 21)).resolves.toBeTruthy();
+});
+
+it('new numbers do not wipe the date the client gave', async () => {
+  const c = await filed();
+  const id = await ask(c);
+  await askForMoreTime(c.user.id, id, '2027-02-05');
+  await switchOn('2027-01-01', null, { windowDays: 30, firstAfterDays: 10 });
+  await play(c, '2027-01-05', 3);
+  expect((await items(c))[0].expectedDate).toBe('2027-02-05');
+});
+
+it('a pending objection: no e-mail and no new task', async () => {
+  const pending = vi.spyOn(stops, 'objectionPending').mockResolvedValue(true);
+  const c = await filed();
+  await ask(c, { dueDate: '2027-01-08' });
+  await ask(c, { text: 'And this' });
+  expect(await openFollowUps(c)).toEqual([]);
+  expect(await play(c, '2027-01-05', 15)).toEqual([]);
+  pending.mockResolvedValue(false);
+  expect(await play(c, '2027-01-20', 1)).toEqual(['2027-01-20 task']);
 });

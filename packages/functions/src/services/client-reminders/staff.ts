@@ -30,8 +30,9 @@ import { addDaysIso, type IsoDate } from '../payout-flow/deadlines';
 import { ClientReminderError } from './client';
 import { a1002Evidence } from './deliveries';
 import { syncReminderTasks } from './follow-up';
-import { itemsOf, saveItem, stateOf } from './items';
+import { currentOf, itemsOf, saveItem, stateOf } from './items';
 import { kindOf, REMINDER_KINDS } from './kinds';
+import { objectionPending } from './stops';
 
 /** A pause or a new date always has an end, so no case is forgotten. */
 export const PAUSE_MAX_DAYS = 180;
@@ -73,9 +74,9 @@ export interface RemindersView {
       confirmed: boolean;
     }[];
   }[];
-  /** The claim or the contact is on hold: nothing goes out. */
+  /** The claim or the contact is on hold, or an objection is pending. */
   onHold: boolean;
-  /** Deleted account or privacy request: no e-mail, the task still opens. */
+  /** Privacy request: no e-mail, the task still opens. */
   noEmail: boolean;
   orderedAt: string | null;
   lastActivityAt: string | null;
@@ -117,8 +118,7 @@ export async function remindersView(
         const { owed, row } = item;
         const state = stateOf(item);
         const plan = config.plan(owed);
-        // What kept a new round apart (stateOf) does not count here either.
-        const kept = row && owed.dayZero <= row.dayZero ? row : null;
+        const kept = currentOf(row, owed);
         return {
           kind: kind.key,
           subjectKey: owed.subjectKey,
@@ -167,7 +167,7 @@ export async function remindersView(
       documents: owes('evidence'),
     }),
     sequences,
-    onHold: await onHold(claim, today),
+    onHold: (await onHold(claim, today)) || (await objectionPending(claimId)),
     noEmail: !(await invitationAddress(claimId)),
     orderedAt: found.placedAt?.toISOString() ?? null,
     lastActivityAt: claim.lastCustomerActivityAt?.toISOString() ?? null,

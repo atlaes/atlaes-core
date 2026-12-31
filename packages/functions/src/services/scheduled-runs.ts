@@ -88,6 +88,8 @@ async function save(row: ScheduledRunRow): Promise<void> {
 
 /** Notes a part of the job that failed while the rest went on. */
 export type NoteProblem = (what: string, error: unknown) => void;
+/** Notes single cases that failed; the run itself counts as finished. */
+export type NoteWarning = (text: string) => void;
 
 /**
  * Runs a job's handler and records it. Failed: it threw, answered 500 or
@@ -96,9 +98,10 @@ export type NoteProblem = (what: string, error: unknown) => void;
  */
 export async function recordRun<T extends { statusCode: number; body: string }>(
   job: ScheduledJob,
-  handler: (problem: NoteProblem) => Promise<T>
+  handler: (problem: NoteProblem, warn: NoteWarning) => Promise<T>
 ): Promise<T> {
   const problems: string[] = [];
+  const warnings: string[] = [];
   const run: ScheduledRunRow = {
     id: randomUUID(),
     job,
@@ -115,16 +118,18 @@ export async function recordRun<T extends { statusCode: number; body: string }>(
       finishedAt: new Date(),
       status: ok && !problems.length ? 'ok' : 'failed',
       error:
-        [...problems, ...(items ? [items] : [])].join('; ').slice(0, 1000) ||
-        null,
+        [...problems, ...warnings, ...(items ? [items] : [])]
+          .join('; ')
+          .slice(0, 1000) || null,
       result,
     });
   };
   await save(run);
   let response: T;
   try {
-    response = await handler((what, error) =>
-      problems.push(`${what}: ${shortError(error)}`)
+    response = await handler(
+      (what, error) => problems.push(`${what}: ${shortError(error)}`),
+      (text) => warnings.push(text)
     );
   } catch (error) {
     problems.push(shortError(error));

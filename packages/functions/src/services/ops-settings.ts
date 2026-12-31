@@ -1411,6 +1411,25 @@ export class OpsSettingsService {
         throw new OpsSettingsError(message, [{ path: 'startsOn', message }]);
       }
     }
+    if (key === 'document_reminders') {
+      // A day in the past would open tasks for old cases; one that stands may
+      // stay.
+      const stands = (before?.value ?? {}) as Partial<
+        Record<string, { startsOn?: string | null }>
+      >;
+      for (const [part, { startsOn }] of Object.entries(
+        parsed.data as DocumentRemindersSetting
+      ))
+        if (
+          startsOn &&
+          startsOn !== stands[part]?.startsOn &&
+          startsOn < todayBerlin(now)
+        ) {
+          const message = 'The start date cannot be in the past';
+          const path = `${part}.startsOn`;
+          throw new OpsSettingsError(message, [{ path, message }]);
+        }
+    }
     const value =
       key === 'refund_confirmation'
         ? recordedApproval(

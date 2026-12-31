@@ -20,6 +20,7 @@ import type { Executor } from '../staff-tasks/store';
 import { evidenceKind } from './evidence';
 import { syncReminderTasks } from './follow-up';
 import { saveItem, stateOf } from './items';
+import { isStopped, objectionPending } from './stops';
 import {
   officeItems,
   officeRequestKind,
@@ -103,7 +104,10 @@ export async function officeRequestsChanged(
 ): Promise<void> {
   const rules = await OpsSettingsService.dueDateReminders(tx);
   const { startsOn } = rules;
-  const items = startsOn ? await officeItems(tx, rules, now, claimId) : [];
+  const items =
+    startsOn && !(await isStopped(tx, claimId))
+      ? await officeItems(tx, rules, now, claimId)
+      : [];
   const rows: ReminderItemRow[] = await tx
     .select()
     .from(clientReminderItems)
@@ -114,7 +118,9 @@ export async function officeRequestsChanged(
       .from(claimsTable)
       .where(eq(claimsTable.id, claimId))
       .limit(1);
-    const held = await onHold(claim, berlinDay(now), tx);
+    const held =
+      (await onHold(claim, berlinDay(now), tx)) ||
+      (await objectionPending(claimId, tx));
     for (const owed of items)
       await refresh(tx, owed, rows, { startsOn, held, now });
   }
