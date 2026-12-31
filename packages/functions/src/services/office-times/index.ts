@@ -3,9 +3,8 @@
  * row 12-6). Read only. Definitions: ./measures.ts; who had a claim when:
  * ./timeline.ts and ./history.ts.
  *
- * A fixed number of queries, whatever the number of claims. GPR claims with
- * a posting date only; payout customers, whose application was not ours, and
- * the accounts of the automatic tests are left out.
+ * A fixed number of queries, whatever the number of claims. The claims and
+ * their decisions are those of DRV performance (services/management).
  */
 
 import { asc, sql, type SQL } from 'drizzle-orm';
@@ -13,6 +12,7 @@ import { db } from '../../utils/db';
 import { pensionOffices } from '../../drizzle/schema/office-calls';
 import { reportedOffices } from '../client-updates/office-reports';
 import type { IsoDate } from '../client-updates/schedule';
+import { drvFacts } from '../management';
 import { officeKey } from '../office-calls/offices';
 import { todayBerlin } from '../payout-flow/deadlines';
 import { historyExists } from './history';
@@ -33,7 +33,6 @@ import {
   type Measured,
   type OfficeRow,
 } from './measures';
-import { testClaimIds } from '../test-claims';
 import type { OfficeChange } from './timeline';
 
 /** First and last month of posting, "YYYY-MM"; null: no limit. */
@@ -82,48 +81,23 @@ type Row = Record<string, any>;
 const run = async (query: SQL): Promise<Row[]> =>
   (await db.execute(query)) as unknown as Row[];
 
-/** GPR as resolveCaseType; the posting as services/filings. */
-const cohort = (period: Period, test: string) => sql`
-  select * from (
-    select c.id, c.first_name, c.last_name, c.status, c.pension_office,
-      c.drv_office, c.decision_received_at is not null as decision_noted,
-      c.funds_received_at is not null as funds_received,
-      exists (select 1 from claims.contract_withdrawals w
-        where w.claim_id = c.id and (w.not_effective_at is null
-          or c.submission_hold = 'withdrawal_received')) as withdrawn,
-      coalesce(
-        (select f.filed_on from claims.claim_filings f
-          where f.claim_id = c.id and f.number = 1 and exists (
-            select 1 from claims.claim_filings l
-            where l.claim_id = c.id and l.number > 1)),
-        c.submission_date,
-        (coalesce(c.law_firm_submitted_at, c.submission_dispatched_at)
-          at time zone 'Europe/Berlin')::date
-      ) as filed_on
-    from claims.claims c
-    where (c.case_type = 'drv_refund' or (c.case_type is null
-        and c.pension_type is distinct from 'private'
-        and c.application_id is not null))
-      and not c.payout_only
-      and c.id <> all(string_to_array(${test}, ',')::uuid[])
-  ) posted
-  where filed_on is not null
-    and (${period.from}::text is null
-      or filed_on >= (${period.from}::text || '-01')::date)
-    and (${period.to}::text is null
-      or filed_on < (${period.to}::text || '-01')::date + interval '1 month')`;
-
-async function load(period: Period): Promise<ClaimFacts[]> {
-  // The same accounts as in every part of the management page.
-  const posted = cohort(period, [...(await testClaimIds())].join(','));
+/** Posted claims are the ones under DRV performance, first posting included. */
+async function load(period: Period, today: IsoDate): Promise<ClaimFacts[]> {
+  const facts = (await drvFacts()).filter(({ postedOn }) => {
+    const month = postedOn.slice(0, 7);
+    return (
+      postedOn <= today &&
+      (!period.from || month >= period.from) &&
+      (!period.to || month <= period.to)
+    );
+  });
+  const ids = facts.map((f) => f.claimId).join(',');
   const inCohort = (column: SQL) =>
-    sql`${column} in (select id from (${posted}) cohort)`;
-  const [claims, filings, changes, decisions, complaints] = await Promise.all([
+    sql`${column} = any(string_to_array(${ids}, ',')::uuid[])`;
+  const [rows, filings, changes, unconfirmed, complaints] = await Promise.all([
     run(
-      sql`select id, first_name, last_name, status, pension_office,
-        drv_office, decision_noted, funds_received, withdrawn,
-        filed_on::text as posted_on
-        from (${posted}) cohort order by filed_on, id`
+      sql`select id, first_name, last_name, pension_office, drv_office
+        from claims.claims where ${inCohort(sql`id`)}`
     ),
     run(sql`select claim_id, filed_on::text as filed_on, answered_rejections
       from claims.claim_filings where number > 1
@@ -137,15 +111,13 @@ async function load(period: Period): Promise<ClaimFacts[]> {
             order by claim_id, recorded_at, id`)
         : []
     ),
-    run(sql`select claim_id, null::uuid as rejection_id,
-        decision_date::text as decided_on, office,
-        published_at is not null as confirmed
-      from claims.payout_decisions
-      where source <> 'upload_rejected' and ${inCohort(sql`claim_id`)}
-      union all
-      select claim_id, id, decision_date::text, null, state = 'recorded'
-      from claims.drv_rejections
-      where state <> 'dismissed' and ${inCohort(sql`claim_id`)}`),
+    run(sql`select claim_id from claims.payout_decisions
+      where published_at is null and source <> 'upload_rejected'
+        and ${inCohort(sql`claim_id`)}
+      union
+      select claim_id from claims.drv_rejections
+      where state not in ('recorded', 'dismissed')
+        and ${inCohort(sql`claim_id`)}`),
     // Entries from before complaints had a proof (0134) stay valid. A call
     // sends nothing, and an uncertain entry confirms nothing.
     run(sql`select claim_id, sent_on::text as sent_on, office
@@ -160,8 +132,10 @@ async function load(period: Period): Promise<ClaimFacts[]> {
         and not exists (select 1 from claims.office_complaints o
           where o.contact_id = l.id)`),
   ]);
+  const claimOf = new Map(rows.map((r) => [r.id as string, r]));
+  const open = new Set(unconfirmed.map((r) => r.claim_id as string));
   const reported = await reportedOffices(
-    claims.map((c) => ({
+    rows.map((c) => ({
       id: c.id,
       pensionOffice: c.pension_office || c.drv_office || null,
     }))
@@ -172,52 +146,51 @@ async function load(period: Period): Promise<ClaimFacts[]> {
       map.set(r.claim_id, [...(map.get(r.claim_id) ?? []), r]);
     return (id: string) => map.get(id) ?? [];
   };
-  const [filingsOf, changesOf, decisionsOf, complaintsOf] = [
+  const [filingsOf, changesOf, complaintsOf] = [
     filings,
     changes,
-    decisions,
     complaints,
   ].map(by);
-  return claims.map((c): ClaimFacts => {
+  return facts.flatMap((f): ClaimFacts[] => {
+    const c = claimOf.get(f.claimId);
+    if (!c) return [];
     const later = filingsOf(c.id);
     const answered = new Set<string>(
-      later.flatMap((f) => f.answered_rejections ?? [])
+      later.flatMap((l) => l.answered_rejections ?? [])
     );
-    const found = decisionsOf(c.id);
-    return {
-      claimId: c.id,
-      claimant:
-        [c.first_name, c.last_name].filter(Boolean).join(' ') || 'No name',
-      filings: [c.posted_on, ...later.map((f) => f.filed_on)],
-      office: c.pension_office || c.drv_office || null,
-      changes: changesOf(c.id).map(
-        (h): OfficeChange => ({
-          kind: h.kind,
-          office: h.office,
-          previousOffice: h.previous_office,
-          effectiveOn: h.effective_on,
-        })
-      ),
-      decisions: found
-        .filter((d) => d.confirmed)
-        .map(
-          (d): Decision => ({
-            date: d.decided_on,
-            office: d.office,
-            answered: !!d.rejection_id && answered.has(d.rejection_id),
+    return [
+      {
+        claimId: c.id,
+        claimant:
+          [c.first_name, c.last_name].filter(Boolean).join(' ') || 'No name',
+        filings: [f.postedOn, ...later.map((l) => l.filed_on)],
+        office: c.pension_office || c.drv_office || null,
+        changes: changesOf(c.id).map(
+          (h): OfficeChange => ({
+            kind: h.kind,
+            office: h.office,
+            previousOffice: h.previous_office,
+            effectiveOn: h.effective_on,
           })
         ),
-      unconfirmedDecision: found.some((d) => !d.confirmed),
-      decisionNoted: c.decision_noted,
-      fundsReceived: c.funds_received,
-      ended:
-        c.withdrawn ||
-        ['rejected', 'completed', 'withdrawn'].includes(c.status),
-      complaints: complaintsOf(c.id).map(
-        (x): Complaint => ({ sentOn: x.sent_on, office: x.office })
-      ),
-      moveReported: reported.has(c.id),
-    };
+        decisions: f.letters.map(
+          (l): Decision => ({
+            date: l.date,
+            receivedOn: l.receivedOn,
+            office: l.office,
+            answered: !!l.rejectionId && answered.has(l.rejectionId),
+          })
+        ),
+        unconfirmedDecision: open.has(c.id),
+        notedOn: f.notedOn,
+        settled: f.settled,
+        ended: f.ended,
+        complaints: complaintsOf(c.id).map(
+          (x): Complaint => ({ sentOn: x.sent_on, office: x.office })
+        ),
+        moveReported: reported.has(c.id),
+      },
+    ];
   });
 }
 
@@ -260,7 +233,7 @@ export class OfficeTimesService {
     now = new Date()
   ): Promise<OfficeTimes> {
     const today = todayBerlin(now);
-    const claims = (await load(period)).map((c) => measure(c, today));
+    const claims = (await load(period, today)).map((c) => measure(c, today));
     const offices = await officeNames(claims);
     const months = [...new Set(claims.map((m) => m.filedOn.slice(0, 7)))]
       .sort()
@@ -294,7 +267,7 @@ export class OfficeTimesService {
     now = new Date()
   ): Promise<ListPage> {
     const today = todayBerlin(now);
-    const claims = (await load(period)).map((c) => measure(c, today));
+    const claims = (await load(period, today)).map((c) => measure(c, today));
     const gapsOf = new Map(claims.map((m) => [m.claimId, m.gaps]));
     const entries =
       request.measure === 'gaps'

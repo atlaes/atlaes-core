@@ -69,7 +69,6 @@ function Figure({
 interface Line {
   id: string;
   label: string;
-  note?: string;
   row: OfficeRow;
   period: OfficePeriod;
 }
@@ -79,12 +78,14 @@ function FiguresTable({
   measure,
   first,
   lines,
+  comparableFrom,
   selected,
   onOpen,
 }: {
   measure: 'handling' | 'complaints';
   first: string;
   lines: Line[];
+  comparableFrom: number;
   selected: OfficeSelection | null;
   onOpen: Open;
 }) {
@@ -112,7 +113,7 @@ function FiguresTable({
         <Th align="right">Ended</Th>
       </TableHead>
       <TableBody>
-        {lines.map(({ id, label, note, row, period }) => {
+        {lines.map(({ id, label, row, period }) => {
           const f: OfficeFigures = row[measure];
           const figure = (list: string, count: number, text?: ReactNode) => {
             const selection = { measure, list, office: row.key, period };
@@ -130,9 +131,9 @@ function FiguresTable({
             <tr key={id} className={row.key === null ? 'font-medium' : ''}>
               <Td nowrap={false}>
                 {label}
-                {note && (
+                {tooFew(row, measure, comparableFrom) && (
                   <span className="block text-xs font-normal text-gray-500">
-                    {note}
+                    Fewer than {comparableFrom} decided: too few to compare
                   </span>
                 )}
               </Td>
@@ -317,10 +318,6 @@ export function OfficeTimesBlock({ period }: { period: OfficePeriod }) {
     (row): Line => ({
       id: row.key ?? 'all offices',
       label: officeLabel(row),
-      note:
-        o && tooFew(row, o.comparableFrom)
-          ? `Fewer than ${o.comparableFrom} claims: too few to compare`
-          : undefined,
       row,
       period: { from, to },
     })
@@ -342,6 +339,7 @@ export function OfficeTimesBlock({ period }: { period: OfficePeriod }) {
       measure={measure}
       first={first}
       lines={rows}
+      comparableFrom={o!.comparableFrom}
       selected={current?.selection ?? null}
       onOpen={open}
     />

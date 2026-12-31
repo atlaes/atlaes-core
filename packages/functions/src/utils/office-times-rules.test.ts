@@ -33,12 +33,20 @@ describe('pension office figures on the screen', () => {
     );
   });
 
-  it('marks an office with few claims, never the overall row', () => {
-    const row = (key: string | null, total: number) =>
-      ({ key, name: null, handling: { total } }) as OfficeRow;
-    expect(tooFew(row('a', 9), 10)).toBe(true);
-    expect(tooFew(row('a', 10), 10)).toBe(false);
-    expect(tooFew(row(null, 2), 10)).toBe(false);
+  it('marks an office with few decided claims, never the overall row', () => {
+    const row = (key: string | null, decided: number) => {
+      const figures = { total: 40, states: { decided } };
+      return {
+        key,
+        name: null,
+        handling: figures,
+        complaints: { total: 40, states: { decided: 10 } },
+      } as unknown as OfficeRow;
+    };
+    expect(tooFew(row('a', 9), 'handling', 10)).toBe(true);
+    expect(tooFew(row('a', 10), 'handling', 10)).toBe(false);
+    expect(tooFew(row('a', 9), 'complaints', 10)).toBe(false);
+    expect(tooFew(row(null, 2), 'handling', 10)).toBe(false);
     expect(officeLabel(row(null, 2))).toBe('All offices');
     expect(officeLabel(row('none', 2))).toBe('Office not recorded');
   });

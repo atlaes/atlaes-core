@@ -29,9 +29,12 @@ export function windowNote(w: WindowFigure): string | null {
 export const officeLabel = (row: Pick<OfficeRow, 'key' | 'name'>) =>
   row.key === null ? 'All offices' : (row.name ?? 'Office not recorded');
 
-/** Offices are not compared on so few claims. */
-export const tooFew = (row: OfficeRow, comparableFrom: number) =>
-  row.key !== null && row.handling.total < comparableFrom;
+/** Offices are not compared on so few decided claims. */
+export const tooFew = (
+  row: OfficeRow,
+  measure: 'handling' | 'complaints',
+  comparableFrom: number
+) => row.key !== null && row[measure].states.decided < comparableFrom;
 
 export const STATE_LABEL: Record<OfficeState, string> = {
   decided: 'Decided',

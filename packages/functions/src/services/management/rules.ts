@@ -229,6 +229,17 @@ export interface DecisionLetter {
   receivedOn: IsoDate | null;
 }
 
+/** A date the letter can have; the posting day and today are possible. */
+const usable = (l: DecisionLetter, postedOn: IsoDate, today: IsoDate) =>
+  !!l.date && l.date >= postedOn && l.date <= today;
+
+/** The day a letter stands for: its date, else the day it arrived. */
+export const letterDay = (
+  l: DecisionLetter,
+  postedOn: IsoDate,
+  today: IsoDate
+): IsoDate => (usable(l, postedOn, today) ? l.date : l.receivedOn) ?? '9999';
+
 /**
  * The date on the first decision. A letter without a usable date stands
  * where it arrived: a later letter never lends it its date.
@@ -238,17 +249,43 @@ export function firstDecision(
   postedOn: IsoDate,
   today: IsoDate
 ): IsoDate | null {
-  const usable = (l: DecisionLetter) =>
-    !!l.date && l.date >= postedOn && l.date <= today;
-  const at = (l: DecisionLetter) =>
-    (usable(l) ? l.date : l.receivedOn) ?? '9999';
+  const at = (l: DecisionLetter) => letterDay(l, postedOn, today);
   // On the same day the one with a date: often the same letter twice.
   const [first] = [...letters].sort(
     (a, b) =>
-      at(a).localeCompare(at(b)) || Number(usable(b)) - Number(usable(a))
+      at(a).localeCompare(at(b)) ||
+      Number(usable(b, postedOn, today)) - Number(usable(a, postedOn, today))
   );
   return first?.date ?? null;
 }
+
+/** What is recorded about the decision on one posted application. */
+export interface DrvFacts {
+  claimId: string;
+  postedOn: IsoDate;
+  /** Published refund decisions and recorded rejections. */
+  letters: DecisionLetter[];
+  /** A decision is noted on the claim: a letter without its date. */
+  notedOn: IsoDate | null;
+  /** Decided by the money or the state of the claim, letters aside. */
+  settled: boolean;
+  ended: DrvCase['ended'];
+}
+
+export const drvCaseOf = (f: DrvFacts, today: IsoDate): DrvCase => ({
+  claimId: f.claimId,
+  postedOn: f.postedOn,
+  decisionDate: firstDecision(
+    [
+      ...f.letters,
+      ...(f.notedOn ? [{ date: null, receivedOn: f.notedOn }] : []),
+    ],
+    f.postedOn,
+    today
+  ),
+  decided: f.letters.length > 0 || !!f.notedOn || f.settled,
+  ended: f.ended,
+});
 
 export type DrvState = 'decided' | 'open' | 'undated' | 'withdrawn' | 'closed';
 

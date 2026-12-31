@@ -21,9 +21,9 @@ const claim = (over: Partial<ClaimFacts> = {}): ClaimFacts => ({
   office: 'DRV Bund',
   changes: [],
   decisions: [],
-  decisionNoted: false,
-  fundsReceived: false,
-  ended: false,
+  notedOn: null,
+  settled: false,
+  ended: null,
   complaints: [],
   unconfirmedDecision: false,
   moveReported: false,
@@ -39,8 +39,13 @@ const byHand = (
   office: string | null,
   previousOffice: string | null = null
 ): OfficeChange => ({ kind: 'staff', effectiveOn, office, previousOffice });
-const decided = (date: string | null, office: string | null = null) => ({
+const decided = (
+  date: string | null,
+  office: string | null = null,
+  receivedOn: string | null = date
+) => ({
   date,
+  receivedOn,
   office,
   answered: false,
 });
@@ -181,16 +186,16 @@ describe('time to decision', () => {
     const state = (over: Partial<ClaimFacts>) => m(over).handling.state;
     expect(state({})).toBe('open');
     expect(state({ decisions: [decided(null)] })).toBe('missing_date');
-    expect(state({ decisionNoted: true })).toBe('missing_date');
+    expect(state({ notedOn: '2026-04-01' })).toBe('missing_date');
     // The money is no decision date.
-    expect(state({ fundsReceived: true })).toBe('missing_date');
+    expect(state({ settled: true })).toBe('missing_date');
     expect(state({ decisions: [decided('2025-12-01')] })).toBe(
       'inconsistent_date'
     );
     expect(state({ decisions: [decided('2027-02-01')] })).toBe(
       'inconsistent_date'
     );
-    expect(state({ ended: true })).toBe('ended');
+    expect(state({ ended: 'withdrawn' })).toBe('ended');
   });
 
   it('gives no time to an office that took the claim on after the decision', () => {
@@ -354,6 +359,38 @@ describe('complaints', () => {
     ).toMatchObject({ state: 'inconsistent_date', days: null });
   });
 
+  it('lets no later letter date the first one after the complaint', () => {
+    const letters = [
+      decided(null, null, '2026-04-05'),
+      decided('2026-09-01', null, '2026-09-03'),
+    ];
+    const at = (day: string) =>
+      m({ decisions: letters, complaints: [sent(day)] }).complaint;
+    expect(at('2026-03-15')).toMatchObject({
+      state: 'missing_date',
+      days: null,
+    });
+    // Sent after the undated one: the next letter is the answer.
+    expect(at('2026-08-22')).toMatchObject({ state: 'decided', days: 10 });
+  });
+
+  it('runs on into the next application when the first was not decided', () => {
+    const x = (over: Partial<ClaimFacts>) =>
+      m({
+        filings: ['2026-01-10', '2026-08-01'],
+        complaints: [sent('2026-06-01')],
+        ...over,
+      });
+    expect(x({})).toMatchObject({
+      handling: { state: 'open' },
+      complaint: { state: 'open' },
+    });
+    expect(x({ decisions: [decided('2026-09-09')] })).toMatchObject({
+      handling: { state: 'decided', days: 242 },
+      complaint: { state: 'decided', days: 100 },
+    });
+  });
+
   it('counts an office that got a complaint as one that had the claim', () => {
     const x = m({ complaints: [sent('2026-06-01', 'DRV Hessen')] });
     expect(row([x], 'hessen')).toMatchObject({
@@ -395,7 +432,7 @@ describe('gaps and lists', () => {
   it('counts every claim in exactly one state', () => {
     const claims = [
       m({}),
-      m({ ended: true }),
+      m({ ended: 'closed' }),
       m({
         decisions: [decided('2026-04-01')],
         complaints: [sent('2026-03-01')],

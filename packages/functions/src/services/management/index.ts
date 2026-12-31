@@ -61,7 +61,7 @@ import {
   drvPerformance,
   earliestFiling,
   filingBuckets,
-  firstDecision,
+  drvCaseOf,
   openMetric,
   openSixMonths,
   payoutMetric,
@@ -69,6 +69,7 @@ import {
   serviceOfRow,
   type DecisionLetter,
   type DrvCase,
+  type DrvFacts,
   type FilingBucket,
   type ManagementService,
   type Metric,
@@ -426,7 +427,23 @@ async function paymentRows({ month }: Scope, now: Date) {
 
 // ---------------------------------------------------------- DRV performance
 
-async function drvCases(today: IsoDate): Promise<DrvCase[]> {
+export interface DrvLetter extends DecisionLetter {
+  office: string | null;
+  /** Set on a rejection. */
+  rejectionId: string | null;
+}
+
+const drvCases = async (today: IsoDate): Promise<DrvCase[]> =>
+  (await drvFacts()).map((f) => drvCaseOf(f, today));
+
+/**
+ * The claims whose application was posted, with their decisions. Also the
+ * base of the figures by pension office (services/office-times), so that
+ * both count the same claims.
+ */
+export async function drvFacts(): Promise<
+  (Omit<DrvFacts, 'letters'> & { letters: DrvLetter[] })[]
+> {
   const test = await testClaimIds();
   const [claims, dates, filings, decisions, rejections, credits, reviews] =
     await Promise.all([
@@ -478,6 +495,7 @@ async function drvCases(today: IsoDate): Promise<DrvCase[]> {
           claimId: payoutDecisions.claimId,
           date: payoutDecisions.decisionDate,
           receivedOn: payoutDecisions.receivedAt,
+          office: payoutDecisions.office,
         })
         .from(payoutDecisions)
         .where(isNotNull(payoutDecisions.publishedAt)),
@@ -485,6 +503,7 @@ async function drvCases(today: IsoDate): Promise<DrvCase[]> {
         () =>
           db
             .select({
+              rejectionId: drvRejections.id,
               claimId: drvRejections.claimId,
               date: drvRejections.decisionDate,
               arrivedAt: drvRejections.createdAt,
@@ -518,11 +537,12 @@ async function drvCases(today: IsoDate): Promise<DrvCase[]> {
   const credited = new Set(credits.map((c) => c.claimId));
   const eligibility = new Map(reviews.map((r) => [r.claimId, r.kind]));
   const rejectedIds = new Set(rejections.map((r) => r.claimId));
-  const known = new Map<string, DecisionLetter[]>();
+  const known = new Map<string, DrvLetter[]>();
   for (const l of [
-    ...decisions,
+    ...decisions.map((d) => ({ ...d, rejectionId: null })),
     ...rejections.map(({ arrivedAt, ...r }) => ({
       ...r,
+      office: null,
       receivedOn: todayBerlin(arrivedAt),
     })),
   ])
@@ -554,10 +574,6 @@ async function drvCases(today: IsoDate): Promise<DrvCase[]> {
       (postedAt && todayBerlin(postedAt));
     if (!postedOn) return [];
     const letters = known.get(c.id) ?? [];
-    // A decision noted on the claim is a letter too, without its date.
-    const noted = d?.decisionReceivedAt
-      ? [{ date: null, receivedOn: todayBerlin(d.decisionReceivedAt) }]
-      : [];
     const kind = closedKind({
       ended: c.ended,
       status: c.status ?? '',
@@ -569,11 +585,12 @@ async function drvCases(today: IsoDate): Promise<DrvCase[]> {
       {
         claimId: c.id,
         postedOn,
-        decisionDate: firstDecision([...letters, ...noted], postedOn, today),
-        decided:
-          letters.length > 0 ||
+        letters,
+        notedOn: d?.decisionReceivedAt
+          ? todayBerlin(d.decisionReceivedAt)
+          : null,
+        settled:
           credited.has(c.id) ||
-          !!d?.decisionReceivedAt ||
           !!d?.fundsReceivedAt ||
           kind === 'completed' ||
           kind === 'rejected',

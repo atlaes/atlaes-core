@@ -19,19 +19,25 @@
  */
 
 import { diffDays, type IsoDate } from '../client-updates/schedule';
+import {
+  drvCaseOf,
+  drvState,
+  firstDecision,
+  letterDay,
+  type DecisionLetter,
+  type DrvFacts,
+} from '../management/rules';
 import { officeKey } from '../office-calls/offices';
 import { stintOn, timelineOf, type OfficeChange } from './timeline';
 
 export const HANDLING_WINDOWS = [90, 180] as const;
 export const COMPLAINT_WINDOWS = [14, 30, 60] as const;
-/** Fewer than this: shown, but marked as too few to compare offices by. */
+/** Fewer decided than this: marked as too few to compare offices by. */
 export const COMPARABLE_FROM = 10;
 /** The group of claims for which no record names the office. */
 export const NO_OFFICE = 'none';
 
-export interface Decision {
-  /** On the letter; null: not entered. */
-  date: IsoDate | null;
+export interface Decision extends DecisionLetter {
   office: string | null;
   /** A rejection the application was filed again after. */
   answered: boolean;
@@ -54,11 +60,10 @@ export interface ClaimFacts {
   changes: OfficeChange[];
   /** Confirmed ones: refund decisions and rejections. */
   decisions: Decision[];
-  /** A decision is noted on the claim, perhaps without its letter. */
-  decisionNoted: boolean;
-  fundsReceived: boolean;
-  /** Withdrawn or closed. */
-  ended: boolean;
+  /** These three as in DrvFacts (services/management/rules.ts). */
+  notedOn: IsoDate | null;
+  settled: boolean;
+  ended: DrvFacts['ended'];
   /** Really sent; no draft, reminder or withdrawn record. */
   complaints: Complaint[];
   /** A decision is on file that nobody has confirmed. */
@@ -124,7 +129,6 @@ export interface Measured {
 }
 
 interface Application {
-  first: boolean;
   start: IsoDate;
   /** The next application was filed on this day. */
   until: IsoDate | null;
@@ -134,56 +138,96 @@ type Outcome = { state: State; decidedOn: IsoDate | null };
 
 export const keyOf = (office: string | null) => officeKey(office) || NO_OFFICE;
 
-/** The first usable decision on an application, on or after `from`. */
+const dated = (date: IsoDate | null): Outcome => ({
+  state: date ? 'inconsistent_date' : 'missing_date',
+  decidedOn: null,
+});
+
+/** From the first posting to the first decision, as under DRV performance. */
+function originalOutcome(c: ClaimFacts, today: IsoDate): Outcome {
+  const drv = drvCaseOf(
+    { ...c, postedOn: c.filings[0], letters: c.decisions },
+    today
+  );
+  switch (drvState(drv, today)) {
+    case 'decided':
+      return { state: 'decided', decidedOn: drv.decisionDate };
+    case 'undated':
+      return dated(drv.decisionDate);
+    case 'open':
+      return { state: 'open', decidedOn: null };
+    default:
+      return { state: 'ended', decidedOn: null };
+  }
+}
+
+/**
+ * The first decision on application `i` that stands on or after `from`, the
+ * day of a complaint. An application without any decision was not answered,
+ * so the clock runs on into the next one.
+ */
 function outcomeOf(
   c: ClaimFacts,
-  app: Application,
+  apps: Application[],
+  i: number,
   from: IsoDate,
   today: IsoDate
 ): Outcome {
-  const none = (state: State): Outcome => ({ state, decidedOn: null });
-  // The rejection that led to this application belongs to the one before.
-  const own = c.decisions.filter((d) => app.first || !d.answered);
-  const usable = (date: IsoDate) => date >= c.filings[0] && date <= today;
-  const dates = own
-    .flatMap((d) => (d.date && usable(d.date) ? d.date : []))
-    .filter((d) => d >= app.start && (!app.until || d <= app.until))
-    .sort();
-  const decidedOn = dates.find((d) => d >= from);
-  if (decidedOn) return { state: 'decided', decidedOn };
-  // Before the start of this clock, before posting, or in the future.
-  if (dates.length || own.some((d) => d.date && !usable(d.date)))
-    return none('inconsistent_date');
-  if (
-    app.until ||
-    c.fundsReceived ||
-    own.some((d) => !d.date) ||
-    (app.first && !own.length && c.decisionNoted)
-  )
-    return none('missing_date');
-  return none(c.ended ? 'ended' : 'open');
+  const app = apps[i];
+  const filedOn = c.filings[0];
+  const noted = { date: null, receivedOn: c.notedOn, answered: false };
+  const day = (l: DecisionLetter) => letterDay(l, filedOn, today);
+  const own = (c.decisions.length || !c.notedOn ? c.decisions : [noted]).filter(
+    (l) => {
+      // The rejection that led to the last application belongs to the one
+      // before it, also when it was entered later.
+      if (l.answered && !app.until) return false;
+      if (l.answered && i === apps.length - 2 && day(l) > app.until!)
+        return true;
+      return (
+        (i === 0 || day(l) >= app.start) && (!app.until || day(l) <= app.until)
+      );
+    }
+  );
+  if (!own.length) {
+    if (app.until) return outcomeOf(c, apps, i + 1, from, today);
+    if (c.settled) return dated(null);
+    return { state: c.ended ? 'ended' : 'open', decidedOn: null };
+  }
+  const after = own.filter((l) => day(l) >= from);
+  // Decided before the complaint, and not again since.
+  if (!after.length) return dated(own.find((l) => l.date)?.date ?? null);
+  const date = firstDecision(after, filedOn, today);
+  return date && date >= filedOn && date <= today
+    ? { state: 'decided', decidedOn: date }
+    : dated(date);
 }
 
 export function measure(c: ClaimFacts, today: IsoDate): Measured {
   const gaps = new Set<Gap>();
   const filedOn = c.filings[0];
   const apps: Application[] = c.filings.map((start, i) => ({
-    first: i === 0,
     start,
     until: c.filings[i + 1] ?? null,
   }));
   const appOn = (day: IsoDate) =>
-    [...apps].reverse().find((a) => a.start <= day) ?? apps[0];
+    Math.max(0, apps.filter((a) => a.start <= day).length - 1);
   const { stints, handChanged, earlyTransfer } = timelineOf(
     filedOn,
     c.changes,
     c.office,
     today
   );
-  const last = apps[apps.length - 1];
-  const original = outcomeOf(c, apps[0], filedOn, today);
+  const last = apps.length - 1;
+  const original = originalOutcome(c, today);
   const final =
-    apps.length > 1 ? outcomeOf(c, last, last.start, today) : original;
+    last > 0 ? outcomeOf(c, apps, last, apps[last].start, today) : original;
+  /** Who had the claim when it was decided, or has it still. */
+  const endOf = (o: Outcome, app: Application) =>
+    stintOn(
+      stints,
+      o.decidedOn ?? (o.state === 'open' ? today : (app.until ?? today))
+    );
 
   const complaints: Complaint[] = [];
   for (const x of [...c.complaints].sort((a, b) =>
@@ -217,7 +261,7 @@ export function measure(c: ClaimFacts, today: IsoDate): Measured {
     transferredOn: null,
     sentOn: [] as IsoDate[],
   });
-  const at = stintOn(stints, original.decidedOn ?? apps[0].until ?? today);
+  const at = endOf(original, apps[0]);
   const handling: Entry = {
     ...base,
     office: keyOf(stints[at].office),
@@ -227,7 +271,7 @@ export function measure(c: ClaimFacts, today: IsoDate): Measured {
   };
 
   // Offices that took it on after the last decision had nothing to decide.
-  const until = stintOn(stints, final.decidedOn ?? today);
+  const until = Math.max(at, stintOn(stints, final.decidedOn ?? today));
   const offices: Entry[] = [];
   for (let i = 0; i <= until; i++) {
     const { office } = stints[i];
@@ -254,8 +298,8 @@ export function measure(c: ClaimFacts, today: IsoDate): Measured {
   const complaintTo = (list: Complaint[], overall: boolean): Entry => {
     const first = list[0];
     const app = appOn(first.sentOn);
-    const outcome = outcomeOf(c, app, first.sentOn, today);
-    const end = stintOn(stints, outcome.decidedOn ?? app.until ?? today);
+    const outcome = outcomeOf(c, apps, app, first.sentOn, today);
+    const end = endOf(outcome, apps[app]);
     const key = keyOf(first.office);
     const moved = key !== keyOf(stints[end].office);
     const sentTo = stintOn(stints, first.sentOn);
