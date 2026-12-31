@@ -101,6 +101,7 @@ export interface AskInput {
   officeDeadline: string | null;
   /** The letter of the office it is asked for. */
   letterId: string | null;
+  letterAction?: string;
   formDocumentId: string | null;
   message: ({ subject: string; body: string } & PromiseAnswer) | null;
 }

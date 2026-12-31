@@ -45,6 +45,7 @@ import {
   stateOf,
   useRefreshLetters,
 } from '@/components/letters/LetterWork';
+import { LetterActions } from '@/components/letters/LetterActions';
 import { LetterFacts, useDecideFact } from '@/components/letters/LetterFacts';
 import {
   Button,
@@ -191,6 +192,7 @@ function Review({
               </Link>
             </p>
           )}
+          <LetterActions letter={l} onChanged={refresh} />
           {can.nextStep && (
             // A corrected kind changes which step comes first.
             <NextStep key={l.letterType} letter={l} />

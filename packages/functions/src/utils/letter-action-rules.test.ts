@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ACTION_GROUPS,
+  choiceOf,
+  emptyDraft,
+  handledBlock,
+  mayReopen,
+  newAction,
+  reviewHint,
+  settledElsewhere,
+  suggestedActions,
+  waitingText,
+} from '../../../../apps/admin/lib/letter-action-rules';
+import {
+  ADDABLE_KINDS,
+  currentDeadline,
+  kindOfRequest,
+  LETTER_ACTION_KINDS,
+  REQUEST_KINDS,
+  statusOfRequest,
+} from './letter-actions';
+
+const counts = (over: object = {}): any => ({
+  total: 3,
+  required: 0,
+  optional: 0,
+  reviewed: false,
+  steps: [],
+  ...over,
+});
+const action = (over: object = {}): any => ({
+  kind: 'internal',
+  status: 'open',
+  request: null,
+  ...over,
+});
+
+describe('the choice of actions', () => {
+  const choices = ACTION_GROUPS.flatMap((g) => g.choices);
+
+  it('offers what the server takes, with the same words', () => {
+    const of = (form: string) =>
+      choices
+        .filter((c) => c.form === form)
+        .map((c) => c.kind)
+        .sort();
+    expect(of('here')).toEqual([...ADDABLE_KINDS].sort());
+    expect(of('request')).toEqual([...REQUEST_KINDS].sort());
+    expect(of('office')).toEqual(['change_office']);
+    for (const c of choices)
+      expect(c.label).toBe(LETTER_ACTION_KINDS[c.kind].label);
+  });
+
+  it('has the ten kinds of the handover', () => {
+    for (const label of [
+      'No action required',
+      'Make available to customer',
+      'Request customer confirmation',
+      'Request additional documents',
+      'Request additional information',
+      'Initiate Kontenklärung',
+      'Initiate Kindererziehungszeiten questionnaire',
+      'Initiate deregistration process',
+      'Handle internally',
+      'Set follow-up date',
+    ])
+      expect(choices.map((c) => c.label)).toContain(label);
+    expect(choiceOf('start_deregistration')!.hint).toMatch(/No fee is added/);
+  });
+});
+
+describe('a new action', () => {
+  it('needs a reason or a date where the server asks for one', () => {
+    expect(newAction(emptyDraft('no_action'), 'a')).toBeNull();
+    expect(newAction(emptyDraft('follow_up'), 'a')).toBeNull();
+    expect(newAction(emptyDraft('request_documents'), 'a')).toBeNull();
+    expect(
+      newAction(emptyDraft('no_action', { outcome: ' Record only ' }), 'a')
+    ).toMatchObject({ id: 'a', outcome: 'Record only', dueDate: null });
+    expect(
+      newAction(emptyDraft('internal', { title: ' P45 ', outcome: 'x' }), 'a')
+    ).toMatchObject({ title: 'P45', outcome: null, required: true });
+  });
+
+  it('is suggested for each thing asked, required or not', () => {
+    const facts: any[] = [
+      { field: 'deadline', suggested: '2027-01-15', decided: null },
+      {
+        field: 'requests',
+        suggested: [],
+        decided: {
+          value: [
+            { item: 'P45', person: 'spouse', mandatory: true, needs: ['copy'] },
+            {
+              item: 'Withdrawal',
+              person: 'unknown',
+              mandatory: false,
+              needs: [],
+            },
+          ],
+        },
+      },
+    ];
+    const label = (p: string) => p.toUpperCase();
+    const drafts = suggestedActions(facts, label, []);
+    expect(drafts).toMatchObject([
+      {
+        title: 'P45 (SPOUSE)',
+        required: true,
+        person: 'spouse',
+        officeDeadline: '2027-01-15',
+      },
+      { title: 'Withdrawal', required: false },
+    ]);
+    expect(
+      suggestedActions(facts, label, [{ title: 'P45 (SPOUSE)' }])
+    ).toHaveLength(1);
+    expect(suggestedActions([], label, [])).toEqual([]);
+  });
+});
+
+describe('what the letter waits for', () => {
+  it('says so on the card and at the old step', () => {
+    expect(waitingText(null)).toBeNull();
+    expect(handledBlock(null)).toBeNull();
+    // Optional ones hold nothing up.
+    expect(waitingText(counts({ optional: 2 }))).toBeNull();
+    expect(handledBlock(counts({ optional: 2 }))).toBeNull();
+    expect(waitingText(counts({ required: 1 }))).toMatch(/1 required action /);
+    expect(waitingText(counts({ required: 2, reviewed: true }))).toBe(
+      'Reviewed · waiting for 2 actions'
+    );
+    expect(handledBlock(counts({ required: 2 }))).toMatch(/2 required actions/);
+  });
+
+  it('says what finishing the review does', () => {
+    expect(reviewHint(counts())).toMatch(/closes the letter/);
+    expect(reviewHint(counts({ required: 1, optional: 1 }))).toMatch(
+      /stays open for 1 required action .*1 optional action does not/
+    );
+  });
+
+  it('settles a request on the claim, and opens only its own actions', () => {
+    const asked = (state: string) => action({ request: { state } });
+    expect(settledElsewhere(asked('open'))).toBe(true);
+    expect(settledElsewhere(asked('closed'))).toBe(false);
+    expect(settledElsewhere(action())).toBe(false);
+    expect(mayReopen(action({ status: 'done' }))).toBe(true);
+    expect(mayReopen(action())).toBe(false);
+    expect(mayReopen(action({ status: 'done', kind: 'change_office' }))).toBe(
+      false
+    );
+    expect(mayReopen({ ...asked('accepted'), status: 'done' })).toBe(false);
+  });
+});
+
+it('a request to the client decides about its action', () => {
+  expect(kindOfRequest('text')).toBe('request_information');
+  expect(kindOfRequest('files')).toBe('request_documents');
+  expect(statusOfRequest('accepted')).toBe('done');
+  expect(statusOfRequest('closed')).toBe('not_needed');
+  // A reply alone settles nothing.
+  expect(statusOfRequest('received')).toBe('open');
+});
+
+it('the latest reminder with a date counts, else the first date', () => {
+  expect(currentDeadline('2027-01-05', [])).toBe('2027-01-05');
+  expect(currentDeadline('2027-01-05', [{ deadline: null }])).toBe(
+    '2027-01-05'
+  );
+  expect(
+    currentDeadline('2027-01-05', [
+      { deadline: '2027-02-01' },
+      { deadline: '2027-01-20' },
+    ])
+  ).toBe('2027-02-01');
+});

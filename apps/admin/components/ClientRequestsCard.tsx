@@ -598,15 +598,18 @@ function FormButtons({
   );
 }
 
-function AskFields({
+export function AskFields({
   claimId,
   letterId,
+  letterAction,
   roles,
   onClose,
   onSaved,
 }: {
   claimId: string;
   letterId: string | null;
+  /** The kind of action the letter gets for it. */
+  letterAction?: string;
   roles: { role: string; label: string }[];
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -642,7 +645,7 @@ function AskFields({
       : undefined
   );
   const save = useMutation({
-    mutationFn: () => askClient(claimId, input!),
+    mutationFn: () => askClient(claimId, { ...input!, letterAction }),
     onSuccess: (r) => onSaved(mailNote(r, !!input?.message)),
   });
   return (

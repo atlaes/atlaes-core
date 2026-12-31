@@ -1,6 +1,7 @@
 import type { ClaimCaseType } from './admin-api';
 import type { LetterBadge } from './letter-review-api';
 import apiClient from './api';
+import type { ActionCounts } from './letter-actions-api';
 import type {
   CaseRef,
   LetterStatus as FirmLetterStatus,
@@ -87,6 +88,8 @@ export interface AdminLetter {
   candidates: CaseRef[];
   nextStepStatus: 'pending' | 'done' | null;
   nextStepAction: LetterNextStep | null;
+  /** Null: it has none. */
+  actions: ActionCounts | null;
   handledBy: string | null;
   handledAt: string | null;
   handledNote: string | null;
