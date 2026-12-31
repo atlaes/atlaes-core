@@ -13,10 +13,12 @@ import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { identityCorrections } from '../../drizzle/schema/identity-corrections';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../../utils/staff-tasks';
-import { papersMissing } from '../identity-correction-state';
+import {
+  claimsMissingSignatures,
+  papersMissing,
+} from '../identity-correction-state';
 import {
   SIGNATURES_IN,
   signatureTaskPrefix,
@@ -123,7 +125,7 @@ export async function checkPosting(claim: ClaimRow): Promise<void> {
 }
 
 /** The tasks this claim needs now. Never throws. */
-async function tellStaff(claimId: string): Promise<void> {
+export async function tellStaff(claimId: string): Promise<void> {
   try {
     await db.transaction(async (tx: any) => {
       const [claim] = await tx
@@ -145,8 +147,8 @@ async function tellStaff(claimId: string): Promise<void> {
 }
 
 /**
- * Daily: the paper route ended for a claim whose forms were corrected, for
- * example with another pension office. A task a person closed is not opened
+ * Daily: a claim misses a signature, for example because the paper route
+ * ended with another pension office. A task a person closed is not opened
  * again here as long as the firm does not have the case.
  */
 export async function openSignatureTasks(): Promise<number> {
@@ -157,13 +159,13 @@ export async function openSignatureTasks(): Promise<number> {
       and(
         inArray(claimsTable.status, ['submitted', 'processing']),
         eq(claimsTable.handlingRoute, 'law_firm'),
-        isNull(claimsTable.lawFirmSubmittedAt),
-        sql`exists (select 1 from ${identityCorrections} where ${identityCorrections.claimId} = ${claimsTable.id})`
+        isNull(claimsTable.lawFirmSubmittedAt)
       )
     );
+  const unsigned = await claimsMissingSignatures(claims.map((c) => c.id));
   let opened = 0;
   for (const claim of claims) {
-    if (!(await formsUnsigned(claim))) continue;
+    if (!unsigned.has(claim.id)) continue;
     const tasks: { status: string; reason: string | null }[] = await db
       .select({ status: staffTasks.status, reason: staffTasks.closeReason })
       .from(staffTasks)

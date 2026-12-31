@@ -73,10 +73,12 @@ import { syncSignatureTask } from '../identity-signature-task';
 import { requestMail } from './copy';
 import { CHECK_KEY, openCheckTask } from './exits';
 import { mailStuck, sendReceiptMail } from './receipt-mail';
+import { packOutOfDate } from '../document-signing/pack-current';
 import {
   ORIGINALS_MARK,
   correctedOn,
   currentGuide,
+  detailsChangedOn,
   originalsFlow,
   originalsOf,
   packFits,
@@ -231,7 +233,8 @@ export const PACK_CHANGED = 'The need for paper originals changed';
 /**
  * Daily: a pack built for the other kind of pages is built again at the
  * next download. Its posting is refused already. A held case gets a new
- * pack when it resumes.
+ * pack when it resumes; one whose details changed is replaced by staff,
+ * who have a task for it.
  */
 export async function resetStalePacks(): Promise<number> {
   const rows = await db
@@ -249,7 +252,8 @@ export async function resetStalePacks(): Promise<number> {
     );
   let reset = 0;
   for (const { claim } of rows) {
-    if (await packStillFits(claim)) continue;
+    if ((await packStillFits(claim)) || (await packOutOfDate(claim.id)))
+      continue;
     const { LawFirmService } = await import('../law-firm');
     await LawFirmService.resetSubmissionPack(claim.id, null, PACK_CHANGED);
     reset++;
@@ -332,10 +336,14 @@ async function saveReceipt(
   if (!open.length) return false;
   // Printed before the client's details were corrected: of no use.
   const last = await correctedOn(claim, tx);
+  const changed = await detailsChangedOn(claim, tx);
   const got = view.row?.clientPrints;
   if (
     open.some(
-      (k) => outdated(day, last[k]) || (got?.[k] && got[k] !== view.prints[k])
+      (k) =>
+        outdated(day, last[k]) ||
+        (changed[k] && day < changed[k]!) ||
+        (got?.[k] && got[k] !== view.prints[k])
     )
   )
     throw new PaperOriginalsError(

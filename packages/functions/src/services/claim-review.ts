@@ -627,6 +627,8 @@ export class ClaimReviewService {
     input: Partial<CorrectionItem> & {
       items?: CorrectionItem[];
       dueDate?: string | null;
+      /** For another service, in the transaction that asked the client. */
+      onAsked?: (tx: any, requests: ClientRequestRow[]) => Promise<void>;
     }
   ): Promise<{
     taskId: string;
@@ -736,6 +738,7 @@ export class ClaimReviewService {
           requests,
           withdrawn,
         });
+      await input.onAsked?.(tx, requests);
       return requests;
     });
     const sent = await this.sendCorrectionRequest(row, asked);
@@ -889,6 +892,7 @@ export class ClaimReviewService {
           }
         : {}),
       answerOnly: requests.every((r) => r.accepts === 'text'),
+      signOnly: requests.every((r) => r.accepts === 'signature'),
       documentLabel: several ? null : label(first),
       dueDate: first.dueDate,
       taskUrl:

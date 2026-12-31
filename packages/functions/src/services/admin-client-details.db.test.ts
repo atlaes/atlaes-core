@@ -334,6 +334,8 @@ describe('ops change client details', () => {
       currentCity: 'Melbourne',
     });
     expect(state.values.currentCity).toBe('Melbourne');
-    expect(state.packNote).toMatch(/tell the law firm/);
+    // One instruction, the one of the task; a person contacts the firm.
+    expect(state.packNote).toMatch(/replace the pack/);
+    expect(state.packNote).not.toMatch(/tell the law firm/);
   });
 });

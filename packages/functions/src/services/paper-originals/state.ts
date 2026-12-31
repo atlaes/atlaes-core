@@ -25,6 +25,7 @@ import {
 } from '../../utils/paper-originals-rules';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { identityCorrections } from '../../drizzle/schema/identity-corrections';
+import { auditLogs } from '../../drizzle/schema/shared';
 import {
   paperOriginalGuides,
   paperOriginals,
@@ -289,6 +290,39 @@ export async function correctedOn(
 }
 
 /**
+ * Berlin day of the last other change (address, insurance number) of what
+ * each paper prints: an envelope from before it holds the old form.
+ */
+export async function detailsChangedOn(
+  claim: ClaimRow,
+  exec: any = db
+): Promise<Record<PaperKey, string | null>> {
+  const at: Record<PaperKey, string | null> = { poa: null, payment: null };
+  const changes: { at: Date; details: unknown }[] = await exec
+    .select({ at: auditLogs.createdAt, details: auditLogs.details })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.resourceId, claim.id),
+        inArray(auditLogs.action, [
+          'claim_client_details_updated',
+          'claim_drv_pack_data_updated',
+        ])
+      )
+    )
+    .orderBy(desc(auditLogs.createdAt));
+  const now = printsOf(claim);
+  let then = claim;
+  for (const c of changes) {
+    then = { ...then, ...(c.details as { before?: object } | null)?.before };
+    const old = printsOf(then);
+    for (const k of ['poa', 'payment'] as const)
+      if (old[k] !== now[k]) at[k] ??= todayBerlin(c.at);
+  }
+  return at;
+}
+
+/**
  * The papers of the pack the client signs by hand and posts, as the
  * signature checks call them. Their new signature after a change comes by
  * post: no scan and no online signature is asked for, and the posting
@@ -297,17 +331,40 @@ export async function correctedOn(
  * The one place that answers this: whoever asks whether a signature is
  * missing leaves these papers out.
  */
-export async function signedByPost(
+export const signedByPost = async (
   claimId: string,
   exec: any = db
-): Promise<ReadonlySet<string>> {
-  const [claim] = await exec
+): Promise<ReadonlySet<string>> =>
+  new Set((await postedPapers(claimId, exec)).keys());
+
+/** The same papers with where their originals stand. */
+export const postedPapers = async (
+  claimId: string,
+  exec: any = db
+): Promise<ReadonlyMap<string, PaperState>> =>
+  (await postedPapersOf([claimId], exec)).get(claimId) ?? new Map();
+
+/** For many claims; the number of queries does not grow with them. */
+export async function postedPapersOf(
+  claimIds: string[],
+  exec: any = db
+): Promise<Map<string, ReadonlyMap<string, PaperState>>> {
+  if (!claimIds.length) return new Map();
+  const claims: ClaimRow[] = await exec
     .select()
     .from(claimsTable)
-    .where(eq(claimsTable.id, claimId))
-    .limit(1);
-  const view = claim && (await originalsOf([claim], exec)).get(claimId);
-  return new Set(view?.needed ? ['a1310', 'poa'] : []);
+    .where(inArray(claimsTable.id, claimIds));
+  return new Map(
+    [...(await originalsOf(claims, exec))]
+      .filter(([, v]) => v.needed)
+      .map(([id, v]) => [
+        id,
+        new Map([
+          ['a1310', v.papers.payment],
+          ['poa', v.papers.poa],
+        ]),
+      ])
+  );
 }
 
 /** What the firm sees; null: this claim has no paper originals. */

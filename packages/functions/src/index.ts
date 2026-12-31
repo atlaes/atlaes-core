@@ -72,6 +72,9 @@ import applicationReminders, {
 } from './routes/application-reminders';
 import correctionHoldsAdmin from './routes/correction-holds-admin';
 import identityCorrectionsAdmin from './routes/identity-corrections-admin';
+import documentSigningAdmin, {
+  accountSigning,
+} from './routes/document-signing';
 import clientRequestsAdmin from './routes/client-requests-admin';
 import rejectionsAdmin from './routes/rejections-admin';
 import employersRoute from './routes/employers';
@@ -154,6 +157,8 @@ app.route('/api/admin/eligibility-decisions', eligibilityDecisionsAdmin);
 app.route('/api/admin/correction-holds', correctionHoldsAdmin);
 app.route('/api/admin/identity-corrections', identityCorrectionsAdmin);
 app.route('/api/admin/client-requests', clientRequestsAdmin);
+app.route('/api/admin/document-signing', documentSigningAdmin);
+app.route('/api/account/signing', accountSigning);
 app.route('/api/admin/identity-window', identityWindowAdmin);
 app.route('/api/application-reminders', applicationReminders);
 app.route('/api/admin/application-reminders', applicationRemindersAdmin);

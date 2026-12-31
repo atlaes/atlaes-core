@@ -155,6 +155,8 @@ export interface PackInput {
    * ones; null: not on file yet, enclosed without the old signature.
    */
   renewed?: Partial<Record<'a1310' | 'poa' | 'reply', Uint8Array | null>>;
+  /** Papers the client signed again online, with their own day. */
+  signedOn?: Partial<Record<'a1310' | 'poa' | 'reply', Date>>;
   /** Deregistration certificate when on file. */
   abmeldebestaetigungPdf?: Uint8Array | null;
   payslipPdf?: Uint8Array | null;
@@ -376,7 +378,8 @@ export async function buildSubmissionPack(
   });
   await add('v0901', await appendDoc(out, v0901));
 
-  const clientDate = c.signedAt ?? input.date;
+  const clientDate = (paper: 'a1310' | 'poa' | 'reply') =>
+    input.signedOn?.[paper] ?? c.signedAt ?? input.date;
 
   // 3 A1310
   const signatureOn = (paper: 'a1310' | 'poa' | 'reply') =>
@@ -391,7 +394,7 @@ export async function buildSubmissionPack(
       street: c.street,
       postalCodeCityCountry: `${c.postalCode} ${c.city}, ${c.countryLabel}`,
       date: input.date,
-      clientDate,
+      clientDate: clientDate('a1310'),
       clientSignaturePng: signatureOn('a1310'),
     });
     await add('a1310', await appendDoc(out, a1310));
@@ -408,7 +411,7 @@ export async function buildSubmissionPack(
       dateOfBirth: c.dateOfBirth,
       passportNumber: c.passportNumber,
       placeOfResidence: `${c.city}, ${c.countryLabel}`,
-      date: clientDate,
+      date: clientDate('poa'),
       clientSignaturePng: signatureOn('poa'),
     });
     await add('poa', out.getPageCount() - before);
@@ -447,7 +450,7 @@ export async function buildSubmissionPack(
     await appendRueckantwort(out, {
       vsnr: c.vsnr,
       city: c.city,
-      date: clientDate,
+      date: clientDate('reply'),
       clientSignaturePng: signatureOn('reply'),
     });
     await add('reply', out.getPageCount() - b);
@@ -456,7 +459,7 @@ export async function buildSubmissionPack(
     await renderWillenserklaerung(out, {
       vsnr: c.vsnr,
       city: c.city,
-      date: clientDate,
+      date: clientDate('reply'),
       clientSignaturePng: signatureOn('reply'),
     });
     await add('reply', out.getPageCount() - b);

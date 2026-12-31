@@ -9,6 +9,7 @@
 
 import { eq } from 'drizzle-orm';
 import { db } from '../utils/db';
+import { syncSignatureTask } from './identity-signature-task';
 import { auditLogs } from '../drizzle/schema/shared';
 import {
   claimsTable,
@@ -107,6 +108,8 @@ export class V0901AnswersService {
         .update(claimsTable)
         .set({ v0901Answers: after, updatedAt: now })
         .where(eq(claimsTable.id, claimId));
+      // On the direct route the client signs these answers.
+      await syncSignatureTask(tx, claimId, adminUserId);
       await tx.insert(claimWorkflowStates).values({
         claimId,
         state: claim.status,

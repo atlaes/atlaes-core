@@ -19,6 +19,7 @@ export const CLAIM_CONTROLS = {
   clientRequests: false,
   clientDetails: false,
   identity: false,
+  documentSigning: false,
   packData: false,
   v0901: false,
   directSubmission: false,

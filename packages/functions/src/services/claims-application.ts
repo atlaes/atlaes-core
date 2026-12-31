@@ -93,6 +93,7 @@ import {
   STEPS_AFTER_ORDER,
 } from './orders';
 import { startIdentityWindow } from './identity-window/state';
+import { recordOrderSignature } from './document-signing/store';
 import {
   IdentityStepClosedError,
   identityStepOpen,
@@ -1869,6 +1870,7 @@ export class ClaimsApplicationService {
             termsTextVersion: choices.termsTextVersion ?? null,
             consequencesTextVersion: choices.consequencesTextVersion ?? null,
           });
+          await recordOrderSignature(tx, updatedClaim, submittedAt);
           await startIdentityWindow(
             { id: claimId, orderFlow: current.orderFlow },
             fileFrom ?? current.fileFrom ?? null,

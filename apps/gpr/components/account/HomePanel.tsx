@@ -1,6 +1,7 @@
 'use client';
 
 import type { AccountCase, AccountOpenTask } from '@/lib/account-api';
+import { signHref } from '@/lib/account-signing';
 import { t } from '@/content/tokens';
 import { SmartLink } from '@/components/marketing/ui/SmartLink';
 import { formatLongDate, formatShortDate } from './format';
@@ -41,6 +42,8 @@ export const HOME_COPY = {
     yourRequest: 'What we asked for',
     receivedAnswer: (date: string) =>
       `Thank you, we received your answer on ${date}. We're checking it and will let you know if we need anything else.`,
+    receivedSignature: (date: string) =>
+      `Thank you, you signed the documents on ${date}. We're checking them and will let you know if we need anything else.`,
     addAnother: 'Add another file',
     missing: 'What is still missing',
     onlyPart: (part: string) => `Only this is needed: ${part}`,
@@ -80,6 +83,7 @@ export const HOME_COPY = {
   buttons: {
     uploadDocuments: 'Upload requested documents',
     answer: 'Answer',
+    sign: 'Review and sign',
     uploadLetter: 'Upload a letter',
     contact: 'Contact us',
     allClaims: 'See your claims',
@@ -97,6 +101,12 @@ export function taskButton(task: AccountOpenTask) {
     return {
       href: '/account/tasks/' + encodeURIComponent(task.id),
       label: HOME_COPY.buttons.answer,
+    };
+  }
+  if (task.button === 'sign') {
+    return {
+      href: signHref(task.id),
+      label: HOME_COPY.buttons.sign,
     };
   }
   if (task.button === 'upload_letter') {
@@ -175,14 +185,16 @@ function RequestCard({ task }: { task: AccountOpenTask }) {
       <Card title={HOME_COPY.anythingToDo.heading}>
         <span className="acc-chip acc-chip-ok">Received</span>
         <p>
-          {(task.files.length || !task.answers.length
-            ? copy.received
-            : copy.receivedAnswer)(formatLongDate(task.receivedAt))}
+          {(task.accepts === 'signature'
+            ? copy.receivedSignature
+            : task.files.length || !task.answers.length
+              ? copy.received
+              : copy.receivedAnswer)(formatLongDate(task.receivedAt))}
         </p>
         <p className="acc-card-muted">
           {HOME_COPY.anythingToDo.yourRequest}: {task.text}
         </p>
-        {button && task.accepts !== 'text' ? (
+        {button && task.accepts !== 'text' && task.accepts !== 'signature' ? (
           <div className="acc-actions">
             <TextLink href={button.href}>
               {HOME_COPY.anythingToDo.addAnother}
@@ -222,11 +234,13 @@ function RequestCard({ task }: { task: AccountOpenTask }) {
           <LinkButton href={button.href}>{button.label}</LinkButton>
         </div>
       ) : null}
-      {button?.href.startsWith('/account/tasks/') ? (
+      {button?.href.startsWith('/account/tasks/') || task.button === 'sign' ? (
         <p className="acc-card-muted">
-          <TextLink href={button.href + '#help'}>{copy.needHelp}</TextLink>
+          <TextLink href={button!.href + '#help'}>{copy.needHelp}</TextLink>
           {' · '}
-          <TextLink href={button.href + '#more-time'}>{copy.needTime}</TextLink>
+          <TextLink href={button!.href + '#more-time'}>
+            {copy.needTime}
+          </TextLink>
         </p>
       ) : null}
     </Card>

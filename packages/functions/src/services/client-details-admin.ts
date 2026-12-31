@@ -22,6 +22,7 @@ import {
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { frozenReason } from './drv-pack-data-admin';
+import { syncSignatureTask } from './identity-signature-task';
 import { linkSignupsToAccount } from './partners';
 import { officeFactsChanged } from './paper-originals/exits';
 
@@ -128,7 +129,11 @@ async function stateOf(row: Row): Promise<ClientDetailsState> {
     values: { ...values, email: row.email ?? null },
     otherClaimsOnAccount: n,
     packNote: frozen
-      ? `${frozen} A changed address is not in it: tell the law firm about the new address.`
+      ? `${frozen} A changed address is not in it. ${
+          row.claim.lawFirmSubmittedAt || row.claim.submissionDispatchedAt
+            ? 'It was already sent and stays as it is.'
+            : 'After a change, replace the pack.'
+        }`
       : null,
   };
 }
@@ -195,6 +200,9 @@ export class ClientDetailsService {
           .update(claimsTable)
           .set({ ...patch, updatedAt: now })
           .where(eq(claimsTable.id, claimId));
+        // A signed document may show the old address.
+        if (resolveCaseType(claim) === 'drv_refund')
+          await syncSignatureTask(tx, claimId, adminUserId);
       }
       if (newEmail) {
         // Sign-ups not linked yet are matched by the old address only.

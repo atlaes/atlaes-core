@@ -50,6 +50,9 @@ import {
   firmOriginals,
 } from '../../routes/paper-originals';
 import { signaturesMissing } from '../identity-correction-state';
+import { SIGN_AGAIN_TASK } from '../identity-signature-task';
+import * as signing from '../document-signing';
+import { recordOrderSignature } from '../document-signing/store';
 import { releaseByPerson } from '../firm-release';
 import { ClaimReviewService } from '../claim-review';
 import { LawFirmService } from '../law-firm';
@@ -693,6 +696,9 @@ describe('each paper on its own', () => {
   });
 });
 
+const replacePack = (id: string) =>
+  LawFirmService.resetSubmissionPack(id, manager.id, 'Details changed');
+
 describe('a decision is for its office and details', () => {
   beforeEach(() => switchOn());
   const decide = (id: string, needed: boolean) =>
@@ -721,8 +727,7 @@ describe('a decision is for its office and details', () => {
     );
     // The pack with the online signature can no longer go out.
     expect((await post(id)).status).toBe(400);
-    expect(await resetStalePacks()).toBeGreaterThan(0);
-    expect((await claimOf(id)).submissionPackS3Key).toBeNull();
+    await replacePack(id);
     await download(id);
     expect((await claimOf(id)).submissionPackManifest).toMatchObject({
       paperOriginals: true,
@@ -763,6 +768,7 @@ describe('a decision is for its office and details', () => {
     let now = (await admin(id)).body.originals;
     if (now.office === office) expect(now.decision.lapsed).toEqual([]);
     expect(now.needed).toBe(true);
+    await replacePack(id);
     expect((await download(id)).status).toBe(200);
     expect((await claimOf(id)).submissionPackManifest).toMatchObject({
       paperOriginals: true,
@@ -850,7 +856,8 @@ describe('a decision is for its office and details', () => {
       if (where === 'the case page') await detail(id);
       if (where === 'the download')
         expect((await download(id)).status).toBe(200);
-      if (where === 'the posting') expect((await post(id)).status).toBe(200);
+      // The country changed: the pack the firm has is out of date.
+      if (where === 'the posting') expect((await post(id)).status).toBe(400);
       expect(await checks(id)).toHaveLength(1);
       await openRequestTasks();
       expect(await checks(id)).toHaveLength(1);
@@ -913,6 +920,7 @@ describe('a decision is for its office and details', () => {
     await change(id, { nationality: 'NZ' });
     expect((await admin(id)).body.originals.needed).toBe(true);
     expect(await opens()).toBe(false);
+    await replacePack(id);
     await download(id);
     expect((await claimOf(id)).submissionPackS3Key).not.toBe(key);
     expect(await opens()).toBe(false);
@@ -931,9 +939,16 @@ describe('a decision is for its office and details', () => {
     expect(s.need).not.toBe('required');
     expect(s.needed).toBe(false);
     expect((await detail(id)).originals).toBeNull();
-    // Not with the crossed-out pack: the next download builds another.
+    // Not with the crossed-out pack: staff replace it, not the daily run.
     expect((await post(id)).status).toBe(400);
-    await download(id);
+    expect((await download(id)).status).toBe(400);
+    await resetStalePacks();
+    expect((await claimOf(id)).submissionPackS3Key).not.toBeNull();
+    expect(
+      (await tasksOf(id)).filter((t) => /^Replace the pack/.test(t.title))
+    ).toHaveLength(1);
+    await replacePack(id);
+    expect((await download(id)).status).toBe(200);
     expect((await claimOf(id)).submissionPackManifest).not.toHaveProperty(
       'paperOriginals'
     );
@@ -1039,9 +1054,7 @@ describe('after a correction', () => {
     return ClaimReviewService.approve(id, manager.id);
   };
   const signatureTasks = async (id: string) =>
-    (await tasksOf(id)).filter(
-      (t) => t.title === 'Get new signatures after the correction'
-    );
+    (await tasksOf(id)).filter((t) => t.title === SIGN_AGAIN_TASK);
 
   it('no scan is asked for the two papers; the release goes on', async () => {
     const c = await signed({ lawFirmReleasedAt: null });
@@ -1100,7 +1113,7 @@ describe('after a correction', () => {
         manager.token,
         'POST',
         `/api/admin/identity-corrections/claims/${id}/${row.id}/papers`,
-        { key, evidenceDocumentId: doc.id }
+        { key, evidenceDocumentId: doc.id, note: 'Checked', opened: true }
       );
       expect(res.status, JSON.stringify(res.body)).toBe(200);
     }
@@ -1139,14 +1152,165 @@ describe('after a correction', () => {
     await change(c.id, elsewhere);
     const refused = await post(c.id);
     expect(refused.status).toBe(400);
-    expect(refused.body.error).toMatch(/has to sign papers/);
+    expect(refused.body.error).toMatch(/out of date/);
     expect((await download(c.id)).status).toBe(400);
     expect((await detail(c.id)).download).toMatchObject({ allowed: false });
     expect(await signatureTasks(c.id)).toHaveLength(1);
     // Needed again: the papers come by post, no scan is asked for.
     expect((await decide(c.id, true)).status).toBe(200);
     expect((await signatureTasks(c.id))[0].status).toBe('done');
+    // The number is another one: staff replace the pack.
+    expect((await download(c.id)).status).toBe(400);
+    await replacePack(c.id);
     expect((await download(c.id)).status).toBe(200);
+  });
+
+  /** As a new order: the online signature is kept with what it was for. */
+  const ordered = async (
+    extra: Partial<typeof claimsTable.$inferInsert> = {}
+  ) => {
+    const c = await signed({
+      lawFirmReleasedAt: null,
+      reviewStatus: 'pending',
+      ...extra,
+    });
+    await db.transaction(async (tx: any) =>
+      recordOrderSignature(tx, await claimOf(c.id), new Date())
+    );
+    return c;
+  };
+  const move = (id: string, currentAddressLine1: string) =>
+    ClientDetailsService.update(id, manager.id, { currentAddressLine1 });
+  const open = async (id: string) =>
+    (await signatureTasks(id)).filter((t) => t.status === 'open');
+  const viewer = () => ({ id: manager.id, role: 'manager' as const });
+
+  it('papers by post: an address change does not stop the release', async () => {
+    const c = await ordered();
+    await move(c.id, '2 Example Road');
+    expect(await signaturesMissing(c.id)).toBe(false);
+    expect(await open(c.id)).toHaveLength(0);
+    await approve(c.id);
+    expect(await releaseByPerson(c.id, manager.id)).toMatchObject({
+      released: true,
+    });
+    expect((await download(c.id)).status).toBe(200);
+    expect((await claimOf(c.id)).submissionPackManifest).toMatchObject({
+      paperOriginals: true,
+      content: expect.any(Object),
+    });
+    expect((await post(c.id)).status).toBe(400); // originals not here
+    expect((await receipt(c.id)).status).toBe(200);
+    // Changed again: the A1310 that came is old, and so is the pack.
+    await move(c.id, '3 Example Road');
+    expect((await detail(c.id)).originals.papers.payment.state).toBe('awaited');
+    expect((await download(c.id)).status).toBe(400);
+    expect((await post(c.id)).status).toBe(400);
+    await replacePack(c.id);
+    expect((await download(c.id)).status).toBe(200);
+    expect((await post(c.id)).status).toBe(400);
+    expect((await got(c.id, 'payment')).status).toBe(200);
+    expect((await post(c.id)).status).toBe(200);
+  });
+
+  it('changed after signing: no download, release or posting without originals', async () => {
+    const online = await ordered(elsewhere);
+    await move(online.id, '2 Example Road');
+    expect(await signaturesMissing(online.id)).toBe(true);
+    expect(await open(online.id)).toHaveLength(1);
+    expect(await approve(online.id)).toMatchObject({
+      block: 'signatures_missing',
+    });
+    expect(await releaseByPerson(online.id, manager.id)).toMatchObject({
+      released: false,
+      block: 'signatures_missing',
+    });
+    // Released and downloaded before the change.
+    const c = await ordered(elsewhere);
+    await approve(c.id);
+    await releaseByPerson(c.id, manager.id);
+    expect((await download(c.id)).status).toBe(200);
+    const key = (await claimOf(c.id)).submissionPackS3Key!;
+    await move(c.id, '2 Example Road');
+    for (const pack of ['on file', 'reset']) {
+      expect((await download(c.id)).status, pack).toBe(400);
+      expect((await post(c.id)).status, pack).toBe(400);
+      await replacePack(c.id);
+    }
+    expect(await LawFirmService.fileStillOpen(firmId, c.id, key)).toBe(false);
+    expect((await claimOf(c.id)).lawFirmSubmittedAt).toBeNull();
+  });
+
+  it('by post, released, then no longer by post: refused like the others', async () => {
+    const c = await ordered();
+    await move(c.id, '2 Example Road');
+    await approve(c.id);
+    await releaseByPerson(c.id, manager.id);
+    expect((await download(c.id)).status).toBe(200);
+    await decide(c.id, false);
+    expect(await open(c.id)).toHaveLength(1);
+    expect((await download(c.id)).status).toBe(400);
+    expect((await post(c.id)).status).toBe(400);
+  });
+
+  it('the daily run finds a change without a correction', async () => {
+    const c = await ordered(elsewhere);
+    await change(c.id, { currentAddressLine1: '2 Example Road' });
+    expect(await open(c.id)).toHaveLength(0);
+    await openSignatureTasks();
+    await openSignatureTasks();
+    expect(await open(c.id)).toHaveLength(1);
+  });
+
+  it('“Sign again” shows a paper by post and asks for nothing online', async () => {
+    const c = await ordered();
+    const status = async () =>
+      Object.fromEntries(
+        (await signing.state(c.id, viewer())).documents.map((d) => [
+          d.paper,
+          d.status,
+        ])
+      );
+    // Not changed: nothing to do here, the originals have their own card.
+    expect(await status()).toMatchObject({ a1310: 'signed', poa: 'signed' });
+    await move(c.id, '2 Example Road');
+    expect(await status()).toMatchObject({ a1310: 'needs_original' });
+    await expect(
+      signing.ask(c.id, { message: 'Please sign' }, viewer() as any)
+    ).rejects.toMatchObject({ code: 'paper_original' });
+    await approve(c.id);
+    await releaseByPerson(c.id, manager.id);
+    expect((await receipt(c.id)).status).toBe(200);
+    expect(await status()).toMatchObject({ a1310: 'signed' });
+  });
+
+  it('no scan is taken for a paper that comes by post', async () => {
+    const c = await signed({ lawFirmReleasedAt: null });
+    await rename(c);
+    const [row] = await db
+      .select()
+      .from(identityCorrections)
+      .where(eq(identityCorrections.claimId, c.id));
+    const res = await call(
+      manager.token,
+      'POST',
+      `/api/admin/identity-corrections/claims/${c.id}/${row.id}/papers`,
+      { key: 'poa', evidenceDocumentId: c.evidence, note: 'x', opened: true }
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/comes by post/);
+  });
+
+  it('an envelope from before an address change holds the old form', async () => {
+    await startedEarlier();
+    const c = await signed(older());
+    await move(c.id, '2 Example Road');
+    const before = addDaysIso(today, -1);
+    expect((await receipt(c.id, before, undefined, ['poa'])).status).toBe(200);
+    expect((await receipt(c.id, before, undefined, ['payment'])).status).toBe(
+      400
+    );
+    expect((await got(c.id, 'payment')).status).toBe(200);
   });
 
   it('the daily run opens the task, also with the flow switched off', async () => {

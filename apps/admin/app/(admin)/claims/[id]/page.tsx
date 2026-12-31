@@ -48,6 +48,7 @@ import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
 import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
+import { DocumentSigningCard } from '@/components/DocumentSigningCard';
 import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
@@ -711,6 +712,7 @@ export default function ClaimDetailPage() {
 
             {isDrv && claim.status !== 'draft' && <PaperOriginalsCard claimId={claim.id} wrap={(body) => <Section id="paper-originals" title="Paper originals">{body}</Section>} onChanged={invalidate} />}
 
+            {isDrv && claim.status !== 'draft' && <DocumentSigningCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="sign-again" title="Sign again"><ClosedCaseLock control="documentSigning" note>{body}</ClosedCaseLock></Section>} />}
             {isLawFirmClaim && isDrv && (
               <CorrectionHoldCard
                 claimId={claim.id}
