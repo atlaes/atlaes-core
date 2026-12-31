@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const page = vi.hoisted(() => ({
-  getClaims: vi.fn(),
+  getClaimList: vi.fn(),
   codeForm: vi.fn(() => null),
   user: { id: 'u1' },
   router: { push: () => {} },
@@ -13,7 +13,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: page.user, isLoading: false }),
 }));
 vi.mock('@/lib/claims-api', () => ({
-  claimsApi: { getClaims: page.getClaims },
+  claimsApi: { getClaimList: page.getClaimList },
   claimNumber: (id: string) => id,
 }));
 vi.mock('@/components/claims/FriendCodeForm', () => ({
@@ -88,7 +88,7 @@ afterEach(() => {
 });
 
 it('does not ask for a friend’s code when the claims cannot be loaded', async () => {
-  page.getClaims.mockRejectedValue(new Error('Claims are not available'));
+  page.getClaimList.mockRejectedValue(new Error('Claims are not available'));
   expect(await open()).toContain('Claims are not available');
   expect(page.codeForm).not.toHaveBeenCalled();
 });
@@ -97,8 +97,12 @@ it.each([
   ['no claim yet', [], true],
   ['an order', [{ id: 'c1', status: 'submitted' }], false],
 ])('asks with %s', async (_, claims, mayAdd) => {
-  page.getClaims.mockResolvedValue(claims);
-  await open();
+  page.getClaimList.mockResolvedValue({
+    claims,
+    otherSite: { name: 'CompanyPension', url: 'https://example.com' },
+  });
+  // Beside the link to the client's claims on the other site.
+  expect(await open()).toContain('CompanyPension');
   expect(page.codeForm).toHaveBeenCalled();
   expect((page.codeForm.mock.calls as unknown[][])[0][0]).toEqual({ mayAdd });
 });
