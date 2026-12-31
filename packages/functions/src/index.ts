@@ -52,6 +52,8 @@ import partnersAdmin from './routes/partners-admin';
 import staffAdmin from './routes/staff-admin';
 import staffTasksAdmin from './routes/staff-tasks-admin';
 import lawFirmMonitorAdmin from './routes/law-firm-monitor-admin';
+import managementFiguresAdmin from './routes/management-figures-admin';
+import managementAdmin from './routes/management-admin';
 import officeCallsAdmin, {
   pensionOfficesAdmin,
 } from './routes/office-calls-admin';
@@ -164,6 +166,8 @@ app.route('/api/admin/office-calls', officeCallsAdmin);
 app.route('/api/admin/pension-offices', pensionOfficesAdmin);
 app.route('/api/admin/staff-home', staffHomeAdmin);
 app.route('/api/admin/law-firm-monitor', lawFirmMonitorAdmin);
+app.route('/api/admin/management-figures', managementFiguresAdmin);
+app.route('/api/admin/management', managementAdmin);
 app.route('/api/admin/staff-alerts', staffAlertsAdmin);
 app.route('/api/admin/staff-cover', staffCoverAdmin);
 app.route('/api/admin/scheduled-runs', scheduledRunsAdmin);
