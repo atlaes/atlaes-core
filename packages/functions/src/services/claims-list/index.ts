@@ -306,12 +306,13 @@ async function loadRest(today: IsoDate) {
       .from(payoutTasks)
       .where(eq(payoutTasks.status, 'open')),
     db
-      .select({ id: claimsTable.id, userId: claimsTable.userId })
+      .select({ userId: claimsTable.userId, createdAt: claimsTable.createdAt })
       .from(claimsTable)
       .where(
         and(
           eq(claimsTable.caseType, 'drv_refund'),
-          inArray(claimsTable.status, ['submitted', 'processing'])
+          inArray(claimsTable.status, ['submitted', 'processing']),
+          sql`${endedState} is null`
         )
       ),
   ]);
@@ -486,7 +487,7 @@ function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
       alerts: rest.alerts.get(c.id)?.length ?? 0,
     },
     reapplied: (rest.openRefunds.get(c.userId ?? '') ?? []).some(
-      (o) => o.id !== c.id
+      (o) => !!o.createdAt && !!c.createdAt && o.createdAt > c.createdAt
     ),
   };
 }
