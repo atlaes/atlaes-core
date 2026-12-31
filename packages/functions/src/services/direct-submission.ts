@@ -83,6 +83,7 @@ import {
   type StageBenefit,
 } from './provider-refund/providers';
 import { ClaimHoldService } from './claim-holds';
+import { keepFirstFiling } from './filings';
 import { missingPapersOf } from './orders';
 import { openUncheckedUploads } from './unchecked-uploads';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
@@ -894,6 +895,8 @@ export class DirectSubmissionService {
       note: input.note ?? null,
       s3Key: claim.submissionPackS3Key,
     });
+
+    await keepFirstFiling(claim.id);
 
     if (directKindOf(claim) === 'provider') {
       // Provider refunds: the dispatch ends the submission hold. The GPR

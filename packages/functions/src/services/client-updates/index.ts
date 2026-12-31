@@ -21,6 +21,7 @@ import {
   and,
   desc,
   eq,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -92,6 +93,12 @@ import {
 import { publishedRejections, sentInError } from '../drv-rejections/published';
 import type { ClientStatus } from '../drv-rejections/texts';
 import { claimEndings, type ClaimEnding } from './ended-by';
+import {
+  filingsOf,
+  keepFirstFiling,
+  laterFiling,
+  sinceFiling,
+} from '../filings';
 import { REVIEW_NOTE, waitingLead, waitingNote } from '../identity-window/copy';
 import {
   hasIdentityWindow,
@@ -633,15 +640,22 @@ export class ClientUpdatesService {
     row: ClaimCaseRow,
     today: IsoDate = todayIso()
   ) {
-    const [contacts, tasks] = await Promise.all([
+    const [everyContact, tasks, later] = await Promise.all([
       this.listContacts(row.id),
       db
         .select()
         .from(clientUpdateTasks)
         .where(eq(clientUpdateTasks.claimId, row.id))
         .orderBy(desc(clientUpdateTasks.sentAt)),
+      laterFiling(row.id),
     ]);
-    const review = (tasks as DraftRow[]).find(
+    // Filed again: calls, updates and the review of the first application
+    // say nothing about this one.
+    const contacts: typeof everyContact = sinceFiling(everyContact, later);
+    const current = (tasks as DraftRow[]).filter(
+      (t) => !later || t.createdAt! >= later.recordedAt
+    );
+    const review = current.find(
       (t) => t.kind === 'senior_review' && t.status === 'done'
     );
     const facts: TemplateFacts = {
@@ -659,7 +673,7 @@ export class ClientUpdatesService {
       review: review
         ? { complaintFiled: review.variables?.complaintFiled === 'true' }
         : null,
-      sent: (tasks as DraftRow[]).flatMap((t) =>
+      sent: current.flatMap((t) =>
         t.status === 'sent' && t.templateKey ? [t.templateKey] : []
       ),
     };
@@ -758,6 +772,24 @@ export class ClientUpdatesService {
     submissionDate: Date | IsoDate,
     /** A repeat: a date that is already set stays. */
     opts: { keepExisting?: boolean; actor?: Pick<Actor, 'id'> } = {}
+  ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate | null }> {
+    // Filed again since: the clock runs from there, and only there.
+    const later = await laterFiling(claimId);
+    if (later)
+      return {
+        submissionDate: later.filedOn,
+        nextClientUpdateDue:
+          (await this.requireCase(claimId)).nextClientUpdateDue ?? '',
+      };
+    const result = await this.startClock(claimId, submissionDate, opts);
+    await keepFirstFiling(claimId);
+    return result;
+  }
+
+  private static async startClock(
+    claimId: string,
+    submissionDate: Date | IsoDate,
+    opts: { keepExisting?: boolean; actor?: Pick<Actor, 'id'> }
   ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate | null }> {
     const offered = isoFromDate(submissionDate)!;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -925,6 +957,11 @@ export class ClientUpdatesService {
   ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate | null }> {
     const { date } = input;
     const reason = input.reason?.trim();
+    const later = await laterFiling(claimId);
+    if (later)
+      throw new Error(
+        `Invalid submission date: the application was filed again on ${later.filedOn}; correct a date under "Filings" on the claim page`
+      );
     await db.transaction(async (tx: any) => {
       const row = await this.lockCase(tx, claimId);
       this.requireFirmDate(row, date);
@@ -954,8 +991,22 @@ export class ClientUpdatesService {
     return result;
   }
 
+  /** The M0 draft of an application that was filed again (services/filings). */
+  static async refiledDraft(
+    row: ClaimCaseRow,
+    posted: IsoDate
+  ): Promise<typeof clientUpdateTasks.$inferInsert> {
+    return this.renderDraft({
+      row,
+      template: 'M0',
+      trigger: 'submitted',
+      dueDate: todayIso(),
+      variables: { date: formatLongDate(initialNextUpdateDue(posted)) },
+    });
+  }
+
   /** The client has this date from an e-mail; else it is only planned. */
-  private static async promiseWasSent(
+  static async promiseWasSent(
     executor: any,
     row: Pick<ClaimCaseRow, 'id' | 'nextClientUpdateDue'>
   ): Promise<boolean> {
@@ -1349,6 +1400,8 @@ export class ClientUpdatesService {
   static async onOfficeRejection(claimId: string, actor: Actor): Promise<void> {
     const row = await this.requireCase(claimId);
     if (!isClientUpdateCase(row)) return;
+    // Only changed on paper: the application was filed again after it.
+    if (!(await hasRecordedRejection(claimId))) return;
     if (!row.clientUpdateStoppedAt)
       await this.patchCase(claimId, {
         clientUpdateStoppedAt: new Date(),
@@ -3449,6 +3502,7 @@ export class ClientUpdatesService {
             )
             .limit(1);
           if (!open) {
+            const later = await laterFiling(row.id);
             const [{ n }] = await db
               .select({ n: sql<number>`count(*)::int` })
               .from(clientUpdateTasks)
@@ -3456,7 +3510,10 @@ export class ClientUpdatesService {
                 and(
                   eq(clientUpdateTasks.claimId, row.id),
                   eq(clientUpdateTasks.status, 'sent'),
-                  eq(clientUpdateTasks.trigger, 'scheduled')
+                  eq(clientUpdateTasks.trigger, 'scheduled'),
+                  later
+                    ? gte(clientUpdateTasks.createdAt, later.recordedAt)
+                    : undefined
                 )
               );
             const { facts } = await this.templateFacts(row, today);
@@ -3597,6 +3654,7 @@ export class ClientUpdatesService {
   }
 
   private static async latestVerifiedContact(claimId: string) {
+    const later = await laterFiling(claimId);
     const [row] = await db
       .select()
       .from(clientContactLog)
@@ -3605,6 +3663,7 @@ export class ClientUpdatesService {
           eq(clientContactLog.claimId, claimId),
           eq(clientContactLog.uncertain, false),
           sql`${clientContactLog.type} <> 'unsuccessful_attempt'`,
+          later ? gte(clientContactLog.contactDate, later.filedOn) : undefined,
           // Not one a later entry corrects.
           sql`not exists (select 1 from ${officeCallLog} where ${officeCallLog.correctsContactId} = ${clientContactLog.id})`
         )
@@ -3936,6 +3995,13 @@ export class ClientUpdatesService {
         text: `Your application was sent to ${office}.`,
       });
     }
+    // Filed again: the earlier ones stay in the history.
+    for (const f of (await filingsOf(row.id)).slice(0, -1))
+      activity.push({
+        date: f.filedOn,
+        kind: 'submitted',
+        text: 'Your application was sent to the pension office.',
+      });
     for (const t of sent) {
       if (t.sentAt)
         activity.push({
@@ -4057,7 +4123,9 @@ export class ClientUpdatesService {
           url: await withUrl(d.s3Key),
         });
     const told =
-      stage === 'decision' || stage === 'payout' ? undefined : rejections[0];
+      stage === 'decision' || stage === 'payout'
+        ? undefined
+        : rejections.find((r) => !r.filedAgain);
 
     const identity: IdentityStepView =
       stage === 'preparing' && !stopped && !closed

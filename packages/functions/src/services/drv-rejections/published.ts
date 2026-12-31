@@ -9,6 +9,7 @@ import { db } from '../../utils/db';
 import { drvRejectionMessages as messages } from '../../drizzle/schema/drv-rejections';
 import { documents } from '../../drizzle/schema/shared';
 import { whenTableExists } from '../../utils/missing-table';
+import { answeredRejections } from '../filings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import {
   CLIENT_STATUSES,
@@ -28,6 +29,8 @@ export interface PublishedRejection extends ClientRejectionStatus {
   promisedDate: string | null;
   sentAt: Date;
   document: typeof documents.$inferSelect | null;
+  /** The application was filed again after it: history now. */
+  filedAgain: boolean;
 }
 
 const statusOf = (kind: string): ClientRejectionStatus => {
@@ -40,10 +43,16 @@ export async function publishedStatuses(
   claimIds: string[]
 ): Promise<Map<string, ClientRejectionStatus>> {
   if (!claimIds.length) return new Map();
-  const rows = await whenTableExists<{ claimId: string; kind: string }[]>(
+  const rows = await whenTableExists<
+    { id: string; claimId: string; kind: string }[]
+  >(
     () =>
       db
-        .select({ claimId: messages.claimId, kind: messages.kind })
+        .select({
+          id: messages.rejectionId,
+          claimId: messages.claimId,
+          kind: messages.kind,
+        })
         .from(messages)
         .where(
           and(inArray(messages.claimId, claimIds), eq(messages.status, 'sent'))
@@ -51,7 +60,14 @@ export async function publishedStatuses(
         .orderBy(messages.sentAt),
     []
   );
-  return new Map(rows.map((r) => [r.claimId, statusOf(r.kind)]));
+  const over = await answeredRejections([
+    ...new Set(rows.map((r) => r.claimId)),
+  ]);
+  return new Map(
+    rows
+      .filter((r) => !over.has(r.id))
+      .map((r) => [r.claimId, statusOf(r.kind)])
+  );
 }
 
 /**
@@ -93,6 +109,7 @@ export async function publishedRejections(
         .orderBy(desc(messages.sentAt)),
     []
   );
+  const over = rows.length ? await answeredRejections([claimId]) : null;
   return rows.map(({ m, document }) => ({
     ...statusOf(m.kind),
     heading: m.accountHeading,
@@ -100,5 +117,6 @@ export async function publishedRejections(
     promisedDate: m.promisedDate,
     sentAt: m.sentAt!,
     document,
+    filedAgain: !!over?.has(m.rejectionId),
   }));
 }

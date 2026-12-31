@@ -124,6 +124,7 @@ import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
 import { askForNextUpdate } from './next-update-task';
 import { A1002_RAN_OUT, a1002RanOut, recheckA1002 } from './a1002-watch';
+import { correctFirstFiling, keepFirstFiling, laterFiling } from './filings';
 import {
   gprGateOf,
   releaseByPerson,
@@ -3367,6 +3368,7 @@ export class LawFirmService {
     if (input.event === 'submitted' && input.date && ended !== 'withdrawn') {
       await this.startClientUpdates(claimId, input.date);
     }
+    if (input.event === 'submitted') await keepFirstFiling(claimId);
     return { caseState: next };
   }
 
@@ -3478,6 +3480,7 @@ export class LawFirmService {
       throw new Error('Invalid correction: the date cannot be in the future');
     }
     const { ClientUpdatesService } = await import('./client-updates');
+    const later = await laterFiling(claimId);
     const now = new Date();
     const saved = await db.transaction(async (tx: any) => {
       const [claim] = await tx
@@ -3502,12 +3505,16 @@ export class LawFirmService {
           updatedAt: now,
         })
         .where(eq(claimsTable.id, claimId));
-      const schedule = await ClientUpdatesService.moveSubmissionDate(
-        tx,
-        claimId,
-        date,
-        admin
-      );
+      // Filed again since: this is the date of the first filing only.
+      if (later) await correctFirstFiling(tx, claimId, date);
+      const schedule = later
+        ? null
+        : await ClientUpdatesService.moveSubmissionDate(
+            tx,
+            claimId,
+            date,
+            admin
+          );
       const details = {
         previousDate,
         correctedDate: date,
@@ -3536,7 +3543,9 @@ export class LawFirmService {
       return { previousDate, schedule };
     });
 
-    await recheckA1002(claimId, date);
+    // The A1002 on the claim may be the one of the later filing.
+    if (!later) await recheckA1002(claimId, date);
+    await keepFirstFiling(claimId);
     // The schedule never started (see startClientUpdates): start it now.
     if (!saved.schedule) await this.startClientUpdates(claimId, date, true);
     return {

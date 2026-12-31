@@ -37,6 +37,7 @@ import {
   lockClaim,
 } from '../client-requests/store';
 import { EligibilityDecisionsService } from '../eligibility-decisions';
+import { answeredRejections } from '../filings';
 import { clientReplyTo } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
@@ -155,6 +156,10 @@ async function problemsOf(
   const out: string[] = [];
   const kind = m.kind as MessageKind;
   const today = todayBerlin();
+  if ((await answeredRejections([row.claimId!])).has(row.id))
+    out.push(
+      'The application was filed again after this rejection: the text would announce what is over'
+    );
   if (m.rejectionVersion !== row.version)
     out.push(
       'The record of the rejection changed since this was written: check the text and save it again'

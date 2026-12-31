@@ -32,6 +32,7 @@ export * from './correction-holds';
 export * from './identity-corrections';
 export * from './outside-handoffs';
 export * from './drv-rejections';
+export * from './claim-filings';
 export * from './blog';
 export * from './payout-emails';
 export * from './privacy';

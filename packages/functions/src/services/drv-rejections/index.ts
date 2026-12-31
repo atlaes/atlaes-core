@@ -57,6 +57,7 @@ import { ClientUpdatesService } from '../client-updates';
 import { claimCase } from '../client-updates/case-columns';
 import { receivedOn } from '../drv-letters/filing';
 import { clientLetterReviewed } from '../law-firm-letters';
+import { answeredRejections, laterFiling } from '../filings';
 import { PayoutFlowService } from '../payout-flow';
 import {
   isIsoDate,
@@ -75,6 +76,7 @@ import {
   setReopened,
   updateFacts,
 } from '../staff-tasks/store';
+import { hasRecordedRejection } from './lookup';
 import {
   claimOfLetter,
   lockRejection,
@@ -295,9 +297,16 @@ async function loadLetter(letterId: string): Promise<LetterRow> {
   return letter;
 }
 
-const postedOn = (c: ClaimRow): IsoDate | null => {
+/** The application a new rejection is about: the last one posted. */
+const filingFacts = async (c: ClaimRow) => {
+  const later = await laterFiling(c.id);
+  if (later)
+    return {
+      filedOn: later.filedOn,
+      reference: later.reference ?? c.lawFirmRef,
+    };
   const at = c.lawFirmSubmittedAt ?? c.submissionDispatchedAt;
-  return at ? todayBerlin(at) : null;
+  return { filedOn: at ? todayBerlin(at) : null, reference: c.lawFirmRef };
 };
 
 /** Published as a refund decision, or on its way there: no rejection. */
@@ -869,7 +878,7 @@ export class RejectionsService {
           fileName: l.fileName,
           receivedOn: receivedOn(l),
         })),
-      filing: { filedOn: postedOn(claim), reference: claim.lawFirmRef },
+      filing: await filingFacts(claim),
       owners: await this.owners(),
       allowed: permissions(viewer),
     };
@@ -935,6 +944,8 @@ export class RejectionsService {
         'letter_not_open'
       );
     await gprClaim(claimId);
+    // Filed again since: the entry is corrected, no step starts from it.
+    const over = await answeredRejections([claimId]);
     const saved = await db.transaction(async (tx: any) => {
       const [now]: LetterRow[] = await tx
         .select()
@@ -997,7 +1008,7 @@ export class RejectionsService {
         actor.id,
         'Recorded as a rejection by the pension office'
       );
-      await syncNextStep(tx, row, actor.id);
+      if (!over.has(row.id)) await syncNextStep(tx, row, actor.id);
       const by = { actorId: actor.id, reason: 'Rejection recorded' };
       await syncRejectionTasks(tx, row, by);
       await StaffTaskSources.letterChanged(tx, letterId, by);
@@ -1253,17 +1264,7 @@ export class RejectionsService {
   }
 
   private static async recordedOn(claimId: string): Promise<boolean> {
-    const rows = await db
-      .select({ id: drvRejections.id })
-      .from(drvRejections)
-      .where(
-        and(
-          eq(drvRejections.claimId, claimId),
-          eq(drvRejections.state, 'recorded')
-        )
-      )
-      .limit(1);
-    return rows.length > 0;
+    return hasRecordedRejection(claimId);
   }
 
   /**

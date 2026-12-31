@@ -729,6 +729,13 @@
       "when": 1799005400000,
       "tag": "0112_after_payout",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1799006200000,
+      "tag": "0120_claim_filings",
+      "breakpoints": true
     }
   ]
 }
