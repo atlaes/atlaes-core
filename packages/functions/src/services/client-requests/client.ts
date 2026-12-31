@@ -24,6 +24,7 @@ import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { adminClaimUrl } from '../claim-holds';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { OpsSettingsService } from '../ops-settings';
+import { requestDatesChanged } from '../letter-actions/state';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import type { Executor } from '../staff-tasks/store';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -365,12 +366,11 @@ export async function askForMoreTime(
       requestId: row.id,
       expectedDate,
     });
-    await StaffTaskSources.requestsChanged(
-      tx,
-      claim.id,
-      { actorId: null, reason: 'The client asked for more time' },
-      { movedDate: row.id }
-    );
+    const by = { actorId: null, reason: 'The client asked for more time' };
+    await requestDatesChanged(tx, now, row, by);
+    await StaffTaskSources.requestsChanged(tx, claim.id, by, {
+      movedDate: row.id,
+    });
   });
   return { taskId: request.id, expectedDate };
 }

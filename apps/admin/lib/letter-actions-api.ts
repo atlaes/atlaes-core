@@ -27,7 +27,7 @@ export interface ActionCounts {
   required: number;
   optional: number;
   reviewed: boolean;
-  /** Next steps taken while other actions stayed open. */
+  /** Next steps taken: not offered a second time. */
   steps: ActionKind[];
 }
 
@@ -117,6 +117,8 @@ export const changeAction = async (
   actionId: string,
   input: {
     dueDate?: string;
+    /** Replaces the date that counts now; null: there is none. */
+    officeDeadline?: string | null;
     ownerId?: string | null;
     required?: boolean;
     reason: string | null;

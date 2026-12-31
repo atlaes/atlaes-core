@@ -28,6 +28,7 @@ import {
 import { joinOcrPages } from '../drv-refund-decision-extraction';
 import { createHash, randomUUID } from 'crypto';
 import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { clientRequests } from '../../drizzle/schema/client-requests';
 import { db } from '../../utils/db';
 import { logger } from '../../utils/logger';
 import { deleteFile, getPresignedUrl, uploadFile } from '../../utils/s3';
@@ -75,6 +76,7 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { openPossible } from '../drv-rejections/lookup';
 import { handoffsOf, type OutsideView } from '../outside-handoffs/view';
 import {
+  actionOfRequest,
   actionsMoved,
   addAction,
   closingStep,
@@ -339,6 +341,34 @@ export async function lockUnchanged(tx: any, letter: LetterRow): Promise<void> {
   )
     throw new LetterError(
       'Invalid: the letter was changed meanwhile. Please reload.',
+      409
+    );
+}
+
+/**
+ * "Notify client" pressed twice prepares one draft: the second press is
+ * refused while the first one works, and after it. Not a row lock: the draft
+ * is written on another connection.
+ */
+async function notifyOnce(tx: any, letter: LetterRow): Promise<void> {
+  const [lock] = await tx.execute(
+    sql`select pg_try_advisory_xact_lock(hashtextextended(${`letter-notify:${letter.id}`}, 0)) as free`
+  );
+  const [now] = await tx
+    .select({
+      step: lawFirmLetters.nextStepStatus,
+      claimId: lawFirmLetters.claimId,
+    })
+    .from(lawFirmLetters)
+    .where(eq(lawFirmLetters.id, letter.id));
+  if (
+    !lock?.free ||
+    now?.step !== 'pending' ||
+    now.claimId !== letter.claimId ||
+    (await countsOfLetter(tx, letter.id)).steps.includes('notify_client')
+  )
+    throw new LetterError(
+      'Invalid: this next step was already taken for this letter. Please reload.',
       409
     );
 }
@@ -975,7 +1005,9 @@ export class LawFirmLettersService {
         actor
       );
       result = { decisionId: decision.id };
-    } else if (input.action === 'notify_client') {
+    }
+    const notify = async () => {
+      if (input.action !== 'notify_client') return;
       const contact = await ClientUpdatesService.logContact(
         claimId,
         {
@@ -998,17 +1030,35 @@ export class LawFirmLettersService {
         actor
       );
       result = { ...contact };
-    }
+    };
 
     const note =
       input.action === 'mark_handled' ? input.note : (input.note ?? null);
-    await db.transaction(async (tx: any) => {
+    const release = async (tx: any) => {
       await lockLetter(tx, letterId);
       const now = await countsOfLetter(tx, letterId);
       // Added while this was open on the screen.
       if (input.action === 'mark_handled' && now.required)
         throw actionsOpen(now.required);
-      if (now.total && input.action !== 'mark_handled')
+      // Among other actions the client's answer is one more to wait for.
+      const [asked] =
+        now.total && input.action === 'notify_client'
+          ? await tx
+              .select()
+              .from(clientRequests)
+              .where(
+                eq(clientRequests.contactLogId, result.contactId as string)
+              )
+              .limit(1)
+          : [];
+      if (asked)
+        await addAction(
+          tx,
+          letter,
+          actionOfRequest(asked, 'notify_client'),
+          actor.id
+        );
+      else if (now.total && input.action !== 'mark_handled')
         await addAction(
           tx,
           letter,
@@ -1024,17 +1074,17 @@ export class LawFirmLettersService {
           actor.id
         );
       // The step is taken; the letter stays open for its other actions.
-      const finished = !now.required;
+      const reviewed = !now.required;
+      const finished = reviewed && !asked;
+      if (reviewed && now.total)
+        await markReviewed(
+          tx,
+          letterId,
+          note ?? HANDLED_AS[input.action],
+          actor.id
+        );
       if (finished) {
-        if (now.total) {
-          await settleOptional(tx, letterId, actor.id);
-          await markReviewed(
-            tx,
-            letterId,
-            note ?? HANDLED_AS[input.action],
-            actor.id
-          );
-        }
+        if (now.total) await settleOptional(tx, letterId, actor.id);
         await tx
           .update(lawFirmLetters)
           .set({
@@ -1059,7 +1109,7 @@ export class LawFirmLettersService {
           letterId,
           action: input.action,
           note,
-          ...(finished ? {} : { openActions: now.required }),
+          ...(finished ? {} : { openActions: now.required + (asked ? 1 : 0) }),
           ...(input.blankPages?.length ? { blankPages: input.blankPages } : {}),
           ...result,
         },
@@ -1068,7 +1118,14 @@ export class LawFirmLettersService {
         actorId: actor.id,
         reason: [HANDLED_AS[input.action], note].filter(Boolean).join(': '),
       });
-      if (finished) await clientLetterReviewed(tx, letter, actor.id);
+      if (reviewed) await clientLetterReviewed(tx, letter, actor.id);
+    };
+    await db.transaction(async (tx: any) => {
+      if (input.action === 'notify_client') {
+        await notifyOnce(tx, letter);
+        await notify();
+      }
+      await release(tx);
     });
     return { letter: await this.getAdmin(letterId), result };
   }

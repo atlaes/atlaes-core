@@ -84,7 +84,7 @@ import {
 } from './client-requests';
 import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
-import { waitsForActions } from '../letter-actions/state';
+import { lettersWithoutTask, waitsForActions } from '../letter-actions/state';
 import { syncOriginalTask } from '../drv-letters/original-check';
 import { alertOverdue } from './overdue';
 import { closeReleaseTaskUnlessReady } from './release-ready';
@@ -1115,13 +1115,22 @@ export class StaffTaskSources {
       for (const m of missing) await m.open();
       return missing.length;
     });
+    const letters = await step('letters to review', async () => {
+      const without = await lettersWithoutTask(db);
+      for (const id of without)
+        await this.letterChanged(db, id, {
+          actorId: null,
+          reason: 'Still to review',
+        });
+      return without.length - (await lettersWithoutTask(db)).length;
+    });
     const rebuilt = await step('rejection alarms', rebuildRejectionTasks);
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
       return null;
     });
     if (errors.length) throw errors[0];
-    return { closed, released, opened: opened + rebuilt, alerted };
+    return { closed, released, opened: opened + letters + rebuilt, alerted };
   }
 }
 

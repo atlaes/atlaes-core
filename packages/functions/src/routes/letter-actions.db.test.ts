@@ -3,12 +3,15 @@
  * against PostgreSQL.
  */
 import { randomUUID } from 'crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { claimsTable } from '../drizzle/schema/claims';
 import { clientRequests } from '../drizzle/schema/client-requests';
-import { clientContactLog } from '../drizzle/schema/client-updates';
+import {
+  clientContactLog,
+  clientUpdateTasks,
+} from '../drizzle/schema/client-updates';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
   letterActionLinks,
@@ -17,8 +20,10 @@ import {
 } from '../drizzle/schema/letter-actions';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { changeAllowedOnClosedCase } from '../middleware/closed-case-guard';
+import { askForMoreTime } from '../services/client-requests/client';
 import { StaffRequests } from '../services/client-requests/staff';
 import { claimCase } from '../services/client-updates/case-columns';
+import * as state from '../services/letter-actions/state';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { reopenLetter } from '../services/payout-flow/decision-check';
@@ -275,6 +280,22 @@ describe('several actions', () => {
     expect((await actionTask(a.id)).status).toBe('open');
     await review(l.id);
     await settle(l.id, a.id);
+    // The client was asked and has not answered.
+    expect((await dbLetter(l.id)).nextStepStatus).toBe('pending');
+    const asked = await one(
+      letterActions,
+      and(
+        eq(letterActions.letterId, l.id),
+        eq(letterActions.kind, 'notify_client')
+      )!
+    );
+    expect((await actionTask(asked.id)).status).toBe('open');
+    expect((await settle(l.id, asked.id)).body.code).toBe('request_open');
+    await StaffRequests.close(
+      asked.clientRequestId,
+      { reason: 'Came by post' },
+      staff()
+    );
     expect((await dbLetter(l.id)).nextStepStatus).toBe('done');
   });
 
@@ -296,6 +317,113 @@ describe('several actions', () => {
       'not_needed'
     );
   });
+
+  it('a decision taken back after the review brings the review task back', async () => {
+    const reviewTask = (id: string) => taskOf(`drv_letter:${id}`);
+    const l = await filed(await newCase());
+    await add(l.id);
+    await db.insert(letterActions).values({
+      letterId: l.id,
+      claimId: l.claimId,
+      kind: 'record_decision',
+      title: 'Decision',
+      status: 'done',
+    });
+    await review(l.id);
+    expect((await reviewTask(l.id)).status).toBe('done');
+    await db.transaction((tx: any) => reopenLetter(tx, l.documentId, staff()));
+    expect(await one(letterReviews, eq(letterReviews.letterId, l.id))).toBe(
+      undefined
+    );
+    expect((await dbLetter(l.id)).nextStepStatus).toBe('pending');
+    expect((await reviewTask(l.id)).status).toBe('open');
+
+    // The safety net; letters without actions and waiting ones stay as they are.
+    const plain = await filed(await newCase());
+    const waiting = await filed(await newCase());
+    await add(waiting.id);
+    await review(waiting.id);
+    for (const id of [l.id, plain.id])
+      await db
+        .update(staffTasks)
+        .set({ status: 'done', closedAt: new Date() })
+        .where(eq(staffTasks.dedupeKey, `drv_letter:${id}`));
+    await StaffTaskSources.daily();
+    expect((await reviewTask(l.id)).status).toBe('open');
+    expect((await reviewTask(plain.id)).status).toBe('done');
+    expect((await reviewTask(waiting.id)).status).toBe('done');
+  });
+
+  it('a refused change saves nothing; an allowed one saves all of it', async () => {
+    const l = await filed(await newCase());
+    const patch = (id: string) =>
+      api('PATCH', l.id, `/${id}`, {
+        required: false,
+        ownerId: w.ids.manager,
+        dueDate: inDays(12),
+        reason: 'Only an offer',
+      });
+    const asManager = (id: string, over: object = {}) =>
+      call('manager', 'POST', `/admin/letters/${l.id}/actions`, {
+        id,
+        kind: 'internal',
+        dueDate: inDays(5),
+        ...over,
+      });
+    const [theirs, free] = [randomUUID(), randomUUID()];
+    expect((await asManager(theirs, { ownerId: w.ids.manager })).status).toBe(
+      200
+    );
+    expect((await asManager(free)).status).toBe(200);
+    // Whoever Settings names: this one has no owner.
+    await db
+      .update(staffTasks)
+      .set({ ownerId: null })
+      .where(eq(staffTasks.dedupeKey, `letter_action:${free}`));
+
+    expect((await patch(theirs)).status).toBe(403);
+    expect(
+      await one(letterActions, eq(letterActions.id, theirs))
+    ).toMatchObject({ required: true });
+    expect(await actionTask(theirs)).toMatchObject({
+      dueDate: inDays(5),
+      ownerId: w.ids.manager,
+    });
+
+    const saved = await patch(free);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(await one(letterActions, eq(letterActions.id, free))).toMatchObject({
+      required: false,
+    });
+    expect(await actionTask(free)).toMatchObject({
+      dueDate: inDays(12),
+      ownerId: w.ids.manager,
+    });
+  });
+
+  it.each([false, true])(
+    'two clicks on "Notify client" prepare one draft (other actions: %s)',
+    async (others) => {
+      const c = await newCase();
+      const l = await filed(c);
+      if (others) await add(l.id);
+      const click = () =>
+        complete(l.id, {
+          action: 'notify_client',
+          customerAction: 'Send the employer details',
+          infoRequestSource: 'customer',
+        });
+      const answers = await Promise.all([click(), click()]);
+      expect(answers.map((r) => r.status).sort()).toEqual([200, 409]);
+      const of = (table: any) =>
+        db.select().from(table).where(eq(table.claimId, c.id));
+      expect(await of(clientUpdateTasks)).toHaveLength(1);
+      expect(await of(clientRequests)).toHaveLength(1);
+      expect((await dbLetter(l.id)).nextStepStatus).toBe(
+        others ? 'pending' : 'done'
+      );
+    }
+  );
 
   it('is not handed over with open work, and moves with its letter', async () => {
     const l = await filed(await newCase());
@@ -421,6 +549,47 @@ describe('requests to the client', () => {
     expect((await dbLetter(l.id)).claimId).toBe(c.id);
   });
 
+  it('goes by the dates of the request, corrected or longer', async () => {
+    const c = await newCase();
+    const l = await filed(c);
+    const { requestIds } = await ask(c, l.id, {
+      items: [{ text: 'Please send your P45', accepts: 'files' }],
+      officeDeadline: inDays(20),
+    });
+    const action = async () => (await api('GET', l.id)).body.actions[0];
+    const { id } = await action();
+    expect(await actionTask(id)).toMatchObject({
+      dueDate: inDays(10),
+      hardDeadline: inDays(20),
+    });
+    await StaffRequests.setDates(
+      requestIds[0],
+      { officeDeadline: inDays(15), reason: 'Mistyped' },
+      staff()
+    );
+    expect(await action()).toMatchObject({ currentDeadline: inDays(15) });
+    expect(await actionTask(id)).toMatchObject({
+      dueDate: inDays(10),
+      hardDeadline: inDays(15),
+    });
+    expect(
+      (await action()).history.find((h: any) => h.event === 'corrected')
+    ).toMatchObject({
+      text: 'Mistyped',
+      details: { from: inDays(20), to: inDays(15) },
+    });
+    await StaffRequests.setDates(
+      requestIds[0],
+      { dueDate: inDays(11), reason: 'One day more' },
+      staff()
+    );
+    expect((await actionTask(id)).dueDate).toBe(inDays(11));
+
+    const { userId } = await one(claimsTable, eq(claimsTable.id, c.id));
+    await askForMoreTime(userId, requestIds[0], inDays(13));
+    expect((await actionTask(id)).dueDate).toBe(inDays(13));
+  });
+
   it('a finished letter gets none', async () => {
     const c = await newCase();
     const l = await filed(c);
@@ -507,6 +676,27 @@ describe('change of office', () => {
     expect((await move(nord.id, 'DRV Hessen', '2026-11-10')).status).toBe(409);
   });
 
+  it('is saved as a whole or not at all', async () => {
+    const c = await newCase();
+    const l = await filed(c);
+    const before = (await caseOf(c.id)).pensionOffice;
+    // The last step fails.
+    const failing = vi
+      .spyOn(state, 'addAction')
+      .mockRejectedValueOnce(new Error('Connection lost'));
+    const r = await move(
+      l.id,
+      'Deutsche Rentenversicherung Nord',
+      '2026-11-10'
+    );
+    failing.mockRestore();
+    expect(r.status).toBe(500);
+    expect((await caseOf(c.id)).pensionOffice).toBe(before);
+    expect(
+      await one(clientContactLog, eq(clientContactLog.claimId, c.id))
+    ).toBeUndefined();
+  });
+
   it('takes an office of the list and a date that has been', async () => {
     const l = await filed(await newCase());
     expect((await move(l.id, 'Somewhere', '2026-11-10')).status).toBe(400);
@@ -559,6 +749,75 @@ describe('reminders', () => {
     expect(tasks).toHaveLength(1);
     // The reminder itself asks for nothing more.
     expect((await complete(reminder.id, handled)).status).toBe(200);
+  });
+
+  it('the newest reminder counts, and its date can be corrected', async () => {
+    const c = await newCase();
+    const original = await filed(c);
+    const a = await add(original.id, {
+      officeDeadline: inDays(3),
+      dueDate: inDays(3),
+    });
+    const remind = async (deadline: string, text: string) => {
+      const l = await filed(c, `${c.letter}\n${text}`);
+      const r = await api('POST', l.id, '/links', {
+        actionId: a.id,
+        role: 'reminder',
+        deadline,
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return l;
+    };
+    const counts = async (deadline: string) => {
+      const { actions } = (await api('GET', original.id)).body;
+      expect(actions[0]).toMatchObject({
+        officeDeadline: inDays(3),
+        currentDeadline: deadline,
+      });
+      expect((await actionTask(a.id)).hardDeadline).toBe(deadline);
+      return actions[0];
+    };
+    await remind(inDays(30), 'Erinnerung');
+    await remind(inDays(12), 'Zweite Erinnerung');
+    await counts(inDays(12));
+
+    await remind(inDays(400), 'Dritte Erinnerung');
+    await counts(inDays(400));
+    const correct = (body: object) =>
+      api('PATCH', original.id, `/${a.id}`, body);
+    expect((await correct({ officeDeadline: inDays(14) })).status).toBe(400);
+    expect(
+      (await correct({ officeDeadline: inDays(14), reason: 'Mistyped' })).status
+    ).toBe(200);
+    const { history } = await counts(inDays(14));
+    expect(history.at(-1)).toMatchObject({
+      event: 'corrected',
+      text: 'Mistyped',
+      details: { from: inDays(400), to: inDays(14) },
+    });
+  });
+
+  it('filed to another claim, takes its date along', async () => {
+    const c = await newCase();
+    const a = await add((await filed(c)).id, { officeDeadline: inDays(9) });
+    const reminder = await filed(c, `${c.letter}\nErinnerung`);
+    await api('POST', reminder.id, '/links', {
+      actionId: a.id,
+      role: 'reminder',
+      deadline: inDays(20),
+    });
+    expect((await actionTask(a.id)).hardDeadline).toBe(inDays(20));
+    const moved = await call(
+      'case_manager',
+      'POST',
+      `/admin/letters/${reminder.id}/assign`,
+      { claimId: (await newCase()).id }
+    );
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(
+      await one(letterActionLinks, eq(letterActionLinks.actionId, a.id))
+    ).toBeUndefined();
+    expect((await actionTask(a.id)).hardDeadline).toBe(inDays(9));
   });
 
   it('comes first: the original found later is linked, also when finished', async () => {

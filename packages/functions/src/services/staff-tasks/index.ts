@@ -561,48 +561,63 @@ export class StaffTasksService {
     actor: TaskViewer
   ): Promise<StaffTaskView> {
     const cover = await loadCover();
-    await db.transaction(async (tx: any) => {
-      const task = await visible(tx, taskId, actor, cover);
-      mustBeOpen(task);
-      if (
-        input.expectedOwnerId !== undefined &&
-        input.expectedOwnerId !== task.ownerId
-      )
-        throw new StaffTaskError(
-          'Someone changed the owner in the meantime. Reload and check again.',
-          409,
-          'owner_changed'
-        );
-      if (!mayAssign(actor, asCovered(task, actor, cover))) throw notYours();
-      if (input.ownerId === task.ownerId) return;
-      if (input.ownerId && input.ownerId === askerOf(task))
-        throw new StaffTaskError(
-          `${input.ownerId === actor.id ? 'You' : 'This person'} asked this question, so another manager has to answer it.`,
-          403,
-          'own_question'
-        );
-      const reason = text(input.reason);
-      if (task.ownerId && !reason)
-        throw invalid('Give the reason for the change');
-      if (input.ownerId) await checkOwner(tx, task.type, input.ownerId);
-      await tx
-        .update(staffTasks)
-        .set({ ownerId: input.ownerId, updatedAt: new Date() })
-        .where(eq(staffTasks.id, task.id));
-      await addEvents(tx, task.id, actor.id, [
-        {
-          action: !input.ownerId
-            ? 'unassigned'
-            : task.ownerId
-              ? 'reassigned'
-              : 'assigned',
-          from: task.ownerId,
-          to: input.ownerId,
-          reason,
-        },
-      ]);
-    });
+    await db.transaction((tx: any) =>
+      this.assignIn(tx, taskId, input, actor, cover)
+    );
     return this.after(taskId, actor);
+  }
+
+  /** As part of a larger change: refused with it, or saved with it. */
+  static async assignIn(
+    tx: Executor,
+    taskId: string,
+    input: {
+      ownerId: string | null;
+      reason?: string | null;
+      expectedOwnerId?: string | null;
+    },
+    actor: TaskViewer,
+    cover: CoverRules
+  ): Promise<void> {
+    const task = await visible(tx, taskId, actor, cover);
+    mustBeOpen(task);
+    if (
+      input.expectedOwnerId !== undefined &&
+      input.expectedOwnerId !== task.ownerId
+    )
+      throw new StaffTaskError(
+        'Someone changed the owner in the meantime. Reload and check again.',
+        409,
+        'owner_changed'
+      );
+    if (!mayAssign(actor, asCovered(task, actor, cover))) throw notYours();
+    if (input.ownerId === task.ownerId) return;
+    if (input.ownerId && input.ownerId === askerOf(task))
+      throw new StaffTaskError(
+        `${input.ownerId === actor.id ? 'You' : 'This person'} asked this question, so another manager has to answer it.`,
+        403,
+        'own_question'
+      );
+    const reason = text(input.reason);
+    if (task.ownerId && !reason)
+      throw invalid('Give the reason for the change');
+    if (input.ownerId) await checkOwner(tx, task.type, input.ownerId);
+    await tx
+      .update(staffTasks)
+      .set({ ownerId: input.ownerId, updatedAt: new Date() })
+      .where(eq(staffTasks.id, task.id));
+    await addEvents(tx, task.id, actor.id, [
+      {
+        action: !input.ownerId
+          ? 'unassigned'
+          : task.ownerId
+            ? 'reassigned'
+            : 'assigned',
+        from: task.ownerId,
+        to: input.ownerId,
+        reason,
+      },
+    ]);
   }
 
   /** Moves the internal date. The formal deadline stays. */
@@ -611,35 +626,46 @@ export class StaffTasksService {
     input: { dueDate: IsoDate; reason: string },
     actor: TaskViewer
   ): Promise<StaffTaskView> {
+    const cover = await loadCover();
+    await db.transaction((tx: any) =>
+      this.setDueDateIn(tx, taskId, input, actor, cover)
+    );
+    return this.after(taskId, actor);
+  }
+
+  /** As part of a larger change, like `assignIn`. */
+  static async setDueDateIn(
+    tx: Executor,
+    taskId: string,
+    input: { dueDate: IsoDate; reason: string },
+    actor: TaskViewer,
+    cover: CoverRules
+  ): Promise<void> {
     const dueDate = futureDate(input.dueDate, 'Due date');
     const reason = text(input.reason);
     if (!reason) throw invalid('Give the reason for the new date');
-    const cover = await loadCover();
-    const [known]: StaffTaskRow[] = await db
+    const [known]: StaffTaskRow[] = await tx
       .select()
       .from(staffTasks)
       .where(eq(staffTasks.id, taskId))
       .limit(1);
-    await db.transaction(async (tx: any) => {
-      // The claim is locked before the task wherever a call changes.
-      const call =
-        known?.sourceType === 'office_action' && known.claimId
-          ? await lockClaim(tx, known.claimId)
-          : null;
-      const task = await changeable(tx, taskId, actor, cover);
-      mustBeOpen(task);
-      if (task.dueDate === dueDate) return;
-      if (call) await moveLinkedCall(tx, call, task.sourceId!, dueDate, reason);
-      else await dropCallPlan(tx, task.id);
-      await tx
-        .update(staffTasks)
-        .set({ dueDate, updatedAt: new Date() })
-        .where(eq(staffTasks.id, task.id));
-      await addEvents(tx, task.id, actor.id, [
-        { action: 'due_date_changed', from: task.dueDate, to: dueDate, reason },
-      ]);
-    });
-    return this.after(taskId, actor);
+    // The claim is locked before the task wherever a call changes.
+    const call =
+      known?.sourceType === 'office_action' && known.claimId
+        ? await lockClaim(tx, known.claimId)
+        : null;
+    const task = await changeable(tx, taskId, actor, cover);
+    mustBeOpen(task);
+    if (task.dueDate === dueDate) return;
+    if (call) await moveLinkedCall(tx, call, task.sourceId!, dueDate, reason);
+    else await dropCallPlan(tx, task.id);
+    await tx
+      .update(staffTasks)
+      .set({ dueDate, updatedAt: new Date() })
+      .where(eq(staffTasks.id, task.id));
+    await addEvents(tx, task.id, actor.id, [
+      { action: 'due_date_changed', from: task.dueDate, to: dueDate, reason },
+    ]);
   }
 
   /** An outside deadline: entered, corrected or (null) removed. */

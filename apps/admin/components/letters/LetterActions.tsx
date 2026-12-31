@@ -783,9 +783,16 @@ const EVENTS: Record<string, string> = {
   not_needed: 'Not needed',
   reopened: 'Opened again',
   moved: 'Moved with the letter',
+  corrected: 'Date of the office changed',
+  unlinked: 'Link removed: the letter belongs to another claim',
   reminder: 'Reminder linked',
   original: 'First letter linked',
 };
+
+const datesOf = (d: Record<string, unknown> | null) =>
+  [d?.from, d?.to]
+    .map((v) => (typeof v === 'string' ? formatDate(v) : 'none'))
+    .join(' → ');
 
 function ActionRow({
   letter: l,
@@ -805,7 +812,9 @@ function ActionRow({
   const [evidence, setEvidence] = useState('');
   const [due, setDue] = useState('');
   const [owner, setOwner] = useState('');
+  const [office, setOffice] = useState(a.currentDeadline ?? '');
   const [required, setRequired] = useState(a.required);
+  const officeChanged = office !== (a.currentDeadline ?? '');
   const save = useMutation({
     mutationFn: () =>
       doing === 'reopen'
@@ -814,6 +823,7 @@ function ActionRow({
           ? changeAction(l.id, a.id, {
               ...(due ? { dueDate: due } : {}),
               ...(owner ? { ownerId: owner } : {}),
+              ...(officeChanged ? { officeDeadline: office || null } : {}),
               ...(required !== a.required ? { required } : {}),
               reason: text.trim(),
             })
@@ -834,6 +844,7 @@ function ActionRow({
   const start = (what: typeof doing) => {
     save.reset();
     setRequired(a.required);
+    setOffice(a.currentDeadline ?? '');
     setDoing(what);
   };
   const facts = [
@@ -849,7 +860,7 @@ function ActionRow({
       a.officeDeadline !== a.currentDeadline &&
       `first date ${formatDate(a.officeDeadline)}`,
   ].filter(Boolean);
-  const changed = !!due || !!owner || required !== a.required;
+  const changed = !!due || !!owner || officeChanged || required !== a.required;
   return (
     <li className="space-y-2 px-3 py-2 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -942,6 +953,14 @@ function ActionRow({
                   empty="No change"
                   onChange={setOwner}
                 />
+                <Text
+                  id={`new-office-date-${a.id}`}
+                  label="Office asks by"
+                  type="date"
+                  hint="Replaces the date that counts now. The old one stays in the history."
+                  value={office}
+                  onChange={setOffice}
+                />
               </div>
               <label className="flex items-center gap-2 text-gray-700">
                 <input
@@ -994,6 +1013,7 @@ function ActionRow({
               <li key={i}>
                 {formatDate(h.at, true)} · {EVENTS[h.event] ?? h.event}
                 {h.by ? ` · ${h.by}` : ''}
+                {h.event === 'corrected' ? ` · ${datesOf(h.details)}` : ''}
                 {h.text ? ` · ${h.text}` : ''}
               </li>
             ))}

@@ -7,7 +7,7 @@
  *  - requests to the client, whose result settles the action behind them.
  */
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import {
@@ -70,7 +70,7 @@ export interface ActionCounts {
   optional: number;
   /** The first review is finished; the letter waits for its actions. */
   reviewed: boolean;
-  /** Next steps taken while other actions stayed open. */
+  /** Next steps taken: not offered a second time. */
   steps: LetterActionKind[];
 }
 
@@ -115,9 +115,10 @@ export async function countsOf(
     };
     c.total += 1;
     if (r.status === 'open') c[r.required ? 'required' : 'optional'] += 1;
+    // The client's answer may still be missing.
     if (
-      r.status === 'done' &&
-      (r.kind === 'record_decision' || r.kind === 'notify_client')
+      (r.status === 'done' && r.kind === 'record_decision') ||
+      (r.status !== 'not_needed' && r.kind === 'notify_client')
     )
       c.steps.push(r.kind);
     out.set(r.letterId, c);
@@ -177,21 +178,26 @@ const taskTexts = (a: LetterActionRow) => ({
       .join('\n') || null,
 });
 
-export async function deadlineOf(
+const remindersOf = (
   tx: Executor,
-  a: LetterActionRow
-): Promise<IsoDate | null> {
-  const links: { deadline: string | null }[] = await tx
-    .select({ deadline: letterActionLinks.deadline })
+  actionId: string
+): Promise<{ id: string; deadline: string | null }[]> =>
+  tx
+    .select({ id: letterActionLinks.id, deadline: letterActionLinks.deadline })
     .from(letterActionLinks)
     .where(
       and(
-        eq(letterActionLinks.actionId, a.id),
+        eq(letterActionLinks.actionId, actionId),
         eq(letterActionLinks.role, 'reminder')
       )
-    );
-  return currentDeadline(a.officeDeadline, links);
-}
+    )
+    .orderBy(asc(letterActionLinks.createdAt));
+
+export const deadlineOf = async (
+  tx: Executor,
+  a: LetterActionRow
+): Promise<IsoDate | null> =>
+  currentDeadline(a.officeDeadline, await remindersOf(tx, a.id));
 
 /** Its task: created, or open again with the dates it had. */
 export async function openTask(
@@ -264,6 +270,71 @@ export async function refreshTask(
     },
     by.reason
   );
+}
+
+/** The day the open task is due. */
+export async function moveTask(
+  tx: Executor,
+  actionId: string,
+  by: By,
+  dueDate: (now: IsoDate) => IsoDate
+): Promise<void> {
+  const task = await taskOf(tx, actionId);
+  if (!task || task.status !== 'open') return;
+  const to = dueDate(task.dueDate);
+  if (to === task.dueDate) return;
+  await tx
+    .update(staffTasks)
+    .set({ dueDate: to, updatedAt: new Date() })
+    .where(eq(staffTasks.id, task.id));
+  await addEvents(tx, task.id, by.actorId, [
+    {
+      action: 'due_date_changed',
+      from: task.dueDate,
+      to,
+      reason: by.reason,
+    },
+  ]);
+}
+
+/** Not due after the office's date; an earlier day is a person's to move. */
+export const dueBy = (deadline: IsoDate) => (now: IsoDate) =>
+  now > deadline ? deadline : now;
+
+/**
+ * The date that counts was wrong or has changed: replaced where it came
+ * from, the reminder or the action itself. The old one is in the history.
+ */
+export async function correctDeadline(
+  tx: Executor,
+  a: LetterActionRow,
+  deadline: IsoDate | null,
+  by: By,
+  opts: { keepDue?: boolean } = {}
+): Promise<LetterActionRow> {
+  const reminders = await remindersOf(tx, a.id);
+  const from = currentDeadline(a.officeDeadline, reminders);
+  if (from === deadline) return a;
+  const reminder = reminders.filter((r) => r.deadline).at(-1);
+  let next = a;
+  if (reminder)
+    await tx
+      .update(letterActionLinks)
+      .set({ deadline })
+      .where(eq(letterActionLinks.id, reminder.id));
+  else
+    [next] = await tx
+      .update(letterActions)
+      .set({ officeDeadline: deadline, updatedAt: new Date() })
+      .where(eq(letterActions.id, a.id))
+      .returning();
+  await addEvent(tx, a.id, 'corrected', by.actorId, by.reason, {
+    from,
+    to: deadline,
+  });
+  await refreshTask(tx, next, by);
+  if (deadline && !opts.keepDue) await moveTask(tx, a.id, by, dueBy(deadline));
+  return next;
 }
 
 export type NewAction = Pick<typeof letterActions.$inferInsert, 'kind'> &
@@ -496,6 +567,22 @@ export async function reopenWithAction(
 
 type RequestRow = typeof clientRequests.$inferSelect;
 
+/** The action that is settled with this request. */
+export const actionOfRequest = (
+  r: RequestRow,
+  kind: LetterActionKind | null
+): NewAction => ({
+  kind: kind ?? kindOfRequest(r.accepts),
+  title: r.title ?? r.text,
+  instructions: r.text,
+  officeDeadline: r.officeDeadline,
+  clientRequestId: r.id,
+  dueDate:
+    r.dueDate ??
+    r.officeDeadline ??
+    addDaysIso(todayBerlin(), REQUEST_FOLLOW_UP_DAYS),
+});
+
 /**
  * What staff asked the client for a letter becomes one action per request,
  * while the letter is open. Requests from before this feature have none.
@@ -521,22 +608,7 @@ export async function actionsForRequests(
     .from(clientRequests)
     .where(inArray(clientRequests.id, requestIds));
   for (const r of requests)
-    await addAction(
-      tx,
-      letter,
-      {
-        kind: kind ?? kindOfRequest(r.accepts),
-        title: r.title ?? r.text,
-        instructions: r.text,
-        officeDeadline: r.officeDeadline,
-        clientRequestId: r.id,
-        dueDate:
-          r.dueDate ??
-          r.officeDeadline ??
-          addDaysIso(todayBerlin(), REQUEST_FOLLOW_UP_DAYS),
-      },
-      actorId
-    );
+    await addAction(tx, letter, actionOfRequest(r, kind), actorId);
 }
 
 /** After every event of a request: the action behind it follows. */
@@ -566,7 +638,91 @@ export async function requestChanged(
   } else await finishIfSettled(tx, a.letterId, by);
 }
 
+/**
+ * The dates of a request changed, by staff or because the client needs more
+ * time: the open action and its task go by the new ones.
+ */
+export async function requestDatesChanged(
+  tx: Executor,
+  before: RequestRow,
+  now: RequestRow,
+  by: By
+): Promise<void> {
+  if (!(await actionsExist(tx))) return;
+  const [a]: LetterActionRow[] = await tx
+    .select()
+    .from(letterActions)
+    .where(
+      and(
+        eq(letterActions.clientRequestId, now.id),
+        eq(letterActions.status, 'open')
+      )
+    )
+    .limit(1);
+  if (!a) return;
+  await lockLetter(tx, a.letterId);
+  const next =
+    now.officeDeadline === before.officeDeadline
+      ? a
+      : await correctDeadline(tx, a, now.officeDeadline, by);
+  const day =
+    now.expectedDate && now.expectedDate !== before.expectedDate
+      ? now.expectedDate
+      : now.dueDate !== before.dueDate
+        ? now.dueDate
+        : null;
+  if (!day) return;
+  const deadline = await deadlineOf(tx, next);
+  const due = deadline ? dueBy(deadline)(day) : day;
+  // Nobody extends the office's date; one that has passed moves nothing.
+  if (due >= todayBerlin()) await moveTask(tx, a.id, by, () => due);
+}
+
 // ------------------------------------------------------------------- letter
+
+/**
+ * A letter says nothing about an action of another claim. Links that would
+ * reach across claims go, and with them the date they gave.
+ */
+async function unlinkFromClaim(
+  tx: Executor,
+  letterId: string,
+  claimId: string,
+  by: By
+): Promise<void> {
+  const across: {
+    link: typeof letterActionLinks.$inferSelect;
+    a: LetterActionRow;
+  }[] = await tx
+    .select({ link: letterActionLinks, a: letterActions })
+    .from(letterActionLinks)
+    .innerJoin(letterActions, eq(letterActions.id, letterActionLinks.actionId))
+    .innerJoin(
+      lawFirmLetters,
+      eq(lawFirmLetters.id, letterActionLinks.letterId)
+    )
+    .where(
+      or(
+        and(
+          eq(letterActionLinks.letterId, letterId),
+          ne(letterActions.claimId, claimId)
+        ),
+        and(
+          eq(letterActions.letterId, letterId),
+          ne(lawFirmLetters.claimId, claimId)
+        )
+      )
+    );
+  for (const { link, a } of across) {
+    await tx.delete(letterActionLinks).where(eq(letterActionLinks.id, link.id));
+    await addEvent(tx, a.id, 'unlinked', by.actorId, by.reason, {
+      letterId: link.letterId,
+      role: link.role,
+      deadline: link.deadline,
+    });
+    await refreshTask(tx, a, by);
+  }
+}
 
 /** The letter goes to another claim, and its actions with it. */
 export async function actionsMoved(
@@ -583,6 +739,7 @@ export async function actionsMoved(
   // The client of the other claim was asked: that is settled there first.
   if (rows.some((a) => a.clientRequestId && a.status === 'open'))
     return { blocked: true };
+  await unlinkFromClaim(tx, letterId, claimId, by);
   for (const a of rows) {
     if (a.claimId === claimId) continue;
     const [next] = await tx
@@ -610,13 +767,16 @@ export async function reviewUndone(
   );
 }
 
-/** The recorded decision was taken back: it can be recorded again. */
+/**
+ * The recorded decision was taken back: it can be recorded again. Returns
+ * the letters that need a review now; the caller brings their task back.
+ */
 export async function decisionTakenBack(
   tx: Executor,
   documentId: string,
   actorId: string
-): Promise<void> {
-  if (!(await actionsExist(tx))) return;
+): Promise<string[]> {
+  if (!(await actionsExist(tx))) return [];
   const rows: { a: LetterActionRow }[] = await tx
     .select({ a: letterActions })
     .from(letterActions)
@@ -636,4 +796,34 @@ export async function decisionTakenBack(
     // The letter needs another next step, so it is not reviewed any more.
     await reviewUndone(tx, a.letterId);
   }
+  return rows.map(({ a }) => a.letterId);
+}
+
+/**
+ * Letters with actions that are open but not reviewed, or have nothing left
+ * to wait for, and have no open task. Letters without actions are not looked
+ * at: nothing changes for those there were before.
+ */
+export async function lettersWithoutTask(exec: Executor): Promise<string[]> {
+  if (!(await actionsExist(exec))) return [];
+  const rows: { id: string }[] = await exec
+    .selectDistinct({ id: lawFirmLetters.id })
+    .from(lawFirmLetters)
+    .innerJoin(letterActions, eq(letterActions.letterId, lawFirmLetters.id))
+    .where(
+      and(
+        eq(lawFirmLetters.nextStepStatus, 'pending'),
+        sql`not exists (select 1 from ${staffTasks} where ${staffTasks.dedupeKey} = 'drv_letter:' || ${lawFirmLetters.id}::text and ${staffTasks.status} = 'open')`
+      )
+    );
+  const counts = await countsOf(
+    exec,
+    rows.map((r) => r.id)
+  );
+  return rows
+    .map((r) => r.id)
+    .filter((id) => {
+      const c = counts.get(id);
+      return !(c?.reviewed && c.required);
+    });
 }

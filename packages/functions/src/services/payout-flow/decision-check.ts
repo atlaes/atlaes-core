@@ -414,7 +414,7 @@ export async function reopenLetter(
   actor: Actor
 ): Promise<void> {
   const { decisionTakenBack } = await import('../letter-actions/state');
-  await decisionTakenBack(tx, documentId, actor.id);
+  const back = await decisionTakenBack(tx, documentId, actor.id);
   const [letter] = await tx
     .update(lawFirmLetters)
     .set({
@@ -432,10 +432,13 @@ export async function reopenLetter(
       )
     )
     .returning({ id: lawFirmLetters.id });
-  if (!letter) return;
+  // One that stayed open for its other actions needs its review again.
+  const again = new Set(letter ? [...back, letter.id] : back);
+  if (!again.size) return;
   const { StaffTaskSources } = await import('../staff-tasks/sources');
-  await StaffTaskSources.letterChanged(tx, letter.id, {
-    actorId: actor.id,
-    reason: 'Not the refund decision: choose another next step',
-  });
+  for (const id of again)
+    await StaffTaskSources.letterChanged(tx, id, {
+      actorId: actor.id,
+      reason: 'Not the refund decision: choose another next step',
+    });
 }

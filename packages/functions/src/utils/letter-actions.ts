@@ -81,7 +81,10 @@ export const statusOfRequest = (state: string): LetterActionStatus =>
  */
 export const REQUEST_FOLLOW_UP_DAYS = 7;
 
-/** The date to work to: the reminder's latest, else the first one. */
+/**
+ * The date to work to: of the reminder linked last that has one, whether
+ * earlier or later than before; else the first one. Reminders oldest first.
+ */
 export const currentDeadline = (
   officeDeadline: string | null,
   reminders: { deadline: string | null }[]
@@ -89,5 +92,4 @@ export const currentDeadline = (
   reminders
     .map((r) => r.deadline)
     .filter((d): d is string => !!d)
-    .sort()
     .at(-1) ?? officeDeadline;

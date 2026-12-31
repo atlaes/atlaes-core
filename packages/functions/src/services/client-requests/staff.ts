@@ -58,7 +58,10 @@ import {
   type RequestState,
 } from './rules';
 import type { LetterActionKind } from '../../utils/letter-actions';
-import { actionsForRequests } from '../letter-actions/state';
+import {
+  actionsForRequests,
+  requestDatesChanged,
+} from '../letter-actions/state';
 import {
   ClientRequestError,
   acceptRequest,
@@ -893,6 +896,10 @@ export class StaffRequests {
         dates
       );
       await audit(tx, actor, 'client_request_dates_changed', r, dates);
+      await requestDatesChanged(tx, before, r, {
+        actorId: actor.id,
+        reason: input.reason,
+      });
       await StaffTaskSources.requestsChanged(
         tx,
         r.claimId,

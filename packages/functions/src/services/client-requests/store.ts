@@ -26,7 +26,7 @@ import {
 } from '../../drizzle/schema/client-requests';
 import { clientTaskDocuments } from '../../drizzle/schema/client-updates';
 import { isMissingTable } from '../../utils/missing-table';
-import { requestChanged } from '../letter-actions/state';
+import { requestChanged, requestDatesChanged } from '../letter-actions/state';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import type { Executor } from '../staff-tasks/store';
 import { requestsBeforeMigration } from './before-migration';
@@ -434,6 +434,10 @@ export async function reopenRequest(
     dueDate: row.dueDate,
   });
   await settled(tx, row, by, askedReason(row));
+  await requestDatesChanged(tx, before, row, {
+    actorId: by.actorId,
+    reason: askedReason(row),
+  });
   return row;
 }
 

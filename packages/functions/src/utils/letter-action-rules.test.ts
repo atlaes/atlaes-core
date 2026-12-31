@@ -168,7 +168,7 @@ it('a request to the client decides about its action', () => {
   expect(statusOfRequest('received')).toBe('open');
 });
 
-it('the latest reminder with a date counts, else the first date', () => {
+it('the newest reminder with a date counts, else the first date', () => {
   expect(currentDeadline('2027-01-05', [])).toBe('2027-01-05');
   expect(currentDeadline('2027-01-05', [{ deadline: null }])).toBe(
     '2027-01-05'
@@ -177,6 +177,7 @@ it('the latest reminder with a date counts, else the first date', () => {
     currentDeadline('2027-01-05', [
       { deadline: '2027-02-01' },
       { deadline: '2027-01-20' },
+      { deadline: null },
     ])
-  ).toBe('2027-02-01');
+  ).toBe('2027-01-20');
 });

@@ -34,6 +34,7 @@ import {
 } from '../../utils/letter-actions';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { isActive } from '../client-requests/rules';
+import { lockClaim } from '../client-requests/store';
 import { ClientUpdatesService } from '../client-updates';
 import { DRV_OFFICES } from '../drv-refund-decision-extraction';
 import { gprClaims, receivedOn, type LetterRow } from '../drv-letters/filing';
@@ -50,10 +51,10 @@ import {
 import { officeKey } from '../office-calls/offices';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTasksService, people, type TaskPerson } from '../staff-tasks';
+import { loadCover } from '../staff-tasks/cover';
 import { guarded } from '../staff-tasks/guarded';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import {
-  addEvents,
   closeForSource,
   eligibleOwner,
   updateFacts,
@@ -64,11 +65,14 @@ import {
   actionsExist,
   addAction,
   addEvent,
+  correctDeadline,
   countsOfLetter,
+  deadlineOf,
+  dueBy,
   finishIfSettled,
   lockLetter,
   markReviewed,
-  openTask,
+  moveTask,
   refreshTask,
   reopenWithAction,
   setStatus,
@@ -88,9 +92,9 @@ export interface ActionView {
   person: string | null;
   period: string | null;
   instructions: string | null;
-  /** As the office first set it. */
+  /** The first date; a later correction of it is in the history. */
   officeDeadline: IsoDate | null;
-  /** The date that counts now: of the latest reminder, if one gave a date. */
+  /** The date that counts now: of the newest reminder that gave one. */
   currentDeadline: IsoDate | null;
   status: LetterActionRow['status'];
   outcome: string | null;
@@ -471,7 +475,12 @@ export class LetterActionsService {
     const dueDate = comingDay(input.dueDate, 'Due date');
     if (input.dueDate === null)
       throw new LetterError('An open action needs a due date');
-    const taskId = await db.transaction(async (tx: any) => {
+    const deadline =
+      input.officeDeadline === undefined
+        ? undefined
+        : day(input.officeDeadline, 'Date of the office');
+    const cover = await loadCover();
+    await db.transaction(async (tx: any) => {
       const { letter, action } = await lockAction(tx, letterId, actionId);
       mustBeOpen(letter);
       if (action.status !== 'open')
@@ -487,49 +496,59 @@ export class LetterActionsService {
       }
       for (const key of ['person', 'period', 'instructions'] as const)
         if (input[key] !== undefined) set[key] = text(input[key]);
-      if (input.officeDeadline !== undefined)
-        set.officeDeadline = day(input.officeDeadline, 'Date of the office');
       if (input.required !== undefined) set.required = input.required;
       const changed = Object.fromEntries(
         Object.entries(set).filter(
           ([k, v]) => v !== action[k as keyof LetterActionRow]
         )
       );
-      if (('required' in changed || 'officeDeadline' in changed) && !reason)
+      const corrected =
+        deadline !== undefined && deadline !== (await deadlineOf(tx, action));
+      if (('required' in changed || corrected) && !reason)
         throw new LetterError('Give the reason for the change');
+      // Owner and date are the task's, with its rules and its history. First,
+      // as a refusal undoes everything; the date before the owner, who may
+      // be the only one to change it afterwards.
       const task = await taskOf(tx, actionId);
-      if (!Object.keys(changed).length) return task?.id ?? null;
-      const [next] = await tx
-        .update(letterActions)
-        .set({ ...changed, updatedAt: new Date() })
-        .where(eq(letterActions.id, actionId))
-        .returning();
-      await addEvent(tx, actionId, 'changed', actor.id, reason, changed);
+      if (task && dueDate)
+        await StaffTasksService.setDueDateIn(
+          tx,
+          task.id,
+          { dueDate, reason: reason ?? '' },
+          actor,
+          cover
+        );
+      if (task && input.ownerId !== undefined)
+        await StaffTasksService.assignIn(
+          tx,
+          task.id,
+          { ownerId: input.ownerId, reason },
+          actor,
+          cover
+        );
+      if (!Object.keys(changed).length && !corrected) return;
+      const by = actorBy(actor, reason ?? 'Action changed');
+      let next = action;
+      if (Object.keys(changed).length) {
+        [next] = await tx
+          .update(letterActions)
+          .set({ ...changed, updatedAt: new Date() })
+          .where(eq(letterActions.id, actionId))
+          .returning();
+        await addEvent(tx, actionId, 'changed', actor.id, reason, changed);
+        await refreshTask(tx, next, by);
+      }
+      if (corrected)
+        await correctDeadline(tx, next, deadline, by, { keepDue: !!dueDate });
       await audit(tx, actor, 'letter_action_changed', letterId, {
         actionId,
         ...changed,
+        ...(corrected ? { officeDeadline: deadline } : {}),
         reason,
       });
-      const by = actorBy(actor, reason ?? 'Action changed');
-      await refreshTask(tx, next, by);
       // Not required any more: it may have been the last one.
       await finishIfSettled(tx, letterId, by);
-      return task?.id ?? null;
     });
-    // Owner and date are the task's, with its rules and its history.
-    if (!taskId) return;
-    if (input.ownerId !== undefined)
-      await StaffTasksService.assign(
-        taskId,
-        { ownerId: input.ownerId, reason },
-        actor
-      );
-    if (dueDate)
-      await StaffTasksService.setDueDate(
-        taskId,
-        { dueDate, reason: reason ?? '' },
-        actor
-      );
   }
 
   /**
@@ -677,14 +696,16 @@ export class LetterActionsService {
       throw new LetterError('The date of the letter cannot be in the future');
     const { claimId } = mustBeOpen(await loadLetter(letterId));
     await mustBeGpr(claimId);
-    const officeOf = async () => {
-      const [c] = await db
+    const officeOf = async (tx: Executor) => {
+      const [c] = await tx
         .select({ office: claimCase.pensionOffice, drv: claimCase.drvOffice })
         .from(claimCase)
         .where(eq(claimCase.id, claimId));
       return c?.office || c?.drv || null;
     };
     return db.transaction(async (tx: any) => {
+      // The claim first, as where a request to the client is settled.
+      await lockClaim(tx, claimId);
       const letter = mustBeOpen(await lockLetter(tx, letterId));
       if (letter.claimId !== claimId)
         throw new LetterError('The letter was moved. Please reload.', 409);
@@ -704,7 +725,7 @@ export class LetterActionsService {
           409,
           'office_recorded'
         );
-      const from = await officeOf();
+      const from = await officeOf(tx);
       const { contactId } = await ClientUpdatesService.logContact(
         claimId,
         {
@@ -717,9 +738,10 @@ export class LetterActionsService {
           keepOfficeAction: true,
           details: { date: eventDate, previousOffice: from },
         },
-        actor
+        actor,
+        tx
       );
-      const now = await officeOf();
+      const now = await officeOf(tx);
       const current = officeKey(now) === officeKey(office);
       const outcome = !current
         ? `On record. A later transfer is known, so the case stays with ${now ?? 'its office'}.`
@@ -795,11 +817,24 @@ export class LetterActionsService {
           deadline,
           note: text(input.note),
           createdBy: actor.id,
+          // Not when the transaction began: the newest one counts.
+          createdAt: new Date(),
         })
         .onConflictDoNothing()
         .returning();
       if (!link)
-        throw new LetterError('This letter is linked already', 409, 'linked');
+        throw new LetterError(
+          'This letter is linked already. Correct its date with “Change” on the action.',
+          409,
+          'linked'
+        );
+      // Moved to another claim while this waited.
+      const [now] = await tx
+        .select({ claimId: lawFirmLetters.claimId })
+        .from(lawFirmLetters)
+        .where(eq(lawFirmLetters.id, letterId));
+      if (now?.claimId !== action.claimId)
+        throw new LetterError('This action belongs to another claim', 404);
       const details = {
         letterId,
         deadline,
@@ -822,22 +857,9 @@ export class LetterActionsService {
       const task = await taskOf(tx, action.id);
       if (!task || task.status !== 'open') return;
       const reason = 'Reminder of the pension office';
-      await openTask(tx, action, actorBy(actor, reason));
-      if (deadline && task.dueDate > deadline) {
-        // Not after the new date; the day itself is a person's to move.
-        await tx
-          .update(staffTasks)
-          .set({ dueDate: deadline, updatedAt: new Date() })
-          .where(eq(staffTasks.id, task.id));
-        await addEvents(tx, task.id, actor.id, [
-          {
-            action: 'due_date_changed',
-            from: task.dueDate,
-            to: deadline,
-            reason,
-          },
-        ]);
-      }
+      const by = actorBy(actor, reason);
+      await refreshTask(tx, action, by);
+      if (deadline) await moveTask(tx, action.id, by, dueBy(deadline));
       if (input.urgent)
         await updateFacts(
           tx,
