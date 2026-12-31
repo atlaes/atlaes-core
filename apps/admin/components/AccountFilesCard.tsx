@@ -16,6 +16,7 @@ import {
   ACCOUNT_FILE_TYPES,
   EMPTY_PUBLISH_FORM,
   accountFileLines,
+  fileNameHint,
   fileProblem,
   publishProblem,
   withNewFile,
@@ -362,7 +363,11 @@ function PublishFields({
             className="max-h-96 rounded-md border border-gray-200"
           />
         ))}
-      <Field label="Name the client sees" htmlFor="account-file-title">
+      <Field
+        label="Name the client sees"
+        htmlFor="account-file-title"
+        hint={fileNameHint(chosen?.file.name)}
+      >
         <input
           id="account-file-title"
           required

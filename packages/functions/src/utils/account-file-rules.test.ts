@@ -4,6 +4,7 @@ import {
   EMPTY_PUBLISH_FORM,
   accountFileHistoryTitle,
   accountFileLines,
+  fileNameHint,
   fileProblem,
   publishProblem,
   withNewFile,
@@ -52,6 +53,11 @@ describe('upload form', () => {
     const next = withNewFile(ready, 'b'.repeat(64));
     expect(next.title).toBe(ready.title);
     expect(publishProblem(next)).toMatch(/preview/);
+  });
+
+  it('says that the client sees the file name too', () => {
+    expect(fileNameHint(undefined)).toMatch(/also sees the name of the file/);
+    expect(fileNameHint('scan-1.pdf')).toContain('“scan-1.pdf”');
   });
 
   it('takes PDF, JPG and PNG up to 10 MB', () => {

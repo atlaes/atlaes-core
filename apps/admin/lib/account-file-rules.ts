@@ -57,6 +57,10 @@ export function fileProblem(file: { type: string; size: number }) {
   return null;
 }
 
+/** Below the title: the file name is shown to the client as well. */
+export const fileNameHint = (fileName: string | undefined): string =>
+  `The client also sees the name of the file itself${fileName ? `: “${fileName}”` : ''}. If it contains another person’s name or an internal note, rename the file first and choose it again.`;
+
 /** The first thing still missing, or null when it can be uploaded. */
 export function publishProblem(form: PublishForm): string | null {
   if (!form.sha256) return 'Choose a file.';

@@ -51,6 +51,8 @@ export const OWN_FLOW = {
     'a decision of the pension office. Use “Refund & payout” or the rejection on this claim',
   letter:
     'a letter that is still in the DRV letter queue. Handle it there first',
+  other_case:
+    'a letter or decision that is not filed on this claim. It may belong to another client: check whose it is and file it there',
   payment:
     'a payout file. Payment instructions, proofs and summaries are published under “Refund & payout”',
   pack: 'an internal pack. Packs are never shown to the client',

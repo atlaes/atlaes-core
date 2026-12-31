@@ -46,6 +46,8 @@ import { checksOf } from '../services/claim-checks';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { openRequest } from '../services/client-requests';
 import { ClientUpdatesService } from '../services/client-updates';
+import { claimCase } from '../services/client-updates/case-columns';
+import { claimEndings } from '../services/client-updates/ended-by';
 import account from './account';
 import accountFilesAdmin from './account-files-admin';
 import admin from './admin';
@@ -63,6 +65,7 @@ app.route('/api/files', files);
 const ids: Record<string, string> = {};
 const tokens: Record<string, string> = {};
 const claimIds: string[] = [];
+const letterIds: string[] = [];
 const stored = new Map<string, Buffer>();
 
 const email = (who: string) => `account-file-${who}-${tag}@example.com`;
@@ -190,6 +193,29 @@ async function addDoc(
   return doc.id as string;
 }
 
+/** A letter in the storage of the letter queue; null: filed on no claim. */
+async function addLetter(claimId: string | null, over: object) {
+  const bytes = pdf();
+  const [row] = await db
+    .insert(lawFirmLetters)
+    .values({
+      claimId,
+      channel: 'staff_email',
+      fileName: 'l.pdf',
+      fileType: 'application/pdf',
+      fileSize: bytes.length,
+      fileSha256: sha(bytes),
+      s3Key: `letters/${randomUUID()}.pdf`,
+      status: 'resolved',
+      ocrStatus: 'done',
+      matchReason: 'manual',
+      ...over,
+    } as any)
+    .returning();
+  letterIds.push(row.id);
+  return bytes;
+}
+
 beforeAll(async () => {
   await makeUser('manager', 'admin', 'manager');
   await makeUser('case', 'admin', 'case_manager');
@@ -234,9 +260,7 @@ afterEach(() => vi.restoreAllMocks());
 
 afterAll(async () => {
   const all = Object.values(ids);
-  await db
-    .delete(lawFirmLetters)
-    .where(inArray(lawFirmLetters.claimId, claimIds));
+  await db.delete(lawFirmLetters).where(inArray(lawFirmLetters.id, letterIds));
   await db.delete(staffTasks).where(inArray(staffTasks.claimId, claimIds));
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
   await db.delete(documents).where(inArray(documents.userId, all));
@@ -358,6 +382,43 @@ describe('upload to the customer account', () => {
     expect(await shared(c)).toHaveLength(1);
     // The copies of the repeated requests are not left in the storage.
     expect(stored.size).toBe(size + 1);
+    // The answer was lost and the form changed: not done, and said so.
+    const other = await json(
+      publish(c, pdf(), { title: 'Other', requestKey: randomUUID() })
+    );
+    for (const change of [
+      { title: 'Another name' },
+      { replaces: other.documentId, replaceReason: 'Better scan' },
+    ]) {
+      const res = await publish(c, bytes, { requestKey, ...change });
+      expect(res.status).toBe(409);
+      expect(await json(res)).toMatchObject({
+        code: 'request_changed',
+        error: expect.stringContaining('“Copy of your letter”'),
+      });
+    }
+    expect((await shared(c)).map((d: any) => d.title).sort()).toEqual([
+      'Copy of your letter',
+      'Other',
+    ]);
+    const swap = {
+      title: 'Better',
+      requestKey: randomUUID(),
+      replaces: other.documentId,
+      replaceReason: 'Better scan',
+    };
+    const better = pdf();
+    const done = await json(publish(c, better, swap));
+    expect(await json(publish(c, better, swap))).toMatchObject({
+      documentId: done.documentId,
+      repeated: true,
+    });
+    for (const change of [{ replaceReason: 'Else' }, { replaces: '' }])
+      expect(
+        await json(publish(c, better, { ...swap, ...change }))
+      ).toMatchObject({ code: 'request_changed' });
+    await withdraw(c, done.documentId);
+
     // The same file from a new form, and a new file with the old key.
     expect(await json(publish(c, bytes))).toMatchObject({
       code: 'already_published',
@@ -443,23 +504,7 @@ describe('upload to the customer account', () => {
       s3Key: `packs/${c.id}.pdf`,
       generatedAt: new Date(),
     });
-    const letter = async (over: object) => {
-      const bytes = pdf();
-      await db.insert(lawFirmLetters).values({
-        claimId: c.id,
-        channel: 'staff_email',
-        fileName: 'l.pdf',
-        fileType: 'application/pdf',
-        fileSize: bytes.length,
-        fileSha256: sha(bytes),
-        s3Key: `letters/${randomUUID()}.pdf`,
-        status: 'resolved',
-        ocrStatus: 'done',
-        matchReason: 'manual',
-        ...over,
-      } as any);
-      return bytes;
-    };
+    const letter = (over: object) => addLetter(c.id, over);
     for (const [bytes, text] of [
       [decision, /decision/],
       [proof, /payout file/],
@@ -482,6 +527,86 @@ describe('upload to the customer account', () => {
     expect(res.status).toBe(503);
     expect(await shared(c)).toHaveLength(1);
   });
+});
+
+it('refuses letters and decisions of other cases and of none', async () => {
+  const c = await newCase();
+  const other = await newCase();
+  const decision = pdf();
+  await addDoc(other, 'drv_refund_decision', decision);
+  const replaced = pdf();
+  const old = await addDoc(other, null, replaced);
+  await db.insert(claimDocumentVersions).values({
+    claimId: other.id,
+    documentId: old,
+    documentRole: 'drv_refund_decision',
+    reason: 'Wrong case',
+  });
+  for (const [bytes, text] of [
+    // Still in the queue, without a case.
+    [
+      await addLetter(null, {
+        letterType: 'refund_decision',
+        status: 'needs_review',
+      }),
+      /letter queue/,
+    ],
+    [await addLetter(null, { status: 'dismissed' }), /not filed on this claim/],
+    [
+      await addLetter(other.id, { letterType: 'refund_decision' }),
+      /not filed on this claim/,
+    ],
+    [
+      await addLetter(null, { knownClaimId: other.id, letterType: 'other' }),
+      /not filed on this claim/,
+    ],
+    [decision, /not filed on this claim/],
+    [replaced, /not filed on this claim/],
+  ] as const) {
+    const res = await publish(c, bytes);
+    expect(res.status).toBe(409);
+    const body = await json(res);
+    expect(body).toMatchObject({
+      code: 'own_flow',
+      error: expect.stringMatching(text),
+    });
+    // Whose it is stays with the letter queue.
+    expect(body.error).not.toContain(other.id.slice(0, 8));
+  }
+  expect(await published(c)).toHaveLength(0);
+  // On its own case it is that case's decision.
+  expect((await json(publish(other, decision))).error).toMatch(
+    /decision of the pension office/
+  );
+});
+
+it('does not change who closed a claim, as the client is told', async () => {
+  const cases = [
+    ['stopped', { triggeredBy: 'user', metadata: { action: 'confirm_stop' } }],
+    ['ended', null],
+  ] as const;
+  for (const [ending, closing] of cases) {
+    const c = await newCase({ status: 'rejected', workflowState: 'rejected' });
+    if (closing)
+      await db.insert(claimWorkflowStates).values({
+        claimId: c.id,
+        state: 'rejected',
+        previousState: 'submitted',
+        ...closing,
+      });
+    const told = async () => {
+      const [row] = await db
+        .select(claimCase)
+        .from(claimsTable)
+        .where(eq(claimsTable.id, c.id));
+      return (await claimEndings([row as any])).get(c.id);
+    };
+    expect(await told()).toBe(ending);
+    const { documentId } = await json(publish(c, pdf()));
+    expect(await told()).toBe(ending);
+    expect((await withdraw(c, documentId)).status).toBe(200);
+    expect(await told()).toBe(ending);
+  }
 });
 
 describe('remove from the customer account', () => {

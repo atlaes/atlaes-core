@@ -311,31 +311,57 @@ export interface PublishResult {
   repeated: boolean;
 }
 
-/** The publication this request made before, if any. */
+/**
+ * The publication this request made before, if any. Refused when it now
+ * asks for something else: staff would believe the change was made.
+ */
 async function madeBefore(
   exec: Pick<typeof db, 'select'>,
   claimId: string,
-  requestKey: string,
+  input: PublishInput,
   sha256: string
 ): Promise<PublishResult | null> {
-  const [row] = await exec
-    .select()
+  const [made] = await exec
+    .select({
+      documentId: accountFiles.documentId,
+      title: accountFiles.title,
+      sha256: accountFiles.sha256,
+      replaced: claimDocumentVersions.documentId,
+      reason: claimDocumentVersions.reason,
+    })
     .from(accountFiles)
+    .leftJoin(
+      claimDocumentVersions,
+      and(
+        eq(claimDocumentVersions.claimId, accountFiles.claimId),
+        eq(claimDocumentVersions.replacedByDocumentId, accountFiles.documentId)
+      )
+    )
     .where(
       and(
         eq(accountFiles.claimId, claimId),
-        eq(accountFiles.requestKey, requestKey)
+        eq(accountFiles.requestKey, input.requestKey)
       )
     )
     .limit(1);
-  if (!row) return null;
-  if (row.sha256 !== sha256)
+  if (!made) return null;
+  if (made.sha256 !== sha256)
     throw new AccountFileError(
       'This form was already sent with another file. Reload the page and start again.',
       409,
       'request_used'
     );
-  return { documentId: row.documentId, repeated: true };
+  const same =
+    made.title === input.title.trim() &&
+    made.replaced === (input.replaces?.documentId.toLowerCase() ?? null) &&
+    (made.reason ?? '') === (input.replaces?.reason.trim() ?? '');
+  if (!same)
+    throw new AccountFileError(
+      `This file was already uploaded as “${made.title}”. What you changed in the form since then was not saved. Reload the page and check the list.`,
+      409,
+      'request_changed'
+    );
+  return { documentId: made.documentId, repeated: true };
 }
 
 export async function publishAccountFile(
@@ -367,7 +393,7 @@ export async function publishAccountFile(
   // The answer to a request already carried out does not depend on what
   // changed since: the file may even have been withdrawn.
   const before = await notMigrated(() =>
-    madeBefore(db, claimId, input.requestKey, sha256)
+    madeBefore(db, claimId, input, sha256)
   );
   if (before) return before;
 
@@ -410,7 +436,7 @@ export async function publishAccountFile(
   try {
     result = await db.transaction(async (tx: any) => {
       await lock(tx, claimId);
-      const made = await madeBefore(tx, claimId, input.requestKey, sha256);
+      const made = await madeBefore(tx, claimId, input, sha256);
       if (made) return made;
       const current: { documentId: string; sha256: string | null }[] = await tx
         .select({

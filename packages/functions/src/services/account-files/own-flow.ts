@@ -1,7 +1,9 @@
 /**
  * Decisions, payment files and packs have their own way to the client, with
- * their own checks (handover v1.2 ch. 02). A file that is one of these on
- * the claim is recognised by its content, whatever staff call it.
+ * their own checks (handover v1.2 ch. 02). A file that is one of these is
+ * recognised by its content, whatever staff call it: payment files and packs
+ * of this claim, letters and decisions of every claim, as those would
+ * otherwise reach the wrong client.
  */
 
 import { createHash } from 'crypto';
@@ -14,6 +16,7 @@ import {
   claimDocuments,
   claimsTable,
 } from '../../drizzle/schema/claims';
+import { claimDocumentVersions } from '../../drizzle/schema/client-requests';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { payoutDecisions } from '../../drizzle/schema/payout';
 import { invoices } from '../../drizzle/schema/payout-queue';
@@ -29,7 +32,7 @@ type Known = { key: string; is: OwnFlow };
 /** Stored files of the same size that must not go out this way. */
 async function candidates(claimId: string, size: number): Promise<Known[]> {
   const ofSize = eq(documents.fileSize, size);
-  const [claim, roles, decisions, payout, packed, packs, bills] =
+  const [claim, roles, decisions, replaced, payout, packed, packs, bills] =
     await Promise.all([
       db
         .select({
@@ -40,21 +43,38 @@ async function candidates(claimId: string, size: number): Promise<Known[]> {
         .from(claimsTable)
         .where(eq(claimsTable.id, claimId)),
       db
-        .select({ key: documents.s3Key })
+        .select({ key: documents.s3Key, claimId: claimDocuments.claimId })
         .from(claimDocuments)
         .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
         .where(
-          and(
-            eq(claimDocuments.claimId, claimId),
-            eq(claimDocuments.documentRole, 'drv_refund_decision'),
-            ofSize
-          )
+          and(eq(claimDocuments.documentRole, 'drv_refund_decision'), ofSize)
         ),
       db
-        .select({ key: documents.s3Key })
+        .select({ key: documents.s3Key, claimId: payoutDecisions.claimId })
         .from(payoutDecisions)
         .innerJoin(documents, eq(documents.id, payoutDecisions.documentId))
-        .where(and(eq(payoutDecisions.claimId, claimId), ofSize)),
+        .where(ofSize),
+      // Replaced ones too: one was perhaps on the wrong claim.
+      whenTableExists<{ key: string; claimId: string }[]>(
+        () =>
+          db
+            .select({
+              key: documents.s3Key,
+              claimId: claimDocumentVersions.claimId,
+            })
+            .from(claimDocumentVersions)
+            .innerJoin(
+              documents,
+              eq(documents.id, claimDocumentVersions.documentId)
+            )
+            .where(
+              and(
+                eq(claimDocumentVersions.documentRole, 'drv_refund_decision'),
+                ofSize
+              )
+            ),
+        []
+      ),
       // Payment instructions, proofs, summaries, confirmations.
       db
         .select({ key: documents.s3Key })
@@ -116,8 +136,11 @@ async function candidates(claimId: string, size: number): Promise<Known[]> {
 
   type Key = { key: string };
   return [
-    ...[...roles, ...decisions].map(
-      (r: Key): Known => ({ key: r.key, is: 'decision' })
+    ...[...roles, ...decisions, ...replaced].map(
+      (r: Key & { claimId: string }): Known => ({
+        key: r.key,
+        is: r.claimId === claimId ? 'decision' : 'other_case',
+      })
     ),
     ...payout.map((r: Key): Known => ({ key: r.key, is: 'payment' })),
     ...packed.map((r: Key): Known => ({ key: r.key, is: 'pack' })),
@@ -125,30 +148,34 @@ async function candidates(claimId: string, size: number): Promise<Known[]> {
   ];
 }
 
-/** The letter of this claim with this content, unless it is an ordinary one. */
+/** The letters with this content, unless they are ordinary ones of the claim. */
 async function letterOf(
   claimId: string,
   sha256: string
 ): Promise<OwnFlow | null> {
-  const rows: { type: string | null; step: string | null; status: string }[] =
-    await db
-      .select({
-        type: lawFirmLetters.letterType,
-        step: lawFirmLetters.nextStepAction,
-        status: lawFirmLetters.status,
-      })
-      .from(lawFirmLetters)
-      .where(
-        and(
-          or(
-            eq(lawFirmLetters.claimId, claimId),
-            eq(lawFirmLetters.knownClaimId, claimId)
-          ),
-          eq(lawFirmLetters.fileSha256, sha256)
-        )
-      );
+  type Row = {
+    claimId: string | null;
+    knownClaimId: string | null;
+    type: string | null;
+    step: string | null;
+    status: string;
+  };
+  const rows: Row[] = await db
+    .select({
+      claimId: lawFirmLetters.claimId,
+      knownClaimId: lawFirmLetters.knownClaimId,
+      type: lawFirmLetters.letterType,
+      step: lawFirmLetters.nextStepAction,
+      status: lawFirmLetters.status,
+    })
+    .from(lawFirmLetters)
+    .where(eq(lawFirmLetters.fileSha256, sha256));
+  const filedOn = (l: Row) => l.claimId ?? l.knownClaimId;
+  const mine = rows.filter((l) => filedOn(l) === claimId);
+  if (rows.some((l) => filedOn(l) && filedOn(l) !== claimId))
+    return 'other_case';
   if (
-    rows.some(
+    mine.some(
       (l) =>
         l.type === 'refund_decision' ||
         l.type === 'rejection' ||
@@ -156,10 +183,12 @@ async function letterOf(
     )
   )
     return 'decision';
-  return rows.some((l) => l.status === 'needs_review') ? 'letter' : null;
+  if (rows.some((l) => l.status === 'needs_review')) return 'letter';
+  // Dismissed without a claim, and nothing says that it belongs here.
+  return rows.length && !mine.length ? 'other_case' : null;
 }
 
-/** What this content is on the claim, when it has its own flow; else null. */
+/** What this content is, when it has its own flow; else null. */
 export async function ownFlowOf(
   claimId: string,
   file: { size: number; sha256: string }

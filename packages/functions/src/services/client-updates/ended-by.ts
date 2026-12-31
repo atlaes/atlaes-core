@@ -19,7 +19,7 @@ export interface EndingEvidence {
     notEffectiveAt: Date | null;
     applicationAlreadySubmitted: boolean | null;
   };
-  /** The latest workflow state 'rejected'. */
+  /** The latest change of the workflow state to 'rejected'. */
   rejection?: { triggeredBy: string | null; metadata: unknown };
 }
 
@@ -76,7 +76,9 @@ export async function claimEndings(
           inArray(claimWorkflowStates.claimId, ids),
           eq(claimWorkflowStates.state, 'rejected'),
           // An update sent after the end says nothing about who ended it.
-          sql`${claimWorkflowStates.metadata}->>'type' is distinct from 'client_update'`
+          sql`${claimWorkflowStates.metadata}->>'type' is distinct from 'client_update'`,
+          // Nor does an entry staff added to a claim that was closed already.
+          sql`${claimWorkflowStates.previousState} is distinct from 'rejected'`
         )
       )
       .orderBy(desc(claimWorkflowStates.createdAt)),
