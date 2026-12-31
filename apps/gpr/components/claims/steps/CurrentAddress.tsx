@@ -73,6 +73,7 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
         country: known ? place.countryCode : prev.country,
       }));
       setErrors({});
+      intake.changed('addressLine1', ...(known ? ['country'] : []));
     },
   });
 
@@ -124,6 +125,7 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   const handleChange = (field: keyof FormData, value: string) => {
     if (field === 'country') countryEdited.current = true;
     setFormData((prev) => ({ ...prev, [field]: value }));
+    intake.changed(field);
     // Clear error when user starts typing
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: undefined }));
@@ -294,9 +296,10 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
           <LocalPensionQuestion
             country={formData.country}
             value={pensionAnswer}
-            onChange={(answer) =>
-              setPension((p) => ({ ...p, [formData.country]: answer }))
-            }
+            onChange={(answer) => {
+              setPension((p) => ({ ...p, [formData.country]: answer }));
+              intake.changed('localPension');
+            }}
             disabled={isSubmitting}
           />
         )}

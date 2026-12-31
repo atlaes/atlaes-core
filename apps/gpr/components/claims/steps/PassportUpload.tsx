@@ -193,6 +193,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
       role: 'passport',
       manualVerification,
     });
+    intake.changed('passportFile');
 
     // Set form data directly from OCR result, normalizing dates
     if (result.ocr) {
@@ -225,6 +226,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
   const handleInputChange = (field: string, value: string) => {
     if (field === 'nationality') nationalityEdited.current = true;
     setFormData((prev) => ({ ...prev, [field]: value }));
+    intake.changed(field);
   };
 
   // Errors propagate to the step container, which shows them in a notice.

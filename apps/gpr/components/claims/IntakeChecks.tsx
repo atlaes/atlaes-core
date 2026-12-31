@@ -10,7 +10,9 @@ import {
 } from '@/lib/eligibility-rules';
 import {
   intakeApi,
+  stepWarnings,
   unseenWarnings,
+  withoutChanged,
   type IntakeWarning,
 } from '@/lib/intake-checks';
 import { claimsKeys } from '@/lib/queries/claims-queries';
@@ -18,6 +20,7 @@ import { claimsKeys } from '@/lib/queries/claims-queries';
 /**
  * The server's warnings for one step. `mayGoOn()` after the step's data is
  * saved: false shows new warnings, and the next "continue" goes on.
+ * `changed()` with the fields the client edits hides what was about them.
  */
 export function useIntakeChecks(claimId: string, step: ClaimStepName) {
   const query = useQuery({
@@ -30,11 +33,14 @@ export function useIntakeChecks(claimId: string, step: ClaimStepName) {
     // Not reachable: the step itself still asks the server.
     const { data, isError } = await query.refetch();
     if (isError) return true;
-    const fresh = unseenWarnings(data, step, shown);
-    if (fresh.length) setShown(fresh);
-    return !fresh.length;
+    if (!unseenWarnings(data, step, shown).length) return true;
+    // All of them: one that was seen still applies.
+    setShown(stepWarnings(data, step));
+    return false;
   };
-  return { view: query.data, shown, mayGoOn };
+  const changed = (...fields: string[]) =>
+    setShown((prev) => withoutChanged(prev, fields));
+  return { view: query.data, shown, mayGoOn, changed };
 }
 
 export function IntakeWarnings({ warnings }: { warnings: IntakeWarning[] }) {
