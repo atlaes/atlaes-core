@@ -146,7 +146,18 @@ export interface AccountRejection {
   documentUrl: string | null;
 }
 
+/** A case of an account with more than one (payout customers only). */
+export interface AccountCaseRef {
+  claimId: string;
+  name: string;
+  status: AccountStage | 'stopped' | 'closed' | 'ended';
+  receivedOn: string | null;
+  asked: boolean;
+}
+
 export interface AccountCase {
+  /** All of them, this one too; empty for every ordinary account. */
+  cases: AccountCaseRef[];
   caseId: string;
   stage: AccountStage;
   /** The client ended the application: no work and no updates follow. */
@@ -455,6 +466,20 @@ function rejectionOf(v: unknown): AccountRejection | null {
   };
 }
 
+const ENDED = ['stopped', 'closed', 'ended'] as const;
+function caseRefOf(v: unknown): AccountCaseRef | null {
+  if (!isDict(v)) return null;
+  const claimId = str(v.claimId);
+  if (!claimId) return null;
+  return {
+    claimId,
+    name: str(v.name) ?? '',
+    status: ENDED.find((e) => e === v.status) ?? stageOf(v.status),
+    receivedOn: isoDate(v.receivedOn),
+    asked: v.asked === true,
+  };
+}
+
 /**
  * Accepts the raw JSON of GET /api/account/case in either shape and
  * returns the `AccountCase` the screens render.
@@ -492,6 +517,9 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
     .filter((s): s is AccountStep => s !== null);
 
   return {
+    cases: arr(r.cases)
+      .map(caseRefOf)
+      .filter((c): c is AccountCaseRef => c !== null),
     caseId: str(r.caseId) || str(r.claimId) || '',
     stage,
     stopped: r.stopped === true,
@@ -533,8 +561,14 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
 // ---------------------------------------------------------------------------
 
 export const accountApi = {
-  async getCase(): Promise<AccountCase> {
-    const res = await apiClient.get('/account/case');
+  /** `claim`: the case looked at; `task`: the case of this request. */
+  async getCase(
+    claim: string | null = null,
+    task: string | null = null
+  ): Promise<AccountCase> {
+    const res = await apiClient.get('/account/case', {
+      params: { ...(claim ? { claim } : {}), ...(task ? { task } : {}) },
+    });
     return normalizeAccountCase(res.data);
   },
 
@@ -544,7 +578,10 @@ export const accountApi = {
    * `receivedOn`, so both keys are sent. `sender` is sent as its own field
    * and also folded into the note so it survives either implementation.
    */
-  async uploadLetter(input: UploadLetterInput): Promise<UploadResult> {
+  async uploadLetter(
+    input: UploadLetterInput,
+    claim: string | null = null
+  ): Promise<UploadResult> {
     const form = new FormData();
     form.append('file', input.file);
     form.append('receivedOn', input.receivedOn);
@@ -557,6 +594,7 @@ export const accountApi = {
       .join('\n\n');
     if (noteOut) form.append('note', noteOut);
     const res = await apiClient.post('/account/letters', form, {
+      params: claim ? { claim } : {},
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return res.data as UploadResult;

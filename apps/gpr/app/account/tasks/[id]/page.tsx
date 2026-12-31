@@ -30,7 +30,7 @@ const ANSWER_LABEL = 'Answer';
 export default function TaskUploadPage() {
   const params = useParams();
   const taskId = typeof params.id === 'string' ? params.id : '';
-  const view = useAccountView('/account/tasks/' + taskId);
+  const view = useAccountView('/account/tasks/' + taskId, taskId || null);
   const [answer, setAnswer] = useState('');
   const upload = useAnswerTaskMutation(taskId, () => setAnswer(''));
   const [files, setFiles] = useState<File[]>([]);

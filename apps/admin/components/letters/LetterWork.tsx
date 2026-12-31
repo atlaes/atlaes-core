@@ -22,6 +22,7 @@ import {
   type CaseRef,
 } from '@/lib/letters-api';
 import { AskReviewForm } from '@/components/InternalReviewsCard';
+import { PayoutCustomerButton } from '@/components/payout-customers/PayoutCustomerForm';
 import { OriginalNotice } from '@/components/letters/LetterBadges';
 import {
   Button,
@@ -299,6 +300,17 @@ export function CaseSection({ letter: l }: { letter: AdminLetter }) {
           )}
         </div>
       )}
+      {editable &&
+        (!l.case || changing) &&
+        l.letterType === 'refund_decision' && (
+          <PayoutCustomerButton
+            source={{ letterId: l.id }}
+            useLabel="File to this case"
+            busy={assign.isPending}
+            onUse={(m) => assign.mutate(m.claimId)}
+            onCreated={refresh}
+          />
+        )}
       {letterActions(l).dismiss && (
         <div className="space-y-2 border-t border-gray-100 pt-3">
           <Field

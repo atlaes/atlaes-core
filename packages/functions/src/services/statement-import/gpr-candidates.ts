@@ -11,6 +11,7 @@ import {
 import { closedCases } from '../closed-cases';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { hitsOf, waits, waitText } from '../old-process/blocks';
+import { TERMS_CHECK_TEXT } from '../payout-customers/terms';
 import { awardState } from '../payout-flow/additional-award';
 import type { GprCandidate } from './gpr-match';
 
@@ -93,7 +94,9 @@ export async function matchCandidates(firmId: string): Promise<GprCandidate[]> {
             ? waitText(old)
             : paid.length
               ? `The case has a payment already (${paid.map(said).join('; ')}). Check whether this is a second payment, the same money or another case.`
-              : null;
+              : c.payoutOnly
+                ? TERMS_CHECK_TEXT
+                : null;
     return {
       claimId: c.id,
       firstName: c.firstName,

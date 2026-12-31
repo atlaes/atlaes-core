@@ -20,9 +20,11 @@ import {
   headline,
   clientTodo,
   nothingToDo,
+  shownCase,
   shownRejection,
   type TodoItem,
 } from './home-state';
+import { OtherCases, ShownCase } from './AccountCases';
 import { RejectionPanel } from './RejectionPanel';
 import { PaperOriginalsPanel } from './PaperOriginalsPanel';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
@@ -283,7 +285,9 @@ function LetterCard() {
 const LATEST_LIMIT = 3;
 
 export function HomePanel({ data }: { data: AccountCase }) {
-  const query = usePayoutStateQuery(true);
+  // Status, tasks and money of one case: the one shown.
+  const claim = shownCase(data);
+  const query = usePayoutStateQuery(true, claim);
   const payout = query.data;
   const { title, lead } = headline(data, payout);
   const latest = data.latest.slice(0, LATEST_LIMIT);
@@ -302,6 +306,8 @@ export function HomePanel({ data }: { data: AccountCase }) {
   if (ended === 'stopped') {
     return (
       <Column>
+        <OtherCases data={data} />
+        <ShownCase data={data} />
         <PageTitle lead={lead}>{title}</PageTitle>
         <p>
           <TextLink href="/account/updates" className="acc-link-sm">
@@ -316,6 +322,8 @@ export function HomePanel({ data }: { data: AccountCase }) {
   if (rejection) {
     return (
       <Column>
+        <OtherCases data={data} />
+        <ShownCase data={data} />
         <RejectionPanel rejection={rejection} />
         {tasks.length ? (
           <TaskCard tasks={tasks} payout={[]} uploadedAt={null} loaded />
@@ -336,6 +344,8 @@ export function HomePanel({ data }: { data: AccountCase }) {
   if (ended === 'closed') {
     return (
       <Column>
+        <OtherCases data={data} />
+        <ShownCase data={data} />
         <PageTitle lead={lead}>{title}</PageTitle>
         <div className="acc-actions">
           <LinkButton href="/contact-us">
@@ -362,12 +372,14 @@ export function HomePanel({ data }: { data: AccountCase }) {
 
   return (
     <Column>
+      <OtherCases data={data} />
+      <ShownCase data={data} />
       {tasks
         .filter((task) => !task.receivedAt)
         .map((task) => (
           <TaskBanner key={task.id} task={task} />
         ))}
-      <PayoutTaskBanners />
+      <PayoutTaskBanners claim={claim} />
 
       <PageTitle chip={<StageChip stage={data.stage} />} lead={lead}>
         {title}

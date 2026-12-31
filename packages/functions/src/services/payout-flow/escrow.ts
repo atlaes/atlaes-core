@@ -77,6 +77,7 @@ import { REFUND_TASK_KINDS } from './refund-documents';
 import {
   awardFigures,
   awardState,
+  isAdditionalRefund,
   suggestedPriorAward,
   type AwardBasis,
 } from './additional-award';
@@ -280,9 +281,10 @@ export class PayoutEscrowService {
   /** EM: the client uploads the decision; admin verifies and publishes. */
   static async clientUploadDecision(
     userId: string,
-    files: File[]
+    files: File[],
+    claimId: string | null = null
   ): Promise<{ decisionId: string }> {
-    const claim = await PayoutFlowService.claimForUser(userId);
+    const claim = await PayoutFlowService.claimForUser(userId, claimId);
     if (!files.length)
       throw new PayoutFlowError('Please add a scan or photo of the letter.');
     if (files.length > MAX_DECISION_PAGES)
@@ -326,8 +328,11 @@ export class PayoutEscrowService {
   }
 
   /** EM: "I have not received it" — admin obtains a copy. */
-  static async clientDecisionNotReceived(userId: string): Promise<void> {
-    const claim = await PayoutFlowService.claimForUser(userId);
+  static async clientDecisionNotReceived(
+    userId: string,
+    claimId: string | null = null
+  ): Promise<void> {
+    const claim = await PayoutFlowService.claimForUser(userId, claimId);
     if (claim.decisionNotReceivedAt) return;
     await updateClaim(claim.id, { decisionNotReceivedAt: new Date() });
     await PayoutFlowService.audit(
@@ -356,7 +361,11 @@ export class PayoutEscrowService {
     status: 'confirmed' | 'not_received',
     report: { problem?: ProblemKind; note?: string | null } = {}
   ): Promise<void> {
-    const claim = await PayoutFlowService.claimForUser(userId);
+    const claim = await PayoutFlowService.claimOfItem(
+      userId,
+      payoutReleases,
+      releaseId
+    );
     await this.applyReceipt(claim, releaseId, status, {
       actor: { id: userId },
       by: 'client',
@@ -523,7 +532,11 @@ export class PayoutEscrowService {
     part = 1,
     kind: 'summary' | 'proof' = 'summary'
   ): Promise<string | null> {
-    const claim = await PayoutFlowService.claimForUser(userId);
+    const claim = await PayoutFlowService.claimOfItem(
+      userId,
+      payoutReleases,
+      releaseId
+    );
     const [r] = await db
       .select({ docId: payoutReleases.onwardReceiptDocumentId })
       .from(payoutReleases)
@@ -1555,7 +1568,7 @@ export class PayoutEscrowService {
           amountReceivedEur: Number(r.amountReceivedEur),
           valueDate: r.valueDate ?? null,
           // Additional refund: what earlier payouts already charged.
-          additional: r.previousReleaseId
+          additional: isAdditionalRefund(r)
             ? { priorFees: r.priorFees ?? null }
             : null,
           clientAmountEur: clientDueEur(r),

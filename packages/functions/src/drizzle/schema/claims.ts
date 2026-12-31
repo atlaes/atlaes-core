@@ -681,6 +681,11 @@ export const claimsTable = claims.table(
     // certified A1002 is uploaded; NULL = the old order (services/orders).
     orderFlow: varchar('order_flow', { length: 20 }),
 
+    // Created by staff for the payout of a mandate from before the platform
+    // (migration 0129, services/payout-customers): no intake, order, filing
+    // or client updates.
+    payoutOnly: boolean('payout_only').notNull().default(false),
+
     // Submission
     submittedAt: timestamp('submitted_at', { withTimezone: true }),
     pdfS3Key: varchar('pdf_s3_key', { length: 500 }),

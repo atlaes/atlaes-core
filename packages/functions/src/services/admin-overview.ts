@@ -192,9 +192,9 @@ export class AdminOverviewService {
     const [counts] = await db
       .select({
         submitted: sql<number>`count(*) filter (where ${claimsTable.status} = 'submitted')`,
-        processing: sql<number>`count(*) filter (where ${claimsTable.status} = 'processing')`,
+        processing: sql<number>`count(*) filter (where ${claimsTable.status} = 'processing' and not ${claimsTable.payoutOnly})`,
         // Effective route (NULL = default), same as the claims list.
-        lawFirm: sql<number>`count(*) filter (where ${effectiveHandlingRouteSql()} = 'law_firm' and ${claimsTable.status} <> 'draft')`,
+        lawFirm: sql<number>`count(*) filter (where ${effectiveHandlingRouteSql()} = 'law_firm' and ${claimsTable.status} <> 'draft' and not ${claimsTable.payoutOnly})`,
         completedThisWeek: sql<number>`count(*) filter (where ${claimsTable.status} = 'completed' and ${claimsTable.updatedAt} >= ${weekAgo.toISOString()}::timestamptz)`,
       })
       .from(claimsTable);

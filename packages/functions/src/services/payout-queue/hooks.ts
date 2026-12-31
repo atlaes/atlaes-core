@@ -8,6 +8,7 @@
  */
 
 import { PayoutFlowService } from '../payout-flow';
+import type { BookingTerms } from '../payout-customers/terms';
 
 export interface FundsRecordedEvent {
   claimId: string;
@@ -18,6 +19,7 @@ export interface FundsRecordedEvent {
   confirmAdditionalPayment?: boolean;
   confirmSeparatePayment?: boolean;
   fromStatement?: boolean;
+  terms?: BookingTerms | null;
   /** Run in the transaction that creates the release; a throw undoes all. */
   beforeBooking?: (tx: any) => Promise<void>;
   onBooked?: (tx: any, releaseId: string) => Promise<void>;
@@ -36,6 +38,7 @@ export async function notifyPayoutFlowFundsRecorded(
       confirmAdditionalPayment: event.confirmAdditionalPayment ?? false,
       confirmSeparatePayment: event.confirmSeparatePayment ?? false,
       fromStatement: event.fromStatement ?? false,
+      terms: event.terms ?? null,
       beforeBooking: event.beforeBooking,
       onBooked: event.onBooked,
     },

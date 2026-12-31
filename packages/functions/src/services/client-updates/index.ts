@@ -110,6 +110,7 @@ import {
 import { nextUpdateSettled } from '../next-update-task';
 import { letterNotNeeded } from '../office-calls/failed-calls';
 import { CALL_ACTION_TYPES, syncCallTasks } from '../office-calls/link';
+import { payoutCasesOf, uninvitedCases } from '../payout-flow/client-cases';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   addDays,
@@ -462,8 +463,18 @@ export interface Actor {
 /** Where a claim stands for the client: its stage, or how it ended. */
 export type AccountStatus = ReturnType<typeof stageFor> | ClaimEnding;
 
+/** Another case of the same account (payout customers only). */
+export interface AccountCaseRef {
+  claimId: string;
+  name: string;
+  status: AccountStatus;
+  receivedOn: string | null;
+  asked: boolean;
+}
+
 export interface AccountPanel {
   claimId: string;
+  cases: AccountCaseRef[];
   stage: ReturnType<typeof stageFor>;
   /** The client ended it themselves: no work and no updates follow. */
   stopped: boolean;
@@ -3804,15 +3815,33 @@ export class ClientUpdatesService {
    *    task on an older claim (e.g. own + spouse) is not hidden. A task on a
    *    closed claim is a leftover and does not count;
    * 4. the newest.
+   *
+   * An account with an invited payout customer's case shows the case the
+   * client asked for (`claimId`, or the one of an open `requestId`; anything
+   * else is ignored), else the one the payout screens show while its payout
+   * is open.
    */
-  static async findCaseForUser(userId: string): Promise<ClaimCaseRow | null> {
-    const rows: ClaimCaseRow[] = await db
-      .select()
-      .from(claimCase)
-      .where(
-        and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
-      )
-      .orderBy(desc(claimCase.updatedAt));
+  static async findCaseForUser(
+    userId: string,
+    claimId: string | null = null,
+    requestId: string | null = null
+  ): Promise<ClaimCaseRow | null> {
+    const rows = await this.visibleCases(userId);
+    if (rows.some((r) => r.payoutOnly)) {
+      const [first] = await this.payoutCases(rows);
+      const requests = requestId
+        ? [...(await activeRequestsOf(rows.map((r) => r.id))).values()].flat()
+        : [];
+      const wanted =
+        requests.find((q) => q.id === requestId)?.claimId ?? claimId;
+      const id = rows.some((r) => r.id === wanted)
+        ? wanted
+        : first?.release.status === 'open'
+          ? first.claim.id
+          : null;
+      const chosen = rows.find((r) => r.id === id);
+      if (chosen) return chosen;
+    }
     const asked =
       rows.length > 1
         ? await activeRequestsOf(rows.map((r) => r.id))
@@ -3822,6 +3851,54 @@ export class ClientUpdatesService {
       (isClosedCase(r) ? 2 : asked.has(r.id) ? 0 : 1);
     // The sort is stable: the newest stays first within a rank.
     return rows.sort((a, b) => rank(a) - rank(b))[0] ?? null;
+  }
+
+  /** Newest first; no drafts and no payout nobody was invited to yet. */
+  private static async visibleCases(userId: string): Promise<ClaimCaseRow[]> {
+    const rows: ClaimCaseRow[] = await db
+      .select()
+      .from(claimCase)
+      .where(
+        and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
+      )
+      .orderBy(desc(claimCase.updatedAt));
+    const hidden = await uninvitedCases(rows);
+    return rows.filter((r) => !hidden.has(r.id));
+  }
+
+  private static async payoutCases(rows: ClaimCaseRow[]) {
+    const claims = await db
+      .select()
+      .from(claimsTable)
+      .where(
+        inArray(
+          claimsTable.id,
+          rows.map((r) => r.id)
+        )
+      );
+    return (await payoutCasesOf(claims)) ?? [];
+  }
+
+  /**
+   * Every case of an account that holds a payout customer's, each with its
+   * own state, to change between them. Empty for all other accounts.
+   */
+  private static async accountCases(userId: string): Promise<AccountCaseRef[]> {
+    const rows = (await this.visibleCases(userId)).filter(isClientUpdateCase);
+    if (rows.length < 2 || !rows.some((r) => r.payoutOnly)) return [];
+    const ids = rows.map((r) => r.id);
+    const statuses = await this.accountStatuses(ids);
+    const asked = await activeRequestsOf(ids);
+    const payouts = await this.payoutCases(rows);
+    return rows.map((r) => ({
+      claimId: r.id,
+      name: claimantName(r),
+      status: statuses.get(r.id) ?? 'preparing',
+      receivedOn:
+        payouts.find((p) => p.claim.id === r.id)?.release.valueDate ?? null,
+      /** Staff asked the client for something on this case. */
+      asked: (asked.get(r.id) ?? []).some((q) => q.state === 'open'),
+    }));
   }
 
   /**
@@ -3904,8 +3981,12 @@ export class ClientUpdatesService {
     return out;
   }
 
-  static async getAccountCase(userId: string): Promise<AccountPanel | null> {
-    const row = await this.findCaseForUser(userId);
+  static async getAccountCase(
+    userId: string,
+    claimId: string | null = null,
+    requestId: string | null = null
+  ): Promise<AccountPanel | null> {
+    const row = await this.findCaseForUser(userId, claimId, requestId);
     if (!row) return null;
     const payoutVisible = await this.payoutVisible(row.id);
     const stage = this.accountStage(row, payoutVisible);
@@ -4133,6 +4214,7 @@ export class ClientUpdatesService {
         : row.nextClientUpdateDue;
     return {
       claimId: row.id,
+      cases: await this.accountCases(userId),
       stage,
       stopped,
       closed,
@@ -4260,9 +4342,13 @@ export class ClientUpdatesService {
   static async uploadLetter(
     userId: string,
     file: File,
-    meta: { receivedDate?: IsoDate | null; note?: string | null }
+    meta: {
+      receivedDate?: IsoDate | null;
+      note?: string | null;
+      claimId?: string | null;
+    }
   ): Promise<{ letterId: string; documentId: string }> {
-    const row = await this.findCaseForUser(userId);
+    const row = await this.findCaseForUser(userId, meta.claimId);
     if (!row) throw new Error('No application found');
     const invalid = this.validateUpload(file);
     if (invalid) throw new Error(invalid);

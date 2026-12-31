@@ -131,7 +131,9 @@ export function ReviewDecision({ data }: { data: PayoutState }) {
   const chrome = reviewChrome(data);
   const reviewed = !!decision?.reviewOutcome;
   const award = decision?.award ?? null;
-  const title = award ? T.award.title : T.title;
+  // Also when only the earlier fees are known, not the earlier award.
+  const additional = !!award || !!data.release?.additional;
+  const title = additional ? T.award.title : T.title;
 
   // Reviewed already (also right after confirming): on to the payout.
   const onwards = reviewed && releaseOpen;
@@ -205,7 +207,7 @@ export function ReviewDecision({ data }: { data: PayoutState }) {
         <div className="pay-stack-16">
           {/* bAV decisions come from the pension provider, not the DRV. */}
           <p className="pay-approved">
-            {award
+            {additional
               ? T.award.approved
               : decision.formalDeadline
                 ? T.approved

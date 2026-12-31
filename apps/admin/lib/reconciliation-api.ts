@@ -95,25 +95,32 @@ export interface AssignConfirmation {
   separateReason?: string;
   /** With `separateReason`: what shows that they are two payments. */
   duplicateEvidence?: string;
+  /** The payout customer it was entered for: that case, confirmed. */
+  earlierCase?: string;
 }
 
 /**
- * Refusals with a next step: the first three take an AssignConfirmation, the
- * last is a second payment that has to wait for the client's signature.
+ * Refusals with a next step: the first four take an AssignConfirmation, the
+ * fifth is a second payment that has to wait for the client's signature, the
+ * last a payout customer's first credit: its terms are checked first.
  */
 export type AssignQuestion =
   | 'recorded_on_other_case'
+  | 'credit_of_other_customer'
   | 'funds_already_recorded'
   | 'possible_duplicate'
-  | 'second_payment_waits';
+  | 'second_payment_waits'
+  | 'terms_check_required';
 
 export function assignQuestion(error: unknown): AssignQuestion | null {
   const code = (error as { response?: { data?: { code?: string } } } | null)
     ?.response?.data?.code;
   return code === 'recorded_on_other_case' ||
+    code === 'credit_of_other_customer' ||
     code === 'funds_already_recorded' ||
     code === 'possible_duplicate' ||
-    code === 'second_payment_waits'
+    code === 'second_payment_waits' ||
+    code === 'terms_check_required'
     ? code
     : null;
 }

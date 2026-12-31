@@ -146,6 +146,21 @@ export interface PayoutState {
   transfer: PayoutTransfer | null;
   /** Every payout of the case; empty while there is only one. */
   history: RefundHistoryEntry[];
+  /** The refunds of an account that has more than one; else empty. */
+  cases?: PayoutCaseChoice[];
+  /** Nobody said which of them is meant: the client chooses first. */
+  choose?: boolean;
+}
+
+export interface PayoutCaseChoice {
+  claimId: string;
+  name: string;
+  /** A survivor's claim: the insured person. */
+  insuredName: string | null;
+  receivedOn: string;
+  /** null while staff check the figures. */
+  amountEur: number | null;
+  open: boolean;
 }
 
 export interface RefundHistoryEntry {
@@ -274,10 +289,14 @@ export interface RefundDocument {
 }
 
 const BASE = '/account/payout';
+const forClaim = (claim: string | null) => ({
+  params: claim ? { claim } : undefined,
+});
 
 export const payoutApi = {
-  async getState(): Promise<PayoutState> {
-    const { data } = await apiClient.get(BASE);
+  /** `claim`: one of the client's refunds (404 when it is not theirs). */
+  async getState(claim: string | null = null): Promise<PayoutState> {
+    const { data } = await apiClient.get(BASE, forClaim(claim));
     return data as PayoutState;
   },
   async decisionDocumentUrl(
@@ -409,15 +428,23 @@ export const payoutApi = {
     };
   },
   /** Every page of the letter; several files are merged into one PDF. */
-  async uploadDecision(files: File[]): Promise<void> {
+  async uploadDecision(
+    files: File[],
+    claim: string | null = null
+  ): Promise<void> {
     const form = new FormData();
     files.forEach((f) => form.append('file', f));
     await apiClient.post(`${BASE}/decision-upload`, form, {
+      ...forClaim(claim),
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
-  async decisionNotReceived(): Promise<void> {
-    await apiClient.post(`${BASE}/decision-not-received`);
+  async decisionNotReceived(claim: string | null = null): Promise<void> {
+    await apiClient.post(
+      `${BASE}/decision-not-received`,
+      undefined,
+      forClaim(claim)
+    );
   },
   async confirmReceipt(
     releaseId: string,

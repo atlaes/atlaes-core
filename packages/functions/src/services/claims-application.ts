@@ -36,6 +36,7 @@ import {
   validateBavClientIntake,
   validateBavRecipient,
 } from './bav-letters/intake-validation';
+import { uninvitedCases } from './payout-flow/client-cases';
 import { ClaimHoldService } from './claim-holds';
 import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
@@ -923,7 +924,8 @@ export class ClaimsApplicationService {
         .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
         .limit(1);
 
-      if (result.length === 0) {
+      // A payout customer's case is not theirs to see before the invitation.
+      if (result.length === 0 || (await uninvitedCases(result)).size) {
         return null;
       }
 
@@ -945,7 +947,10 @@ export class ClaimsApplicationService {
         .where(eq(claimsTable.userId, userId))
         .orderBy(sql`${claimsTable.createdAt} DESC`);
 
-      return result.map(mapRowToClaim);
+      const hidden = await uninvitedCases(result);
+      return result
+        .filter((r: (typeof result)[number]) => !hidden.has(r.id))
+        .map(mapRowToClaim);
     } catch (error) {
       logger.error('Error getting user claims:', error);
       throw new Error('Failed to get user claims');

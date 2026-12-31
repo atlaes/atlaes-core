@@ -327,6 +327,9 @@ export const payoutReleases = claims.table(
       lawFirmFee: number;
       deregistration: number;
     }>(),
+    // Migration 0129: rate and cap of the mandate, frozen with the split.
+    // NULL: the standard terms (payout-flow/config.ts).
+    feeConfig: jsonb('fee_config').$type<{ rate: number; capEur: number }>(),
     // Lexoffice invoice number (invoicing stream); required before signing.
     invoiceNumber: varchar('invoice_number', { length: 50 }),
     // Client's confirmation.
