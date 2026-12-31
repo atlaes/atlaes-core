@@ -1,4 +1,9 @@
 import apiClient from './api';
+import type {
+  ClaimListExtras,
+  ClaimWork,
+  claimsQuery,
+} from './claims-view-rules';
 import type { DeregistrationCharge } from './deregistration-charge-rules';
 import type {
   CaseEventEntry,
@@ -74,6 +79,8 @@ export interface ClaimListItem {
   submittedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** View, stage and next step (missing while the API is being updated). */
+  work?: ClaimWork;
 }
 
 export interface ClaimDetail {
@@ -284,26 +291,18 @@ export async function getStats(): Promise<ClaimStats> {
   return data.stats;
 }
 
-export type ClaimSort = 'submittedAt' | 'updatedAt' | 'createdAt';
+export type ClaimSort = 'submittedAt' | 'updatedAt' | 'createdAt' | 'next';
 
-export async function getClaims(params?: {
-  status?: string;
-  handlingRoute?: ClaimHandlingRoute;
-  pensionType?: ClaimPensionType;
-  caseType?: ClaimCaseType;
-  submissionHold?: ClaimSubmissionHold | 'any';
-  reviewStatus?: ClaimReviewStatus | 'open';
-  search?: string;
-  sort?: ClaimSort;
-  dir?: 'asc' | 'desc';
-  page?: number;
-  limit?: number;
-}): Promise<{
-  claims: ClaimListItem[];
-  total: number;
-  page: number;
-  limit: number;
-}> {
+export async function getClaims(
+  params: ReturnType<typeof claimsQuery>
+): Promise<
+  ClaimListExtras & {
+    claims: ClaimListItem[];
+    total: number;
+    page: number;
+    limit: number;
+  }
+> {
   const { data } = await apiClient.get('/admin/claims', { params });
   return data;
 }

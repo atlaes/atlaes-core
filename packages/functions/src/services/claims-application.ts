@@ -104,6 +104,10 @@ import {
 } from './order-papers';
 import { syncUploadTask, uncheckedReasonOnAttach } from './unchecked-uploads';
 import { officeFactsChanged } from './paper-originals/exits';
+import {
+  claimListConditions,
+  type ClaimListFilters,
+} from './claims-list/filters';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -726,7 +730,7 @@ function calculateAge(dateOfBirth: string, now = new Date()): number | null {
  * retried submit) cannot both pass the "not sent yet" check. Replaced by
  * the job id on success, cleared again on failure.
  */
-const LETTERSHOP_SEND_PENDING = 'pending';
+export const LETTERSHOP_SEND_PENDING = 'pending';
 
 /** Case types the VBL app charges the deposit for before submission. */
 export const PAID_UP_FRONT_CASE_TYPES: ReadonlySet<ClaimCaseType> =
@@ -2389,21 +2393,14 @@ export class ClaimsApplicationService {
   /**
    * Get all claims with optional status filter and pagination (admin only)
    */
-  static async getAllClaims(filters: {
-    status?: string;
-    handlingRoute?: string;
-    pensionType?: string;
-    caseType?: string;
-    /** 'any' = every claim on hold, else one ClaimSubmissionHold. */
-    submissionHold?: string;
-    /** ATLAES check: 'open' = pending or correction requested. */
-    reviewStatus?: string;
-    search?: string;
-    sort?: 'submittedAt' | 'updatedAt' | 'createdAt';
-    dir?: 'asc' | 'desc';
-    page?: number;
-    limit?: number;
-  }): Promise<{ claims: any[]; total: number; page: number; limit: number }> {
+  static async getAllClaims(
+    filters: ClaimListFilters & {
+      sort?: 'submittedAt' | 'updatedAt' | 'createdAt';
+      dir?: 'asc' | 'desc';
+      page?: number;
+      limit?: number;
+    }
+  ): Promise<{ claims: any[]; total: number; page: number; limit: number }> {
     try {
       const page = filters.page || 1;
       const limit = filters.limit || 20;
@@ -2419,56 +2416,7 @@ export class ClaimsApplicationService {
           ? sql`${sortColumn} asc nulls last`
           : desc(sortColumn);
 
-      // Build where clause. A NULL handling_route means "not chosen", so
-      // filter on the effective route (bAV and DRV → law firm, VBL direct;
-      // same rule as defaultHandlingRoute).
-      const conditions = [];
-      if (filters.status)
-        conditions.push(eq(claimsTable.status, filters.status));
-      if (filters.handlingRoute) {
-        conditions.push(
-          sql`${effectiveHandlingRouteSql()} = ${filters.handlingRoute}`
-        );
-      }
-      if (filters.pensionType) {
-        conditions.push(eq(claimsTable.pensionType, filters.pensionType));
-      }
-      if (filters.caseType) {
-        conditions.push(eq(claimsTable.caseType, filters.caseType));
-      }
-      if (filters.submissionHold === 'any') {
-        conditions.push(sql`${claimsTable.submissionHold} is not null`);
-      } else if (filters.submissionHold) {
-        conditions.push(eq(claimsTable.submissionHold, filters.submissionHold));
-      }
-      if (filters.reviewStatus) {
-        // Only open law-firm claims: a rejected or completed claim, or one
-        // switched to direct, has nothing left to check.
-        conditions.push(
-          filters.reviewStatus === 'open'
-            ? inArray(claimsTable.reviewStatus, [
-                'pending',
-                'changes_requested',
-              ])
-            : eq(claimsTable.reviewStatus, filters.reviewStatus),
-          inArray(claimsTable.status, ['submitted', 'processing']),
-          sql`${effectiveHandlingRouteSql()} = 'law_firm'`
-        );
-      }
-      // Search by claimant name, account email or the law firm's file number.
-      const search = filters.search?.trim();
-      if (search) {
-        const pattern = `%${search}%`;
-        conditions.push(
-          sql`(
-            concat(coalesce(${claimsTable.firstName}, ''), ' ', coalesce(${claimsTable.lastName}, '')) ILIKE ${pattern}
-            OR ${users.email} ILIKE ${pattern}
-            OR coalesce(${claimsTable.lawFirmRef}, '') ILIKE ${pattern}
-            OR ${claimsTable.id}::text ILIKE ${pattern}
-          )`
-        );
-      }
-      const whereClause = conditions.length ? and(...conditions) : undefined;
+      const whereClause = claimListConditions(filters);
 
       // Get total count (joined so the email search applies here too)
       const [countResult] = await db
@@ -2477,6 +2425,18 @@ export class ClaimsApplicationService {
         .leftJoin(users, eq(claimsTable.userId, users.id))
         .where(whereClause);
       const total = countResult?.value || 0;
+
+      // One profile per user: a second row must not repeat a claim, which
+      // would push another one off the page.
+      const profile = db
+        .selectDistinctOn([profiles.userId], {
+          userId: profiles.userId,
+          firstName: profiles.firstName,
+          lastName: profiles.lastName,
+        })
+        .from(profiles)
+        .orderBy(profiles.userId, desc(profiles.updatedAt), profiles.id)
+        .as('profile');
 
       // Get claims with user info
       const result = await db
@@ -2506,12 +2466,12 @@ export class ClaimsApplicationService {
           createdAt: claimsTable.createdAt,
           updatedAt: claimsTable.updatedAt,
           userEmail: users.email,
-          profileFirstName: profiles.firstName,
-          profileLastName: profiles.lastName,
+          profileFirstName: profile.firstName,
+          profileLastName: profile.lastName,
         })
         .from(claimsTable)
         .leftJoin(users, eq(claimsTable.userId, users.id))
-        .leftJoin(profiles, eq(profiles.userId, users.id))
+        .leftJoin(profile, eq(profile.userId, users.id))
         .where(whereClause)
         .orderBy(orderBy)
         .limit(limit)
