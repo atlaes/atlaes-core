@@ -3,13 +3,14 @@
  * the friend's e-mail address or account, given together with the code.
  */
 import { randomBytes } from 'crypto';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   friendCodes,
   friendReferrals,
   type FriendReferral,
 } from '../../drizzle/schema/friend-referrals';
+import { claimsTable } from '../../drizzle/schema/claims';
 import { leads } from '../../drizzle/schema/leads';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
@@ -21,9 +22,13 @@ import {
 } from '../../utils/friend-referral-rules';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { OpsSettingsService } from '../ops-settings';
+import { partnerDef } from '../partner-attribution';
 import { recordServiceEvent } from '../service-events';
+import { guarded } from '../staff-tasks/guarded';
 import type { Executor } from '../staff-tasks/store';
 import { firstOrderAt, gprClaimsOf } from './facts';
+import { friendIntroductionsOfClaims } from './on-record';
+import { reportToPartners } from './partner-join';
 
 export class FriendReferralError extends Error {
   constructor(
@@ -67,9 +72,9 @@ export interface NewIntroduction {
   createdBy?: string | null;
 }
 
-/** The figures count an introduction once it is confirmed. */
-const recordMade = (tx: Executor, row: FriendReferral) =>
-  recordServiceEvent(
+/** An introduction counts from now on: for the figures and the partners. */
+async function recordMade(tx: Executor, row: FriendReferral): Promise<void> {
+  await recordServiceEvent(
     {
       event: 'referral_made',
       key: `friend:${row.id}`,
@@ -82,6 +87,43 @@ const recordMade = (tx: Executor, row: FriendReferral) =>
     },
     tx as typeof db
   );
+  await flagPartnerClaims(tx, row);
+}
+
+/**
+ * The person has claims that carry a partner already: a manager of the
+ * partner side decides. A problem there never stops the introduction; the
+ * partner report reads on-record.ts by itself.
+ */
+const flagPartnerClaims = (
+  exec: Executor,
+  i: Pick<FriendReferral, 'id' | 'friendUserId' | 'friendEmail'>
+): Promise<void> =>
+  guarded(exec, 'friend and partner', { referralId: i.id }, async (tx) => {
+    const claims: { id: string; partner: string | null }[] = await tx
+      .select({ id: claimsTable.id, partner: claimsTable.partner })
+      .from(claimsTable)
+      .innerJoin(users, eq(users.id, claimsTable.userId))
+      .where(
+        and(
+          isNotNull(claimsTable.partner),
+          i.friendUserId
+            ? eq(users.id, i.friendUserId)
+            : eq(sql`lower(${users.email})`, i.friendEmail)
+        )
+      );
+    const friends = await friendIntroductionsOfClaims(
+      claims.map((c) => c.id),
+      tx
+    );
+    for (const { id, partner } of claims)
+      if (friends.get(id)?.blocksPartner)
+        // The words of the partner side, so one conflict is reported once.
+        await reportToPartners(tx, {
+          claimId: id,
+          reason: `A friend's referral is on record too; the claim has ${partnerDef(partner)?.label ?? partner}`,
+        });
+  });
 
 /**
  * The person themself gave the code in their own account, or staff vouch
@@ -285,7 +327,7 @@ export async function linkFriends(): Promise<number> {
   for (const r of open) {
     if (!r.friend) continue;
     const self = r.friend === r.referrerId;
-    await db
+    const [row]: FriendReferral[] = await db
       .update(friendReferrals)
       .set({
         friendUserId: r.friend,
@@ -298,7 +340,9 @@ export async function linkFriends(): Promise<number> {
       })
       .where(
         and(eq(friendReferrals.id, r.id), isNull(friendReferrals.friendUserId))
-      );
+      )
+      .returning();
+    if (row?.confirmedAt && !self) await flagPartnerClaims(db, row);
     linked += 1;
   }
   return linked;

@@ -19,6 +19,7 @@ import {
   REWARD_CENTS,
   REWARD_CURRENCY,
   isOpenReward,
+  type EndedApproval,
   type HoldReason,
 } from '../../utils/friend-referral-rules';
 import { isMissingTable } from '../../utils/missing-table';
@@ -30,7 +31,7 @@ import {
   openForSource,
   type Executor,
 } from '../staff-tasks/store';
-import { earnedReward, introductionsOf } from './facts';
+import { earnedReward, introductionsOf, refundGoneAt } from './facts';
 import {
   FriendReferralError,
   addIntroduction,
@@ -41,7 +42,10 @@ import {
 
 const rewardKey = (id: string) => `friend_reward:${id}`;
 
-/** Open until the reward is declined, or approved and settled outside. */
+/**
+ * Open until the reward is declined, or approved and settled outside; again
+ * open while a paid reward waits for the decision on getting it back.
+ */
 export function syncRewardTask(
   exec: Executor,
   rewardId: string,
@@ -52,7 +56,8 @@ export function syncRewardTask(
       .select()
       .from(friendRewards)
       .where(eq(friendRewards.id, rewardId));
-    if (!r || r.status === 'declined' || r.settledOn) {
+    const goneAfterwards = r?.recovery === 'open';
+    if (!r || r.status === 'declined' || (r.settledOn && !goneAfterwards)) {
       await closeForSource(
         tx,
         { dedupeKeys: [rewardKey(rewardId)] },
@@ -65,12 +70,14 @@ export function syncRewardTask(
       dedupeKey: rewardKey(r.id),
       source: { type: 'friend_reward', id: r.id },
       claimId: r.claimId,
-      title:
-        r.status === 'approved'
+      title: goneAfterwards
+        ? 'Friend referral: get the reward back?'
+        : r.status === 'approved'
           ? 'Friend referral: credit note and transfer'
           : 'Decide on a friend referral reward',
-      detail:
-        r.status === 'approved'
+      detail: goneAfterwards
+        ? `The reward was paid on ${r.settledOn}, and the refund it was for is gone. Decide under Friend referrals whether the referrer pays it back.`
+        : r.status === 'approved'
           ? 'Approved. Make the credit note and the transfer outside the platform, then record the day under Friend referrals.'
           : r.status === 'held'
             ? `Held: ${r.holdReasons.map((h) => HOLD_REASONS[h]).join('; ')}. The claim goes on as usual.`
@@ -154,6 +161,13 @@ export async function changedSinceApproval(
     : ['two_referrers'];
 }
 
+const endOf = (r: FriendReward): EndedApproval => ({
+  at: new Date().toISOString(),
+  approvedAt: r.decidedAt?.toISOString() ?? null,
+  approvedBy: r.decidedBy,
+  note: r.decisionNote,
+});
+
 /**
  * An approved reward that is not recorded as paid goes back to the manager
  * when the refund was taken back or something new speaks against it.
@@ -167,6 +181,10 @@ async function recheckApproval(
   const changed = await changedSinceApproval(tx, r);
   if (!changed.length) return true;
   await refresh(tx, r, actorId);
+  await tx
+    .update(friendRewards)
+    .set({ endedApproval: endOf(r) })
+    .where(eq(friendRewards.id, r.id));
   await audit(
     tx,
     actorId,
@@ -341,6 +359,7 @@ export async function approveReward(
         decidedAt: now,
         decidedBy: actorId,
         decisionNote: input.note,
+        endedApproval: null,
         updatedAt: now,
       })
       .where(eq(friendRewards.id, id));
@@ -380,7 +399,7 @@ async function change(
   action: string,
   note: string | null,
   allowed: (r: FriendReward) => string | null,
-  set: Partial<FriendReward>,
+  setOf: Partial<FriendReward> | ((r: FriendReward) => Partial<FriendReward>),
   /** Only while the approval stands; otherwise the reward is held now. */
   needsApproval = false
 ): Promise<void> {
@@ -391,6 +410,7 @@ async function change(
     if (refused) throw new FriendReferralError(refused);
     // Returned, not thrown: that the reward is held now has to stay.
     if (needsApproval && !(await recheckApproval(tx, r, actorId))) return true;
+    const set = typeof setOf === 'function' ? setOf(r) : setOf;
     await tx
       .update(friendRewards)
       .set({ ...set, updatedAt: new Date() })
@@ -419,12 +439,13 @@ export const declineReward = (id: string, note: string, actorId: string) =>
         : r.status === 'declined'
           ? 'This reward was decided already.'
           : null,
-    {
+    (r) => ({
       status: 'declined',
       decidedAt: new Date(),
       decidedBy: actorId,
       decisionNote: note,
-    }
+      ...(r.status === 'approved' ? { endedApproval: endOf(r) } : {}),
+    })
   );
 
 /** A refusal was a mistake: checked again from the records. */
@@ -479,6 +500,120 @@ export async function settleReward(
     true
   );
 }
+
+/**
+ * Can a transfer still be recorded that was made before the refund was
+ * gone? Only under an approval that ended without a payment on record, and
+ * only while the refund is gone: otherwise it is approved again first.
+ * `goneOn`: the day the cancellation was recorded.
+ */
+export async function latePayment(
+  tx: Executor,
+  r: FriendReward
+): Promise<{ approvedOn: string | null; goneOn: string } | null> {
+  const ended = r.endedApproval;
+  if (!ended || r.settledOn || r.status === 'approved') return null;
+  if (r.friendUserId && (await earnedReward(tx, r.friendUserId))?.best)
+    return null;
+  const approvedAt = ended.approvedAt ? new Date(ended.approvedAt) : null;
+  const noticed = new Date(ended.at);
+  const gone = r.claimId
+    ? await refundGoneAt(tx, r.claimId, approvedAt ?? noticed)
+    : null;
+  return {
+    approvedOn: approvedAt && todayBerlin(approvedAt),
+    goneOn: todayBerlin(gone ?? noticed),
+  };
+}
+
+export interface LatePayment {
+  settledOn: string;
+  reason: string;
+  /** Needed when the day is not before the cancellation. */
+  madeAnyway: string | null;
+}
+
+/** The reward was really paid; a manager decides next on getting it back. */
+export async function recordLatePayment(
+  id: string,
+  input: LatePayment,
+  actorId: string
+): Promise<void> {
+  if (!isIsoDate(input.settledOn) || input.settledOn > todayBerlin(new Date()))
+    throw new FriendReferralError('Enter the day of the transfer', 400);
+  await db.transaction(async (tx) => {
+    const r = await lockReward(tx, id);
+    if (!r) throw new FriendReferralError('Reward not found', 404);
+    if (r.settledOn)
+      throw new FriendReferralError('This reward is recorded as paid already.');
+    const late = await latePayment(tx, r);
+    if (!late)
+      throw new FriendReferralError(
+        'This is only for a transfer made under an approval that ended because the refund is gone. Otherwise approve the reward and record it as paid.'
+      );
+    const before = input.settledOn < late.goneOn;
+    if (!before && !input.madeAnyway)
+      throw new FriendReferralError(
+        `The cancellation was recorded on ${late.goneOn}. Confirm in words that the transfer was made anyway.`,
+        400
+      );
+    const ended = r.endedApproval as EndedApproval;
+    const now = new Date();
+    await tx
+      .update(friendRewards)
+      .set({
+        status: 'approved',
+        decidedAt: ended.approvedAt ? new Date(ended.approvedAt) : null,
+        // Null when that account was deleted since.
+        decidedBy: sql`(select u.id from ${users} u where u.id = ${ended.approvedBy}::uuid)`,
+        decisionNote: ended.note,
+        settledOn: input.settledOn,
+        settledBy: actorId,
+        settledNote: [
+          input.reason,
+          before ? null : `Made anyway: ${input.madeAnyway}`,
+        ]
+          .filter(Boolean)
+          .join(' '),
+        recovery: 'open',
+        updatedAt: now,
+      })
+      .where(eq(friendRewards.id, id));
+    await audit(tx, actorId, 'friend_reward_paid_late', 'friend_reward', id, {
+      from: r.status,
+      settledOn: input.settledOn,
+      goneOn: late.goneOn,
+      reason: input.reason,
+      madeAnyway: before ? null : input.madeAnyway,
+      approval: ended,
+      decisionBefore: r.decisionNote,
+    });
+    await syncRewardTask(tx, id, actorId);
+  });
+}
+
+/** Whether the referrer pays it back; that happens outside the platform. */
+export const decideRecovery = (
+  id: string,
+  input: { decision: 'get_back' | 'keep'; note: string },
+  actorId: string
+) =>
+  change(
+    id,
+    actorId,
+    `friend_reward_${input.decision}`,
+    input.note,
+    (r) =>
+      r.recovery === 'open'
+        ? null
+        : 'There is nothing to decide on this reward.',
+    {
+      recovery: input.decision,
+      recoveryNote: input.note,
+      recoveryBy: actorId,
+      recoveryAt: new Date(),
+    }
+  );
 
 // ---------------------------------------------------------- introductions
 

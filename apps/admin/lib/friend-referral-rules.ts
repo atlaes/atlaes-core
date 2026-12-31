@@ -59,12 +59,26 @@ export const eur = (cents: number) =>
     maximumFractionDigits: 2,
   })}`;
 
-type Facts = { status: RewardStatus; settled: unknown };
+type Facts = {
+  status: RewardStatus;
+  settled: unknown;
+  /** Set while an earlier transfer can still be recorded. */
+  late?: { goneOn: string } | null;
+  recovery?: { state: 'open' | 'get_back' | 'keep' } | null;
+};
+
+export const RECOVERY_TEXT = {
+  open: 'Not decided yet',
+  get_back: 'The referrer pays it back',
+  keep: 'The referrer keeps it',
+} as const;
 
 export function rewardState(r: Facts): {
   text: string;
   tone: 'wait' | 'bad' | 'good' | 'info' | 'neutral';
 } {
+  if (r.recovery?.state === 'open')
+    return { text: 'Paid, but the refund is gone: decide', tone: 'bad' };
   if (r.status === 'held') return { text: 'Held', tone: 'bad' };
   if (r.status === 'review') return { text: 'Waiting for you', tone: 'wait' };
   if (r.status === 'declined') return { text: 'Declined', tone: 'neutral' };
@@ -73,12 +87,21 @@ export function rewardState(r: Facts): {
     : { text: 'Approved, not paid yet', tone: 'info' };
 }
 
-export type RewardAction = 'approve' | 'decline' | 'settle' | 'reopen';
+export type RewardAction =
+  | 'approve'
+  | 'decline'
+  | 'settle'
+  | 'reopen'
+  | 'late'
+  | 'get_back'
+  | 'keep';
 
 export function rewardActions(r: Facts): RewardAction[] {
+  if (r.recovery?.state === 'open') return ['get_back', 'keep'];
+  const late: RewardAction[] = r.late ? ['late'] : [];
   if (r.status === 'review' || r.status === 'held')
-    return ['approve', 'decline'];
-  if (r.status === 'declined') return ['reopen'];
+    return ['approve', 'decline', ...late];
+  if (r.status === 'declined') return ['reopen', ...late];
   return r.settled ? [] : ['settle', 'decline'];
 }
 
@@ -94,6 +117,9 @@ export const actionLabel = (
         decline: 'Decline',
         settle: 'Record as paid',
         reopen: 'Open again',
+        late: 'It was paid before the cancellation',
+        get_back: 'Get the reward back',
+        keep: 'Leave it with the referrer',
       }[action];
 
 /** Null: the list is complete. */
@@ -102,15 +128,33 @@ export const cutText = (shown: number, total: number): string | null =>
     ? `Only the newest ${shown} of ${total} rewards are shown here.`
     : null;
 
+/** The transfer is not from before the cancellation: say that it was made. */
+export const needsConfirmation = (
+  late: { goneOn: string } | null | undefined,
+  day: string
+): boolean => !!late && !!day && day >= late.goneOn;
+
 /** Null: the form can be sent. */
 export function missingFor(
   action: RewardAction,
-  reward: { holdReasons: HoldReason[] },
-  form: { note: string; partnerNotPaid: boolean; day: string }
+  reward: { holdReasons: HoldReason[]; late?: { goneOn: string } | null },
+  form: {
+    note: string;
+    partnerNotPaid: boolean;
+    day: string;
+    madeAnyway?: string;
+  }
 ): string | null {
   if (action === 'settle') return form.day ? null : 'Enter the day.';
+  if (action === 'late' && !form.day) return 'Enter the day.';
   const needsNote = action !== 'approve' || reward.holdReasons.length > 0;
   if (needsNote && form.note.trim().length < 3) return 'Write the reason.';
+  if (
+    action === 'late' &&
+    needsConfirmation(reward.late, form.day) &&
+    (form.madeAnyway ?? '').trim().length < 3
+  )
+    return 'Confirm in words that it was made anyway.';
   if (
     action === 'approve' &&
     reward.holdReasons.includes('partner') &&

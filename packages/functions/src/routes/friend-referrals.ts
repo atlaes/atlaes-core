@@ -22,6 +22,9 @@
  *      POST /rewards/:id/decline, /reopen  { note }; decline also takes an
  *                                       approval back until it is paid
  *      POST /rewards/:id/settle         { settledOn, note }
+ *      POST /rewards/:id/late-payment   { settledOn, reason, madeAnyway } a
+ *                                       transfer from before the refund was gone
+ *      POST /rewards/:id/recovery       { decision: get_back|keep, note }
  *      POST /rewards/:id/bank-details   logged; a POST, so nothing caches it
  *
  * The code on the public forms comes in with routes/auth.ts and
@@ -47,7 +50,9 @@ import {
 } from '../services/friend-referrals/introductions';
 import {
   approveReward,
+  decideRecovery,
   declineReward,
+  recordLatePayment,
   recordByStaff,
   reopenReward,
   reportConflict,
@@ -290,6 +295,41 @@ adminFriends.post(
       param(c, 'id'),
       z
         .object({ settledOn: z.string(), note: optionalText })
+        .parse(await json(c)),
+      me(c)
+    )
+  )
+);
+adminFriends.post(
+  '/rewards/:id/late-payment',
+  ...rewardId,
+  answer(async (c) =>
+    recordLatePayment(
+      param(c, 'id'),
+      z
+        .object({
+          settledOn: z.string(),
+          reason: text('Write the reason'),
+          madeAnyway: optionalText.pipe(
+            text('Write that the transfer was made anyway').nullable()
+          ),
+        })
+        .parse(await json(c)),
+      me(c)
+    )
+  )
+);
+adminFriends.post(
+  '/rewards/:id/recovery',
+  ...rewardId,
+  answer(async (c) =>
+    decideRecovery(
+      param(c, 'id'),
+      z
+        .object({
+          decision: z.enum(['get_back', 'keep']),
+          note: text('Write the reason'),
+        })
         .parse(await json(c)),
       me(c)
     )

@@ -6,17 +6,21 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   FRIENDS_KEY,
   approveReward,
+  decideRecovery,
   decideReward,
   getRewardBankDetails,
+  recordLatePayment,
   settleReward,
   type Reward,
 } from '@/lib/friend-referrals-api';
 import {
   BANK_TEXT,
   HOLD_TEXT,
+  RECOVERY_TEXT,
   eur,
   actionLabel,
   missingFor,
+  needsConfirmation,
   rewardActions,
   rewardState,
   type RewardAction,
@@ -36,7 +40,7 @@ import {
   inputClass,
 } from '@/components/ui';
 
-const EMPTY = { note: '', partnerNotPaid: false, day: '' };
+const EMPTY = { note: '', partnerNotPaid: false, day: '', madeAnyway: '' };
 
 export function FriendRewardRow({ r }: { r: Reward }) {
   const queryClient = useQueryClient();
@@ -56,6 +60,14 @@ export function FriendRewardRow({ r }: { r: Reward }) {
           partnerNotPaid: form.partnerNotPaid,
         });
       if (what === 'settle') return settleReward(r.id, form.day, note || null);
+      if (what === 'late')
+        return recordLatePayment(r.id, {
+          settledOn: form.day,
+          reason: note,
+          madeAnyway: form.madeAnyway.trim() || null,
+        });
+      if (what === 'get_back' || what === 'keep')
+        return decideRecovery(r.id, what, note);
       return decideReward(r.id, what, note);
     },
     onSuccess: () => {
@@ -157,6 +169,20 @@ export function FriendRewardRow({ r }: { r: Reward }) {
               .join(', ')}
           />
         )}
+        {r.recovery && (
+          <Fact
+            wide
+            label="Getting it back"
+            value={[
+              RECOVERY_TEXT[r.recovery.state],
+              r.recovery.at && formatDate(r.recovery.at, true),
+              r.recovery.by,
+              r.recovery.note,
+            ]
+              .filter(Boolean)
+              .join(', ')}
+          />
+        )}
       </dl>
       {rows ? (
         <div className="space-y-2">
@@ -191,10 +217,14 @@ export function FriendRewardRow({ r }: { r: Reward }) {
       )}
       {action ? (
         <div className="max-w-md space-y-3">
-          {action === 'settle' && (
+          {(action === 'settle' || action === 'late') && (
             <Field
               label="Day of the transfer"
-              hint="Credit note and transfer are made outside the platform. This only records it."
+              hint={
+                action === 'late' && r.late
+                  ? `Only for a transfer that was really made. The cancellation of the refund was recorded on ${formatDate(r.late.goneOn)}.`
+                  : 'Credit note and transfer are made outside the platform. This only records it.'
+              }
             >
               <input
                 type="date"
@@ -219,6 +249,18 @@ export function FriendRewardRow({ r }: { r: Reward }) {
               onChange={(e) => setForm({ ...form, note: e.target.value })}
             />
           </Field>
+          {action === 'late' && needsConfirmation(r.late, form.day) && (
+            <Field label="This day is not before the cancellation. Confirm in words that the transfer was made anyway">
+              <textarea
+                rows={2}
+                className={inputClass}
+                value={form.madeAnyway}
+                onChange={(e) =>
+                  setForm({ ...form, madeAnyway: e.target.value })
+                }
+              />
+            </Field>
+          )}
           {action === 'approve' && r.holdReasons.includes('partner') && (
             <label className="flex items-start gap-2 text-sm text-gray-900">
               <input

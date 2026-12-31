@@ -7,6 +7,7 @@ import {
   cutText,
   eur,
   missingFor,
+  needsConfirmation,
   rewardActions,
   rewardState,
 } from '../../../../apps/admin/lib/friend-referral-rules';
@@ -47,6 +48,37 @@ describe('friend referral screens', () => {
     const paid = { status: 'approved' as const, settled: {} };
     expect(rewardActions(paid)).toEqual([]);
     expect(rewardState(paid).tone).toBe('good');
+  });
+
+  it('record a transfer from before the cancellation, then decide', () => {
+    const late = { goneOn: '2027-01-10' };
+    const held = { status: 'held' as const, settled: null, late };
+    expect(rewardActions(held)).toEqual(['approve', 'decline', 'late']);
+    expect(rewardActions({ ...held, status: 'declined' })).toEqual([
+      'reopen',
+      'late',
+    ]);
+    const paid = {
+      status: 'approved' as const,
+      settled: {},
+      recovery: { state: 'open' as const },
+    };
+    expect(rewardActions(paid)).toEqual(['get_back', 'keep']);
+    expect(rewardState(paid).tone).toBe('bad');
+    expect(rewardActions({ ...paid, recovery: { state: 'keep' } })).toEqual([]);
+
+    expect(needsConfirmation(late, '2027-01-09')).toBe(false);
+    expect(needsConfirmation(late, '2027-01-10')).toBe(true);
+    const r = { holdReasons: ['refund_gone' as const], late };
+    const form = { note: 'By hand', partnerNotPaid: false, day: '' };
+    expect(missingFor('late', r, form)).toMatch(/day/);
+    expect(missingFor('late', r, { ...form, day: '2027-01-09' })).toBeNull();
+    const after = { ...form, day: '2027-01-10' };
+    expect(missingFor('late', r, after)).toMatch(/words/);
+    expect(
+      missingFor('late', r, { ...after, madeAnyway: 'It was' })
+    ).toBeNull();
+    expect(missingFor('keep', r, { ...form, note: '' })).toMatch(/reason/);
   });
 
   it('ask for the reason and the partner check of a held reward', () => {

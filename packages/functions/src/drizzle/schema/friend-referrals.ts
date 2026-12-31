@@ -10,9 +10,11 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import type {
+  EndedApproval,
   FriendEntry,
   FriendRewardStatus,
   HoldReason,
+  Recovery,
 } from '../../utils/friend-referral-rules';
 import { claimsTable } from './claims';
 import { payoutReleases } from './payout';
@@ -130,6 +132,16 @@ export const friendRewards = shared.table(
     settledOn: varchar('settled_on', { length: 10 }),
     settledBy: staff('settled_by'),
     settledNote: text('settled_note'),
+    /**
+     * The last approval, once it ended before the payment was recorded. A
+     * transfer that was made under it can still be recorded.
+     */
+    endedApproval: jsonb('ended_approval').$type<EndedApproval>(),
+    /** Paid, and the refund is gone: does the referrer pay it back? */
+    recovery: varchar('recovery', { length: 10 }).$type<Recovery>(),
+    recoveryNote: text('recovery_note'),
+    recoveryBy: staff('recovery_by'),
+    recoveryAt: at('recovery_at'),
     updatedAt: at('updated_at').notNull().defaultNow(),
   },
   (t) => ({

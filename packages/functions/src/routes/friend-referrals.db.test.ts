@@ -1,6 +1,6 @@
 /** Friend referrals (0151) through the routes, against PostgreSQL. */
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import {
@@ -26,8 +26,9 @@ import {
 } from '../services/friend-referrals/introductions';
 import {
   friendIntroductionOfClaim,
-  friendRewardOfClaim,
-} from '../services/friend-referrals/views';
+  friendIntroductionsOfClaims,
+} from '../services/friend-referrals/on-record';
+import * as partnerJoin from '../services/friend-referrals/partner-join';
 import { PrivacyRequestsService } from '../services/privacy/requests';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import { clearOpsSettingsCache } from '../services/ops-settings';
@@ -483,7 +484,9 @@ describe('the reward', () => {
     await evaluateRewards();
     const reward = await rewardOf(f.id);
     expect(reward).toMatchObject({ status: 'held', holdReasons: ['partner'] });
-    expect(await friendRewardOfClaim(f.claimId)).toBe('held');
+    expect((await friendIntroductionOfClaim(f.claimId))?.state).toBe(
+      'undecided'
+    );
     expect(
       await db.select().from(claimsTable).where(eq(claimsTable.id, f.claimId))
     ).toEqual(before);
@@ -852,7 +855,7 @@ describe('an address somebody else entered', () => {
     await evaluateRewards();
     expect((await rewardOf(friend.id)).referrerId).toBe(r.id);
     expect(await friendIntroductionOfClaim(f.claimId)).toMatchObject({
-      reward: 'review',
+      state: 'undecided',
     });
   });
 
@@ -1005,18 +1008,328 @@ describe('what a manager looks at', () => {
   });
 });
 
-it('a friend on record is known long before the refund', async () => {
-  const r = await referrer();
-  const draft = await t.draft();
-  await call(draft.user, 'POST', '/account/code', { code: r.code });
-  expect(await friendRewardOfClaim(draft.claimId)).toBeNull();
-  expect(await friendIntroductionOfClaim(draft.claimId)).toMatchObject({
-    reward: null,
-    settledOn: null,
-    orderUnclear: false,
+describe('a friend on record, for the partner side', () => {
+  const introduced = async () => {
+    const r = await referrer();
+    const friend = await t.newUser();
+    await call(friend, 'POST', '/account/code', { code: r.code });
+    return friend;
+  };
+
+  it('is known long before the refund', async () => {
+    const r = await referrer();
+    const draft = await t.draft();
+    await call(draft.user, 'POST', '/account/code', { code: r.code });
+    expect(await friendIntroductionOfClaim(draft.claimId)).toMatchObject({
+      state: 'running',
+      blocksPartner: true,
+      settledOn: null,
+      orderUnclear: false,
+    });
+    const nobody = await t.draft();
+    expect(await friendIntroductionOfClaim(nobody.claimId)).toBeNull();
   });
-  const nobody = await t.draft();
-  expect(await friendIntroductionOfClaim(nobody.claimId)).toBeNull();
+
+  it('says when no reward can arise, so the partner counts', async () => {
+    const friend = await introduced();
+    const small = await finished(friend, 5000);
+    await evaluateRewards();
+    const state = async (id: string) => {
+      const f = await friendIntroductionOfClaim(id);
+      return [f?.state, f?.blocksPartner];
+    };
+    expect(await state(small.claimId)).toEqual(['no_reward', false]);
+    // A second order can still earn one; a draft beside it is no order.
+    const [second] = await db
+      .insert(claimsTable)
+      .values({
+        userId: friend.id,
+        claimType: 'own_refund',
+        caseType: 'drv_refund',
+        status: 'draft',
+      } as never)
+      .returning();
+    expect(await state(small.claimId)).toEqual(['no_reward', false]);
+    expect(await state(second.id)).toEqual(['running', true]);
+    await db
+      .update(claimsTable)
+      .set({ status: 'submitted', submittedAt: new Date() })
+      .where(eq(claimsTable.id, second.id));
+    expect(await state(small.claimId)).toEqual(['running', true]);
+    await db
+      .update(claimsTable)
+      .set({ status: 'rejected' })
+      .where(eq(claimsTable.id, second.id));
+    expect(await state(second.id)).toEqual(['no_reward', false]);
+    // Money that did not arrive is not the end of the refund.
+    await db
+      .update(payoutReleases)
+      .set({ receiptStatus: 'not_received' })
+      .where(eq(payoutReleases.id, small.releaseId));
+    expect(await state(small.claimId)).toEqual(['running', true]);
+  });
+
+  it('follows the reward', async () => {
+    const manager = await staff('manager');
+    const friend = await introduced();
+    const { claimId } = await finished(friend, 9000);
+    const now = () => friendIntroductionOfClaim(claimId);
+    // Complete and high enough, the daily job has not run yet.
+    expect(await now()).toMatchObject({ state: 'running' });
+    await evaluateRewards();
+    expect(await now()).toMatchObject({
+      state: 'undecided',
+      blocksPartner: true,
+    });
+    const { id } = await rewardOf(friend.id);
+    await act(manager, id, 'approve', seen());
+    expect(await now()).toMatchObject({
+      state: 'approved',
+      blocksPartner: true,
+    });
+    await act(manager, id, 'decline', { note: 'A partner came first' });
+    expect(await now()).toMatchObject({
+      state: 'declined',
+      blocksPartner: false,
+    });
+  });
+
+  it('reads through the transaction of the caller', async () => {
+    const friend = await introduced();
+    await db
+      .transaction(async (tx: any) => {
+        const [claim] = await tx
+          .insert(claimsTable)
+          .values({
+            userId: friend.id,
+            claimType: 'own_refund',
+            caseType: 'drv_refund',
+          } as never)
+          .returning();
+        expect(await friendIntroductionOfClaim(claim.id, tx)).toMatchObject({
+          state: 'running',
+        });
+        // Before the migration: nothing on record, and the caller goes on.
+        await tx.execute(
+          sql`alter table shared.friend_referrals rename to friend_referrals_gone`
+        );
+        expect(await friendIntroductionOfClaim(claim.id, tx)).toBeNull();
+        expect(
+          await tx
+            .select()
+            .from(claimsTable)
+            .where(eq(claimsTable.id, claim.id))
+        ).toHaveLength(1);
+        throw new Error('undo');
+      })
+      .catch((e: Error) => {
+        if (e.message !== 'undo') throw e;
+      });
+  });
+
+  it('answers for many claims with the same number of queries', async () => {
+    const [a, b] = [await introduced(), await introduced()];
+    const ids = [
+      (await finished(a, 5000)).claimId,
+      (await finished(b, 9000)).claimId,
+      (await finished(await t.newUser(), 9000)).claimId,
+    ];
+    const queries = async (asked: string[]) => {
+      let n = 0;
+      const counting = (tx: any): any =>
+        new Proxy(tx, {
+          get: (o, k) => {
+            if (k === 'select') n += 1;
+            if (k === 'transaction')
+              return (f: any) => o.transaction((x: any) => f(counting(x)));
+            const v = o[k];
+            return typeof v === 'function' ? v.bind(o) : v;
+          },
+        });
+      const found = await friendIntroductionsOfClaims(asked, counting(db));
+      return { n, found };
+    };
+    const one = await queries([ids[0]]);
+    const all = await queries(ids);
+    expect(all.n).toBe(one.n);
+    expect(one.n).toBeGreaterThan(0);
+    expect(
+      Object.fromEntries([...all.found].map(([id, f]) => [id, f.state]))
+    ).toEqual({ [ids[0]]: 'no_reward', [ids[1]]: 'running' });
+    expect((await friendIntroductionsOfClaims([])).size).toBe(0);
+  });
+
+  it('is reported when the code comes after the partner', async () => {
+    const told = vi.spyOn(partnerJoin, 'reportToPartners');
+    const r = await referrer();
+    const own = await t.draft();
+    const other = await t.draft();
+    await db
+      .update(claimsTable)
+      .set({ partner: 'phoebe' })
+      .where(eq(claimsTable.id, own.claimId));
+    // Only the address: it claims nothing yet.
+    await introduceByCode({
+      code: r.code,
+      email: own.user.email,
+      entry: 'reminder',
+    });
+    expect(told).not.toHaveBeenCalled();
+    for (const p of [own.user, own.user, other.user])
+      await call(p, 'POST', '/account/code', { code: r.code });
+    expect(told.mock.calls.map(([, hold]) => hold)).toEqual([
+      {
+        claimId: own.claimId,
+        reason: expect.stringMatching(/^A friend's referral .* has PHOEBE/i),
+      },
+    ]);
+    // A problem there does not stop the introduction.
+    told.mockRejectedValueOnce(new Error('down'));
+    const second = await referrer();
+    expect(
+      (await call(own.user, 'POST', '/account/code', { code: second.code }))
+        .status
+    ).toBe(200);
+    told.mockRestore();
+  });
+});
+
+describe('a transfer made before the refund was cancelled', () => {
+  const day = (shift: number) =>
+    todayBerlin(new Date(Date.now() + shift * 86_400_000));
+  /** Approved, then cancelled `ago` days ago, and noticed today. */
+  async function ended(ago = 0) {
+    const a = await approved();
+    await db
+      .update(friendRewards)
+      .set({ decidedAt: new Date(Date.now() - 10 * 86_400_000) })
+      .where(eq(friendRewards.id, a.id));
+    await db
+      .update(payoutReleases)
+      .set({
+        status: 'cancelled',
+        updatedAt: new Date(Date.now() - ago * 86_400_000),
+      })
+      .where(eq(payoutReleases.id, a.f.releaseId));
+    expect((await act(a.manager, a.id, 'settle', settleToday())).status).toBe(
+      409
+    );
+    return a;
+  }
+  const late = (a: { manager: any; id: string }, body: object) =>
+    act(a.manager, a.id, 'late-payment', body);
+
+  it('is recorded with a reason, and then waits for a decision', async () => {
+    const a = await ended(3);
+    expect((await listed(a.manager, a.id)).late).toEqual({
+      approvedOn: day(-10),
+      goneOn: day(-3),
+    });
+    expect((await late(a, { settledOn: day(-5) })).status).toBe(400);
+    expect(
+      (await late(a, { settledOn: day(1), reason: 'Paid by hand' })).status
+    ).toBe(400);
+    expect(
+      (await late(a, { settledOn: day(-5), reason: 'Paid by hand' })).status
+    ).toBe(200);
+    expect(await rewardOf(a.f.id)).toMatchObject({
+      status: 'approved',
+      settledOn: day(-5),
+      settledBy: a.manager.id,
+      settledNote: 'Paid by hand',
+      decidedBy: a.manager.id,
+      recovery: 'open',
+    });
+    // Still a task, also after the daily job, and on the list of open ones.
+    await evaluateRewards();
+    expect(await taskOf(a.id)).toMatchObject({
+      status: 'open',
+      title: 'Friend referral: get the reward back?',
+    });
+    const todo = await call(a.manager, 'GET', '/admin/rewards');
+    expect(todo.body.rewards.map((x: any) => x.id)).toContain(a.id);
+    const row = await listed(a.manager, a.id);
+    expect(row).toMatchObject({ late: null, recovery: { state: 'open' } });
+    expect(row.remarks).toHaveLength(1);
+    expect(
+      (await late(a, { settledOn: day(-5), reason: 'Twice' })).status
+    ).toBe(409);
+
+    const decide = (body: object) => act(a.manager, a.id, 'recovery', body);
+    expect((await decide({ decision: 'keep' })).status).toBe(400);
+    expect(
+      (await decide({ decision: 'get_back', note: 'Asked by phone' })).status
+    ).toBe(200);
+    expect(
+      (await decide({ decision: 'keep', note: 'Changed my mind' })).status
+    ).toBe(409);
+    expect((await taskOf(a.id)).status).toBe('done');
+    expect(await rewardOf(a.f.id)).toMatchObject({
+      recovery: 'get_back',
+      recoveryNote: 'Asked by phone',
+      recoveryBy: a.manager.id,
+    });
+    const logs = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, a.id));
+    expect(logs.map((l: { action: string }) => l.action)).toEqual(
+      expect.arrayContaining([
+        'friend_reward_paid_late',
+        'friend_reward_get_back',
+      ])
+    );
+  });
+
+  it('needs a confirmation in words when the day is not before it', async () => {
+    const a = await ended(3);
+    const body = { settledOn: day(-3), reason: 'Paid by hand' };
+    const refused = await late(a, body);
+    expect(refused.status).toBe(400);
+    expect(JSON.stringify(refused.body)).toContain(day(-3));
+    expect((await rewardOf(a.f.id)).status).toBe('held');
+    expect((await late(a, { ...body, madeAnyway: 'x' })).status).toBe(400);
+    expect(
+      (await late(a, { ...body, madeAnyway: 'The bank sent it that day' }))
+        .status
+    ).toBe(200);
+    expect((await rewardOf(a.f.id)).settledNote).toBe(
+      'Paid by hand Made anyway: The bank sent it that day'
+    );
+  });
+
+  it('also after the approval was taken back', async () => {
+    const a = await approved();
+    await act(a.manager, a.id, 'decline', { note: 'Taken back' });
+    const body = { settledOn: day(-1), reason: 'Paid by hand' };
+    // The refund is still there: approve it again instead.
+    expect((await late(a, body)).status).toBe(409);
+    await withdraw(a.f);
+    expect((await late(a, body)).status).toBe(200);
+    expect((await rewardOf(a.f.id)).recovery).toBe('open');
+  });
+
+  it('not without an earlier approval, nor by a case manager', async () => {
+    const r = await referrer();
+    const manager = await staff('manager');
+    const f = await referred(r, 9000);
+    await evaluateRewards();
+    const { id } = await rewardOf(f.id);
+    await cancelRefund(f.releaseId);
+    await evaluateRewards();
+    const body = {
+      settledOn: day(-1),
+      reason: 'Paid by hand',
+      madeAnyway: 'Really',
+    };
+    expect((await late({ manager, id }, body)).status).toBe(409);
+    expect((await listed(manager, id)).late).toBeNull();
+    const a = await ended(3);
+    const caseManager = await staff('case_manager');
+    expect((await late({ manager: caseManager, id: a.id }, body)).status).toBe(
+      403
+    );
+  });
 });
 
 it('a privacy request lists the referrals, without the other person', async () => {

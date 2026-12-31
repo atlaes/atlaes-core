@@ -1,5 +1,5 @@
 /** What staff see of friend referrals. */
-import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   friendCodes,
@@ -14,35 +14,27 @@ import { db } from '../../utils/db';
 import {
   MIN_REFUND_CENTS,
   REWARD_CENTS,
-  beforeOrder,
   earlierDay,
   partnerOrder,
-  validIntroductions,
   withoutPlus,
   type PartnerOrder,
 } from '../../utils/friend-referral-rules';
 import { whenTableExists } from '../../utils/missing-table';
-import { PARTNER_REGISTER } from '../partner-attribution';
+import { partnerDef } from '../partner-attribution';
 import { todayBerlin } from '../payout-flow/deadlines';
 import { PayoutReleaseDetailService } from '../payout-flow/release-detail';
 import { bankChoice, signedAccounts } from './account';
-import {
-  firstOrderAt,
-  gprClaimsOf,
-  introductionsOf,
-  partnerSources,
-  peopleOf,
-} from './facts';
+import { introductionsOf, partnerSources, peopleOf } from './facts';
 import { FriendReferralError, audit } from './introductions';
 import {
   APPROVAL_ENDED,
   approvalStands,
   changedSinceApproval,
+  latePayment,
 } from './rewards';
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
-const partnerName = (id: string) =>
-  PARTNER_REGISTER.find((p) => p.id === id)?.label ?? id;
+const partnerName = (id: string) => partnerDef(id)?.label ?? id;
 
 type People = Awaited<ReturnType<typeof peopleOf>>;
 const person = (people: People, id: string | null) =>
@@ -88,7 +80,15 @@ async function remarksOf(
   people: People
 ): Promise<string[]> {
   const out: string[] = [];
-  if (r.status === 'approved' && (await changedSinceApproval(db, r)).length)
+  if (r.recovery === 'open')
+    out.push(
+      `Paid on ${r.settledOn}, and the refund it was for is gone. Decide whether the referrer pays it back.`
+    );
+  else if (
+    !r.recovery &&
+    r.status === 'approved' &&
+    (await changedSinceApproval(db, r)).length
+  )
     out.push(
       r.settledOn
         ? 'The records changed after this reward was paid: the refund was taken back, or something new speaks against it. Decide outside the platform what follows.'
@@ -161,6 +161,7 @@ async function rewardView(r: FriendReward) {
     r.friendUserId,
     r.decidedBy,
     r.settledBy,
+    r.recoveryBy,
     ...intros.flatMap((i) => [i.referrerId, i.friendUserId, i.conflictBy]),
   ]);
   const first = intros.find((i) => i.id === r.referralId);
@@ -215,6 +216,16 @@ async function rewardView(r: FriendReward) {
           note: r.settledNote,
         }
       : null,
+    /** A transfer from before the refund was gone can still be recorded. */
+    late: await latePayment(db, r),
+    recovery: r.recovery
+      ? {
+          state: r.recovery,
+          at: iso(r.recoveryAt),
+          by: r.recoveryBy ? (people.get(r.recoveryBy)?.email ?? null) : null,
+          note: r.recoveryNote,
+        }
+      : null,
   };
 }
 
@@ -225,7 +236,7 @@ export const REWARDS_SHOWN = 200;
 export async function listRewards(filter: RewardFilter) {
   const where =
     filter === 'todo'
-      ? sql`${friendRewards.status} in ('review', 'held') or (${friendRewards.status} = 'approved' and ${friendRewards.settledOn} is null)`
+      ? sql`${friendRewards.status} in ('review', 'held') or (${friendRewards.status} = 'approved' and ${friendRewards.settledOn} is null) or ${friendRewards.recovery} = 'open'`
       : undefined;
   const [{ total }] = await whenTableExists(
     () =>
@@ -341,84 +352,6 @@ export async function claimReferral(claimId: string) {
     partners: [],
     reward: null,
   });
-}
-
-export interface FriendOnRecord {
-  referralId: string;
-  introducedAt: Date;
-  /** Only the day is known. */
-  dayOnly: boolean;
-  /** The introduction is from the day of the order. */
-  orderUnclear: boolean;
-  /** Null until the refund is complete and high enough. */
-  reward: FriendReward['status'] | null;
-  /** The day the reward was paid outside the platform. */
-  settledOn: string | null;
-}
-
-/**
- * For the partner side: did a friend introduce the client of this claim, at
- * any stage of it, also long before a reward exists? Null: nobody did, or
- * the person never confirmed it.
- */
-export async function friendIntroductionOfClaim(
-  claimId: string
-): Promise<FriendOnRecord | null> {
-  return whenTableExists(async () => {
-    const [claim] = await db
-      .select({ userId: claimsTable.userId })
-      .from(claimsTable)
-      .where(eq(claimsTable.id, claimId));
-    if (!claim) return null;
-    const ordered = firstOrderAt(await gprClaimsOf(db, claim.userId));
-    const [first]: FriendReferral[] = validIntroductions(
-      (await introductionsOf(db, claim.userId)) as FriendReferral[],
-      claim.userId,
-      ordered
-    );
-    if (!first) return null;
-    const [reward] = await db
-      .select({
-        status: friendRewards.status,
-        settledOn: friendRewards.settledOn,
-      })
-      .from(friendRewards)
-      .where(eq(friendRewards.friendUserId, claim.userId));
-    return {
-      referralId: first.id,
-      introducedAt: first.introducedAt,
-      dayOnly: first.dayOnly,
-      orderUnclear: beforeOrder(first, ordered) === 'unclear',
-      reward: reward?.status ?? null,
-      settledOn: reward?.settledOn ?? null,
-    };
-  }, null);
-}
-
-/**
- * For the partner side (services/partners.ts does not call it yet): is a
- * friend's reward in question or granted for the client of this claim? Then
- * a commission for the same person needs a look first.
- */
-export async function friendRewardOfClaim(claimId: string) {
-  const [row] = await whenTableExists(
-    () =>
-      db
-        .select({ status: friendRewards.status })
-        .from(friendRewards)
-        .innerJoin(
-          claimsTable,
-          eq(claimsTable.userId, friendRewards.friendUserId)
-        )
-        .where(
-          and(
-            eq(claimsTable.id, claimId),
-            sql`${friendRewards.status} <> 'declined'`
-          )
-        ),
-    []
-  );
-  return row?.status ?? null;
 }
 
 /**

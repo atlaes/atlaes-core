@@ -15,7 +15,11 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
-import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import {
+  claimsTable,
+  contractWithdrawals,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
 import { friendReferrals } from '../../drizzle/schema/friend-referrals';
 import { leads } from '../../drizzle/schema/leads';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
@@ -29,6 +33,7 @@ import {
   MIN_REFUND_CENTS,
   awardedCents,
   beforeOrder,
+  groupBy,
   maybeSamePerson,
   orderUnclear,
   sharesAccount,
@@ -42,12 +47,12 @@ import type { Executor } from '../staff-tasks/store';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
-/** The GPR claims of a person, the oldest first, with how each one ended. */
-export async function gprClaimsOf(tx: Executor, userId: string) {
+/** The GPR claims of a person (or several), the oldest first, with how each one ended. */
+export async function gprClaimsOf(tx: Executor, userId: string | string[]) {
   const rows: { claim: ClaimRow; ended: string | null }[] = await tx
     .select({ claim: claimsTable, ended: sql<string | null>`${endedState}` })
     .from(claimsTable)
-    .where(eq(claimsTable.userId, userId))
+    .where(inArray(claimsTable.userId, [userId].flat()))
     .orderBy(asc(claimsTable.createdAt), asc(claimsTable.id));
   return rows.filter((r) => resolveCaseType(r.claim) === 'drv_refund');
 }
@@ -62,17 +67,13 @@ export function firstOrderAt(claims: GprClaim[]): Date | null {
   return days.length ? new Date(Math.min(...days)) : null;
 }
 
-/** The refund of a claim that is over; null while it is not. */
-export async function finishedRefundCents(
-  tx: Executor,
-  { claim, ended }: GprClaim
-): Promise<number | null> {
-  if (ended && ended !== 'completed') return null;
-  if (isDirectDrvRefund(claim)) {
-    if (ended !== 'completed') return null;
-    return awardedCents(
-      await tx
+/** What the payout tables hold about these claims, in three queries. */
+export async function refundRecordsOf(tx: Executor, claims: GprClaim[]) {
+  const ids = claims.map((c) => c.claim.id);
+  const decisions: (AwardRow & { claimId: string })[] = ids.length
+    ? await tx
         .select({
+          claimId: payoutDecisions.claimId,
           refundAmountEur: payoutDecisions.refundAmountEur,
           awardBasis: payoutDecisions.awardBasis,
           priorAwardEur: payoutDecisions.priorAwardEur,
@@ -80,53 +81,133 @@ export async function finishedRefundCents(
         .from(payoutDecisions)
         .where(
           and(
-            eq(payoutDecisions.claimId, claim.id),
+            inArray(payoutDecisions.claimId, ids),
             isNotNull(payoutDecisions.publishedAt)
           )
         )
         .orderBy(asc(payoutDecisions.receivedAt), asc(payoutDecisions.id))
-    );
-  }
-  const live = await tx
-    .select({
-      amount: payoutReleases.amountReceivedEur,
-      completedAt: payoutReleases.completedAt,
-      receiptStatus: payoutReleases.receiptStatus,
-      stoppedAt: payoutReleases.assignmentStoppedAt,
-    })
-    .from(payoutReleases)
+    : [];
+  const releases: LiveRelease[] = ids.length
+    ? await tx
+        .select({
+          claimId: payoutReleases.claimId,
+          amount: payoutReleases.amountReceivedEur,
+          completedAt: payoutReleases.completedAt,
+          receiptStatus: payoutReleases.receiptStatus,
+          stoppedAt: payoutReleases.assignmentStoppedAt,
+        })
+        .from(payoutReleases)
+        .where(
+          and(
+            inArray(payoutReleases.claimId, ids),
+            ne(payoutReleases.status, 'cancelled')
+          )
+        )
+    : [];
+  const returned: { claimId: string }[] = ids.length
+    ? await tx
+        .select({ claimId: payoutReturns.claimId })
+        .from(payoutReturns)
+        .where(
+          and(
+            inArray(payoutReturns.claimId, ids),
+            isNull(payoutReturns.closedAt)
+          )
+        )
+    : [];
+  return {
+    decisions: groupBy(decisions, (d) => d.claimId),
+    releases: groupBy(releases, (r) => r.claimId),
+    returned: new Set(returned.map((r) => r.claimId)),
+  };
+}
+type AwardRow = Parameters<typeof awardedCents>[0][number];
+interface LiveRelease {
+  claimId: string;
+  amount: string;
+  completedAt: Date | null;
+  receiptStatus: string | null;
+  stoppedAt: Date | null;
+}
+
+/**
+ * `over`: nothing more is expected of this refund. `cents`: what the client
+ * got; null while it is not over, and when there was none.
+ */
+export function refundState(
+  { claim, ended }: GprClaim,
+  records: Awaited<ReturnType<typeof refundRecordsOf>>
+): { over: boolean; cents: number | null } {
+  const open = { over: false, cents: null };
+  if (ended && ended !== 'completed') return { over: true, cents: null };
+  if (isDirectDrvRefund(claim))
+    return ended === 'completed'
+      ? {
+          over: true,
+          cents: awardedCents(records.decisions.get(claim.id) ?? []),
+        }
+      : open;
+  const live = records.releases.get(claim.id) ?? [];
+  if (!live.length) return { over: ended === 'completed', cents: null };
+  // Not received, sent back, or the money may belong to somebody else.
+  if (
+    records.returned.has(claim.id) ||
+    live.some((r) => r.receiptStatus === 'not_received' || !!r.stoppedAt)
+  )
+    return open;
+  if (ended !== 'completed' && live.some((r) => !r.completedAt)) return open;
+  return {
+    over: true,
+    cents: live.reduce((sum, r) => sum + toCents(r.amount), 0),
+  };
+}
+
+/** The refund of a claim that is over; null while it is not. */
+export const finishedRefundCents = async (
+  tx: Executor,
+  claim: GprClaim
+): Promise<number | null> =>
+  refundState(claim, await refundRecordsOf(tx, [claim])).cents;
+
+/**
+ * Since when the records say that the refund of a claim is gone, looking
+ * at what happened after `since`. Null: the records hold no date.
+ */
+export async function refundGoneAt(
+  tx: Executor,
+  claimId: string,
+  since: Date
+): Promise<Date | null> {
+  const [withdrawn] = await tx
+    .select({ at: contractWithdrawals.createdAt })
+    .from(contractWithdrawals)
     .where(
       and(
-        eq(payoutReleases.claimId, claim.id),
-        ne(payoutReleases.status, 'cancelled')
+        eq(contractWithdrawals.claimId, claimId),
+        isNull(contractWithdrawals.notEffectiveAt)
       )
     );
-  if (!live.length) return null;
-  // Not received, or the money may belong to somebody else.
-  if (
-    live.some(
-      (r: { receiptStatus: string | null; stoppedAt: Date | null }) =>
-        r.receiptStatus === 'not_received' || !!r.stoppedAt
-    )
-  )
-    return null;
-  const [cameBack] = await tx
-    .select({ id: payoutReturns.id })
+  const releases: (typeof payoutReleases.$inferSelect)[] = await tx
+    .select()
+    .from(payoutReleases)
+    .where(eq(payoutReleases.claimId, claimId));
+  const returns: { at: Date }[] = await tx
+    .select({ at: payoutReturns.recordedAt })
     .from(payoutReturns)
     .where(
-      and(eq(payoutReturns.claimId, claim.id), isNull(payoutReturns.closedAt))
-    )
-    .limit(1);
-  if (cameBack) return null;
-  if (
-    ended !== 'completed' &&
-    live.some((r: { completedAt: Date | null }) => !r.completedAt)
-  )
-    return null;
-  return live.reduce(
-    (sum: number, r: { amount: string }) => sum + toCents(r.amount),
-    0
-  );
+      and(eq(payoutReturns.claimId, claimId), isNull(payoutReturns.closedAt))
+    );
+  const days = [
+    withdrawn?.at,
+    ...returns.map((r) => r.at),
+    ...releases.flatMap((r) => [
+      // Nothing changes a cancelled release later, as a rule.
+      r.status === 'cancelled' ? r.updatedAt : null,
+      r.receiptStatus === 'not_received' ? r.receiptStatusAt : null,
+      r.assignmentStoppedAt,
+    ]),
+  ].flatMap((d) => (d && d >= since ? [d.getTime()] : []));
+  return days.length ? new Date(Math.min(...days)) : null;
 }
 
 export interface PartnerSource {
@@ -293,10 +374,11 @@ export async function earnedReward(tx: Executor, friendUserId: string) {
   );
   if (!valid.length) return null;
   let best: { claimId: string; refundCents: number } | null = null;
+  const records = await refundRecordsOf(tx, claims);
   for (const c of claims) {
     // A mandate from before the platform is no new client.
     if (c.claim.payoutOnly) continue;
-    const refundCents = await finishedRefundCents(tx, c);
+    const refundCents = refundState(c, records).cents;
     if (refundCents !== null && refundCents >= MIN_REFUND_CENTS && !best)
       best = { claimId: c.claim.id, refundCents };
   }

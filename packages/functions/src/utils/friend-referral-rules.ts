@@ -26,6 +26,17 @@ export type FriendEntry = (typeof FRIEND_ENTRIES)[number];
 
 export type FriendRewardStatus = 'review' | 'held' | 'approved' | 'declined';
 
+export interface EndedApproval {
+  /** When it ended, as an ISO timestamp like the next one. */
+  at: string;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  note: string | null;
+}
+
+/** `open`: a manager still has to decide. */
+export type Recovery = 'open' | 'get_back' | 'keep';
+
 /** Why a reward is held until a manager has looked at it. */
 export const HOLD_REASONS = {
   partner: 'A partner also introduced this person',
@@ -175,6 +186,16 @@ export function sharesAccount(
 export function withoutPlus(email: string): string | null {
   const m = /^([^+@]+)\+[^@]*(@.+)$/.exec(email.trim().toLowerCase());
   return m ? m[1] + m[2] : null;
+}
+
+export function groupBy<T, K>(items: T[], keyOf: (item: T) => K): Map<K, T[]> {
+  const groups = new Map<K, T[]>();
+  for (const item of items) {
+    const known = groups.get(keyOf(item));
+    if (known) known.push(item);
+    else groups.set(keyOf(item), [item]);
+  }
+  return groups;
 }
 
 /** For comparing days as staff read them. */

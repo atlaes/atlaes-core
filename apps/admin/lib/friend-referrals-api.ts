@@ -61,6 +61,13 @@ export interface Reward {
   };
   decision: { at: string; by: string | null; note: string | null } | null;
   settled: { on: string; by: string | null; note: string | null } | null;
+  late: { approvedOn: string | null; goneOn: string } | null;
+  recovery: {
+    state: 'open' | 'get_back' | 'keep';
+    at: string | null;
+    by: string | null;
+    note: string | null;
+  } | null;
 }
 
 export const FRIENDS_KEY = ['admin-friend-referrals'];
@@ -144,6 +151,22 @@ export async function settleReward(
   note: string | null
 ): Promise<void> {
   await apiClient.post(`${BASE}/rewards/${id}/settle`, { settledOn, note });
+}
+
+/** A transfer made before the refund was gone, recorded afterwards. */
+export async function recordLatePayment(
+  id: string,
+  input: { settledOn: string; reason: string; madeAnyway: string | null }
+): Promise<void> {
+  await apiClient.post(`${BASE}/rewards/${id}/late-payment`, input);
+}
+
+export async function decideRecovery(
+  id: string,
+  decision: 'get_back' | 'keep',
+  note: string
+): Promise<void> {
+  await apiClient.post(`${BASE}/rewards/${id}/recovery`, { decision, note });
 }
 
 /** Logged on the server; never cached. */

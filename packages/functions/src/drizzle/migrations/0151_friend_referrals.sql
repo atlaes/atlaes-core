@@ -60,6 +60,12 @@ CREATE TABLE IF NOT EXISTS "shared"."friend_rewards" (
   "settled_on" varchar(10),
   "settled_by" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
   "settled_note" text,
+  -- A transfer made before the refund was cancelled, recorded afterwards.
+  "ended_approval" jsonb,
+  "recovery" varchar(10),
+  "recovery_note" text,
+  "recovery_by" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
+  "recovery_at" timestamp with time zone,
   "updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
