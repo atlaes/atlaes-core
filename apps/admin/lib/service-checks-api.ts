@@ -70,7 +70,8 @@ export interface CheckDetail extends CheckRow {
     by: string | null;
   }[];
   email: { subject: string; body: string };
-  textVersion: string;
+  /** False: the setting is off, the client sees none of this. */
+  clientSees: boolean;
 }
 
 export interface FindingFields {
@@ -96,7 +97,7 @@ export async function getServiceCheck(id: string): Promise<CheckDetail> {
 
 export async function getChecksOfClaim(
   claimId: string
-): Promise<{ checks: CheckRow[]; employers: string[] }> {
+): Promise<{ checks: CheckRow[]; employers: string[]; clientSees: boolean }> {
   const { data } = await apiClient.get(`${BASE}/claims/${claimId}`);
   return data;
 }

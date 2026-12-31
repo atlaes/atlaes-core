@@ -23,17 +23,19 @@ export function OtherRefundsSettingsCard() {
       </h2>
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
         The invitation in the client’s account to have another German pension
-        checked. Checks that are already open stay visible when it is off. No
-        e-mail is sent by either setting.
+        checked. While it is off, clients see nothing of this, not even a check
+        staff opened; those checks and their findings appear when you turn it
+        on. No e-mail is sent by either setting.
       </p>
       <div className="mt-3">
         {settings.isLoading ? (
           <Spinner />
-        ) : value && found?.textVersion ? (
+        ) : value && found?.textVersion && found.emailText ? (
           <Form
             key={JSON.stringify(value)}
             value={value}
             textVersion={found.textVersion}
+            text={found.emailText}
           />
         ) : (
           <ErrorText
@@ -49,9 +51,11 @@ export function OtherRefundsSettingsCard() {
 function Form({
   value,
   textVersion,
+  text,
 }: {
   value: OtherRefundsSetting;
   textVersion: string;
+  text: { subject: string; body: string };
 }) {
   const queryClient = useQueryClient();
   const current = value.emailApproval?.textVersion === textVersion;
@@ -85,6 +89,18 @@ function Form({
         />
         Show the invitation to clients
       </label>
+      <div className="space-y-2 rounded border border-gray-200 p-3">
+        <p className="text-xs text-gray-500">
+          German e-mail to an employer. The platform never sends it; the name
+          and the employer are filled in for the client.
+        </p>
+        <p lang="de" className="font-medium text-gray-900">
+          {text.subject}
+        </p>
+        <p lang="de" className="whitespace-pre-line">
+          {text.body}
+        </p>
+      </div>
       <label className="flex items-start gap-2">
         <input
           type="checkbox"
@@ -92,8 +108,7 @@ function Form({
           checked={approved}
           onChange={(e) => setApproved(e.target.checked)}
         />
-        The German e-mail to an employer is approved: clients can copy it (text{' '}
-        {textVersion})
+        The German e-mail above is approved: clients can copy it
       </label>
       {value.emailApproval && !current && (
         <p className="text-amber-800">

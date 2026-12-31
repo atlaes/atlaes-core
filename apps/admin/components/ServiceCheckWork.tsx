@@ -18,6 +18,7 @@ import {
   OUTCOMES,
   SCHEMES,
   checkState,
+  clientWords,
   emptyFinding,
   findingMissing,
   historyLine,
@@ -68,6 +69,7 @@ export function ServiceCheckWork({
     );
   const state = checkState(c);
   const note = refundNote(c.refund);
+  const words = clientWords(c.clientSees);
   return (
     <div className="max-w-3xl space-y-4">
       <button
@@ -102,6 +104,9 @@ export function ServiceCheckWork({
           {c.directory &&
             ` · Employer directory: ${c.directory.schemes.length ? c.directory.schemes.join(', ') : 'no pension on file'}`}
         </p>
+        {words.note && (
+          <p className="text-sm font-medium text-amber-800">{words.note}</p>
+        )}
         {note && (
           <p
             className={`text-sm ${note.warn ? 'font-medium text-amber-800' : 'text-gray-600'}`}
@@ -117,7 +122,7 @@ export function ServiceCheckWork({
       </Box>
       <Files check={c} />
       {c.findings.length > 0 && (
-        <Box title="Shown to the client">
+        <Box title={words.findings}>
           {c.findings.map((f) => (
             <div key={f.id} className="text-sm">
               <p className="font-medium text-gray-900">
@@ -164,8 +169,8 @@ export function ServiceCheckWork({
       {!c.closed && (
         <Box title="Close the check">
           <p className="text-sm text-gray-600">
-            The client then sees “Check closed”. Close it when nothing is left
-            to do, or when the pension has its own claim.
+            {c.clientSees && 'The client then sees “Check closed”. '}Close it
+            when nothing is left to do, or when the pension has its own claim.
           </p>
           <OneText
             check={c}
@@ -357,7 +362,9 @@ function Finding({ check }: { check: CheckDetail }) {
           variant="primary"
           disabled={!!missing || publish.isPending}
         >
-          {publish.isPending ? 'Publishing…' : 'Show to the client'}
+          {publish.isPending
+            ? 'Publishing…'
+            : clientWords(check.clientSees).publish}
         </Button>
         {(publish.isError || draft.isError) && (
           <ErrorText

@@ -10,7 +10,7 @@ import {
   getChecksOfClaim,
   type CheckScheme,
 } from '@/lib/service-checks-api';
-import { SCHEMES, checkState } from '@/lib/service-check-rules';
+import { SCHEMES, checkState, clientWords } from '@/lib/service-check-rules';
 import { SchemeSelect, useCheckRefresh } from '@/components/ServiceCheckWork';
 import {
   Button,
@@ -39,6 +39,7 @@ export function ServiceChecksCard({
     return wrap(
       <ErrorText error={query.error} fallback="Could not load the checks" />
     );
+  const { note } = clientWords(d.clientSees);
   return wrap(
     <div className="space-y-3 text-sm">
       {d.checks.length ? (
@@ -63,10 +64,12 @@ export function ServiceChecksCard({
       ) : (
         <p className="text-gray-600">No check of another German pension.</p>
       )}
+      {note && <p className="text-amber-800">{note}</p>}
       {creating ? (
         <Create
           claimId={claimId}
           employers={d.employers}
+          clientSees={d.clientSees}
           onClose={() => setCreating(false)}
         />
       ) : (
@@ -81,10 +84,12 @@ export function ServiceChecksCard({
 function Create({
   claimId,
   employers,
+  clientSees,
   onClose,
 }: {
   claimId: string;
   employers: string[];
+  clientSees: boolean;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -108,7 +113,8 @@ function Create({
       }}
     >
       <p className="text-gray-600">
-        One check per pension. The client sees it in their account.
+        One check per pension.
+        {clientSees && ' The client sees it in their account.'}
       </p>
       <Field label="Employer" htmlFor="new-check-employer">
         <input

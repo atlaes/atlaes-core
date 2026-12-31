@@ -108,6 +108,25 @@ export const seenHistoryId = (
   history: Pick<CheckDetail['history'][number], 'id' | 'byClient'>[]
 ): string | null => history.find((h) => h.byClient)?.id ?? null;
 
+/** Until a manager turns the setting on, no client sees anything of this. */
+export function clientWords(clientSees: boolean): {
+  note: string | null;
+  findings: string;
+  publish: string;
+} {
+  return clientSees
+    ? {
+        note: null,
+        findings: 'Shown to the client',
+        publish: 'Show to the client',
+      }
+    : {
+        note: 'The client cannot see this yet: “Other refunds from Germany” is off in Settings. What you publish here appears in their account when a manager turns it on.',
+        findings: 'Findings (the client cannot see them yet)',
+        publish: 'Save the finding',
+      };
+}
+
 /** What staff must know about the refund before they write to the client. */
 export function refundNote(
   r: CheckDetail['refund']
@@ -135,7 +154,7 @@ const ACTIONS: Record<string, string> = {
   files_added: 'Files added',
   help_asked: 'Asked for help',
   next_step_wanted: 'Wants to take the next step',
-  finding_published: 'Finding shown to the client',
+  finding_published: 'Finding published',
   step_recorded: 'Step recorded',
   note: 'Note',
   claim_linked: 'Claim linked',

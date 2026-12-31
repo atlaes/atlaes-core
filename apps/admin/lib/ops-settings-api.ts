@@ -335,6 +335,8 @@ export interface OpsSetting {
   updatedByEmail: string | null;
   /** refund_confirmation: the text an approval is recorded for. */
   textVersion?: string;
+  /** other_refunds: the German e-mail an approval is recorded for. */
+  emailText?: { subject: string; body: string };
 }
 
 export async function getOpsSettings(): Promise<OpsSetting[]> {
