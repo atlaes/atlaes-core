@@ -5,7 +5,8 @@
  *
  *   citizenship         ISO code or English country name
  *   residence           ISO code or English country name
- *   second_citizenship  ISO code or name; anything else (`none`) = left out
+ *   second_citizenship  ISO code or name; anything else (`none`) = left out.
+ *                       Used only with a valid citizenship and residence.
  *   last_month          YYYY-MM, last month of German contributions
  *   german_months       lt60 | 60plus | a whole number of months
  *   local_pension       no | yes-currently | not-any-more
@@ -82,8 +83,10 @@ export function parseCheckPrefill(
   const residence = country(get('residence'));
   if (residence) form.residence = residence;
 
+  // The country screen does not show it, so without both countries it is
+  // left to the visitor.
   const second = country(get('second_citizenship'));
-  if (second && second !== citizenship) {
+  if (second && citizenship && residence && second !== citizenship) {
     form.secondCitizenship = second;
     form.showSecondCitizenship = true;
   }
@@ -135,8 +138,8 @@ export function parseCheckPrefill(
 
 /**
  * The screen a link with both countries opens on; `now` is what the form says
- * by then. A link fills answers in but does not confirm them, so everything beyond
- * the two countries is shown once, filled in, on the work screen (and the
+ * by then. A link fills answers in but does not confirm them, so everything
+ * beyond the two countries is shown once, filled in, on the work screen (and the
  * estimate screen after it), and the visitor's Next decides. Only countries
  * that are refused on their own go to the result, as typed ones do. A country
  * the visitor changed since keeps them where they are.
@@ -150,9 +153,30 @@ export function openingStep(
   if (citizenship !== link.citizenship || residence !== link.residence)
     return 'countries';
   // With a second citizenship the same countries can be fine (India).
-  return countryBlock({ citizenship, residence }) && countryBlock(now)
+  const { secondCitizenship } = link;
+  return countryBlock({ citizenship, residence }) &&
+    countryBlock({ citizenship, residence, secondCitizenship })
     ? 'result'
     : 'work';
+}
+
+/** The link's second citizenship, for the work screen, which shows it. */
+export function secondFromLink(
+  link: CheckPrefill,
+  now: Pick<
+    EligibilityFormData,
+    'citizenship' | 'residence' | 'secondCitizenship'
+  >
+): CheckPrefill {
+  return link.secondCitizenship &&
+    !now.secondCitizenship &&
+    now.citizenship === link.citizenship &&
+    now.residence === link.residence
+    ? {
+        secondCitizenship: link.secondCitizenship,
+        showSecondCitizenship: true,
+      }
+    : {};
 }
 
 /**

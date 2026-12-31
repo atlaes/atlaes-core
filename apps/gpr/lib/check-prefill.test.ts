@@ -4,6 +4,7 @@ import {
   confirmedMonths,
   openingStep,
   parseCheckPrefill,
+  secondFromLink,
   type CheckPrefill,
 } from './check-prefill';
 import { decide } from './eligibility-rules';
@@ -79,9 +80,12 @@ describe('answers in the link', () => {
 
   it('takes a second citizenship and the 60-month answer', () => {
     expect(
-      parse('citizenship=IN&second_citizenship=usa&german_months=60plus')
+      parse(
+        'citizenship=IN&residence=AR&second_citizenship=usa&german_months=60plus'
+      )
     ).toEqual({
       citizenship: 'IN',
+      residence: 'AR',
       secondCitizenship: 'US',
       showSecondCitizenship: true,
       germanMonths: '60plus',
@@ -114,6 +118,31 @@ describe('answers in the link', () => {
     '',
   ])('ignores %s', (q) => {
     expect(parse(q)).toEqual({});
+  });
+
+  it('drops a second citizenship without two valid countries', () => {
+    for (const q of [
+      'citizenship=US',
+      'residence=US',
+      'citizenship=US&residence=Atlantis',
+      'citizenship=ZZ&residence=US',
+    ])
+      expect(
+        parse(q + '&second_citizenship=IT').secondCitizenship
+      ).toBeUndefined();
+  });
+
+  it('hands a second citizenship to the work screen for its own countries', () => {
+    const link = parse('citizenship=US&residence=US&second_citizenship=IT');
+    const now = { citizenship: 'US', residence: 'US', secondCitizenship: '' };
+    expect(secondFromLink(link, now)).toEqual({
+      secondCitizenship: 'IT',
+      showSecondCitizenship: true,
+    });
+    expect(secondFromLink(link, { ...now, residence: 'AR' })).toEqual({});
+    expect(secondFromLink(link, { ...now, secondCitizenship: 'UY' })).toEqual(
+      {}
+    );
   });
 
   it('keeps the current month, the last one that can count', () => {

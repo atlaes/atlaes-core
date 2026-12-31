@@ -47,6 +47,7 @@ import {
   confirmedMonths,
   openingStep,
   parseCheckPrefill,
+  secondFromLink,
   type CheckPrefill,
 } from '@/lib/check-prefill';
 import {
@@ -344,17 +345,23 @@ export function EligibilityProvider({
   // Where "Back" on the result screen returns to.
   const [resultFrom, setResultFrom] = useState(0);
 
-  const updateFormData = useCallback((data: Partial<EligibilityFormData>) => {
-    setFormData((prev) => ({ ...prev, ...data }));
-  }, []);
+  const updateFormData = useCallback(
+    (data: Partial<EligibilityFormData>) => {
+      setFormData((prev) => ({ ...prev, ...data }));
+      // A changed answer outdates the result; the next "Next" decides again.
+      if (stepRef.current < resultIndex) setDecision(null);
+    },
+    [resultIndex]
+  );
 
   const setAttestedStamp = useCallback((v: boolean) => {
     setAttested(v);
     setAttestedAt(v ? new Date().toISOString() : null);
   }, []);
 
-  // The link's answers, once the opening screen can be chosen (below).
+  // The link's answers, and whether the opening screen can be chosen (below).
   const [link, setLink] = useState<CheckPrefill | null>(null);
+  const [linkReady, setLinkReady] = useState(false);
 
   // Prefill from the link: the marketing hero card and partner widgets
   // (lib/check-prefill.ts). The answers are filled in; the visitor confirms
@@ -365,11 +372,18 @@ export function EligibilityProvider({
     captureAttribution();
     const prefill = parseCheckPrefill(window.location.search);
     if (!Object.keys(prefill).length) return;
-    setFormData((prev) => ({ ...prev, ...prefill }));
+    // The second citizenship waits for the screen that shows it.
+    setFormData((prev) => ({
+      ...prev,
+      ...prefill,
+      secondCitizenship: '',
+      showSecondCitizenship: false,
+    }));
     if (!prefill.citizenship || !prefill.residence || isCalc) return;
+    setLink(prefill);
     // The configured service exclusions decide too: wait for them (the
     // defaults apply if they cannot be loaded).
-    void loadServiceExclusions().then(() => setLink(prefill));
+    void loadServiceExclusions().then(() => setLinkReady(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -430,7 +444,7 @@ export function EligibilityProvider({
   // Open a link with both countries. The visitor could use the screen while
   // it loaded, so the answers as they are now count, not those in the link.
   useEffect(() => {
-    if (!link || currentStep !== 0) return;
+    if (!link || !linkReady || currentStep !== 0) return;
     const opening = openingStep(link, answers);
     if (opening === 'result') {
       setDecision(decide(answers));
@@ -439,7 +453,16 @@ export function EligibilityProvider({
     setCurrentStep(steps.indexOf(opening));
     // Once, when the link is ready.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [link]);
+  }, [link, linkReady]);
+
+  // Nothing the visitor cannot see may decide: the link's second citizenship
+  // joins the answers on the work screen, the first time it opens.
+  const secondShown = useRef(false);
+  useEffect(() => {
+    if (!link || step !== 'work' || secondShown.current) return;
+    secondShown.current = true;
+    setFormData((prev) => ({ ...prev, ...secondFromLink(link, prev) }));
+  }, [link, step]);
 
   /**
    * Calculator mode asks M on screen 3, so screen 2 is complete and
@@ -598,11 +621,6 @@ export function EligibilityProvider({
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [steps.length, resultIndex]);
-
-  // A changed answer outdates the result; the next "Next" decides again.
-  useEffect(() => {
-    if (stepRef.current < resultIndex) setDecision(null);
-  }, [formData, resultIndex]);
 
   /** Go to `target` by `back` entries of history when there are that many. */
   const rewindTo = useCallback((target: number, back: number) => {
