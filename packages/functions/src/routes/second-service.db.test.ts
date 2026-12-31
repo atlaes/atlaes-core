@@ -524,7 +524,7 @@ describe('payout e-mails', () => {
   const mails: { to: string; text: string }[] = [];
   beforeAll(() => {
     // A published sample number, not a real account.
-    process.env.ATLAES_IBAN = 'DE75 5121 0800 1245 1261 99';
+    process.env.ATLAES_IBAN = 'DE02 1001 0010 0006 8201 01';
     clearPayoutAccountCache();
     vi.spyOn(send, 'sendRawPayoutEmail').mockImplementation(async (m: any) => {
       mails.push({ to: m.to, text: JSON.stringify(m) });
