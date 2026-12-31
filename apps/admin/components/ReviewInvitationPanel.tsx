@@ -30,6 +30,9 @@ export function ReviewInvitationPanel({ claimId }: { claimId: string }) {
       setOpen(false);
       setNote('');
       queryClient.invalidateQueries({ queryKey: key });
+      queryClient.invalidateQueries({
+        queryKey: ['admin-contact-history', claimId],
+      });
     },
   });
   if (q.isLoading) return <Spinner />;
@@ -51,7 +54,11 @@ export function ReviewInvitationPanel({ claimId }: { claimId: string }) {
           {v.optOut.note}
         </p>
       )}
-      {!open ? (
+      {v.optOut?.byClient ? (
+        <p className="text-xs text-gray-500">
+          The client did this by link. Only the client can undo it.
+        </p>
+      ) : !open ? (
         <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
           {v.optOut
             ? 'Client agrees to review requests again'
@@ -68,7 +75,11 @@ export function ReviewInvitationPanel({ claimId }: { claimId: string }) {
           <Field
             label="When and how the client said so"
             htmlFor="review-opt-out"
-            hint="Only at the client’s own request. It counts for all claims of this client."
+            hint={
+              v.optOut
+                ? 'It counts for all claims of this client. An earlier permission for optional e-mails does not come back.'
+                : 'Only at the client’s own request. It counts for all claims of this client.'
+            }
           >
             <input
               id="review-opt-out"

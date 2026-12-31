@@ -792,6 +792,20 @@
       "when": 1799007500000,
       "tag": "0133_account_files",
       "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1799007700000,
+      "tag": "0135_optional_contact_choices",
+      "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1799007800000,
+      "tag": "0136_optional_emails",
+      "breakpoints": true
     }
   ]
 }
