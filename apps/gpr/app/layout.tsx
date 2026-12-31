@@ -3,6 +3,7 @@ import { Inter } from 'next/font/google';
 import Script from 'next/script';
 import { cookieScriptSrc } from '@/lib/third-party';
 import { AttributionCapture } from '@/lib/attribution';
+import { FriendCodeCapture } from '@/lib/friend-referral';
 import { PAGE_TITLES } from '@/lib/page-titles';
 import './globals.css';
 import { Providers } from './providers';
@@ -35,6 +36,7 @@ export default function RootLayout({
         />
         {/* Every arrival is recorded for attribution (lib/attribution.ts). */}
         <AttributionCapture />
+        <FriendCodeCapture />
         <Providers>
           <div className="min-h-screen bg-gray-50">{children}</div>
         </Providers>

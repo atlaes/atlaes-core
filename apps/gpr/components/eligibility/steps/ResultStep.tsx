@@ -13,6 +13,7 @@
 import React, { useState, type FormEvent } from 'react';
 import { ArrowRight, CalendarClock, Info } from 'lucide-react';
 import { useEligibilityCheck } from '@/hooks/useEligibilityCheck';
+import { FriendCodeInput } from '@/components/FriendCodeInput';
 import { countryLabel } from '@/lib/country-search';
 import {
   RESULT_COPY,
@@ -206,6 +207,7 @@ function ProceedFromDate() {
             />
             <span>{c.optIn(m)}</span>
           </label>
+          <FriendCodeInput id="reminder-friend-code" />
           {state === 'error' ? (
             <p className="eligibility-error-message" role="alert">
               Sorry, that did not work. Please try again.
@@ -390,6 +392,7 @@ function NotNow() {
                 onChange={(e) => setMessage(e.target.value)}
               />
               <p className="eligibility-helper-text">{message.length}/500</p>
+              <FriendCodeInput id="review-friend-code" />
               {/* honeypot: hidden from people, filled by bots */}
               <div className="elig-hp" aria-hidden="true">
                 <label htmlFor="review-website">Website</label>

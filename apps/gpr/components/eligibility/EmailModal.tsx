@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { X, Mail, Loader2 } from 'lucide-react';
+import { FriendCodeInput } from '@/components/FriendCodeInput';
 
 interface EmailModalProps {
   onClose: () => void;
@@ -70,6 +71,8 @@ export default function EmailModal({
               autoFocus
               disabled={isLoading}
             />
+
+            <FriendCodeInput id="signup-friend-code" />
 
             {error && (
               <p className="eligibility-error-message">{error}</p>

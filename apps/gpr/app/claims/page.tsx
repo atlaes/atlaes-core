@@ -14,6 +14,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { claimsApi, Claim, claimNumber } from '@/lib/claims-api';
 import { newClaimPath, signInPath } from '@/lib/claim-entry';
 import { claimStatusLabel } from '@/lib/claim-status';
+import { FriendCodeForm } from '@/components/claims/FriendCodeForm';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
 
 export default function ClaimsPage() {
@@ -107,6 +108,10 @@ export default function ClaimsPage() {
             <span>{error}</span>
           </div>
         )}
+
+        {claims.every((claim) => claim.status === 'draft') ? (
+          <FriendCodeForm />
+        ) : null}
 
         {claims.length === 0 ? (
           <div className="claims-empty-state">
