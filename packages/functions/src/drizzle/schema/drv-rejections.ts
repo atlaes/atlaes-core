@@ -162,6 +162,8 @@ export type RejectionMessageStatus =
   | 'sent'
   /** Was sent; the entry behind it was wrong and the account says so. */
   | 'withdrawn'
+  /** Refused at the sending: what it says is no longer true. */
+  | 'outdated'
   /** Another draft took its place before it was sent. */
   | 'replaced';
 

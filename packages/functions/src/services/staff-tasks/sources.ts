@@ -980,6 +980,10 @@ export class StaffTaskSources {
         return syncOriginalTask(exec, sourceId, by);
       case 'drv_rejection':
         return refreshRejection(exec, sourceId);
+      case 'drv_objection': {
+        const { refreshObjection } = await import('../objections/tasks');
+        return refreshObjection(exec, { id: sourceId });
+      }
       case 'lead': {
         const [lead] = await exec
           .select({ id: leads.id, status: leads.status })
@@ -1107,6 +1111,11 @@ export class StaffTaskSources {
       return missing.length;
     });
     const rebuilt = await step('rejection alarms', rebuildRejectionTasks);
+    await step('objections', async () => {
+      // Loaded on use: that file imports this one.
+      const { ObjectionsService } = await import('../objections');
+      return ObjectionsService.daily();
+    });
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
       return null;
@@ -1133,6 +1142,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when a German reader confirms the original on the letter.',
   drv_rejection:
     'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
+  drv_objection:
+    'It closes when the message is sent, the review is decided or the outcome is recorded under “DRV rejection” on the claim.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

@@ -6,6 +6,7 @@
 import type { DrvRejectionRow } from '../../drizzle/schema/drv-rejections';
 import type { IsoDate } from '../payout-flow/deadlines';
 import type { Disposition } from '../../utils/rejections';
+import { objectionOf } from '../objections/state';
 
 /**
  * What the rejection says about an objection, when that keeps the
@@ -20,17 +21,19 @@ export const BLOCKING_OBJECTIONS: Partial<Record<Disposition, string>> = {
 };
 
 /**
- * MERGE SEAM, lane X7 (objections), which knows the outcome: for
- * 'objection_submitted' answer null once
- * `(await objectionOf(r.id, exec))?.state === 'resolved'`
- * (services/objections/state.ts), the rule of its `hasPendingObjection`,
- * which does not count 'under_review'. Until then a filed objection counts
- * as pending for good.
+ * Why this rejection keeps the application from being filed again; null: it
+ * does not. A filed objection counts until its outcome is recorded. Per
+ * rejection: `objectionBlocksRefiling` (services/objections) is claim-wide.
  */
 export async function blockingObjection(
   r: DrvRejectionRow,
-  _exec: any
+  exec: any
 ): Promise<string | null> {
+  if (
+    r.disposition === 'objection_submitted' &&
+    (await objectionOf(r.id, exec))?.state === 'resolved'
+  )
+    return null;
   return (r.disposition && BLOCKING_OBJECTIONS[r.disposition]) || null;
 }
 

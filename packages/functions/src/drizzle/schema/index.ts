@@ -34,6 +34,7 @@ export * from './outside-handoffs';
 export * from './drv-rejections';
 export * from './claim-filings';
 export * from './claim-refilings';
+export * from './drv-objections';
 export * from './blog';
 export * from './payout-emails';
 export * from './privacy';

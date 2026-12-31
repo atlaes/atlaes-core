@@ -39,6 +39,7 @@ import { correctionHolds } from '../drizzle/schema/correction-holds';
 import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
+import { drvObjections } from '../drizzle/schema/drv-objections';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { identityCorrections } from '../drizzle/schema/identity-corrections';
 import { opsSettings } from '../drizzle/schema/ops-settings';
@@ -498,8 +499,6 @@ const objection =
       .where(eq(drvRejections.claimId, c.id));
 const BLOCKS: [string, RegExp, (c: { id: string }) => Promise<unknown>][] = [
   [
-    // At the merge with the objections lane this row stays as it is: its
-    // rule reads the same disposition.
     'a pending objection',
     /objection is pending/,
     objection('objection_submitted'),
@@ -642,6 +641,39 @@ describe('what must wait', () => {
       (await view(c.id)).refiling?.problems.join('. ') ?? 'not planned'
     ).toMatch(reason);
   });
+
+  it.each([
+    ['submitted, no outcome', 'objection_submitted', 'pending', true],
+    ['submitted before its record began', 'objection_submitted', null, true],
+    ['taken back by mistake', 'objection_submitted', 'cancelled', true],
+    ['under review', 'under_review', null, true],
+    ['under review again after one', 'under_review', 'resolved', true],
+    ['resolved', 'objection_submitted', 'resolved', false],
+  ] as const)(
+    'an objection that is %s',
+    async (_, disposition, state, blocks) => {
+      const c = await ready();
+      await objection(disposition)(c);
+      const [r] = await db
+        .select()
+        .from(drvRejections)
+        .where(eq(drvRejections.claimId, c.id));
+      if (state)
+        await db.insert(drvObjections).values({
+          rejectionId: r.id,
+          state,
+          ...(state === 'resolved'
+            ? { outcome: 'rejected' as const, outcomeOn: today }
+            : {}),
+        });
+      expect((await release(c.id)).status).toBe(blocks ? 409 : 200);
+      if (blocks) return;
+      await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+      expect((await firmPosted(c.id)).status).toBe(200);
+      expect(await postedTask(c.id)).toBeUndefined();
+      expect((await view(c.id)).updatesHeld).toBeNull();
+    }
+  );
 
   it.each(BLOCKS)(
     '%s after the release stops the download, not a true posting',

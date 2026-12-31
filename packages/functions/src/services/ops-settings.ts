@@ -688,6 +688,17 @@ export type OfficeCallRulesSetting = z.output<
 export const DEFAULT_OFFICE_CALL_RULES: OfficeCallRulesSetting =
   officeCallRulesSettingSchema.parse({});
 
+/** Objections against a rejection (services/objections). */
+export const objectionsSettingSchema = z.object({
+  /** While one is pending the client hears from us every so many days. */
+  updateDays: z.number().int().min(7).max(90).default(28),
+  /** Calendar months after the filing: one review, whatever was sent. */
+  reviewMonths: z.number().int().min(1).max(24).default(6),
+});
+export type ObjectionsSetting = z.output<typeof objectionsSettingSchema>;
+export const DEFAULT_OBJECTIONS: ObjectionsSetting =
+  objectionsSettingSchema.parse({});
+
 export const statementWarningSettingSchema = z.object({
   days: z.number().int().min(1).max(90).default(7),
 });
@@ -874,6 +885,11 @@ const SETTINGS = {
     schema: officeCallRulesSettingSchema,
     fallback: DEFAULT_OFFICE_CALL_RULES as unknown,
   },
+  objections: {
+    label: 'Objections: updates and review (GPR)',
+    schema: objectionsSettingSchema,
+    fallback: DEFAULT_OBJECTIONS as unknown,
+  },
   statement_warning: {
     label: 'Warning when no bank statement arrives',
     schema: statementWarningSettingSchema,
@@ -1018,6 +1034,15 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_OFFICE_CALL_RULES;
+    }
+  }
+
+  static async objections(): Promise<ObjectionsSetting> {
+    try {
+      return view('objections', await load()).value as ObjectionsSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_OBJECTIONS;
     }
   }
 

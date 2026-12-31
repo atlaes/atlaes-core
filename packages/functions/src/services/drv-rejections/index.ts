@@ -65,6 +65,8 @@ import {
   verifiedDatesProblem,
   type IsoDate,
 } from '../payout-flow/deadlines';
+import { objectionChanged } from '../objections/changes';
+import { endedObjections, refilingProblem } from '../objections/state';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -86,6 +88,7 @@ import {
 import {
   CLIENT_STATUSES,
   MESSAGE_TEXTS,
+  kindFits,
   messageKind,
   type MessageKind,
 } from './texts';
@@ -628,13 +631,14 @@ function messageOf(
   messages: DrvRejectionMessageRow[],
   to: string | null,
   openRequests: OpenRequest[],
-  person: (id: string | null) => TaskPerson | null
+  person: (id: string | null) => TaskPerson | null,
+  objectionEnded: boolean
 ): RejectionView['message'] {
   if (r.state !== 'recorded') return null;
   const fits = messageKind({
     reason: r.reason!,
     nextAction: r.nextAction!,
-    disposition: r.disposition,
+    disposition: objectionEnded ? null : r.disposition,
   });
   const view = (m: DrvRejectionMessageRow): MessageView => {
     const text = MESSAGE_TEXTS[m.kind as MessageKind];
@@ -648,7 +652,7 @@ function messageOf(
         m.status === 'sending' &&
         Date.now() - (m.sendingAt?.getTime() ?? 0) >= STUCK_AFTER_MS,
       outdated: m.rejectionVersion !== r.version,
-      otherKind: m.kind !== fits,
+      otherKind: !kindFits(m.kind, fits),
       closesClaim: m.closesClaim,
       subject: m.subject,
       body: m.body,
@@ -754,6 +758,7 @@ export class RejectionsService {
     const requests = await activeRequestsOf([
       ...new Set(rows.flatMap((r) => (r.claimId ? [r.claimId] : []))),
     ]);
+    const ended = await endedObjections(ids);
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const today = todayBerlin();
     return Promise.all(
@@ -821,7 +826,8 @@ export class RejectionsService {
             messages.filter((m) => m.rejectionId === r.id),
             clients.find((c) => c.claimId === r.claimId)?.email ?? null,
             openRequestsOf((r.claimId && requests.get(r.claimId)) || []),
-            person
+            person,
+            ended.has(r.id)
           ),
         };
       })
@@ -1203,6 +1209,7 @@ export class RejectionsService {
       await audit(tx, next, 'dismissed', actor, { reason, clientWasTold });
       const by = { actorId: actor.id, reason: `No rejection: ${reason}` };
       await syncRejectionTasks(tx, next, by);
+      await objectionChanged(tx, next, false, by);
       await closeForSource(
         tx,
         { dedupeKeys: [nextStepKey(id)] },
@@ -1338,7 +1345,7 @@ export class RejectionsService {
         ? await this.storeEvidence(id, input.file, actor)
         : null;
     try {
-      return await this.change(
+      const saved = await this.change(
         id,
         input.version,
         actor,
@@ -1348,6 +1355,9 @@ export class RejectionsService {
             throw conflict('Record the rejection first', 'not_recorded');
           if (submitted && input.filedOn < now.decisionDate!)
             throw invalid('The objection was filed after the decision');
+          const wrongDay =
+            submitted && (await refilingProblem(id, input.filedOn, tx));
+          if (wrongDay) throw conflict(wrongDay, 'objection_ended');
           const evidenceId = !submitted
             ? null
             : (stored?.id ??
@@ -1371,6 +1381,7 @@ export class RejectionsService {
           };
         }
       );
+      if (!submitted) return saved;
     } catch (error) {
       if (stored) {
         await db.delete(documents).where(eq(documents.id, stored.id));
@@ -1378,6 +1389,16 @@ export class RejectionsService {
       }
       throw error;
     }
+    await after('preparing the objection e-mail', id, async () => {
+      // Loaded on use: that file imports this one.
+      const { ObjectionsService } = await import('../objections');
+      await ObjectionsService.prepareUpdate(id, actor.id);
+    });
+    const rows = await db
+      .select()
+      .from(drvRejections)
+      .where(eq(drvRejections.id, id));
+    return (await this.views(rows))[0];
   }
 
   /** Belongs to the uploader: it is not in the client's account. */
@@ -1446,6 +1467,10 @@ export class RejectionsService {
       await logEvent(tx, id, action, actor.id, details);
       await audit(tx, next, action, actor, details);
       await syncRejectionTasks(tx, next, {
+        actorId: actor.id,
+        reason: ACTION_REASONS[action] ?? 'Changed',
+      });
+      await objectionChanged(tx, next, action.startsWith('disposition_'), {
         actorId: actor.id,
         reason: ACTION_REASONS[action] ?? 'Changed',
       });

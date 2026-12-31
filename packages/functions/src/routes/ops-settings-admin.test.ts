@@ -120,6 +120,7 @@ describe('admin ops settings', () => {
       'law_firm_monitor',
       'retention_trial_runs',
       'office_call_rules',
+      'objections',
       'statement_warning',
       'statement_import',
       'letter_translation',
