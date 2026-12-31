@@ -25,7 +25,7 @@ import { useOtherRefunds, useOtherRefundsAction } from './useOtherRefunds';
  */
 export function OtherRefundsSection({ account }: { account: AccountCase }) {
   const { data } = useOtherRefunds(account.caseId);
-  const show = homeSection(data, account);
+  const show = homeSection(data);
   if (!data || !show) return null;
   return (
     <div style={{ marginTop: 28 }}>

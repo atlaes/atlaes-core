@@ -13,32 +13,18 @@ const data = (over: Partial<OtherRefunds> = {}) =>
     checks: [],
     ...over,
   }) as unknown as OtherRefunds;
-const account = {
-  stage: 'submitted' as const,
-  closed: false,
-  stopped: false,
-  updatesEnded: false,
-};
-
 describe('other refunds on the home page', () => {
   it('invites, then one line after "Maybe later"', () => {
-    expect(homeSection(data(), account)).toBe('card');
-    expect(homeSection(data({ later: true }), account)).toBe('later');
-    expect(homeSection(null, account)).toBeNull();
-    expect(homeSection(data({ card: null }), account)).toBeNull();
+    expect(homeSection(data())).toBe('card');
+    expect(homeSection(data({ later: true }))).toBe('later');
+    expect(homeSection(null)).toBeNull();
+    expect(homeSection(data({ card: null }))).toBeNull();
   });
 
-  it('never invites beside a decision or a payout', () => {
-    for (const stage of ['decision', 'payout'] as const) {
-      expect(homeSection(data(), { ...account, stage })).toBeNull();
-      expect(
-        homeSection(data({ checks: [{}] as never }), { ...account, stage })
-      ).toBe('checks');
-    }
-    expect(
-      homeSection(data(), { ...account, stage: 'payout', updatesEnded: true })
-    ).toBe('card');
-    expect(homeSection(data(), { ...account, stopped: true })).toBeNull();
+  it('shows the checks alone when the server sends no card', () => {
+    const checks = [{}] as never;
+    expect(homeSection(data({ card: null, checks }))).toBe('checks');
+    expect(homeSection(data({ card: null, later: true }))).toBeNull();
   });
 
   it('asks for documents only when some are missing', () => {

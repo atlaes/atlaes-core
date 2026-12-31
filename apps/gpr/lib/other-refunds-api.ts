@@ -1,5 +1,5 @@
 import apiClient from './api';
-import type { AccountCase, AccountStatusKind } from './account-api';
+import type { AccountStatusKind } from './account-api';
 
 /** Backend routes/service-checks.ts. The texts come from there. */
 export type CheckStage =
@@ -100,21 +100,15 @@ export async function takeNextStep(checkId: string): Promise<void> {
 }
 
 /**
- * What the home page shows. An invitation never stands beside a decision to
- * review or a payout; checks the client asked for stay in their place.
+ * What the home page shows. The server sends no card beside a decision to
+ * review or a payout; a card it sends counts as offered, so it is shown.
  */
 export function homeSection(
-  data: OtherRefunds | null | undefined,
-  account: Pick<AccountCase, 'stage' | 'closed' | 'stopped' | 'updatesEnded'>
+  data: OtherRefunds | null | undefined
 ): 'checks' | 'card' | 'later' | null {
   if (!data) return null;
   if (data.checks.length) return 'checks';
-  const quiet =
-    account.stage === 'preparing' ||
-    account.stage === 'submitted' ||
-    account.closed ||
-    account.updatesEnded;
-  if (!data.card || !quiet || account.stopped) return null;
+  if (!data.card) return null;
   return data.later ? 'later' : 'card';
 }
 
