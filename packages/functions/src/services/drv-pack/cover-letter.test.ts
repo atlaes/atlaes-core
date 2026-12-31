@@ -152,6 +152,22 @@ describe('cover letter plan', () => {
   });
 });
 
+describe('the form the cover letter names', () => {
+  it('is the V0901, unless another one is enclosed', async () => {
+    const { font, bold } = await fonts();
+    const says = (input: CoverLetterInput) =>
+      texts(buildCoverLetterPlan(input, font, bold)).join(' ');
+    expect(says(base)).toContain('(V0901)');
+    const other = says({ ...base, formName: 'E5816' });
+    expect(other).toContain('(E5816)');
+    expect(other).not.toContain('V0901');
+    // Nothing else in the letter changes.
+    expect(other.replace('E5816', 'V0901').replace(/\s+/g, ' ')).toBe(
+      says(base).replace(/\s+/g, ' ')
+    );
+  });
+});
+
 describe('cover letter helpers', () => {
   it('formats dates and names', () => {
     expect(formatGermanDateLong(new Date(2026, 0, 5))).toBe('05.01.2026');

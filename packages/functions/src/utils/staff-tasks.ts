@@ -168,6 +168,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'claims.release',
     targetWorkingDays: 1,
   },
+  // Turkish citizens in Türkiye apply on another form than the V0901
+  // (services/manual-application). No target in the handover: two days.
+  application_by_hand: {
+    label: 'Prepare the application by hand',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
   // Six months without a decision (services/client-updates/senior-review.ts).
   senior_review: {
     label: 'Six-month review',
@@ -251,6 +258,7 @@ export type StaffTaskSource =
   | 'clarification'
   | 'client_reminder'
   | 'firm_release'
+  | 'manual_application'
   | 'senior_review'
   | 'privacy_request'
   | 'retention_batch'

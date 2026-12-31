@@ -39,6 +39,7 @@ import { OpsSettingsService } from './ops-settings';
 import { closeReleaseTask } from './staff-tasks/release-ready';
 import { StaffTaskSources } from './staff-tasks/sources';
 import type { Executor } from './staff-tasks/store';
+import { survivorPackNote } from './survivor-check';
 import { isSurvivorClaim } from './survivor-claim';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -154,6 +155,7 @@ export async function checksOf(
   const states = checkStates({
     intake,
     survivor: isSurvivorClaim(row),
+    survivorPack: await survivorPackNote(row, exec),
     docs,
     saved,
     earlier: {
@@ -248,6 +250,10 @@ export async function answerCheck(
     if (state.version !== input.seen) throw new Error(CHANGED);
     if (input.answer && state.noDocument)
       throw new Error('Invalid check: there is no certified A1002 yet');
+    if (input.answer === 'ok' && state.incomplete)
+      throw new Error(
+        'Invalid check: complete the late spouse’s pack data first'
+      );
     const note = (input.answer && input.note?.trim()) || null;
     if (input.answer === 'not_ok' && state.notePrompt && !note)
       throw new Error(`Invalid check: ${state.notePrompt}`);

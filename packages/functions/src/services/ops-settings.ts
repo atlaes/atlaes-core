@@ -665,6 +665,13 @@ export type IntakeChecksSetting = z.output<typeof intakeChecksSettingSchema>;
 export const DEFAULT_INTAKE_CHECKS: IntakeChecksSetting =
   intakeChecksSettingSchema.parse({});
 
+/** The DRV pack of a surviving spouse (services/survivor-pack.ts). */
+export const survivorPacksSettingSchema = z.object({
+  /** Off: prepared by hand, and nothing goes to the law firm. */
+  enabled: z.boolean().default(false),
+});
+export const DEFAULT_SURVIVOR_PACKS = survivorPacksSettingSchema.parse({});
+
 /** How long a certified A1002 can be filed (services/claim-check-rules.ts). */
 export const a1002ValiditySettingSchema = z.object({
   /** Whole calendar months after the certification, that day included. */
@@ -960,6 +967,19 @@ export const DEFAULT_POSTAL_AGENT: PostalAgent = {
   city: 'Berlin',
 };
 
+/**
+ * Turkish citizens who live in Türkiye need another form than the V0901
+ * (services/manual-application). On: no pack is built with the V0901.
+ */
+export const manualApplicationSettingSchema = z.object({
+  enabled: z.boolean().default(true),
+});
+export type ManualApplicationSetting = z.output<
+  typeof manualApplicationSettingSchema
+>;
+export const DEFAULT_MANUAL_APPLICATION: ManualApplicationSetting =
+  manualApplicationSettingSchema.parse({});
+
 const SETTINGS = {
   postal_agent: {
     label: 'Postal authority (direct route)',
@@ -1135,6 +1155,16 @@ const SETTINGS = {
     label: 'Review of orders without an answer (GPR)',
     schema: inactiveOrdersSettingSchema,
     fallback: DEFAULT_INACTIVE_ORDERS as unknown,
+  },
+  survivor_packs: {
+    label: 'DRV packs for surviving spouses (GPR)',
+    schema: survivorPacksSettingSchema,
+    fallback: DEFAULT_SURVIVOR_PACKS as unknown,
+  },
+  manual_application: {
+    label: 'Turkish citizens in Türkiye: application by hand (GPR)',
+    schema: manualApplicationSettingSchema,
+    fallback: DEFAULT_MANUAL_APPLICATION as unknown,
   },
 } as const;
 
@@ -1571,6 +1601,18 @@ export class OpsSettingsService {
       .where(eq(opsSettings.key, 'a1002_validity'));
     const parsed = a1002ValiditySettingSchema.safeParse(row?.value ?? {});
     return parsed.success ? parsed.data : DEFAULT_A1002_VALIDITY;
+  }
+
+  /** Never from the cache; on when it cannot be read. */
+  static async manualApplicationOn(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<boolean> {
+    const [row] = await executor
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'manual_application'));
+    const parsed = manualApplicationSettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data.enabled : true;
   }
 
   /** Read through the caller's transaction, never from the cache. */

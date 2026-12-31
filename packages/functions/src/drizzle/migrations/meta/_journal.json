@@ -967,6 +967,13 @@
       "when": 1799010400000,
       "tag": "0162_inactive_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1799010600000,
+      "tag": "0164_manual_applications",
+      "breakpoints": true
     }
   ]
 }

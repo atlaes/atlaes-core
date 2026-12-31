@@ -76,7 +76,12 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     ),
     'DELETE /api/admin/clarifications/claims/c1/files/f1',
   ],
-  packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
+  packData: [
+    `PUT ${CLAIM}/drv-pack-data`,
+    `POST ${CLAIM}/abmeldung`,
+    'PUT /api/admin/survivor-pack/claims/c1',
+  ],
+  manualApplication: ['POST /api/admin/manual-applications/claims/c1'],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
   directSubmission: [
     'POST /api/admin/direct-submission/claims/c1/generate',

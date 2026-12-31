@@ -58,6 +58,8 @@ export const CAPABILITIES = {
   'closed_cases.manage': 'open restricted files of a closed case or change it',
   /** GPR: the release is always a person's (services/firm-release.ts). */
   'claims.release': 'release a case to the law firm',
+  /** GPR: another form than the V0901 (services/manual-application). */
+  'applications.by_hand': 'record that an application was prepared by hand',
   /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
   'claims.decide':
     'decide whether a claim is eligible, close it or open it again',

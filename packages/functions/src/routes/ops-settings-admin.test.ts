@@ -136,6 +136,8 @@ describe('admin ops settings', () => {
       'other_refunds',
       'friend_referrals',
       'inactive_orders',
+      'survivor_packs',
+      'manual_application',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

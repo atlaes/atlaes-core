@@ -217,14 +217,19 @@ function answerBlock(hold: CorrectionHoldRow): string | null {
 async function gateBlock(
   claim: ClaimRow,
   tx?: any
-): Promise<{ block: ReleaseBlock; message: string } | null> {
-  const { block, message } = await gprGateOf(claim, new Date(), {
+): Promise<{
+  block: ReleaseBlock;
+  message: string;
+  reopened?: string;
+} | null> {
+  const { block, message, reopened } = await gprGateOf(claim, new Date(), {
     tx,
     duringCorrection: true,
   });
   return block
     ? {
         block,
+        reopened,
         message: (message ?? 'The case is not ready').replace(
           /^Invalid release: (.)/,
           (_, c: string) => c.toUpperCase()
@@ -635,7 +640,7 @@ export class CorrectionHoldsService {
         if (gate.block === 'files_changed')
           await filesChanged(tx, claimId, {
             actorId: actor.id,
-            reason: 'A file changed after the approval',
+            reason: gate.reopened ?? 'A file changed after the approval',
           });
         return gate.message;
       }

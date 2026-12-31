@@ -26,6 +26,8 @@ const NOT_IN_OWN_LIST = [
   'correspondence',
   // Of a check of another pension: listed there.
   'service_check',
+  // The application form staff prepared (services/manual-application).
+  'manual_application',
 ];
 
 /** On a client site: not the documents of the other service's claims only. */

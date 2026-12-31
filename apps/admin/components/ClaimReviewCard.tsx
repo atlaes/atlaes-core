@@ -64,6 +64,8 @@ const BLOCK_HINT: Record<string, string> = {
 const GPR_HINT: Record<string, string> = {
   posting_recorded:
     'A posting date is recorded for this application. It counts as posted and is not released to the law firm. If the date is wrong, tell a manager.',
+  manual_application:
+    'Not released: a Turkish citizen in Türkiye applies on another form than the V0901. See “Application by hand” on this page.',
   hold: 'Resolve the hold first; then the case can be released.',
   file_from:
     'Checked. It can be released from its earliest filing date; you get a task on that day.',
@@ -105,6 +107,8 @@ export function ClaimReviewCard({
   const [replaceRole, setReplaceRole] = useState('');
   const [fileFromInput, setFileFromInput] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  /** Of the last preview; null: not opened yet. */
+  const [warnings, setWarnings] = useState<string[] | null>(null);
 
   useEffect(() => {
     if (!state.data) return;
@@ -310,7 +314,11 @@ export function ClaimReviewCard({
               title: 'Pack preview (not for submission)',
               subtitle: claimName,
               fileType: 'application/pdf',
-              load: () => previewPackUrl(claimId),
+              load: async () => {
+                const preview = await previewPackUrl(claimId);
+                setWarnings(preview.warnings);
+                return preview;
+              },
             })
           }
         >
@@ -330,6 +338,19 @@ export function ClaimReviewCard({
           </Button>
         )}
       </div>
+
+      {!!warnings?.length && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-amber-900">
+          <p className="font-medium">
+            The pack in the preview needs a look at:
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {!!s.corrections.length && (
         <div className="space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3">

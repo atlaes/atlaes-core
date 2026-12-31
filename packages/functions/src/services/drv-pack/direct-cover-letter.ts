@@ -49,6 +49,8 @@ export interface DirectDocFields {
 export interface DirectCoverLetterInput extends DirectDocFields {
   /** Documents actually attached, in print order, cover letter excluded. */
   attachmentList: string[];
+  /** The enclosed application form; V0901 unless another one is enclosed. */
+  formName?: string;
 }
 
 export const DIRECT_COVER_SUBJECT =
@@ -92,6 +94,7 @@ export function buildDirectCoverLetterPlan(
   });
   const w = new FlowWriter(font, bold);
   const { lineHeight } = DIRECT_LAYOUT;
+  const formName = input.formName ?? 'V0901';
 
   // Sender: the client.
   w.y = 50;
@@ -124,7 +127,7 @@ export function buildDirectCoverLetterPlan(
   w.line('Sehr geehrte Damen und Herren,');
   w.blank();
   w.para(
-    'hiermit beantrage ich die Erstattung meiner Rentenversicherungsbeiträge. Den von mir unterschriebenen Antrag V0901 und die zugehörigen Unterlagen füge ich bei.'
+    `hiermit beantrage ich die Erstattung meiner Rentenversicherungsbeiträge. Den von mir unterschriebenen Antrag ${formName} und die zugehörigen Unterlagen füge ich bei.`
   );
   w.blank();
   w.para(
@@ -140,7 +143,7 @@ export function buildDirectCoverLetterPlan(
   );
   w.blank();
   w.para(
-    'Bitte überweisen Sie den Erstattungsbetrag unmittelbar auf mein im V0901 angegebenes Konto.'
+    `Bitte überweisen Sie den Erstattungsbetrag unmittelbar auf mein im ${formName} angegebenes Konto.`
   );
   w.blank();
   w.keepTogether(

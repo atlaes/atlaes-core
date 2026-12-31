@@ -9,7 +9,7 @@
  */
 
 import { and, eq, like } from 'drizzle-orm';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { noteContents } from './document-signing/contents';
 import { withdrawOutdated } from './document-signing/outdated';
@@ -20,6 +20,7 @@ import { papersMissing } from './identity-correction-state';
 import { signedByPost } from './paper-originals/state';
 import { todayBerlin } from './payout-flow/deadlines';
 import { closeForSource } from './staff-tasks/store';
+import { isSwitchedOff } from './survivor-pack';
 
 export const SIGN_AGAIN_TASK = 'Sign again: the signed documents changed';
 export const DIRECT_FORMS_HELP =
@@ -41,6 +42,15 @@ export async function syncSignatureTask(
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
   if (!claim) return;
+  if (resolveCaseType(claim) === 'drv_refund') {
+    // A form prepared by hand may not count any more. Loaded on use: that
+    // folder reaches this file through the packs.
+    const { syncManualTask } = await import('./manual-application/state');
+    await syncManualTask(tx, claimId, {
+      actorId,
+      reason: 'Nothing to prepare by hand any more',
+    });
+  }
   const posted = await isPosted(claim, tx);
   if (!posted) await noteContents(tx, claimId);
   const missing = posted
@@ -146,12 +156,16 @@ async function syncPackTask(
     handedOut(claim) &&
     (await packOutOfDate(claim.id, tx))
   ) {
+    const off = await isSwitchedOff(claim.id, tx);
     if (!open.length)
       await addFirmTask(tx, {
         claimId: claim.id,
-        title: 'Replace the pack: it shows the old details',
-        detail:
-          claim.handlingRoute === 'direct'
+        title: off
+          ? 'Survivor packs are switched off: the firm still has a pack'
+          : 'Replace the pack: it shows the old details',
+        detail: off
+          ? 'The setting “Survivor packs” was switched off after this pack was built. The law firm can neither download nor post it. Prepare the pack by hand and agree with the firm how it gets it, or switch the setting on again. Nobody writes to the firm by itself.'
+          : claim.handlingRoute === 'direct'
             ? 'The released pack is out of date and cannot be recorded as sent. Withdraw the release, generate the pack again and release it.'
             : 'The law firm can neither download nor post the pack it has. Reset the submission pack, so that the next download builds a new one. If the firm already posted the old one, open a “Hold for a correction” and record its answer. Nobody writes to the firm by itself.',
         key: `${prefix}${Date.now()}`,

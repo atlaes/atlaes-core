@@ -24,6 +24,8 @@ import {
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { withInsuredPerson, type LateSpouseDetails } from './survivor-claim';
+import { withSurvivorPack, type SurvivorPackFlag } from './survivor-pack';
 import { officeFactsChanged } from './paper-originals/exits';
 import { syncSignatureTask } from './identity-signature-task';
 
@@ -75,6 +77,8 @@ export const drvPackDataSchema = z
      * the account by name, birth data and the last German address).
      */
     vsnrWaived: z.boolean().optional(),
+    /** Survivor pack: never left Germany, or nobody knows the day. */
+    leftGermanyUnknown: z.boolean().optional(),
   })
   .strict();
 export type DrvPackDataInput = z.infer<typeof drvPackDataSchema>;
@@ -96,6 +100,10 @@ export interface DrvPackDataState {
   frozen: boolean;
   frozenReason: string | null;
   values: Record<Field, string | number | null>;
+  /** Survivor pack: all but the sex is about the late spouse. */
+  lateSpouseIsInsured: boolean;
+  /** Survivor pack: the day of leaving stays empty on purpose. */
+  leftGermanyUnknown: boolean;
   /** What the client typed, for reference next to the pack values. */
   intake: { svNummer: string | null; gender: string | null };
   /** Labels the pack builder still reports as missing. */
@@ -137,7 +145,7 @@ export function frozenReason(claim: {
   return null;
 }
 
-function stateOf(claim: ClaimRow): DrvPackDataState {
+function stateOf(claim: ClaimRow & SurvivorPackFlag): DrvPackDataState {
   const applicable = resolveCaseType(claim) === 'drv_refund';
   const reason = frozenReason(claim);
   const values = Object.fromEntries(
@@ -148,7 +156,15 @@ function stateOf(claim: ClaimRow): DrvPackDataState {
     frozen: reason !== null,
     frozenReason: reason,
     values,
-    intake: { svNummer: claim.svNummer, gender: claim.gender },
+    intake: {
+      svNummer: claim.survivorPack
+        ? (claim.lateSpouse?.svNummer ?? null)
+        : claim.svNummer,
+      gender: claim.gender,
+    },
+    lateSpouseIsInsured: claim.survivorPack === true,
+    leftGermanyUnknown:
+      claim.survivorPack === true && !!claim.lateSpouse?.leftGermanyUnknown,
     missing: applicable ? drvPackClientFromClaim(claim).missing : [],
     vsnrWaivedAt: claim.vsnrWaivedAt
       ? new Date(claim.vsnrWaivedAt).toISOString()
@@ -156,9 +172,47 @@ function stateOf(claim: ClaimRow): DrvPackDataState {
   };
 }
 
+/**
+ * Survivor pack: all but the sex and the waiver belongs to the late spouse
+ * and is kept there, so that what the client entered about themselves is
+ * never printed as the late spouse's. The number also goes to the claim's
+ * own column, where payouts and letters look a claim up.
+ */
+async function writeInsuredPerson(
+  tx: any,
+  claimId: string,
+  patch: Partial<Record<string, unknown>>,
+  now: Date
+): Promise<LateSpouseDetails> {
+  const { sex, vsnr, vsnrWaivedAt, ...theirs } = patch;
+  const [row] = await tx
+    .select({ lateSpouse: claimsTable.lateSpouse })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .for('update');
+  const lateSpouse = Object.fromEntries(
+    Object.entries({
+      ...(row.lateSpouse ?? {}),
+      ...theirs,
+      ...(vsnr === undefined ? {} : { svNummer: vsnr }),
+    }).filter(([, v]) => v !== null && v !== undefined)
+  ) as LateSpouseDetails;
+  await tx
+    .update(claimsTable)
+    .set({
+      lateSpouse,
+      ...(sex === undefined ? {} : { sex }),
+      ...(vsnr === undefined ? {} : { vsnr }),
+      ...(vsnrWaivedAt === undefined ? {} : { vsnrWaivedAt }),
+      updatedAt: now,
+    })
+    .where(eq(claimsTable.id, claimId));
+  return lateSpouse;
+}
+
 export class DrvPackDataService {
   static async get(claimId: string): Promise<DrvPackDataState> {
-    return stateOf(await loadClaim(claimId));
+    return stateOf(await withSurvivorPack(await loadClaim(claimId)));
   }
 
   static async update(
@@ -166,7 +220,7 @@ export class DrvPackDataService {
     adminUserId: string,
     input: DrvPackDataInput
   ): Promise<DrvPackDataState> {
-    const claim = await loadClaim(claimId);
+    const claim = await withSurvivorPack(await loadClaim(claimId));
     if (resolveCaseType(claim) !== 'drv_refund')
       throw new DrvPackDataError('Only DRV refund cases have a DRV pack', 409);
     const reason = frozenReason(claim);
@@ -175,8 +229,11 @@ export class DrvPackDataService {
     const now = new Date();
     const patch: Partial<Record<Field, string | number | null>> & {
       vsnrWaivedAt?: Date | null;
+      leftGermanyUnknown?: boolean;
     } = {};
-    const before: Partial<Record<Field | 'vsnrWaivedAt', unknown>> = {};
+    const before: Partial<
+      Record<Field | 'vsnrWaivedAt' | 'leftGermanyUnknown', unknown>
+    > = {};
     for (const f of FIELDS) {
       if (input[f] === undefined) continue;
       if ((claim[f] ?? null) === input[f]) continue;
@@ -190,13 +247,30 @@ export class DrvPackDataService {
       patch.vsnrWaivedAt = input.vsnrWaived ? now : null;
       before.vsnrWaivedAt = claim.vsnrWaivedAt ?? null;
     }
+    if (input.leftGermanyUnknown !== undefined && !claim.survivorPack)
+      throw new DrvPackDataError(
+        'Only the pack of a surviving spouse can go without the day of leaving Germany',
+        400
+      );
+    const unknown = input.leftGermanyUnknown;
+    if (
+      unknown !== undefined &&
+      unknown !== stateOf(claim).leftGermanyUnknown
+    ) {
+      patch.leftGermanyUnknown = unknown;
+      before.leftGermanyUnknown = !unknown;
+    }
     if (Object.keys(patch).length === 0) return stateOf(claim);
 
+    let lateSpouse = claim.lateSpouse;
     await db.transaction(async (tx: any) => {
-      await tx
-        .update(claimsTable)
-        .set({ ...patch, updatedAt: now })
-        .where(eq(claimsTable.id, claimId));
+      if (claim.survivorPack)
+        lateSpouse = await writeInsuredPerson(tx, claimId, patch, now);
+      else
+        await tx
+          .update(claimsTable)
+          .set({ ...patch, updatedAt: now })
+          .where(eq(claimsTable.id, claimId));
       await syncSignatureTask(tx, claimId, adminUserId);
       await tx.insert(claimWorkflowStates).values({
         claimId,
@@ -219,6 +293,7 @@ export class DrvPackDataService {
       });
       await officeFactsChanged(tx, claimId);
     });
-    return stateOf({ ...claim, ...patch } as ClaimRow);
+    const after = { ...claim, ...patch, lateSpouse } as ClaimRow;
+    return stateOf(claim.survivorPack ? withInsuredPerson(after) : after);
   }
 }

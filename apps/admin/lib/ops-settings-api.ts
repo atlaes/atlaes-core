@@ -35,7 +35,9 @@ export type OpsSettingKey =
   | 'refiling'
   | 'other_refunds'
   | 'friend_referrals'
-  | 'inactive_orders';
+  | 'inactive_orders'
+  | 'survivor_packs'
+  | 'manual_application';
 
 /** The referral card in the client's account; off by default. */
 export interface FriendReferralsSetting {
@@ -46,6 +48,16 @@ export interface FriendReferralsSetting {
 export interface InactiveOrdersSetting {
   months: number;
   startsOn: string | null;
+}
+
+/** DRV packs of surviving spouses are built here; off by default. */
+export interface SurvivorPacksSetting {
+  enabled: boolean;
+}
+
+/** Turkish citizens in Türkiye: no pack with the V0901; on by default. */
+export interface ManualApplicationSetting {
+  enabled: boolean;
 }
 
 /** A second application after a rejection; empty and off by default. */
@@ -479,6 +491,10 @@ export async function saveOpsSetting(
   value: A1002ValiditySetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'manual_application',
+  value: ManualApplicationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'intake_checks',
   value: IntakeChecksSetting
 ): Promise<OpsSetting>;
@@ -497,6 +513,10 @@ export async function saveOpsSetting(
 export async function saveOpsSetting(
   key: 'refiling',
   value: RefilingSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'survivor_packs',
+  value: SurvivorPacksSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'statement_warning',
@@ -540,6 +560,8 @@ export async function saveOpsSetting(
     | PaperOriginalsSetting
     | RefilingSetting
     | OtherRefundsSetting
+    | SurvivorPacksSetting
+    | ManualApplicationSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

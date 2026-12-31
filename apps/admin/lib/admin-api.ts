@@ -732,6 +732,10 @@ export interface DrvPackDataState {
   frozen: boolean;
   frozenReason: string | null;
   values: DrvPackDataValues;
+  /** Survivor pack: all but the sex is about the late spouse. */
+  lateSpouseIsInsured?: boolean;
+  /** Survivor pack: the day of leaving stays empty on purpose. */
+  leftGermanyUnknown?: boolean;
   intake: { svNummer: string | null; gender: string | null };
   missing: string[];
   /** When ops allowed the pack without a VSNR, or null. */
@@ -749,7 +753,10 @@ export async function getDrvPackData(
 
 export async function setDrvPackData(
   claimId: string,
-  values: Partial<DrvPackDataValues> & { vsnrWaived?: boolean }
+  values: Partial<DrvPackDataValues> & {
+    vsnrWaived?: boolean;
+    leftGermanyUnknown?: boolean;
+  }
 ): Promise<DrvPackDataState> {
   const { data } = await apiClient.put(
     `/admin/claims/${claimId}/drv-pack-data`,
@@ -810,6 +817,8 @@ export interface LateSpouseField {
 }
 
 export interface LateSpouseState {
+  /** False: the survivor pack is built by the system. */
+  packByHand?: boolean;
   /** False for every claim that is not a surviving-spouse claim. */
   applicable: boolean;
   fields: LateSpouseField[];

@@ -15,6 +15,9 @@ import { claimsTable } from '../../drizzle/schema/claims';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
 import { isoToday } from '../claim-review-rules';
+import { enclosuresNotOnFile } from '../survivor-enclosures';
+import { SURVIVOR_CLAIM_TYPE } from '../survivor-claim';
+import { packNotByHand } from '../survivor-pack';
 import { guarded } from './guarded';
 import { closeForSource, openForSource, type Executor } from './store';
 
@@ -43,10 +46,27 @@ const ready = (today: string) =>
     isNull(claimsTable.lawFirmSubmittedAt),
     isNull(claimsTable.submissionHold),
     // Prepared by hand, not released here.
-    sql`${claimsTable.claimType} is distinct from 'surviving_spouse'`,
+    packNotByHand,
     or(isNull(claimsTable.fileFrom), lte(claimsTable.fileFrom, today)),
     sql`${endedState} is null`
   );
+
+/** Also the certificates a survivor pack cannot go without. */
+async function isReady(
+  exec: Executor,
+  claimId: string,
+  today: string
+): Promise<boolean> {
+  const [row] = await exec
+    .select({ claimType: claimsTable.claimType })
+    .from(claimsTable)
+    .where(and(eq(claimsTable.id, claimId), ready(today)));
+  if (!row) return false;
+  return (
+    row.claimType !== SURVIVOR_CLAIM_TYPE ||
+    !(await enclosuresNotOnFile(claimId, exec)).length
+  );
+}
 
 export function closeReleaseTask(
   exec: Executor,
@@ -66,11 +86,7 @@ export function closeReleaseTaskUnlessReady(
   by: { actorId: string | null; reason: string }
 ): Promise<void> {
   return guarded(exec, 'release task', { claimId }, async (tx) => {
-    const [still] = await tx
-      .select({ id: claimsTable.id })
-      .from(claimsTable)
-      .where(and(eq(claimsTable.id, claimId), ready(isoToday())));
-    if (still) return;
+    if (await isReady(tx, claimId, isoToday())) return;
     const [claim] = await tx
       .select({ ended: sql<EndedState | null>`${endedState}` })
       .from(claimsTable)
@@ -106,11 +122,7 @@ export async function readyToRelease(
   claimId: string,
   now = new Date()
 ): Promise<boolean> {
-  const [row] = await exec
-    .select({ id: claimsTable.id })
-    .from(claimsTable)
-    .where(and(eq(claimsTable.id, claimId), ready(isoToday(now))));
-  return !!row;
+  return isReady(exec, claimId, isoToday(now));
 }
 
 /** Opens the task, or brings its text up to date. */

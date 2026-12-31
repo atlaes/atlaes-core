@@ -100,6 +100,7 @@ const REVIEW_TYPES = [
   'identity_change_review',
   'eligibility_review',
   'firm_release',
+  'application_by_hand',
   'drv_letter',
   'letter_original',
   'rejection_review',
@@ -235,6 +236,8 @@ export function taskTarget(
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review' || t.source?.type === 'firm_release')
     return { path, hash: 'review', label: 'Open check' };
+  if (t.source?.type === 'manual_application')
+    return { path, hash: 'application-by-hand', label: 'Open application' };
   if (t.source?.type === 'claim_upload')
     return { path, hash: 'order', label: 'Open upload' };
   if (t.source?.type === 'claim_identity')

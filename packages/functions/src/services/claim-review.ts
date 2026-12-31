@@ -83,6 +83,7 @@ import {
 } from './claim-review-rules';
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
+import { packByHand, withSurvivorPack } from './survivor-pack';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import {
@@ -311,7 +312,7 @@ export class ClaimReviewService {
             : null,
       },
       canResetPack: !!row.submissionPackS3Key && !row.lawFirmSubmittedAt,
-      packByHand: survivor,
+      packByHand: packByHand(await withSurvivorPack(row)),
       order: order
         ? { placedAt: order.placedAt, earlyStart: order.earlyStart }
         : null,
@@ -1214,7 +1215,7 @@ export class ClaimReviewService {
   static async previewPack(
     claimId: string,
     adminUserId: string
-  ): Promise<{ bytes: Uint8Array; fileName: string }> {
+  ): Promise<{ bytes: Uint8Array; fileName: string; warnings: string[] }> {
     const row = await this.row(claimId);
     const { LawFirmService } = await import('./law-firm');
     const built = await LawFirmService.buildPack(row, adminUserId, {
@@ -1226,7 +1227,12 @@ export class ClaimReviewService {
     const bytes = await stampPreview(built.bytes);
     const name =
       [row.lastName, row.firstName].filter(Boolean).join('_') || 'claim';
-    return { bytes, fileName: `PREVIEW_${name}_${claimId.slice(0, 8)}.pdf` };
+    const { warnings } = built.manifest as { warnings?: string[] };
+    return {
+      bytes,
+      fileName: `PREVIEW_${name}_${claimId.slice(0, 8)}.pdf`,
+      warnings: warnings ?? [],
+    };
   }
 
   // ------------------------------------------------------ daily

@@ -65,3 +65,4 @@ export * from './service-checks';
 export * from './friend-referrals';
 export * from './partners';
 export * from './inactive-orders';
+export * from './manual-applications';
