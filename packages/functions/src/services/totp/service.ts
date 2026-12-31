@@ -29,8 +29,17 @@ import { isValidCidr } from './ip-allowlist';
 export const TOTP_ISSUER =
   process.env.PORTAL_TOTP_ISSUER || 'Vividius Kanzleiportal';
 
+/** The same for the payment provider's operator. */
+const PAYMENT_ISSUER = 'Germany Pension Refund payments';
+const issuerFor = (role: string) =>
+  role === 'payment_operator' ? PAYMENT_ISSUER : TOTP_ISSUER;
+
 /** Roles that must pass TOTP before a portal session is issued. */
-export const TWO_FACTOR_ROLES = ['law_firm', 'admin'] as const;
+export const TWO_FACTOR_ROLES = [
+  'law_firm',
+  'admin',
+  'payment_operator',
+] as const;
 
 /** Sign-in challenge lifetime (between magic link and code). */
 export const CHALLENGE_TTL_SECONDS = 5 * 60;
@@ -244,7 +253,7 @@ export class TotpService {
         },
       });
     const uri = otpauthUri({
-      issuer: TOTP_ISSUER,
+      issuer: issuerFor(subject.role),
       account: subject.email,
       secret,
     });
@@ -252,7 +261,7 @@ export class TotpService {
       otpauthUri: uri,
       manualKey: formatManualKey(secret),
       qrSvg: qrSvg(uri),
-      issuer: TOTP_ISSUER,
+      issuer: issuerFor(subject.role),
     };
   }
 

@@ -196,6 +196,8 @@ export interface PlannerCase {
    * decision is matched to the funds, then gets one combined invitation.
    */
   gated: boolean;
+  /** Gated: SummitFX confirms the dispatch in its portal, not staff. */
+  dispatchByPortal?: boolean;
   timers: PayoutTimers;
   /** Rejected, or finished without a payout here: nothing to chase. */
   closed?: boolean;
@@ -346,7 +348,12 @@ function planSignedPayout(
       else if (delay && delay >= c.today) email('ED', delayKey, r.id);
     } else if (delay && delay >= c.today) email('ED', delayKey, r.id);
 
-    if (r.route === 'B' && r.clientLinePaidOn && !r.hold)
+    if (
+      r.route === 'B' &&
+      r.clientLinePaidOn &&
+      !r.hold &&
+      !c.dispatchByPortal
+    )
       task(
         'transfer_record_incomplete',
         `onward:${r.id}`,

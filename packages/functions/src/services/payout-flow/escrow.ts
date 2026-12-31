@@ -51,6 +51,7 @@ import {
   taskCapability,
 } from '../payout-emails';
 import { payoutReturns } from '../../drizzle/schema/payout-holds';
+import { OpsSettingsService } from '../ops-settings';
 import {
   caseFiles,
   dayReceived,
@@ -755,6 +756,11 @@ export class PayoutEscrowService {
       receipt?: File | null;
       /** A manager records what had left before the hold (bank-change.ts). */
       duringHold?: boolean;
+      /**
+       * From the SummitFX portal: its own checks and record, in the same
+       * transaction (services/summitfx-portal).
+       */
+      portal?: (tx: any) => Promise<void>;
     },
     actor: Actor
   ): Promise<ReleaseRow> {
@@ -820,6 +826,12 @@ export class PayoutEscrowService {
       if (next.onwardTransferDate > todayBerlin())
         throw new PayoutFlowError('The transfer date is in the future');
     }
+    // While the portal is on, its dispatch is the only source.
+    const portalOnly =
+      gated &&
+      !input.portal &&
+      !input.duringHold &&
+      (await OpsSettingsService.summitFxPortal({ fresh: true })).enabled;
     const row: ReleaseRow = await db.transaction(async (tx: any) => {
       if (gated) {
         // Exclusive first: two of these at once must not both hold a share.
@@ -843,6 +855,13 @@ export class PayoutEscrowService {
             409,
             'payout_hold'
           );
+        if (portalOnly && !locked.onwardOn)
+          throw new PayoutFlowError(
+            'SummitFX confirms this payment in the payment portal. It is not recorded here.',
+            409,
+            'portal_only'
+          );
+        await input.portal?.(tx);
       }
       const [updated] = await tx
         .update(payoutReleases)

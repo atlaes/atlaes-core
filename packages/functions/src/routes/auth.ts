@@ -33,6 +33,7 @@ import { sendGprWelcome } from '../services/leads';
 import { inheritPartnerFromLeads } from '../services/partners';
 import {
   sendMagicLinkEmail,
+  sendPaymentPortalEmail,
   sendPortalSignInEmail,
   sendStaffSignInEmail,
 } from '../services/email';
@@ -76,7 +77,9 @@ export function promotesToAdmin(
   stage: string | undefined = process.env.APP_STAGE
 ): boolean {
   if (role === 'admin' || !isAutoAdminEmail(email, stage)) return false;
-  return role !== 'law_firm' || isNamedAdmin(email);
+  return (
+    (role !== 'law_firm' && role !== 'payment_operator') || isNamedAdmin(email)
+  );
 }
 
 const auth = new Hono();
@@ -151,7 +154,11 @@ auth.post('/login', zValidator('json', loginSchema), async (c) => {
     // Admin and law-firm accounts sign in by e-mail link plus the
     // authenticator code; a password (possibly set by whoever registered
     // the address first) must not open them without the second factor.
-    if (user.role === 'admin' || user.role === 'law_firm') {
+    if (
+      user.role === 'admin' ||
+      user.role === 'law_firm' ||
+      user.role === 'payment_operator'
+    ) {
       return c.json(
         { error: 'Please sign in with the link sent to your e-mail.' },
         403
@@ -646,12 +653,16 @@ auth.post(
       // portal pages, also from the staff login. The client sites have no
       // /portal: their links stay as asked for.
       const onAdminSite = baseUrl === env.ADMIN_URL.replace(/\/$/, '');
-      const firmMember =
-        (await UserService.findByEmail(email))?.role === 'law_firm';
+      const accountRole = (await UserService.findByEmail(email))?.role;
+      const firmMember = accountRole === 'law_firm';
+      // The payment provider's operator lands on the payment portal.
+      const operator = accountRole === 'payment_operator';
       const redirect =
-        firmMember && onAdminSite && !redirectUrl?.startsWith('/portal')
-          ? '/portal'
-          : redirectUrl;
+        operator && onAdminSite
+          ? '/summitfx'
+          : firmMember && onAdminSite && !redirectUrl?.startsWith('/portal')
+            ? '/portal'
+            : redirectUrl;
       const magicLinkUrl = redirect
         ? `${baseMagicLinkUrl}&redirect=${encodeURIComponent(redirect)}`
         : baseMagicLinkUrl;
@@ -663,7 +674,9 @@ auth.post(
       // a law-firm member anywhere) get the portal mail, not the client
       // "continue your claim" one. The staff login has its own wording too.
       if (!isE2e) {
-        if (firmMember || redirect?.startsWith('/portal')) {
+        if (operator) {
+          await sendPaymentPortalEmail(email, { magicLinkUrl });
+        } else if (firmMember || redirect?.startsWith('/portal')) {
           await sendPortalSignInEmail(email, { magicLinkUrl });
         } else if (onAdminSite) {
           await sendStaffSignInEmail(email, { magicLinkUrl });
@@ -780,7 +793,7 @@ auth.post(
 
       // Law-firm members get no session from the link alone: they finish
       // with a TOTP code at /api/auth/2fa (portal brief: 2FA required).
-      if (user.role === 'law_firm') {
+      if (user.role === 'law_firm' || user.role === 'payment_operator') {
         const { createChallengeToken, TotpService } =
           await import('../services/totp/service');
         return c.json({

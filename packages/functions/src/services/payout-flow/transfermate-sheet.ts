@@ -18,7 +18,9 @@ import {
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { maskNumber, restrictedClaims } from '../closed-cases';
+import { OpsSettingsService } from '../ops-settings';
 import { clientDueEur } from './due';
+import { readinessGated } from './readiness';
 
 export const TRANSFERMATE_SHEET_HEADER = [
   'Amount',
@@ -303,8 +305,10 @@ async function pendingTransfers(
   const masked = opts.maskClosed
     ? await restrictedClaims(rows.map((r) => r.claim.id as string))
     : new Set<string>();
+  // Those payouts are worked on in the SummitFX portal while it is on.
+  const { enabled } = await OpsSettingsService.summitFxPortal({ fresh: true });
   return rows
-    .filter((r) => r.release.account)
+    .filter((r) => r.release.account && !(enabled && readinessGated(r.claim)))
     .map(({ release, claim }) => ({
       claimId: claim.id as string,
       releaseId: release.id,

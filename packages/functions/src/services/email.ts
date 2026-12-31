@@ -1031,6 +1031,40 @@ export function portalSignInEmail(details: {
 }
 
 /**
+ * Payment portal of the provider's operator (services/summitfx-portal): the
+ * invitation a manager sends, and the link the operator asks for. Nothing
+ * else is mailed to them.
+ */
+export async function sendPaymentPortalEmail(
+  to: string,
+  details: { magicLinkUrl: string; invitation?: boolean }
+): Promise<boolean> {
+  return sendBrandedEmail(
+    to,
+    {
+      brand: 'gpr',
+      signature: MAIL_BRANDS.gpr.team,
+      subject: details.invitation
+        ? 'Your access to the payment portal'
+        : 'Your sign-in link for the payment portal',
+      heading: details.invitation
+        ? 'Welcome to the payment portal'
+        : 'Sign in to the payment portal',
+      paragraphs: [
+        details.invitation
+          ? 'You have been invited to the payment portal of Germany Pension Refund. There you set up recipients, record bookings and confirm the payments you sent.'
+          : 'The button below opens the payment portal.',
+        'After the link you enter the code from your authenticator app. The first time, the portal shows you how to set it up.',
+      ],
+      cta: { label: 'Open the payment portal', url: details.magicLinkUrl },
+      footnote:
+        'The link is valid for 15 minutes and works once. You can request a new one on the sign-in page at any time.',
+    },
+    'payment portal'
+  );
+}
+
+/**
  * Sign-in link requested on the staff login of the admin site: staff have
  * no claim to continue, so not the client mail.
  */

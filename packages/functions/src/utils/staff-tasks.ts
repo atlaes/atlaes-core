@@ -101,6 +101,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 0,
   },
+  // "Details needed" in the SummitFX portal: the payment waits for the answer
+  // (services/summitfx-portal/questions.ts).
+  provider_details: {
+    label: 'Answer SummitFX about a payout',
+    capability: 'cases.work',
+    targetWorkingDays: 0,
+  },
   // Money that waits for a manager. No target in the handover: one day.
   possible_duplicate: {
     label: 'Decide on a possible duplicate payment',
@@ -207,6 +214,7 @@ export type StaffTaskSource =
   | 'drv_objection'
   | 'lead'
   | 'payout_task'
+  | 'summitfx_question'
   | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'

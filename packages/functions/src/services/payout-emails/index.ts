@@ -716,6 +716,8 @@ export class PayoutEmailService {
         sent: new Set(sentRows.map((r) => r.key)),
         timers,
         gated,
+        dispatchByPortal:
+          gated && (await OpsSettingsService.summitFxPortal()).enabled,
         closed:
           claim.status === 'rejected' ||
           (claim.status === 'completed' &&
