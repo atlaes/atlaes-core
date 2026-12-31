@@ -73,7 +73,12 @@ import {
 } from '../../drizzle/schema/friend-referrals';
 import { inactiveOrderReviews } from '../../drizzle/schema/inactive-orders';
 import { manualApplications } from '../../drizzle/schema/manual-applications';
-import { partnerHolds } from '../../drizzle/schema/partners';
+import {
+  partnerHolds,
+  refundIntroductionChanges,
+  refundIntroductions,
+  refundMilestones,
+} from '../../drizzle/schema/partners';
 import {
   serviceCheckDocuments,
   serviceChecks,
@@ -1784,6 +1789,16 @@ describe('what the lanes of wave 9 store', () => {
       settledOn: '2001-06-01',
     });
     await portal(claimId, '2001-05-02', old);
+    await db.insert(refundIntroductions).values({ claimId, origin: 'staff' });
+    await add(refundIntroductionChanges, {
+      claimId,
+      previous: {},
+      next: {},
+      reason: 'Test',
+    });
+    await db
+      .insert(refundMilestones)
+      .values({ claimId, milestone: 'filed', reachedOn: '2001-01-02' });
     // The evidence of a correction is kept on the account.
     await db
       .update(users)
@@ -1915,9 +1930,22 @@ describe('what the lanes of wave 9 store', () => {
         introducedAt: old,
       } as never)
       .returning();
+    // The first step of a refund names the enquiry it began with.
+    const c = await makeContract();
+    await db.insert(refundMilestones).values({
+      claimId: c.claimId,
+      milestone: 'enquiry',
+      reachedOn: '2001-01-02',
+      reference: `lead:${lead.id}`,
+    });
     const batches = await approved([lead.id]);
     await setLive(true);
     for (const b of batches) await run(b);
+    const [step] = await db
+      .select()
+      .from(refundMilestones)
+      .where(eq(refundMilestones.claimId, c.claimId));
+    expect(step).toMatchObject({ reachedOn: '2001-01-02', reference: null });
     expect(await exists(leads, lead.id)).toBe(false);
     expect(await exists(friendReferrals, named.id)).toBe(false);
     expect(await exists(users, referrerId)).toBe(true);
