@@ -15,6 +15,11 @@ import {
   foldText,
   hasRejectionWording,
 } from '../law-firm-letters/extract';
+import {
+  firstDateIn,
+  isForm,
+  SALUTATION,
+} from '../law-firm-letters/letter-date';
 import type { LetterType } from '../../drizzle/schema/law-firm-letters';
 
 export const LETTER_KINDS = [
@@ -99,7 +104,7 @@ export interface LetterReading {
   officeEvidence: Evidence | null;
   /** Transfer notice: who has the case now. */
   receivingOffice: string | null;
-  /** Date of the letter. */
+  /** Date of the letter; null on a form, or when none is clear. */
   issueDate: string | null;
   /** "V0900", with the month of the form version where it is printed. */
   forms: { number: string; version: string | null; page: number }[];
@@ -151,7 +156,7 @@ const MONTHS =
   'januar|jaenner|februar|maerz|april|mai|juni|juli|august|september|oktober|november|dezember';
 const DATE = `\\d{1,2}\\.\\s?(?:\\d{1,2}\\.\\s?\\d{4}|(?:${MONTHS})\\s+\\d{4})`;
 
-const isoOf = (text: string): string | null => extractLetterDate(text);
+const isoOf = (text: string): string | null => firstDateIn(text);
 
 const REQUEST_WORDS =
   /\bbitte (?:senden|reichen|schicken|uebersenden|legen|fuegen|teilen|fuellen|beantworten)\b|\bbenoetigen wir\b|\bwir benoetigen\b|\bfehlende unterlagen\b|\bunterlagen fehlen\b|\bbitten wir\b|\bwir bitten\b|\breichen sie\b|\bsenden sie\b|\bnoch folgende\b|\bfolgende (?:unterlagen|nachweise|angaben)\b/;
@@ -350,18 +355,13 @@ function kindOf(
   return { kind: 'other', evidence: null };
 }
 
-const SALUTATION = /sehr geehrte|guten tag/;
-const FORM_TITLE =
-  /\bantrag auf\b|\bvordruck\b|\bfragebogen\b|\berklaerung (?:zum|zur|des)\b|\bzutreffendes bitte ankreuzen\b/;
-
 function stateOf(
   text: string,
   kind: LetterKind,
-  forms: unknown[],
   requests: unknown[]
 ): LetterState {
   const t = foldText(text);
-  if (forms.length && FORM_TITLE.test(t) && !SALUTATION.test(t)) {
+  if (isForm(text)) {
     // Filled in, as far as text can show it: a number or a date of birth.
     const filled =
       /\b\d{2}\s?\d{6}\s?[A-Z]\s?\d{3}\b/.test(text) ||
@@ -409,9 +409,10 @@ export function readLetterFacts(pages: string[]): LetterReading {
     .map((p) => p.text)
     .filter(Boolean)
     .join('\n\n');
-  const issueDate = extractLetterDate(
-    read.find((p) => isReadable(p.text))?.text ?? ''
-  );
+  // None on a form: the date there is the client's or the edition's.
+  const issueDate = isForm(text)
+    ? null
+    : extractLetterDate(read.find((p) => isReadable(p.text))?.text ?? '');
 
   const { kind, evidence: kindEvidence } = kindOf(text, read);
   const deadlines = read.flatMap((p) =>
@@ -440,7 +441,7 @@ export function readLetterFacts(pages: string[]): LetterReading {
   const forms = [...versions.values()];
 
   const requests = read.flatMap((p) => requestsOf(p.sentences, p.page));
-  const state = stateOf(text, kind, forms, requests);
+  const state = stateOf(text, kind, requests);
 
   // The sender: named outside a sentence about giving the case away.
   let office: string | null = null;

@@ -19,6 +19,9 @@ import type {
   LetterType,
 } from '../../drizzle/schema/law-firm-letters';
 import { compact, containsRef, normalizeText } from '../statement-import/match';
+import { foldText, pickLetterDate } from './letter-date';
+
+export { foldText } from './letter-date';
 
 // 2-digit area + 6-digit birth date + birth-name initial + 2-digit serial
 // + check digit; usually printed "65 170839 J 003" or run together.
@@ -27,82 +30,8 @@ const VSNR_PATTERN =
 const AZ_PATTERN = /\b(\d{5}-\d{2})\b/g;
 const USUAL_AZ = /^\d{5}-\d{2}$/;
 
-const MONTHS: Record<string, number> = {
-  januar: 1,
-  jaenner: 1,
-  februar: 2,
-  maerz: 3,
-  april: 4,
-  mai: 5,
-  juni: 6,
-  juli: 7,
-  august: 8,
-  september: 9,
-  oktober: 10,
-  november: 11,
-  dezember: 12,
-};
-
-/** Lower case, umlauts spelled out, whitespace collapsed. */
-export function foldText(s: string): string {
-  return s
-    .replace(/[äÄ]/g, 'ae')
-    .replace(/[öÖ]/g, 'oe')
-    .replace(/[üÜ]/g, 'ue')
-    .replace(/ß/g, 'ss')
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
-}
-
-const pad = (n: number) => String(n).padStart(2, '0');
-
-function isoDate(d: number, m: number, y: number): string | null {
-  if (y < 100) y += 2000;
-  if (m < 1 || m > 12 || d < 1 || d > 31 || y < 1990 || y > 2100) return null;
-  return `${y}-${pad(m)}-${pad(d)}`;
-}
-
-// "12.09.2026", "12. September 2026" (folded text)
-const DATE_IN_TEXT =
-  /(\d{1,2})\.\s?(?:(\d{1,2})\.\s?(\d{4}|\d{2})\b|\s?([a-z]+)\s+(\d{4})\b)/g;
-
-function datesIn(folded: string): Array<{ iso: string; index: number }> {
-  const out: Array<{ iso: string; index: number }> = [];
-  for (const m of folded.matchAll(DATE_IN_TEXT)) {
-    const d = Number(m[1]);
-    let iso: string | null = null;
-    if (m[2]) iso = isoDate(d, Number(m[2]), Number(m[3]));
-    else if (m[4] && MONTHS[m[4]]) iso = isoDate(d, MONTHS[m[4]], Number(m[5]));
-    if (iso) out.push({ iso, index: m.index ?? 0 });
-  }
-  return out;
-}
-
-/**
- * The letter date: a labelled "Datum", else "<Ort>, den <date>", else the
- * first date near the top that is not a birth date.
- */
-export function extractLetterDate(text: string): string | null {
-  const folded = foldText(text);
-  const all = datesIn(folded);
-  if (!all.length) return null;
-  const labelled = all.find((d) =>
-    /datum\W{0,6}$/.test(folded.slice(Math.max(0, d.index - 12), d.index))
-  );
-  if (labelled) return labelled.iso;
-  const placed = all.find((d) =>
-    /[a-z], (den )?$/.test(folded.slice(Math.max(0, d.index - 8), d.index))
-  );
-  if (placed) return placed.iso;
-  const top = all.find(
-    (d) =>
-      d.index < 2000 &&
-      !/geb(oren|\.|urtsdatum)/.test(
-        folded.slice(Math.max(0, d.index - 20), d.index)
-      )
-  );
-  return top?.iso ?? null;
-}
+/** Which date counts, and in which order: ./letter-date.ts. */
+export const extractLetterDate = pickLetterDate;
 
 const PERSON = "[A-Za-zÀ-ÿ' .-]{3,80}";
 /** The firm's own lines in the address block, never the client. */

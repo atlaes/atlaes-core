@@ -64,7 +64,7 @@ export const ACTION_GROUPS: { label: string; choices: Choice[] }[] = [
         kind: 'start_clarification',
         label: 'Initiate Kontenklärung',
         form: 'here',
-        hint: 'Opens a task. The steps are done by hand for now.',
+        hint: 'Opens a task. The action then leads to the section “Kontenklärung” on the claim, where you start it and ask the client.',
       },
       {
         kind: 'start_child_periods',
@@ -76,7 +76,7 @@ export const ACTION_GROUPS: { label: string; choices: Choice[] }[] = [
         kind: 'start_deregistration',
         label: 'Initiate deregistration process',
         form: 'here',
-        hint: 'Opens a task. No fee is added: agree it with the client first, then add it on the claim.',
+        hint: 'Opens a task. No fee is added: agree it with the client first, then add it on the claim. The action leads there.',
       },
     ],
   },
@@ -182,6 +182,62 @@ export const reviewHint = (counts: ActionCounts | null): string =>
 /** The form of the claim page that records what was forwarded, and how. */
 export const forwardLink = (claimId: string, letterId: string): string =>
   `/claims/${claimId}?forwardLetter=${letterId}#forwarded`;
+
+/** Where the client's request behind an action is accepted or closed. */
+export const requestLink = (kind: ActionKind, claimId: string): string =>
+  `/claims/${claimId}#${
+    kind === 'start_child_periods'
+      ? 'child-raising'
+      : kind === 'start_clarification'
+        ? 'kontenklaerung'
+        : 'client-requests'
+  }`;
+
+/** The section of the claim an open action is worked on; null: none. */
+export const processLink = (
+  a: Pick<LetterAction, 'kind' | 'status'>,
+  claimId: string
+): { href: string; text: string } | null =>
+  a.status !== 'open'
+    ? null
+    : a.kind === 'start_clarification'
+      ? {
+          href: `/claims/${claimId}#kontenklaerung`,
+          text: 'Work on the Kontenklärung on the claim',
+        }
+      : a.kind === 'start_deregistration'
+        ? {
+            href: `/claims/${claimId}#deregistration-surcharge`,
+            text: 'Go to the deregistration surcharge on the claim',
+          }
+        : null;
+
+/**
+ * Under "Notify client": the office's date that goes along with the request,
+ * and whether a person confirmed it.
+ */
+export function officeDateNote(
+  reading: { deadline: string | null; deadlineConfirmed: boolean } | null,
+  formatDate: (v: string | null) => string
+): { text: string; unconfirmed: boolean } {
+  if (!reading?.deadline)
+    return {
+      text: reading?.deadlineConfirmed
+        ? 'Staff confirmed that the letter has no date to answer by.'
+        : 'No date to answer by was read in this letter. Check the letter for one.',
+      unconfirmed: !reading?.deadlineConfirmed,
+    };
+  const date = formatDate(reading.deadline);
+  return reading.deadlineConfirmed
+    ? {
+        text: `The office asks for the answer by ${date} (confirmed). This date is kept with the request.`,
+        unconfirmed: false,
+      }
+    : {
+        text: `The office asks for the answer by ${date} (read, not confirmed). This date is kept with the request. Check it in the letter first, and confirm or correct it in the full-screen review.`,
+        unconfirmed: true,
+      };
+}
 
 /** An own button to settle it; else it is settled elsewhere. */
 export const settledElsewhere = (a: LetterAction): boolean =>

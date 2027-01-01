@@ -296,7 +296,14 @@ describe('several actions', () => {
     const r = await complete(l.id, notify);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.letter.nextStepStatus).toBe('pending');
-    expect((await complete(l.id, notify)).status).toBe(409);
+    // Pressed again: the same draft. Another request is refused.
+    const again = await complete(l.id, notify);
+    expect(again.status).toBe(200);
+    expect(again.body.result.taskId).toBe(r.body.result.taskId);
+    expect(
+      (await complete(l.id, { ...notify, customerAction: 'Send a payslip' }))
+        .status
+    ).toBe(409);
     expect((await actionTask(a.id)).status).toBe('open');
     await review(l.id);
     await settle(l.id, a.id);
@@ -461,7 +468,9 @@ describe('several actions', () => {
           infoRequestSource: 'customer',
         });
       const answers = await Promise.all([click(), click()]);
-      expect(answers.map((r) => r.status).sort()).toEqual([200, 409]);
+      // The second press gets the draft of the first.
+      expect(answers.map((r) => r.status)).toEqual([200, 200]);
+      expect(answers[0].body.result.taskId).toBe(answers[1].body.result.taskId);
       const of = (table: any) =>
         db.select().from(table).where(eq(table.claimId, c.id));
       expect(await of(clientUpdateTasks)).toHaveLength(1);

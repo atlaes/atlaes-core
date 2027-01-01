@@ -44,6 +44,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   'other-refunds': 'communication',
   'client-emails': 'communication',
   payout: 'payout',
+  'deregistration-surcharge': 'payout',
 };
 
 const RELEASE = 'release-';

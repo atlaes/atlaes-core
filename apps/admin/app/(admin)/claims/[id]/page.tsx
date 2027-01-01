@@ -922,7 +922,7 @@ export default function ClaimDetailPage() {
             {isDrv && (
               <DeregistrationSurchargeCard
                 claimId={claim.id}
-                wrap={(body) => <Section title="Deregistration surcharge"><ClosedCaseLock control="surcharge" note>{body}</ClosedCaseLock></Section>}
+                wrap={(body) => <Section id="deregistration-surcharge" title="Deregistration surcharge"><ClosedCaseLock control="surcharge" note>{body}</ClosedCaseLock></Section>}
               />
             )}
 
