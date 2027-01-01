@@ -20,7 +20,6 @@ import {
   FAQ,
   FAQ_FOOTER,
   FAQ_H2,
-  FAQ_SCHEMA,
   HOME_SCHEMA,
   HOW_MUCH,
   INTRO,
@@ -93,7 +92,7 @@ function Criteria({ list }: { list: Ul | null }) {
  * (white) → company pension (navy) → law-firm support (white) → video
  * (dark) → Do I Qualify (white) → how much (navy) → about (white) →
  * reviews (#f1f1f1) → FAQ (white) → latest articles (#f1f1f1). One
- * server-side JSON-LD graph (Organization · WebSite · Service · FAQPage).
+ * server-side JSON-LD graph (Organization · WebSite · Service · WebPage).
  */
 export function HomePage() {
   const eligibilityList = ELIGIBILITY.blocks.filter(
@@ -105,13 +104,7 @@ export function HomePage() {
 
   return (
     <article className="mk-home">
-      <JsonLd
-        graph={homeGraph({
-          serviceName: HOME_SCHEMA.serviceName,
-          serviceDescription: HOME_SCHEMA.serviceDescription,
-          faq: FAQ_SCHEMA,
-        })}
-      />
+      <JsonLd graph={homeGraph(HOME_SCHEMA)} />
       <AttributionCapture />
 
       <HomeHero />

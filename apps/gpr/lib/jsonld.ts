@@ -93,6 +93,10 @@ export function organizationNode(): JsonLdNode {
   };
 }
 
+/**
+ * No `datePublished`: 2015 is the start of the service, and no verified
+ * publication date of the website is on record (addendum, 30 December 2026).
+ */
 export function websiteNode(): JsonLdNode {
   return {
     '@type': 'WebSite',
@@ -100,7 +104,6 @@ export function websiteNode(): JsonLdNode {
     url: ORG.url,
     name: ORG.name,
     inLanguage: 'en',
-    datePublished: ORG.serviceSince,
     publisher: { '@id': ORGANIZATION_ID },
   };
 }
@@ -279,19 +282,24 @@ export function directoryPageGraph(d: DirectoryInput): JsonLdGraph {
 }
 
 export interface HomeInput {
+  pageName: string;
   serviceName: string;
   serviceDescription: string;
-  faq: FaqItem[];
 }
 
-/** Homepage: Organization + WebSite + Service + FAQPage. No AggregateRating. */
+/**
+ * Homepage: Organization + WebSite + Service + WebPage (markup addendum,
+ * 30 December 2026). No FAQPage: only `/faqs` puts that out. No
+ * AggregateRating, no refund or timing figures, no breadcrumb.
+ */
 export function homeGraph(h: HomeInput): JsonLdGraph {
+  const serviceId = SITE_URL + '/#service';
   return graph([
     organizationNode(),
     websiteNode(),
     {
       '@type': 'Service',
-      '@id': SITE_URL + '/#service',
+      '@id': serviceId,
       name: h.serviceName,
       serviceType: 'German pension contribution refund service',
       url: ORG.url,
@@ -299,6 +307,53 @@ export function homeGraph(h: HomeInput): JsonLdGraph {
       areaServed: 'Worldwide',
       provider: { '@id': ORGANIZATION_ID },
     },
-    faqPageNode(SITE_URL + '/#faq', h.faq),
+    {
+      '@type': 'WebPage',
+      '@id': SITE_URL + '/#webpage',
+      url: ORG.url,
+      name: h.pageName,
+      inLanguage: 'en',
+      isPartOf: { '@id': WEBSITE_ID },
+      publisher: { '@id': ORGANIZATION_ID },
+      mainEntity: { '@id': serviceId },
+    },
+  ]);
+}
+
+export interface FaqCollectionInput {
+  path: string;
+  name: string;
+  description: string;
+  breadcrumbs: Crumb[];
+  /** The published questions in page order, answers as visible text. */
+  entries: Array<{ id: string; question: string; answer: string }>;
+}
+
+/**
+ * The dedicated FAQ page: the FAQPage is the page entity itself, one
+ * Question per visible entry, plus the BreadcrumbList. WebSite and
+ * Organization are referenced by id; the homepage defines them.
+ */
+export function faqCollectionGraph(f: FaqCollectionInput): JsonLdGraph {
+  const url = absoluteUrl(f.path);
+  return graph([
+    {
+      '@type': 'FAQPage',
+      '@id': url + '#webpage',
+      url,
+      name: f.name,
+      description: f.description,
+      inLanguage: 'en',
+      isPartOf: { '@id': WEBSITE_ID },
+      publisher: { '@id': ORGANIZATION_ID },
+      breadcrumb: { '@id': url + '#breadcrumbs' },
+      mainEntity: f.entries.map((e) => ({
+        '@type': 'Question',
+        '@id': url + '#' + e.id,
+        name: e.question,
+        acceptedAnswer: { '@type': 'Answer', text: e.answer },
+      })),
+    },
+    breadcrumbNode(url + '#breadcrumbs', f.breadcrumbs),
   ]);
 }
