@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { ClientUpdateTask } from '@/lib/client-emails-api';
-import { Button, Field, inputClass } from '@/components/ui';
+import { Button, Field, formatDate, inputClass } from '@/components/ui';
 
 /**
  * From six months on an update says what happens next and by which date. The
@@ -40,7 +40,17 @@ export function NextStepFields({
         >
           <input id={`task-step-${task.id}`} value={what} maxLength={300} onChange={(e) => setWhat(e.target.value)} className={inputClass} />
         </Field>
-        <Field label="By" htmlFor={`task-step-date-${task.id}`}>
+        <Field
+          label="By"
+          htmlFor={`task-step-date-${task.id}`}
+          hint={
+            stored.planned === undefined
+              ? undefined
+              : stored.planned
+                ? `The day of the planned step with the pension office: ${formatDate(stored.planned)}`
+                : 'No open step with the pension office is planned. Plan it first: log a call under "DRV calls" with the day as "Next follow-up"'
+          }
+        >
           <input id={`task-step-date-${task.id}`} type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} className={`${inputClass} max-w-[200px]`} />
         </Field>
       </div>

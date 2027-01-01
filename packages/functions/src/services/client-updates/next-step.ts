@@ -58,6 +58,9 @@ export const needsNextStep = (
 const HOW =
   'Fill in "What happens next" and "By" below the text and press "Put the step in the text", then send it';
 
+export const PLAN_FIRST =
+  'Plan the step with the pension office first: log a call under "DRV calls" and enter the day as "Next follow-up".';
+
 /** Why the draft may not go out yet; null: both are there and in the text. */
 export function nextStepProblem(
   draft: {
@@ -65,9 +68,17 @@ export function nextStepProblem(
     body: string;
     variables: TemplateVariables | null;
   },
-  f: Pick<TemplateFacts, 'today' | 'submissionDate' | 'interim'>
+  f: Pick<TemplateFacts, 'today' | 'submissionDate' | 'interim'>,
+  /** The next open step with the office: the text has to name its day. */
+  planned?: { date: IsoDate } | null
 ): string | null {
   if (!needsNextStep(draft.templateKey, f)) return null;
+  const how =
+    planned === undefined
+      ? `${HOW}.`
+      : planned
+        ? `${HOW}. "By" has to be the day of the planned step with the pension office: ${formatLongDate(planned.date)}.`
+        : `No open step with the pension office is planned. ${PLAN_FIRST} ${HOW}.`;
   const { what, date } = storedStep(draft.variables);
   const missing = [
     what ? null : 'what happens next',
@@ -76,13 +87,13 @@ export function nextStepProblem(
   const rule =
     'After six months every update has to say what happens next and by which date.';
   if (missing.length)
-    return `${rule} Missing: ${missing.join(' and ')}. ${HOW}`;
+    return `${rule} Missing: ${missing.join(' and ')}. ${how}`;
   if (date! < f.today)
-    return `${rule} The date of the step (${formatLongDate(date!)}) has passed. ${HOW}`;
+    return `${rule} The date of the step (${formatLongDate(date!)}) has passed. ${how}`;
   const body = plain(draft.body);
   return body.includes(plain(what!)) && body.includes(formatLongDate(date!))
     ? null
-    : `${rule} The text does not say the step that is filled in ("${what}" by ${formatLongDate(date!)}). ${HOW}`;
+    : `${rule} The text does not say the step that is filled in ("${what}" by ${formatLongDate(date!)}). ${how}`;
 }
 
 const sentence = (v: TemplateVariables | null) =>

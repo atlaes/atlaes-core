@@ -1034,6 +1034,58 @@ describe('while a contract withdrawal is undecided', () => {
       expect((await held(c)).map((t) => t.status)).toEqual(['done', 'open']);
     });
 
+    it('"check and send" is closed meanwhile, and open again after it', async () => {
+      const { c, id } = await filed();
+      const check = () => tasksOf(c.id, 'objection_update:');
+      const [before] = await check();
+      expect(before.status).toBe('open');
+      await ContractWithdrawalService.confirm({
+        claimId: c.id,
+        actorUserId: c.userId,
+      });
+      const open = async () =>
+        [...(await held(c)), ...(await check())]
+          .filter((t) => t.status === 'open')
+          .map((t) => t.title);
+      const only = ['Withdrawal holds the objection update: decide now'];
+      expect(await open()).toEqual(only);
+      await sync();
+      await sendDraft(id);
+      expect(await open()).toEqual(only);
+
+      await notEffective(c);
+      await sync();
+      expect(await open()).toEqual([before.title]);
+      expect((await check()).map((t) => t.id)).toEqual([before.id]);
+      expect((await sendDraft(id)).body).toMatchObject({ sent: true });
+      await sync();
+      expect(await open()).toEqual([]);
+    });
+
+    it('"check and send" stays closed when the claim is closed, or staff closed it', async () => {
+      const closed = await filed();
+      await withdraw(closed.c);
+      await sync();
+      await setStatus(closed.c, 'rejected');
+      await ClientUpdatesService.onStatusChanged(closed.c.id, 'rejected');
+      await sync();
+      const byHand = await filed();
+      const [task] = await tasksOf(byHand.c.id, 'objection_update:');
+      await db
+        .update(staffTasks)
+        .set({ status: 'done', closeReason: 'Settled' })
+        .where(eq(staffTasks.id, task.id));
+      await withdraw(byHand.c);
+      await sync();
+      await notEffective(byHand.c);
+      for (const { c } of [closed, byHand])
+        expect(
+          (await tasksOf(c.id, 'objection_update:')).filter(
+            (t) => t.status === 'open'
+          )
+        ).toEqual([]);
+    });
+
     it('none when the client was told, or the service is another one', async () => {
       const told = await recorded();
       await reject(told.id, 'message', { promisedDate: inDays(5) });

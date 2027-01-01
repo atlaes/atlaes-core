@@ -218,7 +218,11 @@ describe('the next step from six months on', () => {
       (await ClientUpdatesService.getAdminCase(id))!.tasks.find(
         (x) => x.id === t.id
       )!;
-    expect((await shown()).nextStep).toEqual({ what: null, date: null });
+    expect((await shown()).nextStep).toEqual({
+      what: null,
+      date: null,
+      planned: addDays(today, 5),
+    });
     const refused = await sendDraft(t.id, manager);
     expect(refused.sent).toBe(false);
     expect(refused.problems.join()).toMatch(
@@ -251,11 +255,80 @@ describe('the next step from six months on', () => {
     expect(filled.nextStep).toEqual({
       what: 'call the pension office again',
       date: addDays(today, 5),
+      planned: addDays(today, 5),
     });
     expect(await sendDraft(t.id, manager)).toMatchObject({
       sent: true,
       problems: [],
     });
+  });
+
+  it('another day than the planned one: every message names both and the way out', async () => {
+    const id = await claim({
+      submissionDate: months(7),
+      seniorReviewTaskCreatedAt: new Date(),
+    });
+    await custom(id, addDays(today, 9));
+    const t = await draft(id, 'M6_ONWARD', `Hi Ana,\n\n${promise}`);
+    const shown = async () =>
+      (await ClientUpdatesService.getAdminCase(id)).tasks.find(
+        (x) => x.id === t.id
+      )!;
+    const put = async (n: number) =>
+      ClientUpdatesService.updateTaskDraft(
+        t.id,
+        {
+          seenVersion: (await shown()).version,
+          nextStep: {
+            what: 'call the pension office again',
+            date: addDays(today, n),
+          },
+        },
+        manager
+      );
+    const first = await sendDraft(t.id, manager);
+    expect(first.problems.join()).toContain(
+      `"By" has to be the day of the planned step with the pension office: ${day(9)}`
+    );
+    expect((await shown()).nextStep!.planned).toBe(addDays(today, 9));
+
+    await put(5);
+    const refused = await sendDraft(t.id, manager);
+    expect(refused.sent).toBe(false);
+    // The yellow box stands there when "Send" is greyed out.
+    const box = (await shown()).variables!.__outdated!;
+    for (const text of [refused.problems.join(), box]) {
+      expect(text).toContain(`planned for ${day(9)}, not ${day(5)}`);
+      expect(text).toContain(`put ${day(9)} in the text`);
+      expect(text).toContain('DRV calls');
+    }
+
+    await put(9);
+    expect(await sendDraft(t.id, manager)).toMatchObject({
+      sent: true,
+      problems: [],
+    });
+  });
+
+  it('no open step planned: says so, and that it has to be planned first', async () => {
+    const id = await claim({
+      submissionDate: months(7),
+      seniorReviewTaskCreatedAt: new Date(),
+      nextOfficeAction: { ...done('custom'), status: 'done' },
+    });
+    const t = await draft(id, 'M6_ONWARD', `Hi Ana,\n\n${said}\n\n${promise}`);
+    await db
+      .update(clientUpdateTasks)
+      .set({ variables: step })
+      .where(eq(clientUpdateTasks.id, t.id));
+    const refused = await sendDraft(t.id, manager);
+    expect(refused.sent).toBe(false);
+    expect(refused.problems.join()).toContain(
+      `names a step on ${day(5)}, but no open step with the pension office is planned`
+    );
+    expect(refused.problems.join()).toContain(
+      'Plan the step with the pension office first'
+    );
   });
 
   it('a draft the platform writes has both', async () => {

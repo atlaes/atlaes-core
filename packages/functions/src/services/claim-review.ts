@@ -46,6 +46,7 @@ import {
 } from './client-requests/store';
 import { isRealDate, type RequestAccepts } from './client-requests/rules';
 import { accountUrl } from './client-updates';
+import { updatesHeld } from './client-updates/withdrawal-hold';
 import {
   sendClaimCorrectionRequestEmail,
   sendFileFromConfirmEmail,
@@ -1338,6 +1339,9 @@ export class ClaimReviewService {
       if (await hasIdentityWindow(row.id)) continue;
       const ctx = await ClientMessagesService.getContext(row.id);
       if (!ctx?.to) continue;
+      // The client withdrew, and that is undecided. Not marked as sent: after
+      // "not effective" it goes out if the date is still ahead.
+      if (await updatesHeld(row.id)) continue;
       const sent = await sendFileFromConfirmEmail(ctx.to, {
         firstName: row.firstName,
         fileFrom: row.fileFrom!,

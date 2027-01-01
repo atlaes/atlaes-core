@@ -45,7 +45,7 @@ export interface DispatchCheckInput {
   /** Contacts recorded after the draft was written or last checked. */
   newerContacts: { contactDate: IsoDate }[];
   promisedUpdateDate?: IsoDate | null;
-  /** The text names another follow-up than the planned one. */
+  /** The text names another follow-up than the planned one, and the way out. */
   followUpProblem?: string | null;
   /** From six months: the text names no next step with its date. */
   nextStepProblem?: string | null;
@@ -168,10 +168,7 @@ export function dispatchProblems(i: DispatchCheckInput): string[] {
     );
   const gap = progressProblem(i.template, body);
   if (gap) problems.push(gap);
-  if (i.followUpProblem)
-    problems.push(
-      `${i.followUpProblem} Correct the date in the text, or the planned step, then send it`
-    );
+  if (i.followUpProblem) problems.push(i.followUpProblem);
   if (i.nextStepProblem) problems.push(i.nextStepProblem);
   if (i.waitProblem) problems.push(i.waitProblem);
   if (i.decisionOnFile && saysWaiting(body))

@@ -4653,6 +4653,7 @@ export class ClientUpdatesService {
       };
 
     // Also after "I have checked the text": this date is checked last.
+    const planned = actionAhead(visibleOfficeAction(row), facts.today);
     const followUp = followUpReason(
       {
         templateKey: task.templateKey,
@@ -4660,7 +4661,7 @@ export class ClientUpdatesService {
         statedAction: task.variables?.actionDate ?? undefined,
       },
       facts,
-      actionAhead(visibleOfficeAction(row), facts.today)
+      planned
     );
     // Only for the difference the manager saw.
     const overridden =
@@ -4719,14 +4720,18 @@ export class ClientUpdatesService {
         this.checkedUntil(task)
       ),
       promisedUpdateDate: options.promisedUpdateDate,
-      followUpProblem: overridden === null ? (followUp?.reason ?? null) : null,
+      followUpProblem:
+        followUp && overridden === null
+          ? `${followUp.reason} ${followUp.todo}`
+          : null,
       nextStepProblem: nextStepProblem(
         {
           templateKey: task.templateKey,
           body: task.draftBody ?? '',
           variables: task.variables,
         },
-        facts
+        facts,
+        planned
       ),
       waitProblem:
         task.templateKey === 'M6B' && row.submissionDate
@@ -5432,7 +5437,13 @@ export class ClientUpdatesService {
           t.status === 'open' &&
           t.kind === 'client_update_draft' &&
           needsNextStep(t.templateKey, facts)
-            ? storedStep(t.variables)
+            ? {
+                ...storedStep(t.variables),
+                /** The day the text has to name; null: none is planned. */
+                planned:
+                  actionAhead(visibleOfficeAction(row), facts.today)?.date ??
+                  null,
+              }
             : null,
       })),
       letters: letters.map((l) => ({

@@ -84,8 +84,11 @@ export interface ClientUpdateTask {
   createdAt: string | null;
   /** Staff changed the text; another template would replace it. */
   edited?: boolean;
-  /** From six months: what the update has to name; null: not needed. */
-  nextStep?: { what: string | null; date: string | null } | null;
+  /**
+   * From six months: what the update has to name; null: not needed. `planned`
+   * is the day of the next open step with the office, which it has to match.
+   */
+  nextStep?: { what: string | null; date: string | null; planned?: string | null } | null;
   /** Names the text above: a save, a confirmation and a send carry it. */
   version?: string;
   /** The texts the platform replaced by itself, the latest first. */

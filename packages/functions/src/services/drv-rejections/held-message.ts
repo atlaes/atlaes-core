@@ -6,7 +6,8 @@
  *   held_message:<withdrawal>:<rejection>:<kind of message>
  *
  * One per message and withdrawal. It closes when the hold ends, the message
- * was sent or is no longer due. Done by hand, it stays done. Shown in the
+ * was sent or is no longer due. Done by hand, it stays done. Meanwhile the
+ * task "check and send" of an objection is closed (../objections/tasks.ts). Shown in the
  * platform only, never mailed.
  */
 
@@ -38,6 +39,7 @@ import {
   objectionOf,
   untrueReason,
 } from '../objections/state';
+import { syncHeldUpdateTasks } from '../objections/tasks';
 import { clientServiceOwner } from '../office-calls/client-proposal';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
@@ -137,6 +139,7 @@ export async function syncHeldMessages(
 ): Promise<void> {
   try {
     await sync(claimId, actorId, tried);
+    await syncHeldUpdateTasks(claimId, actorId);
   } catch (error) {
     logger.error('Task for a held message not updated', {
       claimId,
