@@ -77,7 +77,33 @@ export const REASONS = {
   privacy_request: 'A privacy request is open',
   payout_hold: 'The payout is on hold',
   submission_hold: 'The claim is on hold',
+  claim_open: 'The claim is still running',
   payment_open: 'A payment or a payment check is still open',
+  objection_open: 'An objection against a rejection is open',
+  rejection_open:
+    'A rejection is not decided yet, or its objection deadline still runs',
+  refiling_open: 'A second application is planned, prepared or not decided yet',
+  return_open: 'A returned payment or a reported transfer is not settled',
+  release_hold: 'A payout is stopped',
+  correction_hold: 'The claim is stopped for a correction',
+  complaint_open: 'A complaint to the pension office is open',
+  withdrawal_open:
+    'The client withdrew from the contract; its end is not recorded yet',
+  client_request_open: 'A request to the client is not finished',
+  staff_task_open: 'A staff task about it is open',
+  letter_action_open: 'Something a letter asks for is not done yet',
+  internal_review_open: 'An internal question is not answered',
+  client_update_open: 'An update to the client is due and not sent yet',
+  signature_waiting: 'A document is waiting for the signature of the client',
+  letter_unmatched:
+    'A letter that may belong to the claim is not assigned to a claim yet',
+  clarification_open: 'A Kontenklärung with the pension office is not finished',
+  child_raising_open: 'The forms about raising children are not finished',
+  service_check_open: 'A check of another German pension is open',
+  inactive_review_open: 'The review of the order without an answer is open',
+  friend_reward_open:
+    'A reward for a referred friend is not decided or not paid yet',
+  partner_hold_open: 'It is not decided yet who introduced the client',
   enquiry_open: 'The enquiry is still open',
   reminder_waiting: 'A reminder the person asked for is still to be sent',
   order_unclear: 'Signed but not submitted: decide if there is a contract',
@@ -94,12 +120,52 @@ export const REASONS = {
   period_not_confirmed: 'The period is no longer confirmed',
 } as const;
 
+/** Claim page: what a manager can do about a second application. */
+export const givenUpActions = (r: {
+  open: string[];
+  givenUp: { withdrawn: unknown }[];
+}): { record: boolean; withdraw: boolean } => ({
+  record: r.open.includes('refiling_open'),
+  withdraw: !!r.givenUp[0] && !r.givenUp[0].withdrawn,
+});
+
 /** The label of a stored key; an unknown one stays readable. */
 export const labelOf = (labels: Record<string, string>, key: string): string =>
   labels[key] ?? key.replace(/_/g, ' ');
 
 export const periodText = (amount: number, unit: string) =>
   `${amount} ${amount === 1 ? unit.replace(/s$/, '') : unit}`;
+
+const REWARD_TEXT: Record<string, string> = {
+  review: 'reward to be decided',
+  held: 'reward held',
+  approved: 'reward approved',
+  declined: 'no reward',
+};
+/** One friend referral, without the other person: that is their data. */
+export const friendReferralText = (
+  r: {
+    role: 'referrer' | 'friend';
+    reward: {
+      status: string;
+      amountCents: number;
+      paidOn: string | null;
+    } | null;
+  },
+  day: string
+): string => {
+  const reward = r.reward
+    ? r.reward.paidOn
+      ? `reward of €${r.reward.amountCents / 100} paid on ${r.reward.paidOn}`
+      : labelOf(REWARD_TEXT, r.reward.status)
+    : null;
+  return [
+    `${day}: ${r.role === 'referrer' ? 'introduced a friend' : 'was introduced by a client'}`,
+    reward,
+  ]
+    .filter(Boolean)
+    .join(', ');
+};
 
 export type RequestTone = 'neutral' | 'info' | 'wait' | 'good' | 'bad';
 
@@ -200,10 +266,14 @@ export function workPatch(
 
 // ---------------------------------------------------------------- retention
 
-export function batchState(b: Pick<BatchView, 'status' | 'recheckedAt'>): {
+export function batchState(
+  b: Pick<BatchView, 'status'> & { deleted?: number }
+): {
   tone: RequestTone;
   text: string;
 } {
+  if (b.deleted)
+    return { tone: 'good', text: `Approved, ${b.deleted} items deleted` };
   if (b.status === 'dismissed') return { tone: 'neutral', text: 'Not used' };
   if (b.status === 'approved')
     return { tone: 'good', text: 'Approved, nothing deleted' };

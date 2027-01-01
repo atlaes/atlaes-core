@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { paymentSignIn, paymentTarget } from './summitfx-portal-rules';
 import { sessionIsOver } from './session';
 
 /** Shown by components/AccountNumberNotice. */
@@ -44,10 +45,13 @@ apiClient.interceptors.response.use(
       error.response?.status === 403 &&
       error.response?.data?.code === 'two_factor_required' &&
       typeof window !== 'undefined' &&
-      !window.location.pathname.startsWith('/auth/portal-sign-in')
+      !window.location.pathname.startsWith('/auth/portal-sign-in') &&
+      !window.location.pathname.startsWith('/auth/payment-sign-in')
     ) {
-      const next = encodeURIComponent(window.location.pathname);
-      window.location.href = `/auth/portal-sign-in?next=${next}`;
+      const path = window.location.pathname;
+      window.location.href = paymentTarget(path)
+        ? paymentSignIn(path)
+        : `/auth/portal-sign-in?next=${encodeURIComponent(path)}`;
     }
 
     if (error.response?.status === 401 && !originalRequest._retry) {
@@ -77,7 +81,9 @@ apiClient.interceptors.response.use(
           const path = window.location.pathname;
           window.location.href = /^\/portal(\/|$)/.test(path)
             ? `/auth/portal-sign-in?next=${encodeURIComponent(path)}&reason=expired`
-            : '/';
+            : paymentTarget(path)
+              ? paymentSignIn(path, 'expired')
+              : '/';
         }
       }
     }

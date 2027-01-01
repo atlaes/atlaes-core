@@ -1,6 +1,7 @@
 import apiClient from './api';
 import { getAttribution } from './attribution';
 import type { AccountStatus } from './claim-status';
+import { otherSiteOf, type OtherSite } from './other-site';
 
 // Types matching backend schema
 export type ClaimType = 'own_refund' | 'surviving_spouse';
@@ -591,6 +592,18 @@ export const claimsApi = {
   async getClaims(): Promise<Claim[]> {
     const response = await apiClient.get('/claims');
     return response.data.claims.map(transformClaimResponse);
+  },
+
+  /** The list, and where the account's claims of the other service are. */
+  async getClaimList(): Promise<{
+    claims: Claim[];
+    otherSite: OtherSite | null;
+  }> {
+    const response = await apiClient.get('/claims');
+    return {
+      claims: response.data.claims.map(transformClaimResponse),
+      otherSite: otherSiteOf(response.data.otherSite),
+    };
   },
 
   // Get a single claim by ID

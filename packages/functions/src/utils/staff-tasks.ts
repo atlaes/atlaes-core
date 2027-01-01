@@ -95,9 +95,30 @@ export const STAFF_TASK_TYPES = {
     capability: 'complaints.decide',
     targetWorkingDays: 0,
   },
+  // Who introduced the client is disputed (services/partner-holds.ts). The
+  // claim goes on meanwhile. No target in the handover: five days.
+  partner_conflict: {
+    label: 'Decide on a partner conflict',
+    capability: 'partners.manage',
+    targetWorkingDays: 5,
+  },
+  // The client owes something and has not answered for 24 months
+  // (services/inactive-orders). No target in the handover: five days.
+  inactive_order: {
+    label: 'Review inactive order',
+    capability: 'inactive_orders.decide',
+    targetWorkingDays: 5,
+  },
   // Something already went wrong: due the day it is found.
   payout_alert: {
     label: 'Payment check',
+    capability: 'cases.work',
+    targetWorkingDays: 0,
+  },
+  // "Details needed" in the SummitFX portal: the payment waits for the answer
+  // (services/summitfx-portal/questions.ts).
+  provider_details: {
+    label: 'Answer SummitFX about a payout',
     capability: 'cases.work',
     targetWorkingDays: 0,
   },
@@ -106,6 +127,12 @@ export const STAFF_TASK_TYPES = {
     label: 'Decide on a possible duplicate payment',
     capability: 'money.approve_difference',
     targetWorkingDays: 1,
+  },
+  // Money that waits for a manager, too (services/friend-referrals).
+  friend_reward: {
+    label: 'Friend referral reward',
+    capability: 'friend_rewards.decide',
+    targetWorkingDays: 5,
   },
   // A question to a manager (services/staff-tasks/internal-reviews.ts).
   // The handover gives no target: one day, as for the letter it may hold up.
@@ -127,12 +154,26 @@ export const STAFF_TASK_TYPES = {
     capability: 'customer.contact',
     targetWorkingDays: 0,
   },
+  // A check of another German pension (services/service-checks): the internal
+  // target of ch. 10, never promised to the client.
+  additional_service_check: {
+    label: 'Check another German pension',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
   // Approved GPR claim whose filing date has come: a person releases it
   // (services/staff-tasks/release-ready.ts).
   firm_release: {
     label: 'Release to the law firm',
     capability: 'claims.release',
     targetWorkingDays: 1,
+  },
+  // Turkish citizens in Türkiye apply on another form than the V0901
+  // (services/manual-application). No target in the handover: two days.
+  application_by_hand: {
+    label: 'Prepare the application by hand',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
   },
   // Six months without a decision (services/client-updates/senior-review.ts).
   senior_review: {
@@ -188,6 +229,9 @@ export const MANAGER_POOL_TYPES: StaffTaskType[] = [
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'friend_reward',
+  'partner_conflict',
+  'inactive_order',
 ];
 
 export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
@@ -207,16 +251,23 @@ export type StaffTaskSource =
   | 'drv_objection'
   | 'lead'
   | 'payout_task'
+  | 'summitfx_question'
   | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'
+  | 'clarification'
   | 'client_reminder'
   | 'firm_release'
+  | 'manual_application'
   | 'senior_review'
   | 'privacy_request'
   | 'retention_batch'
   | 'office_action'
-  | 'outside_handoff';
+  | 'outside_handoff'
+  | 'service_check'
+  | 'friend_reward'
+  | 'partner_hold'
+  | 'inactive_order';
 
 export type StaffTaskAction =
   | 'created'

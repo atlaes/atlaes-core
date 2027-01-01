@@ -51,10 +51,12 @@ import {
   saveLaterFiling,
 } from '../filings/later';
 import { addFirmTask } from '../firm-task';
+import { survivorLetterFacts } from '../drv-pack/survivor-texts';
 import { LawFirmService } from '../law-firm';
 import { submissionPackFileName } from '../law-firm-rules';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { withSurvivorPack } from '../survivor-pack';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import {
   SWITCHED_OFF,
@@ -151,6 +153,8 @@ async function buildPack(
     ...chosen.map((f) => f.name),
     ...(row?.fullPackReason ? [fullName] : []),
   ];
+  const survivor = await withSurvivorPack<ClaimRow>(claim);
+  const ls = survivor.lateSpouse;
   const facts: LetterFacts = {
     client: [claim.firstName, claim.lastName].filter(Boolean).join(' '),
     dateOfBirth: german(claim.dateOfBirth),
@@ -163,6 +167,15 @@ async function buildPack(
     waitingPeriodEnd: german(r?.resubmitFrom ?? null),
     attachments: contents.map((n) => `- ${n}`).join('\n'),
     date: german(todayBerlin()),
+    ...(survivor.survivorPack &&
+      survivorLetterFacts({
+        client: [claim.firstName, claim.lastName].filter(Boolean).join(' '),
+        dateOfBirth: german(claim.dateOfBirth),
+        insured: [ls?.firstName, ls?.lastName].filter(Boolean).join(' '),
+        insuredDateOfBirth: german(ls?.dateOfBirth ?? null),
+        dateOfDeath: german(ls?.dateOfDeath ?? null),
+        vsnr: survivor.vsnr,
+      })),
   };
   const letter = writeLetter(letterText, facts);
   if (letter.missing.length)
@@ -201,6 +214,8 @@ async function fullApplication(
       aktenzeichen: claim.lawFirmRef ?? '',
       date: new Date(),
       preview: true,
+      complete: true,
+      again: true,
     });
     if (pack) return pack.bytes;
   } catch (error) {

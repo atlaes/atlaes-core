@@ -503,7 +503,7 @@ describe('release to the law firm (task 51)', () => {
       .where(eq(claimsTable.id, id));
     const refused = await release(id);
     expect(JSON.stringify(refused.body)).toMatch(
-      /a posting date is recorded for this application/
+      /a posting date is recorded for this application.*If the date is wrong, tell a manager\./
     );
     expect((await row(id)).lawFirmReleasedAt).toBeNull();
     expect((await ClaimReviewService.getState(id)).release).toMatchObject({

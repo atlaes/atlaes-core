@@ -26,6 +26,7 @@ import React, {
   ReactNode,
 } from 'react';
 import apiClient, { magicLinkErrorMessage } from '@/lib/api';
+import { friendCodeField } from '@/lib/friend-referral';
 import {
   GPRFormData,
   JobData,
@@ -736,6 +737,7 @@ export function EligibilityProvider({
         const payload: Record<string, unknown> = {
           email,
           callbackUrl: window.location.origin,
+          ...friendCodeField(),
           eligibilityCheck: {
             ...record(),
             attestedAt: attestedAt || new Date().toISOString(),
@@ -785,6 +787,7 @@ export function EligibilityProvider({
         kind: 'reminder',
         email,
         reminderOptIn: true,
+        ...friendCodeField(),
         ...record(),
       });
     },
@@ -800,6 +803,7 @@ export function EligibilityProvider({
         lastName: input.lastName,
         message: input.message || undefined,
         hp: input.hp || undefined,
+        ...friendCodeField(),
         ...record(),
       });
     },

@@ -32,6 +32,7 @@ import {
   requestState,
 } from '@/lib/privacy-rules';
 import type { TaskPerson } from '@/lib/staff-tasks-api';
+import { ClaimProtection } from '@/components/ClaimProtection';
 import {
   Button,
   ErrorText,
@@ -471,6 +472,7 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
       {holds.map((h) => (
         <HoldRow key={h.id} hold={h} />
       ))}
+      <ClaimProtection claimId={claimId} facts={facts.data} />
       {!form ? (
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => open('end')}>

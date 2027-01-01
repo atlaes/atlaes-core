@@ -37,6 +37,7 @@ import {
   type DeregistrationCharge,
 } from './deregistration-charge';
 import { frozenReason } from './drv-pack-data-admin';
+import { withSurvivorPack } from './survivor-pack';
 
 export const ABMELDUNG_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 export const ABMELDUNG_UPLOAD_TYPES = new Set([
@@ -120,7 +121,9 @@ export class AbmeldungAdminService {
 
     const frozen = frozenReason(claim);
     const patch: Partial<Record<PackField, string>> = {};
-    if (read && !frozen) {
+    // The certificate is the client's; the pack needs the late spouse's data.
+    const { survivorPack } = await withSurvivorPack(claim);
+    if (read && !frozen && !survivorPack) {
       for (const [field, key] of Object.entries(PACK_FIELDS) as Array<
         [PackField, keyof AbmeldungOcrData]
       >) {
@@ -212,6 +215,9 @@ export class AbmeldungAdminService {
     let packNote: string | null = null;
     if (frozen) {
       packNote = `${frozen} The certificate is on the case, but the pack data was not changed.`;
+    } else if (survivorPack) {
+      packNote =
+        'Nothing was filled from the certificate: the survivor pack needs the late spouse’s address and date. If the certificate is the late spouse’s, enter them below.';
     } else if (!read) {
       packNote =
         'The certificate could not be read automatically. Enter the address and move-out date below.';

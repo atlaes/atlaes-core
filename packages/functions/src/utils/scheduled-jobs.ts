@@ -17,7 +17,8 @@ export const SCHEDULED_JOBS = {
     dailyAtUtc: '07:00',
   },
   retention: {
-    label: 'Retention trial runs (a list only, nothing is deleted)',
+    label:
+      'Retention trial runs and notices to inactive accounts (nothing is deleted)',
     dailyAtUtc: '05:30',
   },
   letter_reading: {
@@ -31,6 +32,10 @@ export const SCHEDULED_JOBS = {
   document_reminders: {
     label: 'Reminders for missing documents and their follow-up (GPR)',
     dailyAtUtc: '07:30',
+  },
+  inactive_orders: {
+    label: 'Orders without an answer for a long time (GPR)',
+    dailyAtUtc: '07:45',
   },
 } as const satisfies Record<
   string,
@@ -64,6 +69,10 @@ export function itemProblems(
     const failed = count(result?.failed);
     const due = count(result?.due) || count(result?.sent) + failed;
     return failed ? `${failed} of ${due} due reminders were not sent` : null;
+  }
+  if (job === 'retention') {
+    const failed = count(result?.noticesFailed);
+    return failed ? `${failed} deletion notices were not sent` : null;
   }
   if (job === 'letter_reading') {
     const failed = count(result?.failed);

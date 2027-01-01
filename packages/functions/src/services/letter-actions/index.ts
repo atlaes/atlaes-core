@@ -39,6 +39,7 @@ import {
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { isActive } from '../client-requests/rules';
 import { lockClaim } from '../client-requests/store';
+import { holdsAction, startWith } from '../clarifications/store';
 import { ClientUpdatesService } from '../client-updates';
 import { DRV_OFFICES } from '../drv-refund-decision-extraction';
 import { gprClaims, receivedOn, type LetterRow } from '../drv-letters/filing';
@@ -491,6 +492,7 @@ export class LetterActionsService {
         },
         actor.id
       );
+      if (a) await startWith(tx, a, actor.id);
       if (a)
         await audit(tx, actor, 'letter_action_added', letterId, {
           actionId: a.id,
@@ -634,6 +636,8 @@ export class LetterActionsService {
             'request_open'
           );
       }
+      const open = await holdsAction(tx, [actionId]);
+      if (open) throw new LetterError(open, 409, 'clarification_open');
       const by = actorBy(actor, outcome);
       await setStatus(tx, action, input.result, by, text(input.evidence));
       await audit(tx, actor, 'letter_action_settled', letterId, {

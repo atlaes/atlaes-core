@@ -23,6 +23,7 @@ import { clientTransfer } from '../payout-queue/lines';
 import { PAYOUT_TASK_LABELS } from '../payout-emails';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
 import { OpsSettingsService } from '../ops-settings';
+import { portalAlerts } from '../summitfx-portal/staff';
 import { businessDaysElapsed, type Closures } from '../working-days';
 import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { COMPLETION_LABELS } from './completion';
@@ -233,6 +234,7 @@ export class PayoutOverviewService {
       OpsSettingsService.closures(),
     ]);
     const replaced = await replacedSent(ids);
+    const portal = await portalAlerts(gated);
     const investigations = new Map<string, Investigation>();
     for (const claimId of claimIds) {
       const mine = gated.filter((p) => p.c.id === claimId).map((p) => p.r.id);
@@ -307,7 +309,16 @@ export class PayoutOverviewService {
           )
             ? ['Returned payment']
             : []),
-          ...(stalled ? [stalled] : []),
+          ...(stalled
+            ? [
+                portal.has(r.id)
+                  ? `${stalled} (${portal.get(r.id)!.outstanding})`
+                  : stalled,
+              ]
+            : []),
+          ...(portal.get(r.id)?.detailsNeeded
+            ? ['SummitFX: details needed']
+            : []),
           ...(summary === 'failed' ? ['Payment summary failed'] : []),
           ...(status === 'not_received' &&
           inv?.nextFollowUpOn &&

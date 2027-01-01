@@ -145,6 +145,15 @@ beforeAll(async () => {
   vi.spyOn(OpsSettingsService, 'closures').mockResolvedValue(new Set());
   vi.spyOn(s3, 'getPresignedUrl').mockResolvedValue('https://files.test/x');
   vi.spyOn(working, 'dailyTransferLimitEur').mockReturnValue(50_000);
+  // The account the funding lines below are made with.
+  vi.spyOn(working, 'collectionAccount').mockResolvedValue({
+    holder: 'Asha',
+    iban: 'DE89370400440532013000',
+    bic: null,
+    bank: null,
+    reference: null,
+    holderVerified: true,
+  });
   vi.spyOn(send, 'sendRawPayoutEmail').mockImplementation(async (m) => {
     mails.push({ subject: m.subject, text: m.text });
     return true;

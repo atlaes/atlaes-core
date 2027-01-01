@@ -13,6 +13,8 @@
  *                       or replaced (services/unchecked-uploads.ts)
  *   firm_release        approved and the filing date has come (daily job) →
  *                       released, or not ready any more (./release-ready.ts)
+ *   application_by_hand another form than the V0901 is needed → a manager
+ *                       recorded it (services/manual-application)
  *   drv_letter          letter in the DRV letter queue → handled or
  *                       dismissed; not for a client's copy of the decision,
  *                       which has its payout alert
@@ -275,6 +277,17 @@ const openPendingReview = (
     reopenReason: by?.reason ?? 'Still waiting for the check',
   });
 
+/** Another form than the V0901 is needed (services/manual-application). */
+async function applicationByHand(
+  tx: Executor,
+  claimId: string,
+  by: By
+): Promise<void> {
+  // Loaded on use: that folder imports this one.
+  const { syncManualTask } = await import('../manual-application/state');
+  await syncManualTask(tx, claimId, by);
+}
+
 const letterKey = (id: string) => `drv_letter:${id}`;
 const leadKey = (id: string) => `eligibility_review:${id}`;
 const reviewKey = (id: string) => `senior_review:${id}`;
@@ -404,6 +417,7 @@ export class StaffTaskSources {
     actorId: string | null
   ): Promise<void> {
     return guarded(exec, 'review started', { claimId }, async (tx) => {
+      await applicationByHand(tx, claimId, { actorId, reason: NOT_NEEDED });
       if (!(await reviewPending(tx, claimId))) return;
       await openForSource(tx, {
         type: 'application_review',
@@ -452,6 +466,7 @@ export class StaffTaskSources {
       const { syncReminderTasks } =
         await import('../client-reminders/follow-up');
       await syncReminderTasks(tx, claimId, by);
+      await applicationByHand(tx, claimId, by);
     });
   }
 
@@ -967,6 +982,8 @@ export class StaffTaskSources {
         return this.reviewChanged(exec, sourceId, by);
       case 'firm_release':
         return closeReleaseTaskUnlessReady(exec, sourceId, by);
+      case 'manual_application':
+        return applicationByHand(exec, sourceId, by);
       case 'claim_upload': {
         // Loaded on use: that file imports this one.
         const { syncUploadTask } = await import('../unchecked-uploads');
@@ -987,6 +1004,12 @@ export class StaffTaskSources {
           await closeForSource(tx, { dedupeKeys: [task.dedupeKey!] }, by);
         });
       }
+      case 'clarification': {
+        // Loaded on use: that file imports this folder.
+        const { syncDiscrepancyTask } =
+          await import('../clarifications/decision');
+        return syncDiscrepancyTask(exec, sourceId, by);
+      }
       case 'drv_letter':
         return this.letterChanged(exec, sourceId, by);
       case 'letter_text':
@@ -1002,6 +1025,11 @@ export class StaffTaskSources {
         // Loaded on use: that file imports this one.
         const { syncDecisionTask } = await import('../complaints/calls');
         return syncDecisionTask(exec, sourceId);
+      }
+      case 'service_check': {
+        // Loaded on use: that file imports the store of this one.
+        const { syncCheckTask } = await import('../service-checks/tasks');
+        return syncCheckTask(exec, sourceId);
       }
       case 'drv_objection': {
         const { refreshObjection } = await import('../objections/tasks');
@@ -1047,6 +1075,27 @@ export class StaffTaskSources {
         return guarded(exec, 'payout alert gone', { sourceId }, async (tx) => {
           await closeForSource(tx, { dedupeKeys: [payoutKey(sourceId)] }, by);
         });
+      }
+      case 'summitfx_question': {
+        // Loaded on use: that file imports this one's store.
+        const { syncQuestionTask } =
+          await import('../summitfx-portal/questions');
+        return syncQuestionTask(exec, sourceId, by);
+      }
+      case 'friend_reward': {
+        // Loaded on use: that file imports this folder.
+        const { syncRewardTask } = await import('../friend-referrals/rewards');
+        return syncRewardTask(exec, sourceId);
+      }
+      case 'partner_hold': {
+        // Loaded on use: that file imports this one's store.
+        const { syncPartnerConflictTask } = await import('../partner-holds');
+        return syncPartnerConflictTask(exec, sourceId);
+      }
+      case 'inactive_order': {
+        // Loaded on use: that file imports the task service.
+        const { syncInactiveOrder } = await import('../inactive-orders');
+        return syncInactiveOrder(exec, sourceId);
       }
       case 'possible_duplicate': {
         const { syncDuplicateTasks } =
@@ -1143,10 +1192,18 @@ export class StaffTaskSources {
       return without.length - (await lettersWithoutTask(db)).length;
     });
     const rebuilt = await step('rejection alarms', rebuildRejectionTasks);
+    await step('applications by hand', async () => {
+      const { syncManualTasks } = await import('../manual-application/state');
+      return syncManualTasks();
+    });
     await step('objections', async () => {
       // Loaded on use: that file imports this one.
       const { ObjectionsService } = await import('../objections');
       return ObjectionsService.daily();
+    });
+    await step('additional services', async () => {
+      const { syncOpenChecks } = await import('../service-checks/tasks');
+      return syncOpenChecks();
     });
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
@@ -1163,10 +1220,14 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   client_request:
     'It closes when you settle the request, or put its date right, under “Requests to the client” on the claim.',
+  clarification:
+    'It closes when you settle the client’s message under “Kontenklärung” on the claim.',
   client_reminder:
     'It closes when the documents arrive, or when you record the follow-up under “Document reminders” on the claim.',
   firm_release:
     'It closes when you release the case to the law firm in the ATLAES check.',
+  manual_application:
+    'It closes when a manager records the form under “Application by hand” on the claim.',
   claim_upload:
     'It closes when the file is marked as verified or replaced in the ATLAES check.',
   claim_identity:
@@ -1180,11 +1241,17 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
   complaint:
     'It closes when a manager decides under “Complaints to the pension office” on the claim.',
+  inactive_order:
+    'It closes when a manager records the decision under Inactive orders, or when the client answers.',
   drv_objection:
     'It closes when the message is sent, the review is decided or the outcome is recorded under “DRV rejection” on the claim.',
+  service_check:
+    'It closes when you publish a finding or record the next step under “Additional services”.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
+  summitfx_question:
+    'It closes when you answer SummitFX under “Payout” on the claim.',
   payout_task: 'It closes when the alert is done in the payout section.',
   office_action: 'It closes when the call is logged under “DRV calls”.',
   senior_review:
@@ -1194,6 +1261,10 @@ export const SOURCE_HINTS: Record<string, string> = {
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
   privacy_request: 'It closes when a manager completes the privacy request.',
+  friend_reward:
+    'It closes when a manager declines the reward or records its transfer under Friend referrals.',
+  partner_hold:
+    'It closes when a manager decides on the conflict under “Partner” on the claim.',
   retention_batch:
     'It closes when a manager approves the trial run or marks it as not used.',
 };

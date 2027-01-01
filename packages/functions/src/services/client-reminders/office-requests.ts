@@ -65,6 +65,7 @@ import {
   officeRequestMail,
 } from './office-request-copy';
 import { isStopped, notFiled } from './stops';
+import { mayBeReminded } from './request-kinds';
 import type { OwedItem, ReminderKind } from './types';
 
 export interface OfficeItem extends OwedItem {
@@ -374,6 +375,7 @@ export async function officeItems(
       // Nor in an e-mail about another request once staff have it, or while
       // the client waits for our help.
       mailable:
+        mayBeReminded(r) &&
         !r.helpAskedAt &&
         !!reachedTime &&
         !before.has(subjectOf(r)) &&

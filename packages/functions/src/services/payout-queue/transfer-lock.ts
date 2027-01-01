@@ -7,7 +7,10 @@
 
 import { eq, sql } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { payoutReleases } from '../../drizzle/schema/payout';
+import {
+  payoutReleases,
+  type PayoutAccount,
+} from '../../drizzle/schema/payout';
 import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { db } from '../../utils/db';
 import { replacedSent } from '../payout-flow/release-holds';
@@ -20,6 +23,10 @@ export interface TransferState {
    */
   held: boolean;
   instructionVersion: number;
+  signedAt: Date | null;
+  /** What the client signed: where the money goes. */
+  route: string | null;
+  account: PayoutAccount | null;
 }
 
 export async function lockForTransfer(
@@ -33,11 +40,22 @@ export async function lockForTransfer(
       heldAt: payoutReleases.heldAt,
       stoppedAt: payoutReleases.assignmentStoppedAt,
       instructionVersion: payoutReleases.instructionVersion,
+      signedAt: payoutReleases.signedAt,
+      route: payoutReleases.route,
+      account: payoutReleases.account,
     })
     .from(payoutReleases)
     .where(eq(payoutReleases.id, releaseId))
     .for('share');
-  if (!release) return { signed: false, held: false, instructionVersion: 0 };
+  if (!release)
+    return {
+      signed: false,
+      held: false,
+      instructionVersion: 0,
+      signedAt: null,
+      route: null,
+      account: null,
+    };
   const [claim] = await tx
     .select({ heldAt: claimsTable.payoutHoldAt })
     .from(claimsTable)
@@ -52,6 +70,9 @@ export async function lockForTransfer(
       !!claim?.heldAt ||
       replaced.size > 0,
     instructionVersion: release.instructionVersion,
+    signedAt: release.signedAt,
+    route: release.route,
+    account: release.account,
   };
 }
 

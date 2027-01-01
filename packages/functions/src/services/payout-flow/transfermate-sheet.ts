@@ -18,7 +18,10 @@ import {
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { maskNumber, restrictedClaims } from '../closed-cases';
+import { OpsSettingsService } from '../ops-settings';
+import { withdrawalStops } from '../payout-emails/ended-claim';
 import { clientDueEur } from './due';
+import { readinessGated } from './readiness';
 
 export const TRANSFERMATE_SHEET_HEADER = [
   'Amount',
@@ -205,7 +208,7 @@ const maskedAccount = (a: PayoutAccount): PayoutAccount => ({
 
 /**
  * Signed route-B payouts whose onward transfer is not recorded yet,
- * oldest first. `maskClosed`: for staff without access to closed cases;
+ * oldest first; none under an open withdrawal. `maskClosed`: for staff without access to closed cases;
  * the row stays, so that the payout is not forgotten.
  */
 export async function pendingTransferMateRows(
@@ -276,7 +279,7 @@ async function pendingTransfers(
   executor: Pick<typeof db, 'select'>,
   opts: { maskClosed?: boolean }
 ) {
-  const rows = await executor
+  const signed = await executor
     .select({ release: payoutReleases, claim: claimsTable })
     .from(payoutReleases)
     .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
@@ -300,11 +303,17 @@ async function pendingTransfers(
       )
     )
     .orderBy(asc(payoutReleases.signedAt));
+  const rows: typeof signed = [];
+  for (const r of signed)
+    if (!(await withdrawalStops(r.claim.id, r.release.id, executor)))
+      rows.push(r);
   const masked = opts.maskClosed
     ? await restrictedClaims(rows.map((r) => r.claim.id as string))
     : new Set<string>();
+  // Those payouts are worked on in the SummitFX portal while it is on.
+  const { enabled } = await OpsSettingsService.summitFxPortal({ fresh: true });
   return rows
-    .filter((r) => r.release.account)
+    .filter((r) => r.release.account && !(enabled && readinessGated(r.claim)))
     .map(({ release, claim }) => ({
       claimId: claim.id as string,
       releaseId: release.id,

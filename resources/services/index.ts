@@ -309,13 +309,13 @@ export const documentRemindersCron = new sst.aws.Cron('DocumentRemindersCron', {
   },
 });
 
-// Daily retention job: when a manager turned it on, lists once a quarter
-// (and in January once for the year) what the retention rules would affect.
-// Deletes nothing and sends nothing. 05:30 UTC, before the others.
-export const retentionCron = new sst.aws.Cron('RetentionCron', {
-  schedule: 'cron(30 5 * * ? *)',
+// Daily check for orders the client left unanswered for 24 months: one review
+// and staff task per order, for a manager. Ends nothing, sends nothing, and
+// does nothing until a manager sets a start date in the settings. 07:45 UTC.
+export const inactiveOrdersCron = new sst.aws.Cron('InactiveOrdersCron', {
+  schedule: 'cron(45 7 * * ? *)',
   function: {
-    handler: 'packages/functions/src/retention-cron.handler.handler',
+    handler: 'packages/functions/src/inactive-orders-cron.handler.handler',
     runtime: 'nodejs20.x',
     timeout: '5 minutes',
     memory: '512 MB',
@@ -324,6 +324,29 @@ export const retentionCron = new sst.aws.Cron('RetentionCron', {
     environment: {
       APP_STAGE: $app.stage,
       NODE_ENV: 'production',
+    },
+  },
+});
+
+// Daily retention job: when a manager turned it on, lists once a quarter
+// (and in January once for the year) what the retention rules would affect.
+// Also sends the notices to inactive accounts before their deletion, from
+// the start date a manager sets. Deletes nothing. 05:30 UTC, before the
+// others.
+export const retentionCron = new sst.aws.Cron('RetentionCron', {
+  schedule: 'cron(30 5 * * ? *)',
+  function: {
+    handler: 'packages/functions/src/retention-cron.handler.handler',
+    runtime: 'nodejs20.x',
+    timeout: '5 minutes',
+    memory: '512 MB',
+    vpc,
+    link: [postgres, email],
+    environment: {
+      APP_STAGE: $app.stage,
+      NODE_ENV: 'production',
+      SES_FROM_EMAIL,
+      GPR_FRONTEND_URL,
     },
   },
 });

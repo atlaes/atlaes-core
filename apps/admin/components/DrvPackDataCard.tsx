@@ -11,6 +11,7 @@ import {
   type DrvPackDataValues,
   type DrvPackSex,
 } from '@/lib/admin-api';
+import { packDataWords } from '@/lib/survivor-pack-rules';
 import { chargeKey } from '@/lib/deregistration-surcharge-api';
 import {
   DeregistrationChargeNotice,
@@ -238,8 +239,8 @@ export function DrvPackDataCard({
 
   // Saved on its own so unsaved edits in the form below stay put.
   const waive = useMutation({
-    mutationFn: (vsnrWaived: boolean) =>
-      setDrvPackData(claimId, { vsnrWaived }),
+    mutationFn: (v: { vsnrWaived?: boolean; leftGermanyUnknown?: boolean }) =>
+      setDrvPackData(claimId, v),
     onSuccess: (st: DrvPackDataState) => {
       queryClient.setQueryData(key, st);
       queryClient.invalidateQueries({ queryKey: ['admin-claim', claimId] });
@@ -255,6 +256,7 @@ export function DrvPackDataCard({
   const s = q.data;
   if (!s?.applicable || !form) return null;
   const locked = s.frozen || save.isPending;
+  const words = packDataWords(s.lateSpouseIsInsured);
   const set = (patch: Partial<Form>) => {
     setSaved(false);
     setForm({ ...form, ...patch });
@@ -277,6 +279,7 @@ export function DrvPackDataCard({
           onChanged?.();
         }}
       />
+      {words.note && <p className="mb-3 text-xs text-gray-600">{words.note}</p>}
       {s.missing.length > 0 ? (
         <p className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
           The pack cannot be built yet. Missing: {s.missing.join(', ')}.
@@ -294,11 +297,11 @@ export function DrvPackDataCard({
       <fieldset disabled={locked} className="grid gap-3 sm:grid-cols-2">
         <div>
           <Field
-            label="Insurance number (VSNR)"
+            label={words.vsnr}
             hint={
               s.intake.svNummer
-                ? `Client typed: ${s.intake.svNummer}`
-                : 'The client did not give one'
+                ? `${words.typed}: ${s.intake.svNummer}`
+                : words.notTyped
             }
           >
             <input
@@ -315,7 +318,7 @@ export function DrvPackDataCard({
                 className="mt-0.5"
                 checked={!!s.vsnrWaivedAt}
                 disabled={waive.isPending}
-                onChange={(e) => waive.mutate(e.target.checked)}
+                onChange={(e) => waive.mutate({ vsnrWaived: e.target.checked })}
               />
               <span>
                 Send without an insurance number
@@ -333,7 +336,7 @@ export function DrvPackDataCard({
           )}
         </div>
         <Field
-          label="Sex (V0901)"
+          label={words.sex}
           hint={
             s.intake.gender
               ? `Passport step: ${s.intake.gender}`
@@ -353,10 +356,7 @@ export function DrvPackDataCard({
             ))}
           </select>
         </Field>
-        <Field
-          label="German contribution time"
-          hint="From 60 months a Willenserklärung is added for non-agreement states."
-        >
+        <Field label="German contribution time" hint={words.months}>
           <div className="flex gap-2">
             <input
               className={inputClass}
@@ -380,15 +380,30 @@ export function DrvPackDataCard({
             />
           </div>
         </Field>
-        <Field label="Left Germany on">
+        <Field label={words.leftGermany}>
           <input
             className={inputClass}
             type="date"
             value={form.moveOutDate}
             onChange={(e) => set({ moveOutDate: e.target.value })}
           />
+          {s.lateSpouseIsInsured && !s.values.moveOutDate && (
+            <span className="mt-2 flex items-start gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                aria-label="Never left Germany, or the day is not known"
+                checked={!!s.leftGermanyUnknown}
+                disabled={waive.isPending}
+                onChange={(e) =>
+                  waive.mutate({ leftGermanyUnknown: e.target.checked })
+                }
+              />
+              Never left Germany, or the day is not known (stays empty)
+            </span>
+          )}
         </Field>
-        <Field label="Last German street">
+        <Field label={words.street}>
           <input
             className={inputClass}
             value={form.germanStreet}

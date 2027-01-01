@@ -1116,3 +1116,56 @@ describe('closed after the download', () => {
     });
   });
 });
+
+describe('held before the firm downloaded it, with a posting date', () => {
+  const state = async (id: string) => (await admin(id)).body.correctionHold;
+  const ready = async (posted: boolean) => {
+    const id = await makeClaim();
+    const holdId = await hold(id);
+    if (posted)
+      await ClientUpdatesService.recordSubmission(
+        id,
+        { date: '2026-09-10' },
+        { id: managerId, email: 'manager@example.com' }
+      );
+    await approve(id);
+    return { id, holdId };
+  };
+
+  it('"not posted" can be recorded, and the case goes on', async () => {
+    const { id, holdId } = await ready(true);
+    expect(await state(id)).toMatchObject({
+      resumeBlock: expect.stringMatching(/If the date is wrong/),
+      allowed: { answer: true, resume: false },
+    });
+    expect((await admin(id, '/resume', { holdId })).status).toBe(409);
+    // "Posted" is refused: the firm had nothing to post.
+    const yes = { answer: 'posted', note: 'By phone', holdId };
+    expect((await admin(id, '/answer', yes)).status).toBe(409);
+    expect(
+      (await admin(id, '/answer', { ...notPosted, holdId }, callerToken)).status
+    ).toBe(403);
+
+    const said = await admin(id, '/answer', { ...notPosted, holdId });
+    expect(said.status, JSON.stringify(said.body)).toBe(200);
+    expect(said.body.correctionHold).toMatchObject({
+      open: { firmAnswer: 'not_posted', copiesSetAside: false },
+      resumeBlock: null,
+      allowed: { answer: false, resume: true },
+    });
+    const resumed = await admin(id, '/resume', { holdId });
+    expect(resumed.status, JSON.stringify(resumed.body)).toBe(200);
+    await download(id);
+  });
+
+  it('without a date there is still nothing to answer', async () => {
+    const { id, holdId } = await ready(false);
+    expect((await state(id)).allowed).toMatchObject({
+      answer: false,
+      resume: true,
+    });
+    expect((await admin(id, '/answer', { ...notPosted, holdId })).status).toBe(
+      409
+    );
+  });
+});

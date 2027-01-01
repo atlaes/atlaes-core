@@ -57,8 +57,25 @@ export const caseHref = (claimId: string) =>
 
 /** The case shown, when the account has several; its links name it. */
 export const shownCase = (
-  data: Pick<AccountCase, 'caseId'> & Partial<Pick<AccountCase, 'cases'>>
-): string | null => (data.cases?.length ? data.caseId : null);
+  data: Pick<AccountCase, 'caseId'> &
+    Partial<Pick<AccountCase, 'cases' | 'companyPayout'>>,
+  /** The case of the last payout link in this tab (`usePayoutClaim`). */
+  looked: string | null = null
+): string | null =>
+  data.cases?.length || data.companyPayout || leftBehind(data, looked)
+    ? data.caseId
+    : null;
+
+/**
+ * A payout link of another claim was opened in this tab, e.g. the company
+ * pension's of the same account. The overview is about its own case, so the
+ * other one is left; without a choice of cases nothing else would do that.
+ */
+export const leftBehind = (
+  data: Pick<AccountCase, 'caseId'> & Partial<Pick<AccountCase, 'cases'>>,
+  looked: string | null
+): boolean =>
+  !data.cases?.length && !!data.caseId && !!looked && looked !== data.caseId;
 
 /** A case in the list to change over: whose, and its own state. */
 export const accountCaseTitle = (c: AccountCaseRef): string =>
@@ -196,7 +213,7 @@ export interface TodoItem {
 /** Everything the client has to do; the identity step comes first. */
 export function clientTodo(
   data: Pick<AccountCase, 'caseId' | 'identityStep'> &
-    Partial<Pick<AccountCase, 'cases'>>,
+    Partial<Pick<AccountCase, 'cases' | 'companyPayout'>>,
   payout: Payout | undefined
 ): TodoItem[] {
   const identity = data.identityStep

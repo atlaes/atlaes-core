@@ -5,6 +5,7 @@ import { getJwtSecret } from '../utils/env';
 import { logger, toErrorMeta } from '../utils/logger';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
+import { isPaymentOperator, operatorMayUse } from './payment-operator';
 
 /**
  * A session issued before the e-mail address was proven (password
@@ -30,15 +31,21 @@ export const SESSION_ENDED = 'Your session has ended. Please sign in again.';
  * Staff and law firm sessions are checked against the database on every
  * request (handover v1.2 ch. 11, "including an already open session"): the
  * account is gone, its role is no longer the one in the token (member
- * removed), or the sessions were ended after the token was issued. Clients
- * keep the plain token check.
+ * removed), or the sessions were ended after the token was issued. The same
+ * goes for the payment provider's operator. Clients keep the plain token
+ * check.
  */
 export async function privilegedSessionEnded(token: {
   userId: string;
   role?: string | null;
   iat?: number;
 }): Promise<boolean> {
-  if (token.role !== 'admin' && token.role !== 'law_firm') return false;
+  if (
+    token.role !== 'admin' &&
+    token.role !== 'law_firm' &&
+    !isPaymentOperator(token.role)
+  )
+    return false;
   const [row] = await db
     .select({
       role: users.role,
@@ -141,6 +148,9 @@ export const authMiddleware = async (c: Context, next: Next) => {
     return c.json({ error: SESSION_CHECK_FAILED }, 503);
   }
 
+  if (!operatorMayUse(decoded.role, c.req.path))
+    return c.json({ error: 'Forbidden' }, 403);
+
   // Set user context
   c.set('user', {
     id: decoded.userId,
@@ -186,7 +196,8 @@ export const optionalAuthMiddleware = async (c: Context, next: Next) => {
           !isLegacyRefreshToken(decoded) &&
           (decoded.emailVerified === true ||
             (await unverifiedSessionStillValid(decoded.userId))) &&
-          !(await privilegedSessionEnded(decoded))
+          !(await privilegedSessionEnded(decoded)) &&
+          operatorMayUse(decoded.role, c.req.path)
         ) {
           c.set('user', {
             id: decoded.userId,

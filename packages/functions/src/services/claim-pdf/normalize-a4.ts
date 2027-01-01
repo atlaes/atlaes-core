@@ -31,6 +31,13 @@ function isWithinA4Tolerance(width: number, height: number): boolean {
   );
 }
 
+/** False: a page is drawn anew, and what was typed into its fields is lost. */
+export const allPagesA4 = (doc: PDFDocument): boolean =>
+  doc.getPages().every((page) => {
+    const { width, height } = getEffectiveSize(page);
+    return isWithinA4Tolerance(width, height);
+  });
+
 /**
  * Adds a single new A4 page to `doc` containing `image`, scaled to fit
  * inside 15mm margins on every side and centered on both axes, aspect

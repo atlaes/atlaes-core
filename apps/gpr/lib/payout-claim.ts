@@ -49,9 +49,23 @@ export function currentPayoutClaim(): string | null {
   return stored ?? null;
 }
 
+/** The server opened this case; the next screens stay on it. */
+export function keepPayoutClaim(id: string) {
+  if (id === refused) refused = null;
+  save(id);
+  listeners.forEach((l) => l());
+}
+
 /** The server does not know this case for the client. */
 export function dropPayoutClaim(id: string) {
   refused = id;
+  if (stored === id) save(null);
+  listeners.forEach((l) => l());
+}
+
+/** Back to the refund the account opens on; the case can be chosen again. */
+export function leavePayoutClaim(id: string) {
+  if (claimInQuery(window.location.search) === id) refused = id;
   if (stored === id) save(null);
   listeners.forEach((l) => l());
 }

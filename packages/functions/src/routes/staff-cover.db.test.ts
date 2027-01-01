@@ -230,6 +230,7 @@ describe('targets', () => {
       document_follow_up: 0,
       identity_change_review: 1,
       firm_release: 1,
+      additional_service_check: 2,
     });
     expect((await letter()).dueDate).toBe('2027-01-14');
     expect((await rowOf(before.id)).dueDate).toBe('2027-01-12');

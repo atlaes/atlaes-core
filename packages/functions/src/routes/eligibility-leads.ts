@@ -20,6 +20,8 @@ import {
   listEligibilityLeads,
   listEligibilityLeadSources,
 } from '../services/leads/eligibility-list';
+import { withPartnerRegister } from '../services/partner-register-store';
+import { introduceByCode } from '../services/friend-referrals/introductions';
 import { normalizeLeadBody } from './leads';
 
 /**
@@ -93,6 +95,12 @@ eligibilityLeads.post('/', async (c) => {
       p.kind === 'reminder'
         ? await createEligibilityReminder(p, meta)
         : await createEligibilityReview(p, meta);
+    // A friend's code never holds up the request.
+    await introduceByCode({
+      code: body.friendCode,
+      email: p.email,
+      entry: p.kind,
+    });
     return c.json({ success: true, id: lead.id }, 201);
   } catch (error) {
     logger.error('Eligibility lead create error:', toErrorMeta(error));
@@ -108,7 +116,13 @@ export default eligibilityLeads;
 // ------------------------------------------------------------------- admin
 
 export const adminEligibilityLeads = new Hono();
-adminEligibilityLeads.use('*', authMiddleware, requireRole('admin'));
+// Sources carry the names of the partner register.
+adminEligibilityLeads.use(
+  '*',
+  authMiddleware,
+  requireRole('admin'),
+  withPartnerRegister
+);
 
 adminEligibilityLeads.get('/', async (c) => {
   const parsed = leadListQuerySchema.safeParse(c.req.query());

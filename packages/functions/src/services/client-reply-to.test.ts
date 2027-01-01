@@ -85,6 +85,7 @@ const OTHER_MAILS = [
   'sendVblReminderSetEmail',
   'sendVblReminderDueEmail',
   'sendLawFirmInviteEmail',
+  'sendPaymentPortalEmail',
   'sendPortalSignInEmail',
   'sendStaffSignInEmail',
 ];

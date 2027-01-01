@@ -33,6 +33,9 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
+import { PartnerRegisterSection } from '@/components/PartnerRegisterSection';
+import { PartnerReportSection } from '@/components/PartnerReportSection';
+import { PartnerSourceCheck } from '@/components/PartnerSourceCheck';
 
 /**
  * Partner introductions (Johannes, 16 Dec 2026, "GPR partner attribution"
@@ -48,6 +51,10 @@ const OUTCOME: Record<ApplyOutcome, string> = {
   no_account:
     'No account with this e-mail yet: it takes this partner when it is created.',
   already_credited: 'The account already has this partner.',
+  replaced:
+    'This introduction is earlier or better documented, so it took the place of the other partner',
+  after_order:
+    'Kept on file only: the client had already ordered before this introduction.',
   conflict: 'The account already has another partner',
 };
 
@@ -56,6 +63,12 @@ const CHANNELS: Array<[IntroductionChannel, string]> = [
   ['partner_case', 'Partner case (e.g. Afarly case ID)'],
   ['manual', 'Other documented introduction'],
 ];
+
+const IMPORT_EFFECTS: Record<string, string> = {
+  applied: 'Gets the partner of the sheet',
+  replaced: 'Partner replaced',
+  conflict: 'Stays; a manager decides',
+};
 
 const SEARCH_DELAY_MS = 300;
 
@@ -157,8 +170,12 @@ function PartnersContent() {
     <div>
       <PageHeader
         title="Partners"
-        subtitle="Introductions recorded by staff and imported from the old Wix sheets. An account takes the earliest one for its e-mail."
+        subtitle="The partners with their links and terms, what they brought, and introductions recorded by staff or imported from the old Wix sheets."
       />
+
+      <PartnerReportSection />
+      <PartnerRegisterSection />
+      <PartnerSourceCheck />
 
       <section className="mb-10 max-w-3xl">
         <h2 className="mb-2 text-base font-semibold text-gray-900">
@@ -527,13 +544,52 @@ function PartnersContent() {
                 </div>
               </details>
             )}
-            {!preview.dryRun && (
-              <p>
-                Accounts: {preview.accounts.applied} credited now,{' '}
-                {preview.accounts.no_account} without an account yet,{' '}
-                {preview.accounts.already_credited} already credited,{' '}
-                {preview.accounts.conflict} with another partner.
-              </p>
+            <p>
+              {preview.dryRun ? 'Accounts after an import' : 'Accounts'}:{' '}
+              {preview.accounts.applied} credited now,{' '}
+              {preview.accounts.replaced} with the partner replaced,{' '}
+              {preview.accounts.no_account} without an account yet,{' '}
+              {preview.accounts.already_credited} already credited,{' '}
+              {preview.accounts.after_order} ordered before the introduction,{' '}
+              {preview.accounts.conflict} with another partner.
+            </p>
+            {preview.claims.length > 0 && (
+              <div className="mt-2">
+                <p className="font-medium text-gray-900">
+                  {preview.dryRun
+                    ? 'Claims this import would change or question'
+                    : 'Claims this import changed or questioned'}
+                </p>
+                <Table minWidth={760}>
+                  <TableHead>
+                    <Th>Row</Th>
+                    <Th>E-mail</Th>
+                    <Th>Claim</Th>
+                    <Th>Partner on the claim</Th>
+                    <Th>Partner in the sheet</Th>
+                    <Th>Result</Th>
+                  </TableHead>
+                  <TableBody>
+                    {preview.claims.map((c) => (
+                      <tr key={c.claimId}>
+                        <Td>{c.row}</Td>
+                        <Td>{c.email}</Td>
+                        <Td>
+                          <a
+                            href={`/claims/${c.claimId}#partner`}
+                            className="underline"
+                          >
+                            {c.claimId.slice(0, 8)}
+                          </a>
+                        </Td>
+                        <Td>{label(c.from)}</Td>
+                        <Td>{label(c.to)}</Td>
+                        <Td>{IMPORT_EFFECTS[c.result] ?? c.result}</Td>
+                      </tr>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )}
             {preview.skipped.length > 0 && (
               <details className="mt-1">

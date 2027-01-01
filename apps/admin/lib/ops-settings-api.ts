@@ -11,6 +11,7 @@ export type OpsSettingKey =
   | 'payout_signing'
   | 'payout_signer'
   | 'summitfx_stall'
+  | 'summitfx_portal'
   | 'payout_completion'
   | 'identity_window'
   | 'application_reminders'
@@ -31,7 +32,33 @@ export type OpsSettingKey =
   | 'statement_import'
   | 'letter_translation'
   | 'paper_originals'
-  | 'refiling';
+  | 'refiling'
+  | 'other_refunds'
+  | 'friend_referrals'
+  | 'inactive_orders'
+  | 'survivor_packs'
+  | 'manual_application';
+
+/** The referral card in the client's account; off by default. */
+export interface FriendReferralsSetting {
+  enabled: boolean;
+}
+
+/** Review of orders without an answer; off without a start date. */
+export interface InactiveOrdersSetting {
+  months: number;
+  startsOn: string | null;
+}
+
+/** DRV packs of surviving spouses are built here; off by default. */
+export interface SurvivorPacksSetting {
+  enabled: boolean;
+}
+
+/** Turkish citizens in Türkiye: no pack with the V0901; on by default. */
+export interface ManualApplicationSetting {
+  enabled: boolean;
+}
 
 /** A second application after a rejection; empty and off by default. */
 export interface RefilingSetting {
@@ -78,6 +105,15 @@ export interface PayoutSignerSetting {
 }
 
 /** Funded SummitFX payouts without a dispatch: Needs attention. */
+/** Payment portal of the SummitFX operator (lib/summitfx-portal-api.ts). */
+export interface SummitFxPortalSetting {
+  enabled: boolean;
+  /** How long the operator sees a payment after its dispatch. */
+  historyDays: number;
+  /** Date of birth and home address with the recipient's details. */
+  personalDetails: boolean;
+}
+
 export interface SummitFxStallSetting {
   workingDays: number;
 }
@@ -175,6 +211,8 @@ export interface StaffTaskOwnersSetting {
   possible_duplicate: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** A manager. */
+  inactive_order: string | null;
   /** Managers. */
   privacy_request: string | null;
   retention_review: string | null;
@@ -188,6 +226,7 @@ export interface StaffTaskOwnersSetting {
   document_follow_up: string | null;
   /** Approved GPR claims whose filing date has come. */
   firm_release: string | null;
+  additional_service_check: string | null;
 }
 
 /** GPR application: warn the client, or refuse to go on. */
@@ -210,6 +249,13 @@ export interface OfficeCallRulesSetting {
   failedCallsBeforeLetter: number;
   /** Calendar days from a complaint to the call after it. */
   complaintCallDays: number;
+}
+
+/** "Other refunds from Germany"; off by default. */
+export interface OtherRefundsSetting {
+  showCard: boolean;
+  /** Counts only while `textVersion` is the text of today. */
+  emailApproval: { textVersion: string; note: string } | null;
 }
 
 /** Objections: client updates in days, one review in calendar months. */
@@ -326,6 +372,8 @@ export interface OpsSetting {
   updatedByEmail: string | null;
   /** refund_confirmation: the text an approval is recorded for. */
   textVersion?: string;
+  /** other_refunds: the German e-mail an approval is recorded for. */
+  emailText?: { subject: string; body: string };
 }
 
 export async function getOpsSettings(): Promise<OpsSetting[]> {
@@ -375,6 +423,10 @@ export async function saveOpsSetting(
   value: SummitFxStallSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'summitfx_portal',
+  value: SummitFxPortalSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'payout_completion',
   value: PayoutCompletionSetting
 ): Promise<OpsSetting>;
@@ -393,6 +445,10 @@ export async function saveOpsSetting(
 export async function saveOpsSetting(
   key: 'document_reminders',
   value: DocumentRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'inactive_orders',
+  value: InactiveOrdersSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'review_invitation',
@@ -435,6 +491,10 @@ export async function saveOpsSetting(
   value: A1002ValiditySetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'manual_application',
+  value: ManualApplicationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'intake_checks',
   value: IntakeChecksSetting
 ): Promise<OpsSetting>;
@@ -447,12 +507,24 @@ export async function saveOpsSetting(
   value: LetterTranslationSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'friend_referrals',
+  value: FriendReferralsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'refiling',
   value: RefilingSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'survivor_packs',
+  value: SurvivorPacksSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_warning',
   value: StatementWarningSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'other_refunds',
+  value: OtherRefundsSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: OpsSettingKey,
@@ -471,7 +543,9 @@ export async function saveOpsSetting(
     | PayoutSigningSetting
     | PayoutSignerSetting
     | SummitFxStallSetting
+    | SummitFxPortalSetting
     | StaffTaskOwnersSetting
+    | FriendReferralsSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
     | LawFirmMonitorSetting
@@ -485,6 +559,9 @@ export async function saveOpsSetting(
     | LetterTranslationSetting
     | PaperOriginalsSetting
     | RefilingSetting
+    | OtherRefundsSetting
+    | SurvivorPacksSetting
+    | ManualApplicationSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

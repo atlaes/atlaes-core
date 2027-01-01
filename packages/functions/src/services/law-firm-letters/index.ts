@@ -814,7 +814,7 @@ export class LawFirmLettersService {
       });
       if (actions.blocked)
         throw new LetterError(
-          'Invalid: the client of this claim was asked for something because of the letter. Accept or close that request on the claim first.',
+          'Invalid: the client of this claim was asked for something because of the letter. Accept or close that request, or end its Kontenklärung, on the claim first.',
           409,
           'request_open'
         );

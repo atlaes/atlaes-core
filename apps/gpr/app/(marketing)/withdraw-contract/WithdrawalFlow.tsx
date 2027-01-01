@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
 import { claimsApi } from '@/lib/claims-api';
+import { linkParts } from '@/lib/other-site';
 import {
   apiErrorMessage,
   confirmWithdrawal,
@@ -29,7 +30,8 @@ import {
 type Phase =
   | { kind: 'loading' }
   | { kind: 'signin' }
-  | { kind: 'none' }
+  /** `elsewhere`: their contract is with the other service. */
+  | { kind: 'none'; elsewhere: string | null }
   | { kind: 'load-error' }
   | { kind: 'confirm'; contract: WithdrawalContract }
   | { kind: 'success'; contract: WithdrawalContract };
@@ -39,6 +41,22 @@ function MailUs() {
     <p className="mk-wd-mail">
       <a href={'mailto:' + REFUND_EMAIL}>{REFUND_EMAIL}</a>
     </p>
+  );
+}
+
+function LinkedText({ text }: { text: string }) {
+  return (
+    <>
+      {linkParts(text).map((p) =>
+        p.href ? (
+          <a key={p.text} href={p.href}>
+            {p.text}
+          </a>
+        ) : (
+          p.text
+        )
+      )}
+    </>
   );
 }
 
@@ -55,9 +73,10 @@ export function WithdrawalFlow() {
     }
     setPhase({ kind: 'loading' });
     try {
-      const claimId = pickWithdrawalClaim(await claimsApi.getClaims());
+      const { claims, otherSite } = await claimsApi.getClaimList();
+      const claimId = pickWithdrawalClaim(claims);
       if (!claimId) {
-        setPhase({ kind: 'none' });
+        setPhase({ kind: 'none', elsewhere: otherSite?.withdrawal ?? null });
         return;
       }
       const fullName = [user.profile?.firstName, user.profile?.lastName]
@@ -139,6 +158,11 @@ export function WithdrawalFlow() {
         <h2 className="mk-flow-title">
           {none ? T.noClaimTitle : T.loadErrorTitle}
         </h2>
+        {none && phase.elsewhere ? (
+          <p className="mk-p">
+            <LinkedText text={phase.elsewhere} />
+          </p>
+        ) : null}
         <p className="mk-p">{none ? T.noClaimText : T.loadErrorText}</p>
         <MailUs />
         {none ? null : (
@@ -212,7 +236,7 @@ export function WithdrawalFlow() {
       ) : null}
       {error ? (
         <p className="mk-field-error" role="alert">
-          {error}
+          <LinkedText text={error} />
         </p>
       ) : null}
 

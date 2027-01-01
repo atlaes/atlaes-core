@@ -26,6 +26,9 @@ vi.mock('./services/identity-window', () => ({
 vi.mock('./services/client-updates', () => ({
   ClientUpdatesService: { runDaily: () => h.runDaily() },
 }));
+vi.mock('./services/refund-milestones', () => ({
+  runMilestonesDaily: h.step('milestones', {}),
+}));
 vi.mock('./services/staff-tasks/sources', () => ({
   StaffTaskSources: {
     daily: h.step('tasks', h.tasks),
@@ -62,6 +65,7 @@ describe('client updates cron', () => {
       'invitations',
       'updates',
       'tasks',
+      'milestones',
     ]);
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).staffTasks).toEqual(h.tasks);
@@ -88,7 +92,7 @@ describe('client updates cron', () => {
     h.runDaily.mockRejectedValue(new Error('down'));
     const res = await handler({});
     expect(res.statusCode).toBe(500);
-    expect(h.order.at(-1)).toBe('tasks');
+    expect(h.order.slice(-2)).toEqual(['tasks', 'milestones']);
     expect(JSON.parse(res.body).staffTasks).toEqual(h.tasks);
   });
 });

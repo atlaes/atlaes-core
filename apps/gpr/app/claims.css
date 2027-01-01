@@ -3385,3 +3385,13 @@ button.claims-exit {
   gap: 0.75rem;
   margin-top: 1.5rem;
 }
+
+/* My claims: the account's claim on the other service's site */
+.claims-other-site {
+  margin-bottom: 1rem;
+}
+
+.claims-other-site a {
+  color: #002691;
+  text-decoration: underline;
+}

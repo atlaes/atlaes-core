@@ -24,8 +24,14 @@ describe('menu per role', () => {
       ['Start', 'Home'],
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
       ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
-      ['Leads & services', 'Eligibility leads', 'Partners'],
-      ['Administration', 'Privacy requests', 'Settings'],
+      [
+        'Leads & services',
+        'Eligibility leads',
+        'Additional services',
+        'Partners',
+        'Friend referrals',
+      ],
+      ['Administration', 'Privacy requests', 'Inactive orders', 'Settings'],
     ]);
   });
 
@@ -34,7 +40,7 @@ describe('menu per role', () => {
       ['Start', 'Home'],
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
       ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
-      ['Leads & services', 'Eligibility leads'],
+      ['Leads & services', 'Eligibility leads', 'Additional services'],
       ['Directory', 'Employers'],
     ]);
   });
@@ -103,6 +109,8 @@ it('the law firm figures belong to Home, but not for the caller', () => {
     .flatMap((g) => g.entries)
     .find((e) => e.href === '/home')!;
   expect(isActive(home, '/law-firm-monitor')).toBe(true);
+  expect(isActive(home, '/management-records')).toBe(true);
   expect(isCallerPage('/home')).toBe(true);
   expect(isCallerPage('/law-firm-monitor')).toBe(false);
+  expect(isCallerPage('/management-records')).toBe(false);
 });

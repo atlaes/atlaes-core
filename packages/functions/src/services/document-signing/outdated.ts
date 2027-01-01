@@ -30,7 +30,7 @@ export async function withdrawOutdated(
     .select()
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
-  const claim = await contentOf<typeof row>(row);
+  const claim = await contentOf<typeof row>(row, tx);
   const ids = waiting.flatMap((v) => (v.requestId ? [v.requestId] : []));
   const requests: { id: string; state: string }[] = ids.length
     ? await tx

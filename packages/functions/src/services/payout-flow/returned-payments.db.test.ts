@@ -213,6 +213,15 @@ beforeAll(async () => {
   process.env.ATLAES_IBAN = 'DE02100100100006820101';
   clearPayoutAccountCache();
   vi.spyOn(limits, 'dailyTransferLimitEur').mockReturnValue(5_000_000);
+  // A transfer without an account cannot be recorded.
+  vi.spyOn(limits, 'collectionAccount').mockResolvedValue({
+    holder: 'Sample Collection',
+    iban: 'DE02120300000000202051',
+    bic: null,
+    bank: 'Sample Bank',
+    reference: null,
+    holderVerified: true,
+  });
   const [firm] = await db
     .insert(lawFirms)
     .values({ name: `Firm ${tag}`, contactEmail: `rp-${tag}@example.com` })

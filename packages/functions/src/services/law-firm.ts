@@ -105,6 +105,13 @@ import {
   type PackManifest,
 } from './drv-pack/pack';
 import {
+  firmStop,
+  formNameFor,
+  heldById,
+  ownFormFor,
+  refuseOtherForm,
+} from './manual-application/state';
+import {
   isoToday,
   releaseBlockMessage,
   releaseBlockWithPapers,
@@ -115,7 +122,21 @@ import {
 import { a1002LanguageForResidence } from './drv-pack/a1002-form';
 import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
-import { isSurvivorClaim } from './survivor-claim';
+import { survivorCopyFields } from './drv-pack/survivor';
+import { SURVIVOR_FIELD_LABELS } from './drv-pack/survivor-texts';
+import {
+  loadSurvivorEnclosures,
+  missingEnclosures,
+  survivorEnclosureLabels,
+} from './survivor-enclosures';
+import {
+  packByHand,
+  withSurvivorPack,
+  withSurvivorPacks,
+  isSwitchedOff,
+  PACKS_SWITCHED_OFF,
+  type SurvivorPackFlag,
+} from './survivor-pack';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
 import { payoutDecisions } from '../drizzle/schema/payout';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
@@ -504,6 +525,7 @@ export function gateInputOf(
     applicationId?: string | null;
     submissionHold: string | null;
     claimType?: string | null;
+    survivorPack?: boolean;
     reviewStatus?: string | null;
     fileFrom?: string | null;
   },
@@ -516,7 +538,7 @@ export function gateInputOf(
     submissionHold: claim.submissionHold ?? null,
     reviewStatus: (claim.reviewStatus ??
       null) as ReleaseGateInput['reviewStatus'],
-    survivor: isSurvivorClaim(claim),
+    survivor: packByHand(claim),
     fileFrom: claim.fileFrom ?? null,
     today: isoToday(now),
   };
@@ -537,7 +559,8 @@ export async function releaseBlockOf(
   } = {}
 ): Promise<OrdinaryBlock | null> {
   const exec = opts.tx ?? db;
-  const block = releaseBlockWithPapers(gateInputOf(claim, now), {
+  const gate = gateInputOf(await withSurvivorPack(claim, exec), now);
+  const block = releaseBlockWithPapers(gate, {
     missing: (await missingPapersOf(claim, exec)).length,
     unchecked: (await openUncheckedUploads(claim, exec)).length,
     // Whatever `duringCorrection` says.
@@ -546,6 +569,7 @@ export async function releaseBlockOf(
   if (block) return block;
   if (await hasEffectiveWithdrawal(claim.id, exec)) return 'ended';
   if (await signaturesMissing(claim.id, exec)) return 'signatures_missing';
+  if (await heldById(claim.id, exec)) return 'manual_application';
   return !opts.duringCorrection && (await waitsForFirm(claim.id, exec))
     ? 'correction_hold'
     : null;
@@ -567,9 +591,9 @@ function visibilityOf(claim: ClaimRow, now = new Date()): CaseVisibility {
  * The responsible office / mailing address rows come from the pack
  * manifest in the portal and sit between `details` and `german` there.
  */
-export function caseCopyFieldsFor(claim: ClaimRow) {
+export function caseCopyFieldsFor(claim: ClaimRow & SurvivorPackFlag) {
   const ident = caseIdentifier(claim);
-  return caseCopyFields({
+  const fields = caseCopyFields({
     ...claim,
     identifier: ident
       ? {
@@ -581,15 +605,20 @@ export function caseCopyFieldsFor(claim: ClaimRow) {
     carrier:
       resolveCaseType(claim) === 'drv_refund' ? officeOf(claim) : undefined,
   });
+  if (claim.survivorPack)
+    for (const f of [...fields.details, ...fields.german])
+      f.label = SURVIVOR_FIELD_LABELS[f.key] ?? f.label;
+  fields.details.push(...survivorCopyFields(claim));
+  return fields;
 }
 
 /**
  * The DRV office a refund is posted to, as on the cover letter: from the
  * pack once it is built, before that from the case data. Empty while the
- * data does not name one office, and for a surviving spouse, whose pack
+ * data does not name one office, and for a surviving spouse whose pack
  * ATLAES prepares by hand.
  */
-export function officeOf(claim: ClaimRow): {
+export function officeOf(claim: ClaimRow & SurvivorPackFlag): {
   name: string | null;
   address: string | null;
 } {
@@ -603,7 +632,7 @@ export function officeOf(claim: ClaimRow): {
   const { citizenshipIso, residenceIso } = drvPackClientFromClaim(claim);
   const vsnr = claim.vsnr?.trim() ?? '';
   if (
-    claim.claimType === 'surviving_spouse' ||
+    packByHand(claim) ||
     !citizenshipIso ||
     !residenceIso ||
     (!vsnr && !claim.vsnrWaivedAt)
@@ -618,7 +647,7 @@ export function officeOf(claim: ClaimRow): {
   return line(r.carrierName, r.entry?.mailingAddress);
 }
 
-export function caseCopyBlockFor(claim: ClaimRow): string {
+export function caseCopyBlockFor(claim: ClaimRow & SurvivorPackFlag): string {
   const f = caseCopyFieldsFor(claim);
   return caseCopyBlock([...f.address, ...f.details, ...f.german]);
 }
@@ -1345,6 +1374,9 @@ export class LawFirmService {
         caseType: claimsTable.caseType,
         applicationId: claimsTable.applicationId,
         vsnr: claimsTable.vsnr,
+        claimType: claimsTable.claimType,
+        handlingRoute: claimsTable.handlingRoute,
+        lateSpouse: claimsTable.lateSpouse,
         bavContractReference: claimsTable.bavContractReference,
         drvRefundReceived: claimsTable.drvRefundReceived,
         lawFirmRef: claimsTable.lawFirmRef,
@@ -1370,6 +1402,9 @@ export class LawFirmService {
       .limit(limit)
       .offset(offset);
     const originals = await firmOriginals(rows.map((r) => r.id));
+    const insured = new Map(
+      (await withSurvivorPacks(rows)).map((r) => [r.id, r])
+    );
 
     // As `outdatedStop`, in one go for the page.
     const outdated = await packsOutOfDate(
@@ -1388,7 +1423,7 @@ export class LawFirmService {
         pensionType: r.pensionType,
         caseType: resolveCaseType(r),
         caseTypeLabel: caseTypeLabel(resolveCaseType(r)),
-        caseIdentifier: caseIdentifier(r),
+        caseIdentifier: caseIdentifier(insured.get(r.id) ?? r),
         bavRoute: bavRoute(r.drvRefundReceived),
         lawFirmRef: r.lawFirmRef,
         caseState: (r.lawFirmCaseState ?? 'new') as LawFirmCaseState,
@@ -1535,7 +1570,9 @@ export class LawFirmService {
     return claim.submissionPackS3Key &&
       !claim.lawFirmSubmittedAt &&
       (await packOutOfDate(claim.id, exec))
-      ? PACK_OUT_OF_DATE
+      ? (await isSwitchedOff(claim.id, exec))
+        ? PACKS_SWITCHED_OFF
+        : PACK_OUT_OF_DATE
       : null;
   }
 
@@ -1557,10 +1594,11 @@ export class LawFirmService {
     claimId: string,
     rights: LawFirmRights
   ) {
-    const claim = await this.getClaimRowForFirm(firmId, claimId, {
+    const found = await this.getClaimRowForFirm(firmId, claimId, {
       visibleOnly: true,
     });
-    if (!claim || claim.status === 'draft') return null;
+    if (!found || found.status === 'draft') return null;
+    const claim = await withSurvivorPack(found);
     const gate = downloadGate({
       releasedAt: claim.lawFirmReleasedAt,
       firmSubmittedAt: claim.lawFirmSubmittedAt,
@@ -1576,7 +1614,8 @@ export class LawFirmService {
       this.holdStop(claim) ??
       outdated ??
       (await this.oldA1002Stop(claim)) ??
-      (await unsignedStop(claim));
+      (await unsignedStop(claim)) ??
+      (await firmStop(claim));
     const hold = isStopped(claim) ? await openCorrectionHold(claimId) : null;
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
@@ -1940,7 +1979,7 @@ export class LawFirmService {
       return manifest?.documents ?? null;
     }
     if (resolveCaseType(claim) !== 'drv_refund') return null;
-    const { client } = drvPackClientFromClaim(claim);
+    const { client } = drvPackClientFromClaim(await withSurvivorPack(claim));
     if (!client) return null;
     const files = await this.latestAttachments(claim.id);
     const has = (role: string) => {
@@ -1949,14 +1988,15 @@ export class LawFirmService {
     };
     return packDocumentsFor({
       a1002Language: a1002LanguageForResidence(client.residenceIso),
-      replyType: replyTypeFor(
-        client.citizenshipIso,
-        client.germanContributionMonths
-      ),
+      replyType: client.survivor
+        ? 'none'
+        : replyTypeFor(client.citizenshipIso, client.germanContributionMonths),
       certifiedA1002: has('certified_id_form'),
       abmeldung: has('abmeldung'),
       payslip: has('payslip'),
       idCopy: has('passport'),
+      extras: client.survivor ? survivorEnclosureLabels(has) : undefined,
+      ...(await formNameFor(claim)),
     });
   }
 
@@ -1988,7 +2028,7 @@ export class LawFirmService {
     }
     this.refuseNewPackIfPosted(claim);
     if (resolveCaseType(claim) === 'drv_refund') {
-      const { missing } = drvPackClientFromClaim(claim);
+      const { missing } = drvPackClientFromClaim(await withSurvivorPack(claim));
       if (missing.length) {
         const told = await this.reportMissingData(claim, missing);
         throw new Error(
@@ -2087,6 +2127,7 @@ export class LawFirmService {
       throw new Error(
         'Invalid download: the pack changed at the same moment; reload the case and try again'
       );
+    await refuseOtherForm(tx, now, pack.manifest);
     // Last: it writes the rule's answer down.
     await keepOriginalsWithPack(tx, now, pack.manifest);
     await tx
@@ -2296,7 +2337,15 @@ export class LawFirmService {
   static async buildPack(
     claim: ClaimRow,
     userId: string,
-    opts: { aktenzeichen: string; date: Date; preview: boolean }
+    opts: {
+      aktenzeichen: string;
+      date: Date;
+      preview: boolean;
+      /** Goes out although it is built like a preview: nothing may lack. */
+      complete?: boolean;
+      /** A full second application (services/refilings). */
+      again?: boolean;
+    }
   ): Promise<{
     bytes: Uint8Array;
     manifest: PackManifest | Record<string, unknown>;
@@ -2367,7 +2416,7 @@ export class LawFirmService {
       bytes = new Uint8Array(await downloadFile(sourceKey));
       manifest = { kind: 'vbl_claim_package', sourceKey };
     } else {
-      const mapping = drvPackClientFromClaim(claim);
+      const mapping = drvPackClientFromClaim(await withSurvivorPack(claim));
       if (!mapping.client) {
         throw new Error(
           `Invalid download: case data incomplete for the DRV pack (${mapping.missing.join(', ')})`
@@ -2379,7 +2428,25 @@ export class LawFirmService {
         citizenship: mapping.citizenshipIso!,
         residence: mapping.residenceIso!,
       });
+      const ownForm = await ownFormFor(claim, {
+        preview: opts.preview,
+        again: opts.again,
+      });
       const docs = await this.loadClaimAttachments(claim.id);
+      const enclosures = mapping.client.survivor
+        ? await loadSurvivorEnclosures(await this.latestAttachments(claim.id))
+        : null;
+      if (enclosures?.missing.length && (!opts.preview || opts.complete)) {
+        const told =
+          !opts.preview &&
+          (await this.reportMissingData(
+            claim,
+            enclosures.missing.map((m) => `${m} (not on file or not readable)`)
+          ));
+        throw new Error(
+          `${missingEnclosures(enclosures.missing)}${told ? '; ATLAES has been informed' : ''}`
+        );
+      }
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
       // What the firm gets is built from authorised versions only; the
@@ -2405,9 +2472,17 @@ export class LawFirmService {
         // The crossed-out pages last: they replace whatever is signed.
         renewed: { ...renewed.papers, ...originals?.papers },
         signedOn,
+        extraDocuments: enclosures?.documents,
+        applicationForm: ownForm,
       });
+      if (enclosures?.missing.length)
+        pack.manifest.warnings.push(missingEnclosures(enclosures.missing));
       bytes = pack.pdf;
-      manifest = { ...pack.manifest, ...originals?.mark };
+      manifest = {
+        ...pack.manifest,
+        ...originals?.mark,
+        ...(ownForm ? { ownFormId: ownForm.recordId } : {}),
+      };
     }
 
     return { bytes, manifest };
@@ -2495,6 +2570,12 @@ export class LawFirmService {
       png: new Uint8Array(Buffer.from(match[1], 'base64')),
       signedAt: row.createdAt ?? null,
     };
+  }
+
+  /** Certificates of a survivor pack that are not there or not readable. */
+  static async survivorEnclosuresMissing(claimId: string): Promise<string[]> {
+    return (await loadSurvivorEnclosures(await this.latestAttachments(claimId)))
+      .missing;
   }
 
   /** The latest upload of the claim per document role. */
@@ -2942,7 +3023,9 @@ export class LawFirmService {
   static async resetSubmissionPack(
     claimId: string,
     actorId: string | null,
-    reason: string
+    reason: string,
+    /** Saved together with it (manual-application). */
+    also?: (tx: any) => Promise<void>
   ): Promise<{ reset: boolean }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
@@ -2982,6 +3065,7 @@ export class LawFirmService {
         resourceId: claimId,
         details: { firmId: claim.lawFirmId, reason },
       });
+      await also?.(tx);
       if (resolveCaseType(claim) === 'drv_refund')
         await syncSignatureTask(tx, claimId, actorId);
     });

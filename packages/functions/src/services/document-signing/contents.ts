@@ -42,7 +42,7 @@ export async function noteContents(
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
   if (!row) return;
-  const claim = await contentOf<typeof row>(row);
+  const claim = await contentOf<typeof row>(row, tx);
   const current = (await versionsOf(claimId, tx)).filter(
     (v) => v.state === 'authorised'
   );
@@ -114,7 +114,7 @@ export async function isNewerThanChange(
     .where(and(eq(table.claimId, claim.id), eq(table.paper, paper)));
   return (
     !!addedAt &&
-    noted?.contentKey === contentKey(paper, await contentOf(claim)) &&
+    noted?.contentKey === contentKey(paper, await contentOf(claim, tx)) &&
     addedAt > noted.since
   );
 }

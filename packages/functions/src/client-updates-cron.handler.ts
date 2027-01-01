@@ -13,15 +13,18 @@
 // one invitation to the identity step instead (services/identity-window).
 // Then the paper originals: a staff task per client to ask, and postal
 // receipt e-mails not sent yet (services/paper-originals/daily.ts).
+// The rewards of friend referrals too: a staff task, nothing is paid.
 // Last, the staff tasks are compared with the work behind them
 // (services/staff-tasks/sources.ts, daily), and overdue ones are shown to a
 // manager; it sends nothing. Each run is recorded for the managers
 // (services/scheduled-runs.ts); a part that failed marks it as failed.
 import { ClaimReviewService } from './services/claim-review';
 import { ClientUpdatesService } from './services/client-updates';
+import { runFriendReferralsDaily } from './services/friend-referrals/rewards';
 import { LawFirmService } from './services/law-firm';
 import { sendIdentityInvitations } from './services/identity-window';
 import { runPaperOriginalsDaily } from './services/paper-originals/daily';
+import { runMilestonesDaily } from './services/refund-milestones';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
@@ -85,9 +88,12 @@ async function run(problem: NoteProblem) {
   const review = await runReviewDaily(problem);
   const identityInvitations = await runInvitations(problem);
   const paperOriginals = await runPaperOriginalsDaily(problem);
+  const friendReferrals = await runFriendReferralsDaily(problem);
   try {
     const result = await ClientUpdatesService.runDaily();
     const staffTasks = await runTasksDaily(problem);
+    // Last: it reads every claim, and may not hold up the others.
+    const milestones = await runMilestonesDaily(problem);
     return {
       statusCode: 200,
       body: JSON.stringify({
@@ -97,6 +103,8 @@ async function run(problem: NoteProblem) {
         review,
         identityInvitations,
         paperOriginals,
+        friendReferrals,
+        milestones,
         staffTasks,
       }),
     };
@@ -104,6 +112,7 @@ async function run(problem: NoteProblem) {
     logger.error('Client updates cron failed', toErrorMeta(error));
     problem('Client updates', error);
     const staffTasks = await runTasksDaily(problem);
+    const milestones = await runMilestonesDaily(problem);
     return {
       statusCode: 500,
       body: JSON.stringify({
@@ -112,6 +121,8 @@ async function run(problem: NoteProblem) {
         review,
         identityInvitations,
         paperOriginals,
+        friendReferrals,
+        milestones,
         staffTasks,
       }),
     };

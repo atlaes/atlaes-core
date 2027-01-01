@@ -3,6 +3,7 @@
  * two parts under one instruction, the daily limit, corrections, other
  * debits and the priority request. Real PostgreSQL, own law firm.
  */
+import { randomUUID } from 'crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -19,6 +20,7 @@ import { PayoutQueueError, PayoutQueueService } from '.';
 import { pendingTransferMateRows } from '../payout-flow/transfermate-sheet';
 
 const tag = Math.random().toString(36).slice(2, 8);
+const THU = '2026-12-17';
 const FRI = '2026-12-18';
 const MON = '2026-12-21';
 const TUE = '2026-12-22';
@@ -88,7 +90,10 @@ let small: { claimId: string; releaseId: string };
 beforeAll(async () => {
   process.env.ATLAES_IBAN = 'DE02100100100006820101';
   clearPayoutAccountCache();
-  vi.spyOn(deadlines, 'todayBerlin').mockImplementation(() => today);
+  const berlin = deadlines.todayBerlin;
+  vi.spyOn(deadlines, 'todayBerlin').mockImplementation((at) =>
+    at ? berlin(at) : today
+  );
   vi.spyOn(OpsSettingsService, 'closures').mockResolvedValue(new Set());
   const [firm] = await db
     .insert(lawFirms)
@@ -252,7 +257,7 @@ describe('payout queue: order, limit and split transfers', () => {
     ).rejects.toThrow(/already been sent/);
   });
 
-  it('asks before a day goes over the limit', async () => {
+  it('refuses a transfer that takes the day over the limit', async () => {
     const [, p2] = (await queue()).cases[0].lines;
     await expect(pay(p2.id, FRI)).rejects.toMatchObject({ code: 'over_limit' });
   });
@@ -289,16 +294,35 @@ describe('payout queue: order, limit and split transfers', () => {
         actorId: staffId,
       })
     ).rejects.toThrow(/reason/);
-    await PayoutQueueService.correctLine({
-      firmId,
-      lineId: line.id,
-      paidOn: FRI,
-      reason: 'Sent on Friday',
-      actorId: staffId,
-    });
+    const moveTo = (paidOn: string) =>
+      PayoutQueueService.correctLine({
+        firmId,
+        lineId: line.id,
+        paidOn,
+        reason: 'Sent earlier',
+        actorId: staffId,
+      });
+    // Friday is full: no way around the limit through a correction.
+    await expect(moveTo(FRI)).rejects.toMatchObject({ code: 'over_limit' });
+    expect((await queue()).paidTodayEur).toBe(30_321.5);
+    await moveTo(THU);
     const v = await queue();
     expect(v.paidTodayEur).toBe(28_000);
-    expect(v.overruns).toEqual([{ date: FRI, totalEur: 52_321.5 }]);
+    expect(v.overruns).toEqual([]);
+  });
+
+  it('shows a day that another debit took over the limit', async () => {
+    const id = randomUUID();
+    await PayoutQueueService.addDebit({
+      id,
+      firmId,
+      paidOn: FRI,
+      amount: 100,
+      note: null,
+      actorId: staffId,
+    });
+    expect((await queue()).overruns).toEqual([{ date: FRI, totalEur: 50_100 }]);
+    await PayoutQueueService.removeDebit({ firmId, id, actorId: staffId });
   });
 
   it('reopens a returned transfer and tells ATLAES', async () => {

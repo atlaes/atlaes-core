@@ -31,6 +31,11 @@ import {
   resolveCaseType,
 } from '../../drizzle/schema/claims';
 import { clientContactLog } from '../../drizzle/schema/client-updates';
+import {
+  friendCodes,
+  friendReferrals,
+  friendRewards,
+} from '../../drizzle/schema/friend-referrals';
 import { leads } from '../../drizzle/schema/leads';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { invoices } from '../../drizzle/schema/payout-queue';
@@ -54,6 +59,7 @@ import {
   type RequestOutcome,
   type RequestStatus,
 } from '../../utils/privacy-requests';
+import { whenTableExists } from '../../utils/missing-table';
 import { addPeriod } from '../../utils/retention-rules';
 import { can, forbiddenMessage } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
@@ -164,7 +170,27 @@ export interface LinkedRecords {
   }[];
   enquiries: { id: string; type: string; createdAt: string }[];
   /** Number of records about this person, by kind. */
-  counts: { documents: number; correspondence: number; invoices: number };
+  counts: {
+    documents: number;
+    correspondence: number;
+    invoices: number;
+    friendReferrals: number;
+  };
+  /** Without the other person: that is their data. */
+  friendReferrals: {
+    id: string;
+    /** `referrer`: this person introduced somebody; `friend`: was introduced. */
+    role: 'referrer' | 'friend';
+    introducedAt: string;
+    /** Reward of the introduction, for the referrer only. */
+    reward: {
+      status: string;
+      amountCents: number;
+      paidOn: string | null;
+    } | null;
+  }[];
+  /** Their personal code for friends. */
+  friendCode: string | null;
   /** Companies that hold data of this person, as far as the records show. */
   processors: { name: string; why: string }[];
 }
@@ -795,6 +821,7 @@ export class PrivacyRequestsService {
           )!
         )
       : 0;
+    const friends = await friendRecords(row.userId, row.personEmail);
     const some = (f: (c: (typeof claims)[number]) => unknown) =>
       claims.some((c) => !!f(c));
     return {
@@ -832,7 +859,9 @@ export class PrivacyRequestsService {
             any(ofClaims(clientContactLog.claimId))
           )),
         invoices: billed.length,
+        friendReferrals: friends.friendReferrals.length,
       },
+      ...friends,
       processors: [
         some((c) => c.lawFirmId) && {
           name: 'Law firm',
@@ -857,6 +886,57 @@ export class PrivacyRequestsService {
       ].filter((p): p is { name: string; why: string } => !!p),
     };
   }
+}
+
+type FriendRecords = Pick<LinkedRecords, 'friendReferrals' | 'friendCode'>;
+/** Friend referrals of a person, also under an address without an account. */
+async function friendRecords(
+  userId: string | null,
+  email: string | null
+): Promise<FriendRecords> {
+  const none: FriendRecords = { friendReferrals: [], friendCode: null };
+  const mine = or(
+    userId ? eq(friendReferrals.referrerId, userId) : undefined,
+    userId ? eq(friendReferrals.friendUserId, userId) : undefined,
+    email ? eq(friendReferrals.friendEmail, email.toLowerCase()) : undefined
+  );
+  if (!mine) return none;
+  return whenTableExists<FriendRecords>(async () => {
+    const rows: {
+      referral: typeof friendReferrals.$inferSelect;
+      reward: typeof friendRewards.$inferSelect | null;
+    }[] = await db
+      .select({ referral: friendReferrals, reward: friendRewards })
+      .from(friendReferrals)
+      .leftJoin(friendRewards, eq(friendRewards.referralId, friendReferrals.id))
+      .where(mine)
+      .orderBy(asc(friendReferrals.introducedAt), asc(friendReferrals.id));
+    const [code] = userId
+      ? await db
+          .select({ code: friendCodes.code })
+          .from(friendCodes)
+          .where(eq(friendCodes.userId, userId))
+      : [];
+    return {
+      friendReferrals: rows.map(({ referral, reward }) => {
+        const referrer = !!userId && referral.referrerId === userId;
+        return {
+          id: referral.id,
+          role: referrer ? ('referrer' as const) : ('friend' as const),
+          introducedAt: referral.introducedAt.toISOString(),
+          reward:
+            referrer && reward
+              ? {
+                  status: reward.status,
+                  amountCents: reward.amountCents,
+                  paidOn: reward.settledOn,
+                }
+              : null,
+        };
+      }),
+      friendCode: code?.code ?? null,
+    };
+  }, none);
 }
 
 async function pageOf(

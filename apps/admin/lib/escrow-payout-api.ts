@@ -27,6 +27,8 @@ export interface EscrowTransfer {
   onwardAmount: number | null;
   onwardCurrency: string | null;
   onwardTransferDate: string | null;
+  /** The client withdrew before it was sent: nothing may be recorded. */
+  withdrawalOpen?: boolean;
   hasReceipt: boolean;
   expectedArrivalDate: string | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
@@ -450,6 +452,8 @@ export async function recordOnwardTransfer(
     transferDate: string;
     expectedArrival: string;
     receipt: File | null;
+    /** A manager corrects what SummitFX confirmed in its portal. */
+    reason?: string;
   }
 ) {
   const form = new FormData();
@@ -458,8 +462,11 @@ export async function recordOnwardTransfer(
     'currency',
     'transferDate',
     'expectedArrival',
-  ] as const)
-    if (input[k]) form.append(k, input[k]);
+    'reason',
+  ] as const) {
+    const value = input[k];
+    if (value) form.append(k, value);
+  }
   if (input.receipt) form.append('receipt', input.receipt);
   // Without this header the client's JSON default makes axios serialise the
   // FormData to JSON (the receipt becomes {}) and the backend 500s.

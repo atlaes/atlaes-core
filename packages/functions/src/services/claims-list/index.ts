@@ -441,7 +441,10 @@ type Rest = Awaited<ReturnType<typeof loadRest>>;
 type ReleaseRow = typeof payoutReleases.$inferSelect;
 
 /** As in the payments overview (payout-flow/overview.ts). */
-function releaseFacts(r: ReleaseRow, rest: Rest): ReleaseFacts {
+export function releaseFacts(
+  r: ReleaseRow,
+  rest: Pick<Rest, 'lines' | 'releaseHolds' | 'returned'>
+): ReleaseFacts {
   const t = clientTransfer(rest.lines.get(r.id) ?? []);
   const method = r.route === 'B' ? 'FX' : r.route === 'C' ? 'SWIFT' : 'SEPA';
   const sent = method === 'FX' ? r.onwardTransferDate : t?.completedOn;
@@ -797,6 +800,27 @@ async function idsOf(filters: ClaimListFilters): Promise<Set<string>> {
     .from(claimsTable)
     .where(claimListConditions(filters));
   return new Set(rows.map((r) => r.id));
+}
+
+/**
+ * Every claim with its place, as in the list; for the management figures
+ * (services/management). The same number of queries as the list.
+ */
+export async function placedClaims(today: IsoDate) {
+  const [rows, rest] = await Promise.all([loadClaims({}), loadRest(today)]);
+  return rows
+    .filter((c) => c.status !== 'deleted')
+    .map((c) => {
+      const facts = factsOf(c, rest, today);
+      return {
+        id: c.id,
+        createdAt: c.createdAt,
+        lawFirmSubmittedAt: c.lawFirmSubmittedAt,
+        submissionDispatchedAt: c.dispatchedAt,
+        facts,
+        ...placeClaim(facts),
+      };
+    });
 }
 
 export type ViewCounts = Record<ClaimView | 'all', number>;

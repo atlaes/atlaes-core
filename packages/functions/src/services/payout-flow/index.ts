@@ -139,6 +139,13 @@ import {
   uninvitedCases,
   type PayoutCaseView,
 } from './client-cases';
+import {
+  companyPayoutFirst,
+  otherPayoutOf,
+  payoutLinkQuery,
+  withOpenPayout,
+  type OtherPayoutView,
+} from '../service-scope';
 import { clientDueEur } from './due';
 import {
   buildRefundBreakdown,
@@ -402,6 +409,8 @@ export interface ClientPayoutState {
   cases: PayoutCaseView[];
   /** Nothing says which one is meant: the client chooses first. */
   choose: boolean;
+  /** Another claim of the account with a payout; the open one first. */
+  otherPayout: OtherPayoutView | null;
 }
 
 export interface RefundHistoryEntry {
@@ -959,11 +968,16 @@ export class PayoutFlowService {
   /**
    * The client's payout claim. The escrow payout exists for DRV refunds
    * only, so a DRV refund wins over a more recently touched VBL or bAV
-   * claim of the same account; among several, the one that has a payout
-   * decision, then the most recently updated.
+   * claim of the same account; among several, the one with an open payout,
+   * then one that has a payout decision, then the most recently updated.
+   *
+   * A VBL or bAV claim comes first while only it has a payout: the links
+   * sent before the refund was submitted name no claim (service-scope.ts).
    *
    * `claimId`: the case the client chose or was invited to; it has to be
-   * theirs. With a payout customer's case in the account, see client-cases.
+   * theirs, and may be a CompanyPension claim: the links of its payout
+   * e-mails name it, and these are its only payout screens. With a payout
+   * customer's case in the account, see client-cases.
    */
   static async claimForUser(
     userId: string,
@@ -975,6 +989,8 @@ export class PayoutFlowService {
       if (!own) throw new PayoutFlowError('No application found', 404);
       return own;
     }
+    const company = await companyPayoutFirst(submitted);
+    if (company) return company;
     const cases = await payoutCasesOf(submitted);
     if (cases?.length) return cases[0].claim;
     const drv = submitted.filter((r) => resolveCaseType(r) === 'drv_refund');
@@ -993,7 +1009,8 @@ export class PayoutFlowService {
           )
         );
       const ids = new Set(withDecision.map((d) => d.claimId));
-      row = drv.find((r) => ids.has(r.id)) ?? drv[0];
+      row =
+        (await withOpenPayout(drv)) ?? drv.find((r) => ids.has(r.id)) ?? drv[0];
     }
     row = row ?? submitted[0];
     if (!row) throw new PayoutFlowError('No application found', 404);
@@ -1365,6 +1382,8 @@ export class PayoutFlowService {
         ...toErrorMeta(error),
       });
     }
+    const { decisionForChecks } = await import('../service-checks/tasks');
+    await decisionForChecks(claimId, actor?.id ?? null);
     await this.checkAmountMismatch(claimId).catch((error) =>
       logger.error('Payout: amount check failed', {
         claimId,
@@ -3134,7 +3153,7 @@ export class PayoutFlowService {
       const names = await OpsSettingsService.payoutSigner();
       const button = {
         label: 'Continue with your payout',
-        url: `${accountUrl()}/payout/release`,
+        url: `${accountUrl()}/payout/release${await payoutLinkQuery(claim)}`,
       };
       // The spec promises this message but gives no text for it.
       await sendClientUpdateEmail({
@@ -3486,7 +3505,14 @@ export class PayoutFlowService {
       report,
       history: gated ? await this.refundHistory(claim, rows) : [],
       cases,
-      choose: !claimId && cases.length > 1,
+      choose:
+        !claimId &&
+        cases.length > 1 &&
+        cases.some((c) => c.claimId === claim.id),
+      otherPayout: await otherPayoutOf(
+        claim.id,
+        await this.submittedClaims(userId)
+      ),
     };
   }
 

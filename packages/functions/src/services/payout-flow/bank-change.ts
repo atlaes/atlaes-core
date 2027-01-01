@@ -373,7 +373,7 @@ export class BankChangeService {
       await PayoutEscrowService.recordOnwardTransfer(
         claimId,
         releaseId,
-        { ...input.onward, duringHold: true },
+        { ...input.onward, duringHold: true, correction: { reason: note } },
         actor
       );
     }

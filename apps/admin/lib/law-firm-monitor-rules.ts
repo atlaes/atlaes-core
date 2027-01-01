@@ -5,6 +5,7 @@
 import type {
   FirmException,
   MonitorCase,
+  MonitorChoice,
   MonitorList,
   MonitorThresholds,
   UploadAge,
@@ -20,18 +21,22 @@ export const MONITOR_LISTS: MonitorList[] = [
   'statements',
 ];
 
-export const monitorHref = (list: MonitorList) =>
-  `/law-firm-monitor?list=${list}`;
+export const monitorHref = (list: MonitorList, choice: MonitorChoice = {}) =>
+  `/law-firm-monitor?list=${list}${
+    choice.month ? `&month=${choice.month}` : ''
+  }${choice.posted ? `&posted=${choice.posted}` : ''}`;
 
 /** `firm`: its short name, "Vividius". */
 export function monitorLabel(
   list: MonitorList,
   firm: string,
-  t: MonitorThresholds
+  t: MonitorThresholds,
+  /** Another reporting month, "November 2026". */
+  month?: string
 ): string {
   switch (list) {
     case 'released':
-      return `Released to ${firm} this month`;
+      return `Released to ${firm} ${month ? `in ${month}` : 'this month'}`;
     case 'submitted':
       return 'Of those, submitted to DRV';
     case 'awaiting':
@@ -77,9 +82,9 @@ export function firmExceptionText(
 /** Where an application of the lists stands. */
 export function monitorState(
   c: Pick<MonitorCase, 'postedOn' | 'ended' | 'onHold' | 'downloadedOn'> &
-    Partial<Pick<MonitorCase, 'waitsForOriginals'>>
+    Partial<Pick<MonitorCase, 'waitsForOriginals' | 'posted'>>
 ): string {
-  if (c.postedOn) return 'Submitted to DRV';
+  if (c.postedOn || c.posted) return 'Submitted to DRV';
   if (c.ended) return `Ended (${c.ended})`;
   if (c.onHold) return 'On hold';
   if (c.waitsForOriginals) return 'Waiting for paper originals';

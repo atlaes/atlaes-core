@@ -25,12 +25,18 @@ export const contactChannelOf = (c: DispatchChannel): 'portal' | 'written' =>
  *   answer          a written answer to a request (client_request_events.id)
  *   claim_document  a current document of the claim (documents.id)
  *   upload          added by staff here (documents.id)
+ *   clarification   the approved German reply of a Kontenklärung
+ *                   (clarification_responses.id); …_form its signed A0111,
+ *                   …_file evidence that staff received for it
  */
 export const ITEM_SOURCES = [
   'client_file',
   'answer',
   'claim_document',
   'upload',
+  'clarification',
+  'clarification_form',
+  'clarification_file',
 ] as const;
 export type ItemSource = (typeof ITEM_SOURCES)[number];
 

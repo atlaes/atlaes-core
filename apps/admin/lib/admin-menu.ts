@@ -38,7 +38,7 @@ const GPR: MenuGroup[] = [
         label: 'Home',
         href: '/home',
         needs: 'calls.work',
-        also: ['/law-firm-monitor'],
+        also: ['/law-firm-monitor', '/management-records'],
       },
     ],
   },
@@ -107,12 +107,23 @@ const GPR: MenuGroup[] = [
         href: '/eligibility-leads',
         needs: 'cases.work',
       },
-      // To add: "Additional services" (managers and case managers).
+      {
+        key: 'additional-services',
+        label: 'Additional services',
+        href: '/additional-services',
+        needs: 'cases.work',
+      },
       {
         key: 'partners',
         label: 'Partners',
         href: '/partners',
         needs: 'partners.manage',
+      },
+      {
+        key: 'friend-referrals',
+        label: 'Friend referrals',
+        href: '/friend-referrals',
+        needs: 'friend_rewards.decide',
       },
     ],
   },
@@ -144,6 +155,12 @@ const GPR: MenuGroup[] = [
         label: 'Privacy requests',
         href: '/privacy-requests',
         needs: 'privacy.manage',
+      },
+      {
+        key: 'inactive-orders',
+        label: 'Inactive orders',
+        href: '/inactive-orders',
+        needs: 'inactive_orders.decide',
       },
       {
         key: 'settings',

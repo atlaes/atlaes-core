@@ -54,6 +54,7 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { a1002Kind } from './a1002';
 import { evidenceKind } from './evidence';
 import { runDocumentReminders } from './index';
+import { mayBeReminded, REMIND_OF_CLARIFICATION } from './request-kinds';
 import { officeRequestKind } from './office-requests';
 import { remindersView } from './staff';
 import * as stops from './stops';
@@ -241,6 +242,28 @@ it('asked on 4 January: 11 and 16 January, one task on the 19th', async () => {
   expect(task.detail).toContain(
     'Reminders sent: 11 January 2027, 16 January 2027.'
   );
+});
+
+it('questions of a Kontenklärung: no e-mail until approved, staff follow up', async () => {
+  const c = await filed();
+  await ask(c, {
+    title: 'Questions about your insurance record',
+    accepts: 'questions',
+    officeDeadline: '2027-02-26',
+  });
+  expect(await play(c, '2027-01-04', 30)).toEqual(['2027-01-19 task']);
+  expect(sent).toEqual([]);
+  // Another request of the client is reminded of without naming this one.
+  today('2027-01-04');
+  const both = await filed();
+  await ask(both);
+  await ask(both, { title: 'Record questions', accepts: 'questions' });
+  expect((await play(both, '2027-01-04', 9)).length).toBe(1);
+  expect(sent[0].text).toContain('Payslip 2019');
+  expect(sent[0].text).not.toContain('Record questions');
+  expect(REMIND_OF_CLARIFICATION).toBe(false);
+  expect(mayBeReminded({ accepts: 'questions' }, true)).toBe(true);
+  expect(mayBeReminded({ accepts: 'both' })).toBe(true);
 });
 
 it('office deadline 21 January: one e-mail, never that deadline', async () => {

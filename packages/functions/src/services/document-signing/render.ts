@@ -15,6 +15,7 @@ import {
   drvDirectPackClientFromClaim,
   drvPackClientFromClaim,
 } from '../law-firm-pack';
+import { ownFormFor } from '../manual-application/state';
 import { OpsSettingsService } from '../ops-settings';
 import type { SignablePaper } from './rules';
 
@@ -41,8 +42,16 @@ export function officeOf(claim: ClaimRow): CarrierResolution | null {
     : null;
 }
 
-/** The parts of the direct pack that carry the client's signature. */
-const DIRECT_PARTS = ['cover', 'v0901', 'postal_authority', 'reply'];
+/**
+ * The parts of the direct pack that carry the client's signature. A form
+ * prepared by hand was signed on paper: it is not among them.
+ */
+const directParts = (ownForm: boolean) => [
+  'cover',
+  ...(ownForm ? [] : ['v0901']),
+  'postal_authority',
+  'reply',
+];
 
 /** `signature` null: the document to read, with an empty line. */
 export async function renderDocuments(
@@ -56,11 +65,13 @@ export async function renderDocuments(
     throw new Error('The documents cannot be made from this data');
   const signed = { signaturePng: signature, signedAt: date };
   let pack;
+  let ownForm = null;
   if (claim.handlingRoute === 'direct') {
     const { client, bank } = drvDirectPackClientFromClaim(claim);
     // The cover letter lists the enclosures, as the pack will.
     const { LawFirmService } = await import('../law-firm');
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
+    ownForm = await ownFormFor(claim);
     pack = await buildDirectSubmissionPack({
       date,
       client: { ...client!, ...signed },
@@ -70,6 +81,7 @@ export async function renderDocuments(
       payslipPdf: docs.payslip,
       idCopyPdf: docs.passport,
       abmeldebestaetigungPdf: docs.abmeldung,
+      applicationForm: ownForm,
     });
   } else {
     const { client } = drvPackClientFromClaim(claim);
@@ -94,7 +106,7 @@ export async function renderDocuments(
     const doc = await PDFDocument.create();
     const pages = await doc.copyPages(
       source,
-      pagesOf(paper === 'direct_forms' ? DIRECT_PARTS : [paper])
+      pagesOf(paper === 'direct_forms' ? directParts(!!ownForm) : [paper])
     );
     pages.forEach((p) => doc.addPage(p));
     out.set(paper, await doc.save());

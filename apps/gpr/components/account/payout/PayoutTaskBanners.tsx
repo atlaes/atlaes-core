@@ -7,6 +7,7 @@ import { LinkButton } from '../primitives';
 import { CaseChoice } from './CaseChoice';
 import { ACK_COPY } from './copy';
 import { accountStatus } from './status';
+import { OtherPayoutNotice } from './OtherPayoutNotice';
 import { usePayoutStateQuery } from './usePayout';
 
 /**
@@ -33,6 +34,8 @@ export function PayoutTaskBanners({ claim = null }: { claim?: string | null }) {
   return (
     <>
       <CaseChoice cases={others} />
+      {/* Named by the choice or, for a company pension, by its own line. */}
+      {claim || others.length ? null : <OtherPayoutNotice />}
       {tasks.map((t) => (
         <div className="acc-banner" role="status" key={t.kind + t.id}>
           <div className="acc-banner-text">

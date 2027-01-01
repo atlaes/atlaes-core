@@ -32,9 +32,11 @@ import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
 import { ApplicationRemindersCard } from '@/components/ApplicationRemindersCard';
 import { DocumentRemindersSettingsCard } from '@/components/DocumentRemindersSettingsCard';
 import { DueDateRemindersSettingsCard } from '@/components/DueDateRemindersSettingsCard';
+import { InactiveOrdersSettingsCard } from '@/components/InactiveOrdersSettingsCard';
 import { IdentityWindowSettingsCard } from '@/components/IdentityWindowSettingsCard';
 import { PaperOriginalsSettingsCard } from '@/components/PaperOriginalsSettingsCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
+import { SummitFxPortalCard } from '@/components/SummitFxPortalCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
 import { TeamAccessCard } from '@/components/TeamAccessCard';
@@ -42,7 +44,9 @@ import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
+import { OtherRefundsSettingsCard } from '@/components/OtherRefundsSettingsCard';
 import { ObjectionSettingsCard } from '@/components/ObjectionSettingsCard';
+import { FriendReferralsSettingsCard } from '@/components/FriendReferralsSettingsCard';
 import { StatementConfirmCard } from '@/components/StatementConfirmCard';
 import { LetterTranslationCard } from '@/components/letters/LetterTranslationCard';
 import { StatementWarningCard } from '@/components/StatementWarningCard';
@@ -50,6 +54,8 @@ import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { A1002ValidityCard } from '@/components/A1002ValidityCard';
 import { IntakeChecksCard } from '@/components/IntakeChecksCard';
+import { SurvivorPacksSettingsCard } from '@/components/SurvivorPacksSettingsCard';
+import { ManualApplicationSettingsCard } from '@/components/ManualApplicationSettingsCard';
 import { RefilingSettingsCard } from '@/components/RefilingSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 import { CustomerViewLog } from '@/components/CustomerView';
@@ -82,10 +88,12 @@ function SettingsContent() {
       <div className="max-w-2xl space-y-6">
         <PayoutSigningCard />
         <PayoutServiceCard />
+        <SummitFxPortalCard />
         <PayoutCompletionCard />
         <ApplicationRemindersCard />
         <DocumentRemindersSettingsCard />
         <DueDateRemindersSettingsCard />
+        <InactiveOrdersSettingsCard />
         <IdentityWindowSettingsCard />
         <PaperOriginalsSettingsCard />
         <RefundConfirmationCard />
@@ -105,9 +113,13 @@ function SettingsContent() {
         <LawFirmMonitorSettingsCard />
         <A1002ValidityCard />
         <IntakeChecksCard />
+        <ManualApplicationSettingsCard />
         <RefilingSettingsCard />
+        <FriendReferralsSettingsCard />
+        <SurvivorPacksSettingsCard />
         <OfficeCallSettingsCard />
         <ObjectionSettingsCard />
+        <OtherRefundsSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <CustomerViewLog />

@@ -38,6 +38,8 @@ import { claimCase } from '../client-updates/case-columns';
 import { heldAsPosted } from '../correction-hold-state';
 import { claimsMissingSignatures } from '../identity-correction-state';
 import { DEFAULT_POSTAL_AGENT } from '../ops-settings';
+import { survivorContent } from '../drv-pack/survivor';
+import { survivorPacksSwitchedOff, withSurvivorPacks } from '../survivor-pack';
 import { DETAIL_CHANGES } from './contents';
 import { detailsOf, type PaperDetails } from './rules';
 import { contentOf, versionsOfAll } from './store';
@@ -68,6 +70,7 @@ function hashes(claim: ClaimRow & PaperDetails): Content {
     ),
     ...Object.fromEntries(PACK_ONLY.map((f) => [f, claim[f] ?? null])),
     v0901Answers: claim.v0901Answers ?? null,
+    ...survivorContent(claim),
   };
   return Object.fromEntries(
     Object.entries(values).map(([field, value]) => [
@@ -87,9 +90,71 @@ export const sameAsBuilt = async (
   claim: ClaimRow
 ): Promise<boolean> => fits(built, await packContent(claim));
 
-const fits = (built: Content | undefined, now: Content): boolean =>
+export const fits = (built: Content | undefined, now: Content): boolean =>
   Object.entries(built ?? {}).every(
     ([field, key]) => !(field in now) || now[field] === key
+  );
+
+/**
+ * What the audit log says each time a posting date was saved. These entries
+ * set their time under the claim's lock: the default is the start of the
+ * transaction, which can be before an answer it waited for.
+ */
+const DATE_SAVED = [
+  'client_updates_submitted',
+  'client_updates_submission_moved',
+  'client_updates_submission_confirmed',
+  'claim_filed_again',
+  'claim_filing_date_corrected',
+];
+
+/**
+ * The firm knows best: after its last "not posted" a date counts only if
+ * staff saved one later, also once the hold has ended. Compared are the
+ * times of saving, so a posting on the same day counts. The firm's own
+ * record of the posting always stands. The audit log is read only for
+ * claims with such an answer.
+ */
+const dateStands = sql`(${claimCase.lawFirmSubmittedAt} is not null or case
+  when not exists (
+    select 1 from ${correctionHolds} h
+    where h.claim_id = ${claimCase.id} and h.firm_answer = 'not_posted'
+  ) then true
+  else exists (
+    select 1 from ${auditLogs} a
+    where a.resource = 'claim' and a.resource_id = ${claimCase.id}
+      and a.action in (${sql.join(
+        DATE_SAVED.map((action) => sql`${action}`),
+        sql`, `
+      )})
+      and a.details->>'draftOnly' is distinct from 'true'
+      and a.created_at > (
+        select max(h.firm_answered_at) from ${correctionHolds} h
+        where h.claim_id = ${claimCase.id} and h.firm_answer = 'not_posted'
+      )
+  ) end)`;
+
+/** Its date was saved before the firm's last "not posted". */
+export const dateOverruled = (
+  claimId: string,
+  exec: any = db
+): Promise<boolean> =>
+  whenTableExists(
+    () =>
+      exec.transaction(async (tx: any) => {
+        const rows = await tx
+          .select({ id: claimCase.id })
+          .from(claimCase)
+          .where(
+            and(
+              eq(claimCase.id, claimId),
+              isNotNull(claimCase.submissionDate),
+              sql`not ${dateStands}`
+            )
+          );
+        return rows.length > 0;
+      }),
+    false
   );
 
 /**
@@ -98,8 +163,8 @@ const fits = (built: Content | undefined, now: Content): boolean =>
  * says so. Not while a full second application is being prepared after a
  * rejection: that one needs signatures that are right today. And not on
  * the direct route: there the recorded dispatch says it, and that asks
- * whether the pack was sent before a change. And not while the case is held
- * and the firm answered that it did not post: the firm knows.
+ * whether the pack was sent before a change. And not a date that the firm
+ * overruled with "not posted" (`dateStands`).
  */
 export function postedByDate(
   claimIds: string[],
@@ -149,18 +214,7 @@ export function postedByDate(
                 ne(claimCase.handlingRoute, 'direct')
               ),
               notExists(fullRefiling),
-              notExists(
-                tx
-                  .select({ id: correctionHolds.id })
-                  .from(correctionHolds)
-                  .where(
-                    and(
-                      eq(correctionHolds.claimId, claimCase.id),
-                      isNull(correctionHolds.endedAt),
-                      eq(correctionHolds.firmAnswer, 'not_posted')
-                    )
-                  )
-              )
+              dateStands
             )
           );
         return new Set(rows.map((r) => r.id));
@@ -214,13 +268,17 @@ export async function packsOutOfDate(
     .from(claimsTable)
     .where(inArray(claimsTable.id, claimIds));
   const posted = await postedOf(rows, exec);
-  const claims = rows.filter(
-    (c) => resolveCaseType(c) === 'drv_refund' && !posted.has(c.id)
+  const claims = await withSurvivorPacks(
+    rows.filter(
+      (c) => resolveCaseType(c) === 'drv_refund' && !posted.has(c.id)
+    ),
+    exec
   );
   if (!claims.length) return out;
   const ids = claims.map((c) => c.id);
   const unsigned = await claimsMissingSignatures(ids, exec);
   const versions = await versionsOfAll(ids, exec);
+  const switchedOff = await survivorPacksSwitchedOff(claims, exec);
   for (const claim of claims) {
     const m = claim.submissionPackManifest as Manifest;
     // A direct pack can be built with empty signature lines, for reading.
@@ -228,6 +286,7 @@ export async function packsOutOfDate(
     const builtAt = claim.submissionPackGeneratedAt;
     if (
       (!forReading && unsigned.has(claim.id)) ||
+      switchedOff.has(claim.id) ||
       (claim.submissionPackS3Key &&
         builtAt &&
         (!(await sameAsBuilt(m?.content, claim)) ||
@@ -277,7 +336,7 @@ export async function outOfDateSince(
       )
     )
     .orderBy(desc(auditLogs.createdAt));
-  let then: PaperDetails & ClaimRow = await contentOf<ClaimRow>(claim);
+  let then: PaperDetails & ClaimRow = await contentOf<ClaimRow>(claim, exec);
   const states = changes.map(({ at, action, details }) => {
     const before = (details as { before?: any } | null)?.before;
     then = {
