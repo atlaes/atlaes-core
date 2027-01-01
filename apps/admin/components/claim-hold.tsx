@@ -12,6 +12,7 @@ import {
   saveBavRecipient,
 } from '@/lib/admin-api';
 import { listBavProviders, providerLabel } from '@/lib/bav-api';
+import { withdrawalWindowText } from '@/lib/withdrawal-window';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from '@/components/ManagerOnly';
 import {
@@ -202,11 +203,8 @@ export function WithdrawalBanner({
         The client withdrew from the contract on {formatDate(w.receivedAt)}
       </p>
       <p className="mt-1 text-sm text-amber-900">
-        {w.days === null
-          ? 'The contract date is unknown; check the 14-day window by hand.'
-          : `${w.days} days after the contract, ${w.withinWindow ? 'within' : 'outside'} the 14-day window.`}{' '}
-        While the withdrawal counts, the claim is not filed and no payout is
-        offered to the client.
+        {withdrawalWindowText(w)} While the withdrawal counts, the claim is not
+        filed and no payout is offered to the client.
       </p>
       <div className="mt-2">
         <ManagerOnly

@@ -280,6 +280,8 @@ export interface ClaimWithdrawal {
   contractDate: string | null;
   days: number | null;
   withinWindow: boolean | null;
+  /** From before the platform: staff check the old mandate's date. */
+  oldMandate: boolean;
   /** A manager found it not effective: the claim goes on. */
   notEffective: { at: string; by: string | null; reason: string } | null;
 }
