@@ -84,7 +84,7 @@
  * audit row.
  */
 
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../utils/db';
 import { IDENTITY_WINDOW_DAYS } from '../utils/identity-window-rules';
@@ -102,6 +102,7 @@ import {
 } from '../utils/service-check-texts';
 import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
 import { OFFICE_WORKING_DAYS } from '../utils/client-due-date-rules';
+import { isPerProduct, mergeProducts } from './ops-settings-products';
 
 const line = (max: number) =>
   z
@@ -1739,6 +1740,35 @@ export class OpsSettingsService {
     input: unknown,
     actor: Actor
   ): Promise<OpsSettingView> {
+    if (!isPerProduct(key)) await this.store(db, key, input, actor);
+    else
+      // One at a time: an edit of the other service is not overwritten.
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`ops-setting:${key}`}, 0))`
+        );
+        const [row] = await tx
+          .select({ value: opsSettings.value })
+          .from(opsSettings)
+          .where(eq(opsSettings.key, key));
+        const saved = SETTINGS[key].schema.safeParse(row?.value);
+        const value = mergeProducts(
+          saved.success ? saved.data : SETTINGS[key].fallback,
+          input
+        );
+        if (!value) throw new OpsSettingsError('Nothing to save was sent');
+        await this.store(tx, key, value, actor);
+      });
+    clearOpsSettingsCache();
+    return view(key, await load());
+  }
+
+  private static async store(
+    executor: Pick<typeof db, 'select' | 'insert'>,
+    key: OpsSettingKey,
+    input: unknown,
+    actor: Actor
+  ): Promise<void> {
     const parsed = SETTINGS[key].schema.safeParse(input);
     if (!parsed.success) {
       throw new OpsSettingsError(
@@ -1750,7 +1780,7 @@ export class OpsSettingsService {
       );
     }
     const now = new Date();
-    const [before] = await db
+    const [before] = await executor
       .select({ value: opsSettings.value })
       .from(opsSettings)
       .where(eq(opsSettings.key, key));
@@ -1803,14 +1833,14 @@ export class OpsSettingsService {
             now
           )
         : parsed.data;
-    await db
+    await executor
       .insert(opsSettings)
       .values({ key, value, updatedBy: actor.id, updatedAt: now })
       .onConflictDoUpdate({
         target: opsSettings.key,
         set: { value, updatedBy: actor.id, updatedAt: now },
       });
-    await db.insert(auditLogs).values({
+    await executor.insert(auditLogs).values({
       userId: actor.id,
       action: 'ops_setting_updated',
       resource: 'ops_setting',
@@ -1818,7 +1848,5 @@ export class OpsSettingsService {
       ipAddress: actor.ipAddress ?? null,
       userAgent: actor.userAgent ?? null,
     });
-    clearOpsSettingsCache();
-    return view(key, await load());
   }
 }

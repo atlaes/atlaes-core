@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { settingsHref } from '@/lib/settings-groups';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { UserPlus } from 'lucide-react';
 import {
@@ -133,7 +134,7 @@ function LawFirmsContent() {
         }
       />
       <p className="-mt-3 mb-5 flex gap-4 text-sm">
-        <Link href="/settings" className="text-blue-600 underline">Back to Settings</Link>
+        <Link href={settingsHref('law-firms')} className="text-blue-600 underline">Back to Settings</Link>
         <Link href="/portal" className="text-blue-600 underline">Open the law firm portal</Link>
       </p>
 

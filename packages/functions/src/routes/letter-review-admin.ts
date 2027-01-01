@@ -100,7 +100,7 @@ letterReviewRoutes.post(
     const { id, role } = await viewer(c);
     if (!(await mayCheckOriginal(id, role)))
       throw new FactError(
-        'Only a German reader can confirm the original. A manager names them under Settings → DRV letters.',
+        'Only a German reader can confirm the original. A manager names them under Settings → Customer communication.',
         403,
         'german_reader_only'
       );

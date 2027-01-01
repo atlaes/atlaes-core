@@ -28,10 +28,7 @@ export function LetterTranslationCard() {
     ?.value as unknown as LetterTranslationSetting | undefined;
   const people = staff.data?.filter((p) => p.role === 'case_manager');
   return (
-    <section
-      id="letter-translation"
-      className="scroll-mt-6 rounded-lg border border-gray-200 bg-white p-4"
-    >
+    <section className="rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-gray-900">
         DRV letters: translation and German readers
       </h2>

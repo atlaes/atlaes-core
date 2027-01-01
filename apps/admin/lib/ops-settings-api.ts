@@ -327,6 +327,11 @@ export interface PayoutTimersSetting {
   bav: PayoutTimers;
 }
 
+/** One service at a time; what is not sent keeps its saved value. */
+export type PayoutTimersEdit = {
+  [P in keyof PayoutTimersSetting]?: Partial<PayoutTimers>;
+};
+
 export interface ProductReviews {
   links: { label: string; url: string }[];
   trustpilotBcc: string | null;
@@ -336,6 +341,9 @@ export interface PayoutReviewsSetting {
   gpr: ProductReviews;
   bav: ProductReviews;
 }
+
+/** One service at a time, as above. */
+export type PayoutReviewsEdit = Partial<PayoutReviewsSetting>;
 
 /** GPR eligibility check: citizenship + residence pairs we do not serve. */
 export interface EligibilityExclusion {
@@ -392,11 +400,11 @@ export async function saveOpsSetting(
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'payout_timers',
-  value: PayoutTimersSetting
+  value: PayoutTimersEdit
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'payout_reviews',
-  value: PayoutReviewsSetting
+  value: PayoutReviewsEdit
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'eligibility_exclusions',
@@ -531,8 +539,8 @@ export async function saveOpsSetting(
   value:
     | PostalAgent
     | DispatchOperator
-    | PayoutTimersSetting
-    | PayoutReviewsSetting
+    | PayoutTimersEdit
+    | PayoutReviewsEdit
     | EligibilityExclusionsSetting
     | PayoutCompletionSetting
     | IdentityWindowSetting

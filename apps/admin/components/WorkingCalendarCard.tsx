@@ -7,6 +7,7 @@ import {
   saveOpsSetting,
   type WorkingCalendarSetting,
 } from '@/lib/ops-settings-api';
+import { holidaysToAdd } from '@/lib/public-holidays';
 import {
   Button,
   ErrorText,
@@ -28,6 +29,9 @@ export function WorkingCalendarCard() {
   const setting = settings.data?.find((s) => s.key === 'working_calendar');
   const closures =
     (setting?.value as WorkingCalendarSetting | undefined)?.closures ?? [];
+  const missing = setting
+    ? holidaysToAdd(closures, new Date().getFullYear())
+    : null;
   const [date, setDate] = useState('');
   const [label, setLabel] = useState('');
   const save = useMutation({
@@ -84,6 +88,22 @@ export function WorkingCalendarCard() {
               </li>
             ))}
           </ul>
+          {missing && (
+            <div className="space-y-1">
+              <p className="text-sm text-gray-800">
+                The public holidays of {missing.year} are not listed yet.
+              </p>
+              <Button
+                size="sm"
+                disabled={save.isPending}
+                onClick={() =>
+                  save.mutate({ closures: [...closures, ...missing.days] })
+                }
+              >
+                Add the nationwide holidays of {missing.year}
+              </Button>
+            </div>
+          )}
           <form
             className="flex flex-wrap items-end gap-3"
             onSubmit={(e) => {
