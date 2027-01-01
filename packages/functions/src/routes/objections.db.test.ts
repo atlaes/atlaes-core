@@ -11,7 +11,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { and, eq, like } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { letterWorld } from '../test/letters';
 import { claimsTable } from '../drizzle/schema/claims';
@@ -19,6 +19,7 @@ import { clientRequests } from '../drizzle/schema/client-requests';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import { drvObjections } from '../drizzle/schema/drv-objections';
 import {
+  drvRejectionEvents,
   drvRejectionMessages,
   drvRejections,
 } from '../drizzle/schema/drv-rejections';
@@ -550,19 +551,139 @@ const shownDeadline = async (c: any) =>
     .rejections[0];
 
 describe('the deadline after a withdrawal', () => {
-  it('raises no alarm again, neither at once nor by the daily check', async () => {
+  it('is watched again while it runs, until somebody chooses anew', async () => {
     const { c, id } = await recorded();
     expect((await setDates(id, -10, 20)).status).toBe(200);
     await file(id, inDays(-1));
     expect(await alarm(c, id)).toBe('done');
     await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    expect((await shownDeadline(c)).deadline.alert).toBe('monitoring');
+    // The daily check leaves it open.
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    await reject(id, 'disposition', {
+      version: (await rejection(id)).version,
+      disposition: 'no_objection',
+      reason: 'The client does not want another one',
+    });
+    expect(await alarm(c, id)).toBe('done');
+  });
+
+  it('a withdrawal entered by mistake, or a new filing, ends it again', async () => {
+    const { c, id } = await recorded();
+    await setDates(id, -10, 20);
+    await file(id, inDays(-1));
+    await outcome(id, 'withdrawn');
+    const back = await call(id, 'POST', '/reopen', {
+      version: (await objection(id)).version,
+      reason: 'Wrong claim',
+    });
+    expect(back.status).toBe(200);
+    expect(await alarm(c, id)).toBe('done');
+    await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    await file(id, today);
+    expect(await alarm(c, id)).toBe('done');
+  });
+
+  it('stays quiet when the deadline was over, or the office decided', async () => {
+    const over = await recorded();
+    await setDates(over.id, -60, -30);
+    await file(over.id, inDays(-31));
+    await outcome(over.id, 'withdrawn');
+    expect(await alarm(over.c, over.id)).toBe('done');
+    const lost = await recorded();
+    await setDates(lost.id, -10, 20);
+    await file(lost.id, inDays(-1));
+    await outcome(lost.id, 'rejected');
+    expect(await alarm(lost.c, lost.id)).toBe('done');
+  });
+});
+
+/** As a withdrawal recorded before the alarm came back is on file. */
+async function withdrawnBefore(notified: number, until: number | null) {
+  const { c, id } = await recorded();
+  if (until !== null)
+    expect((await setDates(id, notified, until)).status).toBe(200);
+  await file(id, inDays(notified + 1));
+  await outcome(id, 'withdrawn');
+  await db
+    .update(drvRejectionEvents)
+    .set({ details: sql`${drvRejectionEvents.details} - 'deadlineWatched'` })
+    .where(eq(drvRejectionEvents.rejectionId, id));
+  await db
+    .update(staffTasks)
+    .set({ status: 'done', closedAt: new Date() })
+    .where(eq(staffTasks.dedupeKey, `objection_deadline:${id}`));
+  return { c, id };
+}
+const historyOf = async (id: string) =>
+  (
+    await db
+      .select()
+      .from(drvRejectionEvents)
+      .where(eq(drvRejectionEvents.rejectionId, id))
+  ).filter((e: { action: string }) => e.action === 'deadline_watched');
+
+describe('an objection withdrawn before the alarm came back', () => {
+  it('a verified deadline that still runs: one alarm, which stays', async () => {
+    const { c, id } = await withdrawnBefore(-10, 20);
+    await StaffTaskSources.daily();
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    expect(await tasksOf(c.id, `objection_deadline:${id}`)).toHaveLength(1);
+    expect(await historyOf(id)).toHaveLength(1);
+    // The deadline passes without a choice: the alarm does not end.
+    await db
+      .update(drvRejections)
+      .set({ objectionDeadline: inDays(-1) })
+      .where(eq(drvRejections.id, id));
+    await db
+      .update(drvObjections)
+      .set({ outcomeOn: inDays(-2) })
+      .where(eq(drvObjections.rejectionId, id));
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    expect((await shownDeadline(c)).deadline.alert).toBe('passed');
+  });
+
+  it('a deadline that has passed: none', async () => {
+    const { c, id } = await withdrawnBefore(-40, 20);
+    // It was running on the day of the withdrawal.
+    await db
+      .update(drvRejections)
+      .set({ objectionDeadline: inDays(-5) })
+      .where(eq(drvRejections.id, id));
+    await db
+      .update(drvObjections)
+      .set({ outcomeOn: inDays(-10) })
+      .where(eq(drvObjections.rejectionId, id));
     await StaffTaskSources.daily();
     expect(await alarm(c, id)).toBe('done');
+    expect(await historyOf(id)).toEqual([]);
     expect((await shownDeadline(c)).deadline.alert).toBe('closed');
-    // Staff are told to check the next step.
-    expect(
-      (await tasksOf(c.id, 'objection_outcome:')).map((t) => t.status)
-    ).toEqual(['open']);
+  });
+
+  it('an unverified deadline: none, until somebody verifies one that runs', async () => {
+    const { c, id } = await withdrawnBefore(-10, null);
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('done');
+    expect(await historyOf(id)).toEqual([]);
+    expect((await setDates(id, -10, 20)).status).toBe(200);
+    expect(await alarm(c, id)).toBe('open');
+  });
+});
+
+describe('a withdrawal today without a verified deadline', () => {
+  it('brings the alarm back', async () => {
+    const { c, id } = await recorded();
+    await file(id, inDays(-1));
+    await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    expect((await shownDeadline(c)).deadline.alert).toBe('unverified');
   });
 });
 
