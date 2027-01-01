@@ -330,6 +330,14 @@ export interface EscrowView {
   readinessGated: boolean;
   /** Latest published decision. */
   decision: EscrowDecision | null;
+  /** Published decisions whose amount somebody corrected to 0.00. */
+  zeroedAwards?: {
+    decisionId: string;
+    decisionDate: string | null;
+    formerEur: number | null;
+    by: string | null;
+    at: string | null;
+  }[];
   /** Earlier decisions whose money is missing: the claim stays open. */
   openAwards?: (Pick<
     EscrowDecision,

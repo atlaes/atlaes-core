@@ -6,16 +6,18 @@
  *
  *  - a manager recorded the later one as the revised total, with less
  *    "awarded before" than the earlier decisions name;
- *  - the amount of the replaced decision was corrected (to 0.00);
- *  - both have the same date and amount: one letter, recorded twice.
+ *  - a manager corrected the amount of the replaced decision to 0.00. The
+ *    same for one letter that was recorded twice: equal dates and amounts
+ *    can also be two awards, so nobody but a person can tell.
  */
-import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { claimsTable } from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
   payoutReleases,
   UPLOAD_REJECTED,
 } from '../../drizzle/schema/payout';
+import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { db } from '../../utils/db';
 import { isDirectDrvRefund } from '../drv-pack/route';
@@ -88,14 +90,6 @@ function awardsOf(decisions: DecisionRow[]): Award[] {
   return awards;
 }
 
-const sameLetter = (a: DecisionRow, b: DecisionRow): boolean =>
-  !a.awardBasis &&
-  !b.awardBasis &&
-  !!a.decisionDate &&
-  a.decisionDate === b.decisionDate &&
-  a.refundAmountEur != null &&
-  a.refundAmountEur === b.refundAmountEur;
-
 /** Pure; `decisions` published, `releases` not cancelled. */
 export function missingAwards(
   decisions: DecisionRow[],
@@ -110,16 +104,7 @@ export function missingAwards(
   );
   const own = (d: DecisionRow) =>
     releases.filter((r) => r.decisionId === d.id && !toSender.has(r.id));
-  const awards = awardsOf(
-    decisions.filter(
-      (d, i) =>
-        own(d).length ||
-        !decisions.some(
-          (x, j) =>
-            sameLetter(d, x) && (own(x).length > 0 || (j < i && x.id !== d.id))
-        )
-    )
-  );
+  const awards = awardsOf(decisions);
 
   let spare = 0;
   for (const a of awards) {
@@ -233,6 +218,100 @@ export async function missingAwardsOf(
   );
 }
 
+/** A published decision whose amount was corrected to 0.00 afterwards. */
+export interface ZeroedAward {
+  decisionId: string;
+  decisionDate: string | null;
+  /** Null: no amount was on record. */
+  formerEur: number | null;
+  by: string | null;
+  at: string | null;
+}
+
+/** From the log; the last correction to zero of each decision counts. */
+export async function zeroedAwardsOf(
+  claimId: string,
+  exec: any = db
+): Promise<ZeroedAward[]> {
+  const decisions: (typeof payoutDecisions.$inferSelect)[] = (
+    await exec
+      .select()
+      .from(payoutDecisions)
+      .where(
+        and(
+          eq(payoutDecisions.claimId, claimId),
+          isNotNull(payoutDecisions.publishedAt)
+        )
+      )
+  ).filter(
+    (d: DecisionRow) => d.refundAmountEur != null && !Number(d.refundAmountEur)
+  );
+  if (!decisions.length) return [];
+  const log: {
+    details: {
+      decisionId?: string;
+      former?: { refundAmountEur?: string | null };
+      patch?: { refundAmountEur?: number | null };
+    } | null;
+    at: Date | null;
+    email: string | null;
+    firstName: string | null;
+    lastName: string | null;
+  }[] = await exec
+    .select({
+      details: auditLogs.details,
+      at: auditLogs.createdAt,
+      email: users.email,
+      firstName: profiles.firstName,
+      lastName: profiles.lastName,
+    })
+    .from(auditLogs)
+    .leftJoin(users, eq(users.id, auditLogs.userId))
+    .leftJoin(profiles, eq(profiles.userId, users.id))
+    .where(
+      and(
+        eq(auditLogs.resourceId, claimId),
+        eq(auditLogs.action, 'payout_decision_corrected')
+      )
+    )
+    .orderBy(asc(auditLogs.createdAt));
+  return latestFirst(decisions).flatMap((d) => {
+    const entry = log
+      .filter(({ details }) => {
+        const former = details?.former?.refundAmountEur;
+        return (
+          details?.decisionId === d.id &&
+          details.patch?.refundAmountEur != null &&
+          cents(details.patch.refundAmountEur) === 0 &&
+          (former == null || Number(former) !== 0)
+        );
+      })
+      .pop();
+    if (!entry) return [];
+    const former = entry.details!.former?.refundAmountEur;
+    return [
+      {
+        decisionId: d.id,
+        decisionDate: d.decisionDate,
+        formerEur: former == null ? null : Number(former),
+        by:
+          [entry.firstName, entry.lastName].filter(Boolean).join(' ') ||
+          entry.email,
+        at: entry.at?.toISOString() ?? null,
+      },
+    ];
+  });
+}
+
+/** Added to a refusal: who set which award to zero. */
+export const zeroedText = (zeroed: ZeroedAward[]): string =>
+  zeroed
+    .map(
+      (z) =>
+        ` The decision ${z.decisionDate ? `of ${z.decisionDate}` : 'without a date'} was set from ${z.formerEur === null ? 'no amount' : `EUR ${z.formerEur.toFixed(2)}`} to 0.00${z.by ? ` by ${z.by}` : ''}.`
+    )
+    .join('');
+
 /** Why the claim stays open, and what a manager does to go on. */
 export function missingAwardText(m: MissingAward, others: number): string {
   const which = `the refund decision ${m.decisionDate ? `of ${m.decisionDate}` : 'without a date'}`;
@@ -249,7 +328,7 @@ export function missingAwardText(m: MissingAward, others: number): string {
       'If nothing more will come, complete the task “Part of the refund has not arrived” with a note (without such a task, start the follow-up under Outstanding documents → Part of the money missing).',
     'If it was paid outside the platform, a manager records it under Funds received → Old process and decides that it is the same money.',
     !m.partly &&
-      'If another decision replaced this one, correct its amount to 0.00 under “Payout”.',
+      'If another decision replaced this one, or it is the same letter recorded twice, a manager corrects its amount to 0.00 under “Payout”.',
   ].filter(Boolean);
   return `EUR ${m.missingEur.toFixed(2)} of ${which} ${m.partly ? 'are missing' : 'are not paid: no payout is completed for it'}. ${ways.join(' ')}${more}`;
 }

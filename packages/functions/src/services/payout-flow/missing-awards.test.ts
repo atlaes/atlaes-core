@@ -85,17 +85,19 @@ describe('money of refund decisions that is missing', () => {
     ).toEqual([]);
   });
 
-  it('counts a letter that was recorded twice once', () => {
+  it('never guesses that two equal decisions are one letter', () => {
     const twin = { ...a, id: 'twin', createdAt: at(3) };
-    for (const id of ['a', 'twin'])
-      expect(missing([a, twin], [credit('r', id, '5000.00')])).toEqual([]);
-    expect(missing([a, twin], [])).toHaveLength(1);
-    expect(
-      missing(
-        [a, { ...twin, decisionDate: on(4) }],
-        [credit('r', 'a', '5000.00')]
-      )
-    ).toEqual([['twin', 5000]]);
+    for (const [id, other] of [
+      ['a', 'twin'],
+      ['twin', 'a'],
+    ]) {
+      const paid = [credit('r', id, '5000.00')];
+      expect(missing([a, twin], paid)).toEqual([[other, 5000]]);
+      // A manager said that one of them is not an award of its own.
+      expect(missing([a, { ...twin, refundAmountEur: '0.00' }], paid)).toEqual(
+        []
+      );
+    }
   });
 
   it('takes a rest as settled once a person noted that nothing will come', () => {

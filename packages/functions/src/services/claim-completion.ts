@@ -19,6 +19,8 @@ import type { ReleaseFacts } from './claims-list/rule';
 import {
   missingAwardsOf,
   missingAwardText,
+  zeroedAwardsOf,
+  zeroedText,
 } from './payout-flow/missing-awards';
 
 export class ClaimCompletionError extends Error {
@@ -63,7 +65,7 @@ async function refuseMissingMoney(tx: any, claimId: string): Promise<void> {
   const [first, ...others] = await missingAwardsOf(claim, tx);
   if (first)
     throw new ClaimCompletionError(
-      `The claim cannot be completed: ${missingAwardText(first, others.length)}`,
+      `The claim cannot be completed: ${missingAwardText(first, others.length)}${zeroedText(await zeroedAwardsOf(claimId, tx))}`,
       'payout_open'
     );
 }

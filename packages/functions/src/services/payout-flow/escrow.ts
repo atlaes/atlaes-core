@@ -112,7 +112,7 @@ import {
 } from '../unchecked-decisions';
 import { decisionHoldText, uncheckedOnSigned } from './decision-hold';
 import { latestFirst, matchChoices, suggestedDecision } from './decision-order';
-import { missingAwardsOf } from './missing-awards';
+import { missingAwardsOf, zeroedAwardsOf } from './missing-awards';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
@@ -1588,6 +1588,8 @@ export class PayoutEscrowService {
       pendingUpload: pendingUploads[0] ?? null,
       // DRV: a decision can be recorded from a file of the case.
       decisionFiles: mustBeChecked(claim) ? await caseFiles(claimId) : [],
+      // Seen by the manager who completes: awards somebody set to 0.00.
+      zeroedAwards: gated ? await zeroedAwardsOf(claimId) : [],
       // Earlier decisions whose money is missing; the latest is below.
       openAwards:
         gated && claim.status === 'processing'

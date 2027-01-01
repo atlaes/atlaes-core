@@ -2811,6 +2811,21 @@ export class PayoutFlowService {
         409,
         'decision_date_missing'
       );
+    // Nothing is awaited for such an award any more: the claim can be
+    // completed without its money (missing-awards.ts).
+    if (
+      d.publishedAt &&
+      hasFormalDeadline(claim) &&
+      patch.refundAmountEur != null &&
+      Number(patch.refundAmountEur.toFixed(2)) === 0 &&
+      (d.refundAmountEur === null || Number(d.refundAmountEur) !== 0) &&
+      !(await StaffRolesService.staffCan(actor.id, 'money.approve_difference'))
+    )
+      throw new PayoutFlowError(
+        `Setting the amount of a published decision to 0.00 ends the wait for its money. ${forbiddenMessage('money.approve_difference')}`,
+        403,
+        'role_forbidden'
+      );
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       correctedBy: actor.id,
       correctedAt: new Date(),

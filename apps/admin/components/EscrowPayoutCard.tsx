@@ -342,6 +342,21 @@ export function EscrowPayoutCard({
               onDone={refresh}
             />
           )}
+          {(s.zeroedAwards ?? []).map((z) => (
+            <p key={z.decisionId} className="text-sm text-amber-700">
+              The amount of the decision{' '}
+              {z.decisionDate
+                ? `of ${formatDate(z.decisionDate)}`
+                : 'without a date'}{' '}
+              was set from{' '}
+              {z.formerEur === null
+                ? 'no amount'
+                : `€${z.formerEur.toFixed(2)}`}{' '}
+              to 0.00 by {z.by ?? 'an unknown person'}
+              {z.at ? ` on ${formatDate(z.at)}` : ''}. No money is awaited for
+              it. Check this before you mark the claim completed.
+            </p>
+          ))}
           {(s.openAwards ?? []).map((d) => (
             <div key={`${d.decisionId}:${d.refundAmountEur}`}>
               <p className="mb-2 text-sm text-gray-700">
@@ -354,7 +369,8 @@ export function EscrowPayoutCard({
                   ? 'its amount is not clear, and no payout covers it.'
                   : `€${d.missingEur.toFixed(2)} are not paid out.`}{' '}
                 The claim cannot be completed before this is settled. If another
-                decision replaced it, correct the amount to 0.00.
+                decision replaced it, or it is the same letter recorded twice, a
+                manager corrects the amount to 0.00.
               </p>
               <DecisionAmount
                 claimId={claimId}

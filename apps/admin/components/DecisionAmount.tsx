@@ -8,6 +8,7 @@ import {
   type EscrowDecision,
   type EscrowRelease,
 } from '@/lib/escrow-payout-api';
+import { useCan } from '@/contexts/AuthContext';
 import { ENDED_CLIENT_TEXT } from '@/lib/release-status';
 import {
   Button,
@@ -67,6 +68,11 @@ export function DecisionAmount({
   );
   // The decision pays nothing itself, e.g. because another one replaced it.
   const nothing = amount(stated) === 0;
+  const can = useCan();
+  const notAllowed =
+    nothing &&
+    decision.refundAmountEur !== 0 &&
+    !can('money.approve_difference');
   const save = useMutation({
     mutationFn: () =>
       saveDecisionAmount(claimId, decision.decisionId, {
@@ -112,7 +118,8 @@ export function DecisionAmount({
         <p className="text-xs text-gray-600">
           A refund was already paid out on this case. Check the decision: does
           it state only the additional amount, or the revised total? The client
-          is not invited until this is recorded.
+          is not invited until this is recorded. If it is the same letter
+          recorded twice, a manager sets the amount to 0.00.
         </p>
       )}
       {a?.figures && !open && (
@@ -186,11 +193,17 @@ export function DecisionAmount({
                 : 'The revised total has to be higher than the amount awarded before.'}
             </p>
           )}
+          {notAllowed && (
+            <p className="text-xs text-gray-600">
+              Only a manager can set the amount to 0.00: no money is awaited for
+              the decision after that.
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
               variant="primary"
-              disabled={save.isPending || incomplete}
+              disabled={save.isPending || incomplete || notAllowed}
               onClick={() => save.mutate()}
             >
               {save.isPending ? 'Saving...' : 'Save amount'}

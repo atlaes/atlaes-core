@@ -433,7 +433,7 @@ describe('"Mark completed" on a GPR claim', () => {
     const first = await decide(id, { decisionDate: addDaysIso(today, -9) });
     await decide(id, { refundAmountEur: '0.00' });
     await refused(id, 'EUR 5000.00 of the refund decision of');
-    await refused(id, 'correct its amount to 0.00');
+    await refused(id, 'corrects its amount to 0.00');
     // Staff see it on the case, beside the latest one.
     const view = await PayoutEscrowService.adminView(id);
     expect(view.openAwards).toEqual([
@@ -489,6 +489,59 @@ describe('"Mark completed" on a GPR claim', () => {
       ).status
     ).toBe(200);
     await completed(other);
+  });
+
+  it('two equal decisions are one letter only when a manager says so', async () => {
+    const id = await makeClaim();
+    await payout(id, { decisionId: await decide(id) });
+    const second = await decide(id);
+    await refused(id, 'EUR 5000.00');
+    await refused(id, 'additional amount or the revised total');
+    await refused(id, 'the same letter recorded twice');
+    const zero = { refundAmountEur: 0, awardBasis: null, priorAwardEur: null };
+    for (const refundAmountEur of [0, 0.004]) {
+      const res = await correct('case_manager', id, second, {
+        ...zero,
+        refundAmountEur,
+      });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'role_forbidden' });
+    }
+    await refused(id, 'EUR 5000.00');
+    expect((await correct('manager', id, second, zero)).status).toBe(200);
+    // Nothing is reduced: everybody, as before.
+    expect((await correct('case_manager', id, second, zero)).status).toBe(200);
+    const view = await PayoutEscrowService.adminView(id);
+    expect(view.zeroedAwards).toEqual([
+      {
+        decisionId: second,
+        decisionDate: today,
+        formerEur: 5000,
+        by: `completion-manager-${tag}@example.com`,
+        at: expect.any(String),
+      },
+    ]);
+    // Another award is open: the refusal names the correction too.
+    const third = await decide(id, { refundAmountEur: '900.00' });
+    await refused(
+      id,
+      `was set from EUR 5000.00 to 0.00 by completion-manager-${tag}@example.com`
+    );
+    await payout(id, { decisionId: third, amountReceivedEur: '900.00' });
+    await completed(id);
+  });
+
+  it('a case manager corrects amounts as before, except to nothing', async () => {
+    const id = await makeClaim();
+    const open = await decide(id);
+    const as = async (refundAmountEur: number, decisionId = open) =>
+      (await correct('case_manager', id, decisionId, { refundAmountEur }))
+        .status;
+    expect(await as(4500)).toBe(200);
+    expect(await as(0)).toBe(403);
+    await refused(id, 'EUR 4500.00');
+    // Not published: no money is awaited yet.
+    expect(await as(0, await decide(id, { publishedAt: null }))).toBe(200);
   });
 
   it('is refused while part of the award is missing', async () => {
