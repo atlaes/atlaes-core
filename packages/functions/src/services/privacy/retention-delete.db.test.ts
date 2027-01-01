@@ -1586,6 +1586,112 @@ describe('what another claim still uses', () => {
     });
   });
 
+  /**
+   * Run A is approved and deleted; run B, with the same record, has it set
+   * aside. Every order of the steps, with B approved, dismissed or still
+   * open at the end.
+   */
+  describe('two runs that share a record', () => {
+    type Step = 'prepare A' | 'approve A' | 'prepare B' | 'set aside in B';
+    type Decide = 'approve B' | 'dismiss B';
+    const mixed = <T>(a: T[], b: T[]): T[][] =>
+      !a.length || !b.length
+        ? [[...a, ...b]]
+        : [
+            ...mixed(a.slice(1), b).map((r) => [a[0], ...r]),
+            ...mixed(a, b.slice(1)).map((r) => [b[0], ...r]),
+          ];
+    const orders = ([[], ['approve B'], ['dismiss B']] as Decide[][]).flatMap(
+      (decide) =>
+        mixed<Step | Decide>(
+          ['prepare A', 'approve A'],
+          ['prepare B', 'set aside in B', ...decide]
+        )
+    );
+    const eligible = async (batchId: string) =>
+      db
+        .select()
+        .from(retentionBatchItems)
+        .where(
+          and(
+            eq(retentionBatchItems.batchId, batchId),
+            eq(retentionBatchItems.state, 'eligible')
+          )
+        );
+
+    async function play(steps: readonly string[]) {
+      const c = await makeContract();
+      const runs: Record<string, { batch: string; item: string }> = {};
+      const approve = async (id: string) =>
+        RetentionService.approve(
+          id,
+          { expected: (await eligible(id)).length },
+          manager
+        );
+      for (const step of steps) {
+        const name = step.slice(-1);
+        if (step.startsWith('prepare')) {
+          const batch = (await RetentionService.prepare('quarterly', manager))!;
+          const item = (await eligible(batch)).find(
+            (i: { subjectId: string; class: string }) =>
+              i.subjectId === c.claimId && i.class === 'contract_identity'
+          )!;
+          runs[name] = { batch, item: item.id };
+        } else if (step.startsWith('approve')) await approve(runs[name].batch);
+        else if (step.startsWith('dismiss'))
+          await RetentionService.dismiss(runs[name].batch, 'Not used', manager);
+        else
+          await RetentionService.setAside(
+            runs[name].item,
+            step.startsWith('put back') ? null : 'Keep this',
+            manager
+          );
+      }
+      await setLive(true);
+      const { state } = await deleteItem(runs.A.item, manager);
+      const [log] = await db
+        .select()
+        .from(retentionDeletions)
+        .where(eq(retentionDeletions.itemId, runs.A.item));
+      return {
+        state,
+        reasons: log.reasons,
+        kept: await exists(documents, c.passport.id),
+      };
+    }
+
+    it('covers every order', () => {
+      expect(new Set(orders.map(String)).size).toBe(26);
+    });
+
+    it.each(orders.map((o) => [o.join(', '), o] as const))(
+      '%s',
+      async (_, steps) => {
+        const decided = steps.findIndex((s) => /^(approve|dismiss) B/.test(s));
+        // Only a run prepared after the decision asks about it anew.
+        const askedAgain = decided >= 0 && decided < steps.indexOf('prepare A');
+        expect(await play(steps)).toEqual(
+          askedAgain
+            ? { state: 'deleted', reasons: [], kept: false }
+            : { state: 'skipped', reasons: ['set_aside'], kept: true }
+        );
+      }
+    );
+
+    it('put back before the decision: it counts no longer', async () => {
+      expect(
+        await play([
+          'prepare B',
+          'prepare A',
+          'set aside in B',
+          'put back in B',
+          'approve A',
+          'approve B',
+        ])
+      ).toMatchObject({ state: 'deleted', kept: false });
+    });
+  });
+
   it('a staff task of another claim that names this one stays', async () => {
     const c = await makeContract();
     const other = await second(c);

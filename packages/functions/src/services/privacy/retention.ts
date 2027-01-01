@@ -589,7 +589,8 @@ export class RetentionService {
       .set({
         status,
         decidedBy: actor.id,
-        decidedAt: new Date(),
+        // The clock that `prepared_at` has: the deletion compares the two.
+        decidedAt: sql`clock_timestamp()`,
         decisionNote: note?.trim() || null,
       })
       .where(eq(retentionBatches.id, batch.id));

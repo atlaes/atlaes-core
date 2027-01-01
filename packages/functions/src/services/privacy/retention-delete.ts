@@ -145,10 +145,12 @@ async function claimsOf(tx: Tx, item: RetentionBatchItemRow) {
 }
 
 /**
- * What a manager set aside, as `table:id`: in this run, in any run that is
- * still open, in a later run, or anywhere after this run was approved. It is
- * never deleted. Read after lockRules: a manager who sets something aside
- * takes the same lock (waitForDeletion).
+ * What a manager set aside, as `table:id`: in this run, in a later run, and
+ * in any run that was still open when this one was prepared, whatever was
+ * decided about it since and in which order. It is never deleted: only a run
+ * prepared after that decision asks about the record anew. Read after
+ * lockRules: a manager who sets something aside takes the same lock
+ * (waitForDeletion).
  */
 async function setAsideSince(
   tx: Tx,
@@ -168,9 +170,7 @@ async function setAsideSince(
           eq(retentionBatches.id, batch.id),
           eq(retentionBatches.status, 'prepared'),
           gte(retentionBatches.preparedAt, batch.preparedAt),
-          batch.decidedAt
-            ? gte(retentionBatchItems.setAsideAt, batch.decidedAt)
-            : undefined
+          gte(retentionBatches.decidedAt, batch.preparedAt)
         )
       )
     );
