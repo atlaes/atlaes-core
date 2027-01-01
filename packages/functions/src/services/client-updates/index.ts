@@ -47,8 +47,10 @@ import {
   claimDocuments,
   claimsTable,
   claimWorkflowStates,
+  contractWithdrawals,
   resolveCaseType,
 } from '../../drizzle/schema/claims';
+import { documentDispatches } from '../../drizzle/schema/document-dispatches';
 import { officeCallLog } from '../../drizzle/schema/office-calls';
 import {
   payoutDecisions,
@@ -200,7 +202,6 @@ import {
   chooseScheduled,
   followUpReason,
   intervalLimit,
-  nextStepProblem,
   outdatedReason,
   updatePrompts,
 } from './scheduled-choice';
@@ -229,6 +230,20 @@ import {
   type NewsQuestion,
 } from './told';
 import { PAST_SIX_MONTHS, UPDATE_TEXTS } from './emails/update-texts';
+import {
+  needsNextStep,
+  nextStepProblem,
+  putNextStep,
+  storedStep,
+} from './next-step';
+import {
+  askStaffAfterWithdrawal,
+  newsToDraft,
+  waitingNews,
+  whyOutOfDate,
+  type WaitingNews,
+} from './after-withdrawal';
+import { mailClientUpdate, requireNotHeld } from './withdrawal-hold';
 import { personalSigner, takeoverProblem } from './takeover';
 import {
   EVIDENCE_CHECKED,
@@ -254,7 +269,7 @@ import {
   type TemplateVariables,
 } from './templates';
 import { ACCOUNT_COPY, TEMPLATES } from './emails/templates';
-import { sendClientUpdateEmail, sendTaskNoticeEmail } from './emails/send';
+import { sendTaskNoticeEmail } from './emails/send';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { can, forbiddenMessage } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
@@ -1300,13 +1315,15 @@ export class ClientUpdatesService {
         pensionOffice: row.pensionOffice || row.drvOffice || null,
         communicationOwner: this.owner(row),
       };
-      const draft = await this.renderDraft({
-        row: after,
-        template: 'M0',
-        trigger: 'submitted',
-        dueDate: today,
-        variables: { date: formatLongDate(initialNextUpdateDue(posted)) },
-      });
+      const draft = held
+        ? null
+        : await this.renderDraft({
+            row: after,
+            template: 'M0',
+            trigger: 'submitted',
+            dueDate: today,
+            variables: { date: formatLongDate(initialNextUpdateDue(posted)) },
+          });
 
       const task = await db.transaction(async (tx: any) => {
         const [locked]: ClaimCaseRow[] = await tx
@@ -1362,9 +1379,9 @@ export class ClientUpdatesService {
             actorId: opts.actor?.id ?? null,
             reason: 'The posting set the next update date',
           });
-        const [inserted] = held
-          ? [null]
-          : await tx.insert(clientUpdateTasks).values(draft).returning();
+        const [inserted] = draft
+          ? await tx.insert(clientUpdateTasks).values(draft).returning()
+          : [null];
         await tx.insert(auditLogs).values({
           userId: opts.actor?.id ?? null,
           action: 'client_updates_submitted',
@@ -1912,26 +1929,182 @@ export class ClientUpdatesService {
   }
 
   /**
-   * A manager recorded the withdrawal as not effective. Nothing was changed
-   * while it was open, so the schedule is where it was; only the first mail
-   * is missing when the posting was recorded in the meantime.
+   * A manager recorded the withdrawal as not effective. The schedule goes on
+   * from today: an untouched draft that is out of date makes way for what is
+   * due now, one staff changed stays and a staff task names it, and news that
+   * came meanwhile gets its draft. One update at most; nothing is sent.
    */
   static async onWithdrawalNotEffective(
     claimId: string,
     actor: Pick<Actor, 'id'>
   ): Promise<void> {
     const row = await this.requireCase(claimId);
-    if (
-      noNextUpdate(row) ||
-      !row.submissionDate ||
-      // Later the daily run writes the update that is due.
-      initialNextUpdateDue(row.submissionDate) <= todayIso()
-    )
-      return;
-    await this.onSubmitted(claimId, row.submissionDate, {
-      keepExisting: true,
-      actor,
+    // Stopped at the firm: the case goes on from there (next-update-task.ts).
+    if (updatesOff(row) || heldAtFirm(row)) return;
+    const today = todayIso();
+    if (row.submissionDate && !row.clientUpdateStoppedAt)
+      await this.ensureOfficeAction(claimId).catch((e) =>
+        logger.error('ensureOfficeAction failed', toErrorMeta(e))
+      );
+    const now = await this.requireCase(claimId);
+    const { facts, tasks } = await this.templateFacts(now, today);
+    const byHand = await this.changedByHand(claimId);
+    const ahead = actionAhead(visibleOfficeAction(now), today);
+    const news = await waitingNews(claimId);
+    const { update, receipt } = newsToDraft(news, facts);
+    const contacts = await this.listContacts(claimId);
+
+    const kept: string[] = [];
+    const again: WaitingNews[] = [];
+    for (const d of tasks) {
+      if (d.status !== 'open' || d.kind !== 'client_update_draft') continue;
+      const why = whyOutOfDate(d, facts, ahead);
+      const touched =
+        this.draftEdited(d) ||
+        byHand(d) ||
+        !!d.variables?.[CHOSEN_BY] ||
+        !!d.variables?.[CALL_SENTENCE];
+      if (touched) {
+        if (why) kept.push(`${d.draftSubject ?? 'Update'}: ${why}`);
+        continue;
+      }
+      const replaced =
+        update &&
+        !isRoutineAcknowledgement(d.templateKey as ClientUpdateTemplate)
+          ? 'There is newer news from the pension office.'
+          : why;
+      // A complaint draft renews itself (refreshComplaintDraft).
+      if (!replaced || (!update && d.templateKey === 'M6A')) continue;
+      const aside = await db
+        .update(clientUpdateTasks)
+        .set({
+          status: 'superseded',
+          variables: { ...(d.variables ?? {}), __supersededBecause: replaced },
+          updatedAt: new Date(),
+        })
+        .where(unchanged(d))
+        .returning({ id: clientUpdateTasks.id });
+      const contact = contacts.find((c) => c.id === d.contactLogId);
+      // Its news is not told yet: written again with the dates of today.
+      if (aside.length && contact)
+        again.push({
+          contact,
+          template: d.templateKey as ClientUpdateTemplate,
+          call: false,
+        });
+    }
+
+    const retold = newsToDraft(again, facts);
+    const told: string[] = [];
+    for (const n of [update ?? retold.update, receipt ?? retold.receipt])
+      if (n && (await this.draftWaitingNews(now, n, facts)))
+        told.push(n.contact.id);
+    await this.draftAfterHold(now, facts, tasks, actor);
+
+    const { ObjectionsService } = await import('../objections');
+    kept.push(...(await ObjectionsService.afterWithdrawal(claimId, actor.id)));
+    await askStaffAfterWithdrawal(
+      now,
+      {
+        drafts: kept,
+        news: [...again, ...news].filter((n) => !told.includes(n.contact.id)),
+      },
+      actor.id
+    );
+  }
+
+  /** The draft a contact would have had without the withdrawal. */
+  private static async draftWaitingNews(
+    row: ClaimCaseRow,
+    { contact, template, call }: WaitingNews,
+    facts: TemplateFacts
+  ): Promise<boolean> {
+    if (call) {
+      await this.draftAfterCall(row.id, contact.id);
+      return !!(await this.getContact(contact.id))?.draftTaskId;
+    }
+    if (template === 'M6A')
+      return !!(await this.draftComplaint(row.id, contact.id, {
+        keepOpen: true,
+      }));
+    const input = contact as unknown as ContactInput;
+    const task = await this.createDraftTask({
+      row,
+      template,
+      trigger: 'contact',
+      contactLogId: contact.id,
+      dueDate: todayIso(),
+      variables: this.contactVariables(
+        row,
+        contact,
+        input,
+        intervalLimit(facts)
+      ),
+      statusParagraph: (contact.statusParagraph as M4StatusParagraph) ?? null,
     });
+    await db
+      .update(clientContactLog)
+      .set({
+        templateKey: template,
+        draftTaskId: task.id,
+        updatedAt: new Date(),
+      })
+      .where(eq(clientContactLog.id, contact.id));
+    // A forwarding keeps its e-mail with its own record.
+    await db
+      .update(documentDispatches)
+      .set({ draftTaskId: task.id })
+      .where(eq(documentDispatches.contactLogId, contact.id));
+    return true;
+  }
+
+  /** No news: the first mail that is missing, or the scheduled update. */
+  private static async draftAfterHold(
+    row: ClaimCaseRow,
+    facts: TemplateFacts,
+    before: DraftRow[],
+    actor: Pick<Actor, 'id'>
+  ): Promise<void> {
+    if (row.clientUpdateStoppedAt) return;
+    const claimId = row.id;
+    const open = (await this.listTasks({ claimId, status: 'open' })).some(
+      (t) =>
+        t.kind === 'client_update_draft' &&
+        !isRoutineAcknowledgement(t.templateKey as ClientUpdateTemplate)
+    );
+    if (open) return;
+    const posted = row.submissionDate;
+    if (!posted) {
+      // Released during the hold, or the draft about it was set aside.
+      const had = before.some((t) => t.templateKey === 'T1');
+      const [held] = await db
+        .select({ since: contractWithdrawals.createdAt })
+        .from(contractWithdrawals)
+        .where(eq(contractWithdrawals.claimId, claimId));
+      const released = row.lawFirmReleasedAt;
+      if (
+        facts.handedOver &&
+        !facts.sent.includes('T1') &&
+        (had || (released && held?.since && released >= held.since))
+      )
+        await this.onHandedToLawFirm(claimId);
+      return;
+    }
+    if (facts.today >= initialNextUpdateDue(posted)) {
+      await this.draftScheduled(row, facts.today, facts.interim ?? null);
+      return;
+    }
+    if (!(await laterFiling(claimId))) {
+      await this.onSubmitted(claimId, posted, { keepExisting: true, actor });
+      return;
+    }
+    // Filed again during the hold: its first mail (services/filings).
+    if (templateProblem('M0', { ...facts, decisionWaiting: false })) return;
+    const [task] = await db
+      .insert(clientUpdateTasks)
+      .values(await this.refiledDraft(row, posted))
+      .returning();
+    await this.sendDraftNotice(row, task);
   }
 
   /**
@@ -2845,7 +3018,9 @@ export class ClientUpdatesService {
    */
   static async draftComplaint(
     claimId: string,
-    contactId: string
+    contactId: string,
+    /** Drafts that are open stay. */
+    opts: { keepOpen?: boolean } = {}
   ): Promise<string | null> {
     const row = await this.requireCase(claimId);
     const contact = await this.getContact(contactId);
@@ -2876,7 +3051,8 @@ export class ClientUpdatesService {
         .from(clientContactLog)
         .where(eq(clientContactLog.id, contactId));
       if (!now || now.draftTaskId) return null;
-      await this.supersedeOpenDrafts(claimId, undefined, tx);
+      if (!opts.keepOpen)
+        await this.supersedeOpenDrafts(claimId, undefined, tx);
       const [created] = await tx
         .insert(clientUpdateTasks)
         .values(values)
@@ -3322,11 +3498,15 @@ export class ClientUpdatesService {
     return task;
   }
 
-  /** The row of a new draft. Reads only; nothing is saved. */
+  /**
+   * The row of a new draft. Reads only; nothing is saved. Every draft of
+   * this service is written here, so none is while a withdrawal is undecided.
+   */
   private static async renderDraft(
     input: DraftInput
   ): Promise<typeof clientUpdateTasks.$inferInsert> {
     const row = input.row;
+    await requireNotHeld(row.id);
     const customerTaskOpen = await clientHasSomethingToDo(row.id);
     const variables = {
       ...(await this.baseVariables(row)),
@@ -3545,6 +3725,8 @@ export class ClientUpdatesService {
       customerActionDue?: IsoDate;
       draftSubject?: string;
       draftBody?: string;
+      /** From six months: what happens next and when (next-step.ts). */
+      nextStep?: { what: string; date: string };
     },
     actor: Actor
   ) {
@@ -3575,6 +3757,8 @@ export class ClientUpdatesService {
     };
     const from = task.templateKey as ClientUpdateTemplate | null;
     const switching = !!patch.templateKey && patch.templateKey !== from;
+    // Another template is another update.
+    if (switching) await requireNotHeld(task.claimId);
     const switched = switching
       ? await this.switchTemplate(
           row,
@@ -3705,6 +3889,23 @@ export class ClientUpdatesService {
       set.unresolvedPlaceholders = [
         ...patch.draftBody.matchAll(/\{\{([a-zA-Z0-9_]+)\}\}/g),
       ].map((m) => m[1]);
+    }
+    if (patch.nextStep) {
+      const put = putNextStep(
+        {
+          body: set.draftBody ?? task.draftBody ?? '',
+          variables: set.variables ?? task.variables,
+        },
+        patch.nextStep,
+        todayIso()
+      );
+      set.draftBody = put.body;
+      set.variables = put.variables as Record<string, string | null>;
+      set.unresolvedPlaceholders = (
+        set.unresolvedPlaceholders ??
+        task.unresolvedPlaceholders ??
+        []
+      ).filter((p) => !['specificNextAction', 'actionDate'].includes(p));
     }
     // Not over a draft that is being sent, or that was written again or
     // marked in the meantime.
@@ -4063,6 +4264,51 @@ export class ClientUpdatesService {
     return last
       ? dueAfterDiscard(row.submissionDate!, promised, last, await limit())
       : promised;
+  }
+
+  /**
+   * The scheduled update, when it is due and no draft is open. Returns
+   * whether one was written.
+   */
+  private static async draftScheduled(
+    row: ClaimCaseRow,
+    today: IsoDate,
+    interim: Interim
+  ): Promise<boolean> {
+    const due = row.nextClientUpdateDue
+      ? await this.scheduledDue(row, async () =>
+          intervalLimit((await this.templateFacts(row, today, interim)).facts)
+        )
+      : null;
+    if (!due || !isDraftDue(due, today)) return false;
+    const [open] = await db
+      .select({ id: clientUpdateTasks.id })
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          eq(clientUpdateTasks.claimId, row.id),
+          eq(clientUpdateTasks.kind, 'client_update_draft'),
+          inArray(clientUpdateTasks.status, ['open', 'sending'])
+        )
+      )
+      .limit(1);
+    if (open) return false;
+    const { facts, current } = await this.templateFacts(
+      // With the office action `ensureOfficeAction` has just set.
+      await this.requireCase(row.id),
+      today,
+      interim
+    );
+    const input = await this.scheduledInput(
+      row,
+      facts,
+      scheduledSent(current),
+      due
+    );
+    // Nothing true to say: a warning asks a person (updatePrompts).
+    if (!input) return false;
+    await this.createDraftTask(input);
+    return true;
   }
 
   /** Open, and no posting-date flag set or cleared since `task` was read. */
@@ -4463,7 +4709,11 @@ export class ClientUpdatesService {
       promisedUpdateDate: options.promisedUpdateDate,
       followUpProblem: overridden === null ? (followUp?.reason ?? null) : null,
       nextStepProblem: nextStepProblem(
-        { templateKey: task.templateKey, body: task.draftBody ?? '' },
+        {
+          templateKey: task.templateKey,
+          body: task.draftBody ?? '',
+          variables: task.variables,
+        },
         facts
       ),
       waitProblem:
@@ -4584,7 +4834,11 @@ export class ClientUpdatesService {
     let late: string | null = null;
     try {
       late = await this.changedWhileSending(task, row, facts);
-      ok = !late && (await sendClientUpdateEmail(mail));
+      if (!late) {
+        const out = await mailClientUpdate(row.id, mail);
+        ok = out.sent;
+        if (out.held) late = WITHDRAWAL_HELD;
+      }
     } finally {
       if (!ok) await this.reopenAfterSending(taskId, row.id);
     }
@@ -4910,46 +5164,7 @@ export class ClientUpdatesService {
         const interim = interims.get(row.id) ?? null;
         await this.refreshQuietly(row.id, { now, interim });
 
-        // Scheduled draft.
-        const due = row.nextClientUpdateDue
-          ? await this.scheduledDue(row, async () =>
-              intervalLimit(
-                (await this.templateFacts(row, today, interim)).facts
-              )
-            )
-          : null;
-        if (due && isDraftDue(due, today)) {
-          const [open] = await db
-            .select({ id: clientUpdateTasks.id })
-            .from(clientUpdateTasks)
-            .where(
-              and(
-                eq(clientUpdateTasks.claimId, row.id),
-                eq(clientUpdateTasks.kind, 'client_update_draft'),
-                inArray(clientUpdateTasks.status, ['open', 'sending'])
-              )
-            )
-            .limit(1);
-          if (!open) {
-            const { facts, current } = await this.templateFacts(
-              // With the office action `ensureOfficeAction` has just set.
-              await this.requireCase(row.id),
-              today,
-              interim
-            );
-            const input = await this.scheduledInput(
-              row,
-              facts,
-              scheduledSent(current),
-              due
-            );
-            // Nothing true to say: a warning asks a person (updatePrompts).
-            if (input) {
-              await this.createDraftTask(input);
-              draftsCreated += 1;
-            }
-          }
-        }
+        if (await this.draftScheduled(row, today, interim)) draftsCreated += 1;
       }
 
       for (const w of computeWarnings(
@@ -5156,7 +5371,14 @@ export class ClientUpdatesService {
         heldAtFirm:
           !updatesOff(row) && !row.clientUpdateStoppedAt && heldAtFirm(row),
         /** On hold until the contract withdrawal is decided. */
-        withdrawalHeld: isClientUpdateCase(row) && heldByWithdrawal(row),
+        withdrawalHeld: heldByWithdrawal(row),
+        /** Came during the withdrawal; the draft follows once it is decided. */
+        newsWaiting: heldByWithdrawal(row)
+          ? (await waitingNews(claimId)).map(({ contact }) => ({
+              date: contact.contactDate,
+              outcome: contact.outcome,
+            }))
+          : [],
         openPromise: openPromiseOf(row),
         lastClientUpdateSent: row.lastClientUpdateSent,
         nextOfficeAction: visibleOfficeAction(row),
@@ -5193,6 +5415,13 @@ export class ClientUpdatesService {
           t.status === 'open' &&
           t.kind === 'client_update_draft' &&
           this.draftEdited(t),
+        /** From six months: the fields the update cannot go without. */
+        nextStep:
+          t.status === 'open' &&
+          t.kind === 'client_update_draft' &&
+          needsNextStep(t.templateKey, facts)
+            ? storedStep(t.variables)
+            : null,
       })),
       letters: letters.map((l) => ({
         ...l.letter,

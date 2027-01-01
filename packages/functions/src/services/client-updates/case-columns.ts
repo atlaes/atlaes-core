@@ -155,11 +155,13 @@ export const heldAtFirm = (
  * yet: no update is drafted or sent, and no date is shown. Drafts and the
  * promised date stay as they are, so the schedule goes on from there once a
  * manager records the withdrawal as not effective. A claim that staff closed
- * follows the rules of a closed claim.
+ * follows the rules of a closed claim. GPR only: nothing changes for a
+ * CompanyPension claim.
  */
 export const heldByWithdrawal = (
-  row: Pick<ClaimCaseRow, 'status' | 'withdrawalOpen'>
-): boolean => !!row.withdrawalOpen && !isClosedCase(row);
+  row: CaseKind & Pick<ClaimCaseRow, 'status' | 'withdrawalOpen'>
+): boolean =>
+  !!row.withdrawalOpen && isClientUpdateCase(row) && !isClosedCase(row);
 
 export const WITHDRAWAL_HELD =
   'The client withdrew from the contract, so client updates are on hold. They go on once a manager records the withdrawal as not effective on the claim page';

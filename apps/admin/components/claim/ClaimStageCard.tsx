@@ -92,6 +92,12 @@ export function ClaimStageCard({
   const hold = c && updateHold(c);
   if (hold)
     next.push({ text: hold, due: null, tab: 'communication' });
+  if (c?.newsWaiting?.length)
+    next.push({
+      text: `News from the pension office is waiting because of the withdrawal (${c.newsWaiting.length}): the client has not been told`,
+      due: null,
+      tab: 'communication',
+    });
   if (c?.nextClientUpdateDue)
     next.push({
       text: `Client update (${c.communicationOwner})`,

@@ -35,6 +35,7 @@ import {
   returnRequest,
 } from '../services/client-requests';
 import { ClientUpdatesService } from '../services/client-updates';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { E2eCleanupService } from '../services/e2e-cleanup';
 import { listOwnDocuments } from '../services/own-documents';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
@@ -265,6 +266,20 @@ describe('Mark as forwarded', () => {
     expect(status).toBe(200);
     expect(await forwardings(c.id)).toHaveLength(1);
     expect(await drafts(c.id)).toEqual([]);
+
+    // Not effective: its e-mail is prepared then, once.
+    await ContractWithdrawalService.markNotEffective(
+      c.id,
+      { id: w.ids.manager },
+      'Outside the 14 days'
+    );
+    const made = (await drafts(c.id)).filter((t) => t.templateKey === 'E3');
+    expect(made).toHaveLength(1);
+    const [dispatch] = await db
+      .select()
+      .from(documentDispatches)
+      .where(eq(documentDispatches.claimId, c.id));
+    expect(dispatch.draftTaskId).toBe(made[0].id);
   });
 
   it('dates only what was sent, and keeps the request with staff', async () => {

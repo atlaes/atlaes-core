@@ -18,6 +18,7 @@ import { db } from '../../utils/db';
 import {
   claimCase,
   heldAtFirm,
+  heldByWithdrawal,
   openWithdrawalOf,
   OFFICE_REJECTION_STOP,
 } from '../client-updates/case-columns';
@@ -127,6 +128,10 @@ export async function callItems(
     db
       .select({
         id: claimCase.id,
+        status: claimCase.status,
+        caseType: claimCase.caseType,
+        pensionType: claimCase.pensionType,
+        applicationId: claimCase.applicationId,
         pensionOffice: claimCase.pensionOffice,
         drvOffice: claimCase.drvOffice,
         submissionDate: claimCase.submissionDate,
@@ -200,7 +205,7 @@ export async function callItems(
         (c.clientUpdateStoppedAt &&
           c.clientUpdateStopReason !== OFFICE_REJECTION_STOP) ||
         heldAtFirm(c) ||
-        c.withdrawalOpen
+        heldByWithdrawal(c)
           ? null
           : c.nextClientUpdateDue,
       lastResult: last

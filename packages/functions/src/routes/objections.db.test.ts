@@ -14,7 +14,7 @@ import {
 import { and, eq, like } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { letterWorld } from '../test/letters';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import { drvObjections } from '../drizzle/schema/drv-objections';
@@ -26,7 +26,13 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClientUpdatesService } from '../services/client-updates';
-import { claimCase } from '../services/client-updates/case-columns';
+import {
+  claimCase,
+  WITHDRAWAL_HELD,
+} from '../services/client-updates/case-columns';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
+import { RejectionMessagesService } from '../services/drv-rejections/messages';
+import { MESSAGE_KINDS } from '../services/drv-rejections/texts';
 import * as mail from '../services/client-updates/emails/send';
 import {
   addCalendarMonths,
@@ -775,6 +781,99 @@ describe('the updates to the client', () => {
     expect(open.map((t) => t.type)).not.toContain('pension_office_call');
     expect(open.filter((t) => t.type === 'senior_review')).toHaveLength(1);
     expect(await live(id)).toHaveLength(2);
+  });
+});
+
+describe('while a contract withdrawal is undecided', () => {
+  const withdraw = (c: any) =>
+    db.insert(contractWithdrawals).values({
+      claimId: c.id,
+      userId: c.userId,
+      policyVersion: 'test',
+      declarationText: 'I withdraw from the contract.',
+      applicationAlreadySubmitted: true,
+    });
+  const notEffective = (c: any) =>
+    ContractWithdrawalService.markNotEffective(
+      c.id,
+      { id: w.ids.manager },
+      'Outside the 14 days'
+    );
+
+  it('no W2 is prepared, the promised date stays, W2 follows after it', async () => {
+    const { c, id } = await filed();
+    await sendDraft(id);
+    await promisedOn(c.id, today);
+    await withdraw(c);
+    await ObjectionsService.daily();
+    expect(await live(id)).toEqual([['objection_submitted', 'sent']]);
+    expect((await theCase(c.id)).nextClientUpdateDue).toBe(today);
+
+    await notEffective(c);
+    expect(await live(id)).toEqual([
+      ['objection_submitted', 'sent'],
+      ['objection_pending', 'draft'],
+    ]);
+    expect((await sendDraft(id)).body).toMatchObject({ sent: true });
+  });
+
+  it('every kind of message is refused, prepared or sent', async () => {
+    const { c, id } = await filed();
+    await promisedOn(c.id, inDays(3));
+    await withdraw(c);
+    send.mockClear();
+    const [first] = await messages(id);
+    for (const kind of MESSAGE_KINDS) {
+      await db
+        .update(drvRejectionMessages)
+        .set({ kind })
+        .where(eq(drvRejectionMessages.id, first.id));
+      const before = await messages(id);
+      expect((await sendDraft(id)).body, kind).toMatchObject({
+        sent: false,
+        problems: [WITHDRAWAL_HELD],
+      });
+      expect(
+        await RejectionMessagesService.prepare(
+          id,
+          { kind, promisedDate: inDays(20) },
+          null,
+          true
+        ),
+        kind
+      ).toBe(false);
+      expect(await messages(id), kind).toEqual(before);
+    }
+    const written = await reject(id, 'message', { promisedDate: inDays(20) });
+    expect(written.status).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    expect((await theCase(c.id)).nextClientUpdateDue).toBe(inDays(3));
+  });
+
+  it('an old draft is written again if nobody changed it, else named', async () => {
+    const age = (id: string, set: object = {}) =>
+      db
+        .update(drvRejectionMessages)
+        .set({ promisedDate: inDays(-2), ...set })
+        .where(eq(drvRejectionMessages.rejectionId, id));
+    const plain = await filed();
+    await withdraw(plain.c);
+    await age(plain.id);
+    await notEffective(plain.c);
+    expect(await live(plain.id)).toEqual([['objection_submitted', 'draft']]);
+    expect((await messages(plain.id)).at(-1)!.promisedDate).toBe(
+      nextPromise(today, 28)
+    );
+    expect(await tasksOf(plain.c.id, 'after_withdrawal:')).toEqual([]);
+
+    const edited = await filed();
+    await withdraw(edited.c);
+    await age(edited.id, { version: 2 });
+    const before = await messages(edited.id);
+    await notEffective(edited.c);
+    expect(await messages(edited.id)).toEqual(before);
+    const [task] = await tasksOf(edited.c.id, 'after_withdrawal:');
+    expect(task.detail).toContain('has passed');
   });
 });
 

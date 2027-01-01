@@ -554,6 +554,52 @@ export class ObjectionsService {
   }
 
   /**
+   * The contract withdrawal of the claim was not effective: the updates that
+   * waited go on. An untouched draft whose promised day has passed is written
+   * again; one staff changed stays and is named in the answer.
+   */
+  static async afterWithdrawal(
+    claimId: string,
+    actorId: string
+  ): Promise<string[]> {
+    const kept: string[] = [];
+    const rows: DrvRejectionRow[] = await db
+      .select()
+      .from(drvRejections)
+      .where(
+        and(
+          eq(drvRejections.claimId, claimId),
+          eq(drvRejections.state, 'recorded')
+        )
+      );
+    for (const r of rows) {
+      const open = (await messagesOf(r.id)).find((m) => m.status === 'draft');
+      const today = todayBerlin();
+      if (open?.promisedDate && open.promisedDate < today) {
+        if (open.version === 1 && isObjectionKind(open.kind)) {
+          const { updateDays } = await OpsSettingsService.objections();
+          if (isPending(await objectionOf(r.id), r))
+            await RejectionMessagesService.prepare(
+              r.id,
+              {
+                kind: open.kind as 'objection_submitted' | 'objection_pending',
+                promisedDate: nextPromise(today, updateDays),
+              },
+              actorId,
+              true
+            );
+        } else
+          kept.push(
+            `${open.subject}: the day it promises (${formatLongDate(open.promisedDate)}) has passed. It is under "DRV rejection" on the claim page`
+          );
+      }
+      if (await this.prepareUpdate(r.id, actorId))
+        await refreshObjection(db, { rejectionId: r.id });
+    }
+    return kept;
+  }
+
+  /**
    * Daily, with the staff-task check: the drafts and tasks that are due.
    * One objection that fails does not stop the others. Returns the number
    * of drafts written.

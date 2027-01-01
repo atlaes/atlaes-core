@@ -35,7 +35,7 @@ import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { sendDraft } from '../../test/send-draft';
 import { claimCase } from './case-columns';
-import { NEXT_STEP_MISSING, nextStepProblem } from './scheduled-choice';
+import { nextStepProblem } from './next-step';
 import { waitProblem } from './complaint-draft';
 import {
   addCalendarMonths,
@@ -150,48 +150,132 @@ afterAll(async () => {
 
 describe('the next step from six months on', () => {
   const promise = `You'll hear from me again by ${day(10)}.`;
-  const check = (sentence: string, over: object = {}, key = 'M6_ONWARD') =>
+  const step = {
+    specificNextAction: 'call the pension office again',
+    actionDate: day(5),
+  };
+  const said = `We'll call the pension office again by ${day(5)}.`;
+  const check = (
+    sentence: string,
+    variables: object | null,
+    over: object = {},
+    key = 'M6_ONWARD'
+  ) =>
     nextStepProblem(
-      { templateKey: key, body: `Hi Ana,\n\n${sentence}\n\n${promise}` },
+      {
+        templateKey: key,
+        body: `Hi Ana,\n\n${sentence}\n\n${promise}`,
+        variables,
+      } as never,
       { today, submissionDate: months(7), interim: null, ...over } as never
     );
 
-  it('needs a sentence that says what we do and when', () => {
+  it('takes no sentence of the text for the step', () => {
     for (const bad of [
-      'No news yet.',
-      `We'll by ${day(5)}.`,
-      `We'll ask the office again.`,
-      `We asked the office on ${day(-5)}.`,
+      `Nothing is needed from you before ${day(5)}.`,
+      `Expect news by ${day(5)}.`,
+      said,
     ])
-      expect(check(bad), bad).toBe(NEXT_STEP_MISSING);
-    for (const good of [
-      `We'll call the pension office by ${day(5)}.`,
-      `On ${day(5)}, our team reviews whether to send a written reminder.`,
-    ])
-      expect(check(good), good).toBeNull();
+      expect(check(bad, null), bad).toMatch(
+        /Missing: what happens next and the date/
+      );
+  });
+
+  it('needs both fields, a day that is ahead, and the two in the text', () => {
+    expect(check(said, step)).toBeNull();
+    expect(check(said.replace("'", '’'), step)).toBeNull();
+    expect(check(said, { ...step, actionDate: null })).toMatch(
+      /Missing: the date of that step\. Fill in/
+    );
+    expect(check(said, { ...step, specificNextAction: ' ' })).toMatch(
+      /Missing: what happens next\. Fill in/
+    );
+    expect(check(said, { ...step, actionDate: day(-2) })).toMatch(/has passed/);
+    expect(check(`Nothing is needed before ${day(5)}.`, step)).toMatch(
+      /does not say the step/
+    );
   });
 
   it('is not asked for before six months, or of other texts', () => {
-    expect(check('No news yet.', { submissionDate: months(4) })).toBeNull();
-    expect(check('No news yet.', {}, 'M6B')).toBeNull();
+    expect(check('No news.', null, { submissionDate: months(4) })).toBeNull();
+    expect(check('No news.', null, {}, 'M6B')).toBeNull();
   });
 
-  it('is checked by the server when the mail is sent', async () => {
+  it('is filled in by staff, in the fields and in the text', async () => {
     const id = await claim({
       submissionDate: months(7),
       seniorReviewTaskCreatedAt: new Date(),
     });
     await custom(id, addDays(today, 5));
-    const t = await draft(id, 'M6_ONWARD', `Hi Ana,\n\nNo news.\n\n${promise}`);
+    const own = `Hi Ana,\n\nNothing is needed from you before ${day(5)}.\n\n${promise}`;
+    const t = await draft(id, 'M6_ONWARD', own);
     await ClientUpdatesService.updateTaskDraft(
       t.id,
-      { draftBody: `Hi Ana,\n\nNo news at all.\n\n${promise}` },
+      { draftBody: `${own}\n\nRegards` },
       manager
     );
-    const res = await sendDraft(t.id, manager);
-    expect(res.sent).toBe(false);
-    expect(res.problems).toContain(NEXT_STEP_MISSING);
+    const shown = async () =>
+      (await ClientUpdatesService.getAdminCase(id))!.tasks.find(
+        (x) => x.id === t.id
+      )!;
+    expect((await shown()).nextStep).toEqual({ what: null, date: null });
+    const refused = await sendDraft(t.id, manager);
+    expect(refused.sent).toBe(false);
+    expect(refused.problems.join()).toMatch(
+      /Missing: what happens next and the date/
+    );
     expect(mails.sent).toBe(0);
+
+    await expect(
+      ClientUpdatesService.updateTaskDraft(
+        t.id,
+        { nextStep: { what: 'call the office', date: addDays(today, -1) } },
+        manager
+      )
+    ).rejects.toThrow(/Invalid next step/);
+    await ClientUpdatesService.updateTaskDraft(
+      t.id,
+      {
+        nextStep: {
+          what: 'call the pension office again',
+          date: addDays(today, 5),
+        },
+      },
+      manager
+    );
+    const filled = await shown();
+    // What staff typed stays; the sentence stands before our next update.
+    expect(filled.draftBody).toBe(
+      `${own.replace(promise, `${said}\n\n${promise}`)}\n\nRegards`
+    );
+    expect(filled.nextStep).toEqual({
+      what: 'call the pension office again',
+      date: addDays(today, 5),
+    });
+    expect(await sendDraft(t.id, manager)).toMatchObject({
+      sent: true,
+      problems: [],
+    });
+  });
+
+  it('a draft the platform writes has both', async () => {
+    const id = await claim({
+      submissionDate: months(7),
+      seniorReviewTaskCreatedAt: new Date(),
+    });
+    await custom(id, addDays(today, 5));
+    await ClientUpdatesService.runDaily();
+    const t = (await tasks(id)).find((x) => x.status === 'open')!;
+    expect(
+      nextStepProblem(
+        { ...t, body: t.draftBody! },
+        {
+          today,
+          submissionDate: months(7),
+          interim: null,
+        }
+      )
+    ).toBeNull();
   });
 });
 

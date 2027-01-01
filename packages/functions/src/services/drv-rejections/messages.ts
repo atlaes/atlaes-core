@@ -26,8 +26,12 @@ import { REASON_LABELS } from '../../utils/rejections';
 import { can } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { accountUrl } from '../client-updates';
-import { claimCase } from '../client-updates/case-columns';
-import { sendClientUpdateEmail } from '../client-updates/emails/send';
+import { claimCase, WITHDRAWAL_HELD } from '../client-updates/case-columns';
+import {
+  mailClientUpdate,
+  requireNotHeld,
+  updatesHeld,
+} from '../client-updates/withdrawal-hold';
 import { formatLongDate } from '../client-updates/schedule';
 import { invalidLinks, staleDates } from '../client-updates/send-checks';
 import { checkBeforeSend } from '../client-updates/templates';
@@ -319,14 +323,18 @@ export class RejectionMessagesService {
 
   /**
    * The platform writes the draft that is due for an objection
-   * (services/objections); one that is there already stays.
+   * (services/objections); one that is there already stays, unless it is to
+   * be replaced. None while a contract withdrawal is undecided.
    */
-  static prepare(
+  static async prepare(
     id: string,
     input: { kind: MessageKind; promisedDate: IsoDate },
-    actorId: string | null
+    actorId: string | null,
+    replace = false
   ): Promise<boolean> {
-    return this.draft(id, input, actorId, false);
+    const { claimId } = await recorded(id);
+    if (await updatesHeld(claimId!)) return false;
+    return this.draft(id, input, actorId, replace);
   }
 
   private static async draft(
@@ -344,6 +352,7 @@ export class RejectionMessagesService {
       const row = await lockRejection(tx, { id });
       if (!row || row.version !== shown.version || row.state !== 'recorded')
         throw conflict('The record changed. Reload the page.', 'changed');
+      await requireNotHeld(claim.id, tx);
       const open = await current(id, tx);
       if (!replace && (open || !isPending(await objectionOf(id, tx), row)))
         return false;
@@ -440,6 +449,13 @@ export class RejectionMessagesService {
     const row = await recorded(id);
     const draft = await current(id);
     this.refuseChanged(draft, input.version);
+    const refused = async (why: string[]): Promise<SendResult> => ({
+      rejection: await this.view(id),
+      sent: false,
+      problems: why,
+    });
+    // Before anything that takes a draft out of the way.
+    if (await updatesHeld(row.claimId!)) return refused([WITHDRAWAL_HELD]);
     const refusedAsOutdated = async (why: string): Promise<SendResult> => {
       await refreshObjection(
         db,
@@ -460,11 +476,6 @@ export class RejectionMessagesService {
     const problems = await problemsOf(row, draft!, to, input.expectedTo);
     const closing = draft!.closesClaim ? await closingProblem(row) : null;
     if (closing) problems.push(closing);
-    const refused = async (why: string[]): Promise<SendResult> => ({
-      rejection: await this.view(id),
-      sent: false,
-      problems: why,
-    });
     const unnamed = await unnamedRequest(row.claimId!, input.namedRequests);
     if (unnamed) problems.push(unnamed);
     if (problems.length) return refused(problems);
@@ -517,7 +528,7 @@ export class RejectionMessagesService {
         'This changed while it was being sent. Reload and check again.',
         'changed'
       );
-    const ok = await sendClientUpdateEmail({
+    const { sent: ok, held } = await mailClientUpdate(row.claimId!, {
       to: to!,
       subject: taken.subject,
       paragraphs: taken.body.split(/\n\n/),
@@ -525,6 +536,10 @@ export class RejectionMessagesService {
       fromName: senderName,
       replyTo: clientReplyTo(null, 'gpr'),
     });
+    if (held) {
+      await this.backToDraft(taken, WITHDRAWAL_HELD);
+      return refused([WITHDRAWAL_HELD]);
+    }
     if (!ok) {
       await this.backToDraft(taken, 'The e-mail could not be sent');
       return {

@@ -29,6 +29,7 @@ import {
   UPDATE_TEXTS,
 } from './emails/update-texts';
 import type { Interim } from './interim';
+import { NAMES_STEP } from './next-step';
 import { promisedDates } from './promise';
 import { datesIn } from './promise-text';
 import {
@@ -137,13 +138,6 @@ const NO_CORRESPONDENCE = /haven't received any further correspondence/i;
 export const saysNoLetters = (body: string): boolean =>
   NO_CORRESPONDENCE.test(body.replace(/[’‘]/g, "'"));
 
-/** The texts that name the next step with the office and its date. */
-const NAMES_STEP: ClientUpdateTemplate[] = [
-  ...UPDATE_TEXTS.filter((t) => !INTERIM_TEXTS.includes(t)),
-  'M3_ONWARD',
-  'M6_ONWARD',
-];
-
 /** The days on which the text says that we follow up with the office. */
 export function statedFollowUps(body: string, today: IsoDate): IsoDate[] {
   const out = new Set<IsoDate>();
@@ -204,48 +198,6 @@ export function followUpReason(
         ? `The steps named for ${named} have passed, were removed or are not planned.`
         : `The step named for ${named} has passed, was removed or is not planned.`,
   };
-}
-
-/** Words that do not say what is done: "We'll … by 3 May". */
-const NO_STEP =
-  /^(?:we|i|ll|will|shall|by|on|the|our|your|next|step|is|for|and|or|at|latest|to|do|this|it|a|an|in)$/;
-
-export const NEXT_STEP_MISSING =
-  'After six months every update has to name our next step with the pension office and its date, and this text does not: write what we will do and by which date, then send it';
-
-/**
- * Decision 311: from six months a recurring update names the next step and
- * its date. A day ahead that is not our next update, in a sentence that says
- * what happens then. Whether it is the planned day: `followUpReason`.
- */
-export function nextStepProblem(
-  draft: { templateKey: string | null; body: string },
-  f: Pick<TemplateFacts, 'today' | 'submissionDate' | 'interim'>
-): string | null {
-  if (
-    !NAMES_STEP.includes(draft.templateKey as ClientUpdateTemplate) ||
-    f.interim ||
-    !f.submissionDate ||
-    !isFortnightlyPhase(f.submissionDate, f.today)
-  )
-    return null;
-  const named = draft.body
-    .replace(/[’‘]/g, "'")
-    .split(/(?<=[.!?])\s+|\n+/)
-    .some((sentence) => {
-      const promised = promisedDates(sentence);
-      const days = datesIn(sentence, f.today).filter(
-        (d) =>
-          !d.loose &&
-          d.isos.some((iso) => iso >= f.today && !promised.includes(iso))
-      );
-      if (!days.length) return false;
-      const rest = days.reduce((s, d) => s.replace(d.written, ' '), sentence);
-      return (rest.toLowerCase().match(/\p{L}+/gu) ?? []).some(
-        (w) => !NO_STEP.test(w)
-      );
-    });
-  return named ? null : NEXT_STEP_MISSING;
 }
 
 /** Why an open draft no longer matches what is on file; null: it does. */

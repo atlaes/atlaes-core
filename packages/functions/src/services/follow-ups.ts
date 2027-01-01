@@ -272,6 +272,9 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
     .select({
       id: claimCase.id,
       status: claimCase.status,
+      caseType: claimCase.caseType,
+      pensionType: claimCase.pensionType,
+      applicationId: claimCase.applicationId,
       firstName: claimCase.firstName,
       lastName: claimCase.lastName,
       pensionOffice: claimCase.pensionOffice,

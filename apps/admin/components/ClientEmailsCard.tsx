@@ -39,6 +39,7 @@ import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
 import { emptyPromise, promiseAfterLoad, promiseView, updateHold } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
+import { NextStepFields } from '@/components/NextStepFields';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { FollowUpOverride, NewsBox } from '@/components/SendAnswers';
 import { keepTyped, needsEvidenceCheck, newsAnswer, newsTick, outdatedKey, outdatedNote, setAsideBecause, type NewsTick } from '@/lib/client-update-rules';
@@ -229,6 +230,10 @@ function DraftTask({
     mutationFn: () => updateTaskDraft(task.id, typed),
     onSuccess: onChanged,
   });
+  const putStep = useMutation({
+    mutationFn: (nextStep: { what: string; date: string }) => updateTaskDraft(task.id, { ...(dirty ? typed : { seenVersion: loaded.version }), nextStep }),
+    onSuccess: () => { replace.current = true; onChanged(); },
+  });
   const old = isOldDeadlineDraft(task);
   const [deadline, setDeadline] = useState('');
   const putDeadline = useMutation({
@@ -334,6 +339,8 @@ function DraftTask({
           {putDeadline.isError && <ErrorText error={putDeadline.error} fallback="Could not change the date" />}
         </div>
       )}
+      <NextStepFields task={task} today={todayBerlin()} pending={putStep.isPending} disabled={newer} onSave={(s) => putStep.mutate(s)} />
+      {putStep.isError && <ErrorText error={putStep.error} fallback="Could not save the next step" />}
       <PromisedDate
         id={`task-promised-${task.id}`}
         subject={subject}
@@ -468,6 +475,15 @@ export function ClientEmailsCard({
               <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{stopText(data.case.sequenceStopReason)}</StatusDot></div>
             )}
           </dl>
+          {!!data.case.newsWaiting?.length && (
+            <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p className="font-medium">News from the pension office is waiting because of the withdrawal. The client has not been told.</p>
+              <ul className="list-disc pl-5">
+                {data.case.newsWaiting.map((n, i) => <li key={i}>{formatDate(n.date)}: {n.outcome}</li>)}
+              </ul>
+              <p>A draft is prepared when a manager records the withdrawal as not effective.</p>
+            </div>
+          )}
           <ContactTakeover claimId={claimId} onChanged={refreshCase} />
           {data.case.openPromise && (
             <OpenPromise claimId={data.case.claimId} date={data.case.openPromise} onChanged={refreshCase} />
