@@ -49,6 +49,7 @@ import {
   openingStep,
   parseCheckPrefill,
   secondFromLink,
+  withoutAnswers,
   type CheckPrefill,
 } from '@/lib/check-prefill';
 import {
@@ -288,6 +289,12 @@ function flowEntry(
     gprCheckDepth: depth,
     gprCheckPath: path,
   };
+}
+
+/** This page's address without the answers a link brought. */
+function cleanAddress(): string {
+  const { pathname, search, hash } = window.location;
+  return pathname + withoutAnswers(search) + hash;
 }
 
 function readFlowEntry(state: unknown, path: string): FlowEntry | null {
@@ -573,12 +580,14 @@ export function EligibilityProvider({
     if (typeof window === 'undefined') return;
     if (!historyReady.current) {
       // The page's own entry; entries left from before a reload are
-      // overwritten as the visitor moves on.
+      // overwritten as the visitor moves on. The link was read above, so its
+      // answers leave the address here.
       historyReady.current = true;
       pathRef.current = window.location.pathname;
       window.history.replaceState(
         flowEntry(pathRef.current, currentStep, 0),
-        ''
+        '',
+        cleanAddress()
       );
       return;
     }
@@ -591,7 +600,8 @@ export function EligibilityProvider({
         currentStep,
         entry ? entry.gprCheckDepth + 1 : 0
       ),
-      ''
+      '',
+      cleanAddress()
     );
   }, [currentStep]);
 

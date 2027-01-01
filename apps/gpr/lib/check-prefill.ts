@@ -27,6 +27,7 @@ import {
   countryBlock,
   currentMonth,
   monthIndex,
+  secondCitizenshipCouldHelp,
   type EligibilityAnswers,
   type GermanMonthsAnswer,
   type LocalPensionAnswer,
@@ -45,6 +46,36 @@ const LOCAL_PENSION: LocalPensionAnswer[] = [
   'yes-currently',
   'not-any-more',
 ];
+
+/** The answers above, by their name in the address. */
+const ANSWER_PARAMS = new Set([
+  'citizenship',
+  'residence',
+  'second_citizenship',
+  'last_month',
+  'german_months',
+  'local_pension',
+  'local_pension_end',
+  'first_month',
+  'region',
+  'income',
+]);
+
+/**
+ * The query string without the visitor's answers, which do not stay in the
+ * address once they are read (handover v1.2 ch. 12). The rest is kept as it
+ * was written: `mode`, the partner and the campaign values are read later.
+ */
+export function withoutAnswers(search: string): string {
+  const kept = search
+    .replace(/^\?/, '')
+    .split('&')
+    .filter((pair) => {
+      const [key] = Array.from(new URLSearchParams(pair).keys());
+      return key !== undefined && !ANSWER_PARAMS.has(key);
+    });
+  return kept.length ? '?' + kept.join('&') : '';
+}
 
 /** The form values a link carries; empty when it carries none. */
 export type CheckPrefill = Partial<EligibilityFormData>;
@@ -142,7 +173,9 @@ export function parseCheckPrefill(
  * beyond the two countries is shown once, filled in, on the work screen (and the
  * estimate screen after it), and the visitor's Next decides. Only countries
  * that are refused on their own go to the result, as typed ones do. A country
- * the visitor changed since keeps them where they are.
+ * the visitor changed since keeps them where they are. So does a refusal that
+ * a second citizenship could change while the link names none: the country
+ * screen then asks for it.
  */
 export function openingStep(
   link: CheckPrefill,
@@ -154,6 +187,8 @@ export function openingStep(
     return 'countries';
   // With a second citizenship the same countries can be fine (India).
   const { secondCitizenship } = link;
+  if (secondCitizenshipCouldHelp({ citizenship, residence, secondCitizenship }))
+    return 'countries';
   return countryBlock({ citizenship, residence }) &&
     countryBlock({ citizenship, residence, secondCitizenship })
     ? 'result'

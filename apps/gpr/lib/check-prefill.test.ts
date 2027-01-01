@@ -5,6 +5,7 @@ import {
   openingStep,
   parseCheckPrefill,
   secondFromLink,
+  withoutAnswers,
   type CheckPrefill,
 } from './check-prefill';
 import { decide } from './eligibility-rules';
@@ -183,8 +184,12 @@ describe('the screen the check opens on', () => {
       'work'
     );
     expect(at(both + '&second_citizenship=FR')).toBe('work');
-    // Residence India is refused only without Indian citizenship.
-    expect(at('citizenship=US&residence=IN')).toBe('result');
+    // Residence India is refused only without Indian citizenship: asked
+    // first, unless the link names another one.
+    expect(at('citizenship=US&residence=IN')).toBe('countries');
+    expect(at('citizenship=US&residence=IN&second_citizenship=PH')).toBe(
+      'result'
+    );
     expect(at('citizenship=US&residence=IN&second_citizenship=IN')).toBe(
       'work'
     );
@@ -277,4 +282,22 @@ it('the answers leave the partner attribution alone', () => {
     });
   expect(touch('?' + tags + answers)).toEqual(touch('?' + tags));
   expect(touch('?' + answers.slice(1))).toBeNull();
+});
+
+describe('the address after the answers were read', () => {
+  it('loses every answer a link can carry', () => {
+    expect(
+      withoutAnswers(
+        '?citizenship=US&residence=US&second_citizenship=IT&last_month=2020-04' +
+          '&german_months=38&local_pension=no&local_pension_end=2020-05' +
+          '&first_month=2018-01&region=west&income=4000'
+      )
+    ).toBe('');
+  });
+  it('keeps the rest exactly as written', () => {
+    const rest = '?mode=calc&utm_source=a%20b+c&placement=x&gclid=Q&via=p';
+    expect(withoutAnswers(rest)).toBe(rest);
+    expect(withoutAnswers(rest + '&residence=IN')).toBe(rest);
+    expect(withoutAnswers('')).toBe('');
+  });
 });

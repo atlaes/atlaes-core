@@ -63,7 +63,7 @@ export const MOVE_LINES: Record<string, LineText> = {
     hint: 'Read the date on the form and enter it in the ATLAES check. A claim cannot be released without it.',
   },
   application_by_hand: {
-    label: 'Turkish citizens in Türkiye: application by hand',
+    label: 'Turkish citizens abroad: application by hand',
     hint: 'They apply on another form than the V0901. Until it is recorded, the firm cannot download a new pack.',
   },
   firm_payout_staff: {

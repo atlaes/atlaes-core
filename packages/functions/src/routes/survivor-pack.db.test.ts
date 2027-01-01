@@ -35,6 +35,7 @@ import {
 import { packOutOfDate } from '../services/document-signing/pack-current';
 import { recordOrderSignature } from '../services/document-signing/store';
 import { DrvPackDataService } from '../services/drv-pack-data-admin';
+import { OTHER_COUNTRIES_FROM } from '../services/manual-application/rules';
 import { recordManualApplication } from '../services/manual-application';
 import {
   formOpen,
@@ -43,6 +44,7 @@ import {
 import { releaseByPerson } from '../services/firm-release';
 import { getLateSpouse } from '../services/late-spouse-admin';
 import { LawFirmService } from '../services/law-firm';
+import { setUpdateStart } from '../test/update-start';
 import { watchReleases } from '../services/a1002-watch';
 import { readyToRelease } from '../services/staff-tasks/release-ready';
 import { V0901AnswersService } from '../services/v0901-answers-admin';
@@ -200,6 +202,16 @@ async function call(as: string, method: string, id: string, body?: object) {
   });
   return { status: res.status, body: (await res.json()) as any };
 }
+
+// As on staging: the update came before the wider rule.
+const STAGING_START = new Date(OTHER_COUNTRIES_FROM.getTime() - 3 * 86_400_000);
+let startBefore: Date | null = null;
+beforeAll(async () => {
+  startBefore = await setUpdateStart(STAGING_START);
+});
+afterAll(async () => {
+  await setUpdateStart(startBefore);
+});
 
 beforeAll(async () => {
   const doc = await PDFDocument.create();
@@ -739,7 +751,7 @@ it('two claims for one late spouse: staff read it, and no approval is lost', asy
   expect(await release(first)).toMatchObject({ released: true });
 });
 
-// With the guard for Turkish citizens in Türkiye (launch task 181).
+// With the guard for Turkish citizens abroad (launch task 181).
 const manualSwitch = async (enabled: boolean | null) => {
   await db.delete(opsSettings).where(eq(opsSettings.key, 'manual_application'));
   if (enabled !== null)
@@ -751,6 +763,7 @@ const people = (client: string, spouse: string, country = 'TR') => ({
   nationality: client,
   currentCountry: country,
   lateSpouse: { ...LATE_SPOUSE, nationality: spouse },
+  submittedAt: OTHER_COUNTRIES_FROM,
 });
 const preview = async (id: string) =>
   LawFirmService.buildPack(await row(id), ids.manager, {
@@ -778,11 +791,12 @@ async function recordForm(id: string, outcome: 'by_hand' | 'ordinary_form') {
 }
 
 it.each([
-  ['the client is Turkish', 'TR', 'IN'],
-  ['the late spouse was Turkish', 'IN', 'TR'],
-])('lives in Türkiye, %s: no survivor pack', async (_, client, spouse) => {
+  ['the client is Turkish', 'TR', 'IN', 'TR'],
+  ['the late spouse was Turkish', 'IN', 'TR', 'TR'],
+  ['they live in another country', 'TR', 'TR', 'IN'],
+])('abroad, %s: no survivor pack', async (_, client, spouse, country) => {
   await turn(true);
-  const id = await makeClaim(people(client, spouse));
+  const id = await makeClaim(people(client, spouse, country));
   const sent = Object.keys(mail)
     .filter((k) => k.startsWith('send'))
     .map((k) => vi.spyOn(mail, k as never).mockResolvedValue(true as never));
@@ -810,7 +824,7 @@ it.each([
 
 it.each([
   ['nobody is Turkish', 'IN', 'IN', 'TR'],
-  ['they live elsewhere', 'TR', 'TR', 'IN'],
+  ['nobody is Turkish, elsewhere', 'IN', 'IN', 'US'],
 ])('%s: the survivor pack as always', async (_, client, spouse, country) => {
   await turn(true);
   const id = await makeClaim(people(client, spouse, country));

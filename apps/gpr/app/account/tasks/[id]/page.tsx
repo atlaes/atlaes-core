@@ -5,7 +5,12 @@ import { useParams } from 'next/navigation';
 import { CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 import { apiErrorMessage } from '@/lib/account-api';
-import { answerProblem, dueSentence } from '@/lib/account-requests';
+import {
+  answerProblem,
+  dueSentence,
+  REPLACEMENT_COPY,
+  requestTitle,
+} from '@/lib/account-requests';
 import { clarificationHref } from '@/lib/account-clarification';
 import { signHref } from '@/lib/account-signing';
 import { childRaisingHref } from '@/lib/account-child-raising';
@@ -42,7 +47,10 @@ export default function TaskUploadPage() {
 
   const task = view.data.openTasks.find((t) => t.id === taskId);
   const textOnly = task?.accepts === 'text';
-  const title = textOnly ? ANSWER_LABEL : BUTTON_LABEL;
+  const uploadLabel = task?.replacement
+    ? REPLACEMENT_COPY.button
+    : BUTTON_LABEL;
+  const title = textOnly ? ANSWER_LABEL : uploadLabel;
 
   if (upload.isSuccess) {
     return (
@@ -176,7 +184,9 @@ export default function TaskUploadPage() {
               {dueSentence(task.dueDate, todayIso(), formatLongDate)}
             </p>
           ) : null}
-          {task.title ? <p className="acc-banner-title">{task.title}</p> : null}
+          {task.title ? (
+            <p className="acc-banner-title">{requestTitle(task)}</p>
+          ) : null}
           <p>{task.text}</p>
           {task.reopenReason ? (
             <p>What is still missing: {task.reopenReason}</p>
@@ -247,7 +257,7 @@ export default function TaskUploadPage() {
                 ? 'Send'
                 : task.receivedAt
                   ? 'Add this file'
-                  : BUTTON_LABEL}
+                  : uploadLabel}
           </Button>
         </div>
       </form>

@@ -970,7 +970,7 @@ export const DEFAULT_POSTAL_AGENT: PostalAgent = {
 };
 
 /**
- * Turkish citizens who live in Türkiye need another form than the V0901
+ * Turkish citizens who live outside Germany need another form than the V0901
  * (services/manual-application). On: no pack is built with the V0901.
  */
 export const manualApplicationSettingSchema = z.object({
@@ -1183,7 +1183,7 @@ const SETTINGS = {
     fallback: DEFAULT_OLDER_PAYOUT_MAILS as unknown,
   },
   manual_application: {
-    label: 'Turkish citizens in Türkiye: application by hand (GPR)',
+    label: 'Turkish citizens abroad: application by hand (GPR)',
     schema: manualApplicationSettingSchema,
     fallback: DEFAULT_MANUAL_APPLICATION as unknown,
   },

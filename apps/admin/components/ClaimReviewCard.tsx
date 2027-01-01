@@ -69,7 +69,7 @@ const GPR_HINT: Record<string, string> = {
   posting_recorded:
     'A posting date is recorded for this application. It counts as posted and is not released to the law firm. If the date is wrong, tell a manager.',
   manual_application:
-    'Not released: a Turkish citizen in Türkiye applies on another form than the V0901. See “Application by hand” on this page.',
+    'Not released: a Turkish citizen who lives outside Germany applies on another form than the V0901. See “Application by hand” on this page.',
   hold: 'Resolve the hold first; then the case can be released.',
   file_from:
     'Checked. It can be released from its earliest filing date; you get a task on that day.',
