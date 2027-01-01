@@ -30,8 +30,12 @@ const actionKey = (claimId: string) => `ACT:${claimId}`;
  * The last moment at which a person or the money did something on a payout
  * of this claim, its decision, its transfers or its instruction. Left out:
  * what the daily jobs set as well (`updated_at`, `completed_at`, e-mails,
- * invoices, payment summaries, alerts that ended by themselves, a payout
- * that the comparison with the old process stopped).
+ * invoices, payment summaries, alerts that ended by themselves), and two
+ * dates that are set without a person:
+ * - `match_held_at` without `match_held_by`: migration 0066 writes it during
+ *   the update. After an action the action itself has its moment.
+ * - `held_at` of a payout that the comparison with the old process stopped.
+ *   If a person's entry led to the stop, `noteAction` has kept that.
  */
 async function lastMoment(claimId: string): Promise<Date | null> {
   const ofRelease = sql`release_id in
@@ -42,9 +46,13 @@ async function lastMoment(claimId: string): Promise<Date | null> {
           deadline_verified_at, review_due_verified_at) as at
         from claims.payout_decisions where claim_id = ${claimId}
       union all
-      select greatest(created_at, funds_recorded_at, matched_at, match_held_at,
+      select greatest(created_at, funds_recorded_at, matched_at,
+          case when match_held_by is not null then match_held_at end,
+          case when assignment_stop_kind is distinct from 'old_process'
+            or held_at is distinct from assignment_stopped_at
+            then held_at end,
           account_confirmed_at, review_cleared_at,
-          invited_at, signed_at, held_at, reopened_at, provider_listed_at,
+          invited_at, signed_at, reopened_at, provider_listed_at,
           priority_requested_at, delay_set_at, onward_recorded_at,
           receipt_status_at)
         from claims.payout_releases where claim_id = ${claimId}
