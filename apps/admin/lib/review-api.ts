@@ -248,7 +248,12 @@ export async function replaceClaimDocument(
   claimId: string,
   file: File,
   role: string
-): Promise<{ review: ReviewState; packReset: boolean; held: boolean }> {
+): Promise<{
+  review: ReviewState;
+  packReset: boolean;
+  held: boolean;
+  kept?: 'posted' | 'ended';
+}> {
   const form = new FormData();
   form.append('file', file);
   form.append('role', role);

@@ -45,6 +45,12 @@ export type DiscardedPack =
 export const packTaken = (pack: DiscardedPack): pack is TakenPack =>
   pack.kind === 'held' || pack.kind === 'reset';
 
+/** Why staff have to know that the firm still has the pack as it was. */
+export const keptBecause = (
+  pack: DiscardedPack
+): { kept?: 'posted' | 'ended' } =>
+  pack.kind === 'kept' ? { kept: pack.why } : {};
+
 async function whyKept(
   tx: any,
   claim: ClaimRow
@@ -81,12 +87,13 @@ export async function discardPack(
     throw new Error(
       'Invalid change: the firm already sent this case to the provider'
     );
-  const why = await whyKept(tx, claim);
-  if (why)
-    return claim.submissionPackS3Key ? { kind: 'kept', why } : { kind: 'none' };
+  // First, also after a withdrawal: recorded as not effective later, the
+  // case goes on, and the firm must not post the old pack then.
   if (await CorrectionHoldsService.holdForNewPack(tx, claimId, reason, actorId))
     return { kind: 'held', claim };
   if (!claim.submissionPackS3Key) return { kind: 'none' };
+  const why = await whyKept(tx, claim);
+  if (why) return { kind: 'kept', why };
   await PackVersionsService.lockCurrent(tx, claimId);
   await tx
     .update(claimsTable)

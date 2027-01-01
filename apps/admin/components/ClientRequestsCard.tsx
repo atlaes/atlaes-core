@@ -45,6 +45,7 @@ import {
 import { getDocumentDownloadUrl } from '@/lib/admin-api';
 import { getMessageContext } from '@/lib/client-emails-api';
 import { emptyPromise, promiseView } from '@/lib/promise-rules';
+import { packKeptText } from '@/lib/correction-hold-rules';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ForwardLink } from '@/components/DocumentDispatchCard';
 import { ReminderPanel } from '@/components/DocumentRemindersCard';
@@ -288,7 +289,14 @@ function RequestRow({
     onSuccess: (result) => {
       const mailed = r.kind === 'correction' && form?.kind === 'reopen';
       setForm(null);
-      onSaved(mailed ? mailNote(result, true) : 'Saved.');
+      onSaved(
+        mailed
+          ? mailNote(result, true)
+          : // This card is on GPR claims only.
+            ['Saved.', result.kept && packKeptText(result.kept, true)]
+              .filter(Boolean)
+              .join(' ')
+      );
     },
   });
   const open = (next: RowForm) => {

@@ -65,6 +65,7 @@ import {
   type A1002View,
 } from './claim-checks';
 import { waitsForFirm } from './correction-hold-state';
+import { postedByDate } from './document-signing/pack-current';
 import { gprGateOf, releasedByPersonOnly, withFirm } from './firm-release';
 import { watchReleases } from './a1002-watch';
 import { closeReleaseTaskUnlessReady } from './staff-tasks/release-ready';
@@ -131,6 +132,38 @@ async function filingHeld(claimId: string): Promise<boolean> {
     releasedByPersonOnly(row) &&
     (!!row.submissionHold || (await waitsForFirm(claimId)))
   );
+}
+
+/**
+ * The last run before the filing date, and the e-mail is still held: it is
+ * dropped, because its text would be wrong later. Staff see that in the
+ * history, once per date.
+ */
+async function noteFilingDateNotTold(row: ClaimRow, today: string) {
+  const next = new Date(`${today}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  if (row.fileFrom !== next.toISOString().slice(0, 10)) return;
+  const action = 'review_file_from_confirm_missed';
+  const [noted] = await db
+    .select({ id: claimWorkflowStates.id })
+    .from(claimWorkflowStates)
+    .where(
+      and(
+        eq(claimWorkflowStates.claimId, row.id),
+        sql`${claimWorkflowStates.metadata}->>'action' = ${action}`,
+        sql`${claimWorkflowStates.metadata}->>'fileFrom' = ${row.fileFrom}`
+      )
+    )
+    .limit(1);
+  if (noted) return;
+  const state = row.workflowState ?? row.status ?? 'submitted';
+  await db.insert(claimWorkflowStates).values({
+    claimId: row.id,
+    state,
+    previousState: state,
+    triggeredBy: 'system',
+    metadata: { action, fileFrom: row.fileFrom },
+  });
 }
 
 export interface ReviewCorrection {
@@ -1105,7 +1138,13 @@ export class ClaimReviewService {
     adminUserId: string,
     file: File,
     role: string
-  ): Promise<{ documentId: string; packReset: boolean; held: boolean }> {
+  ): Promise<{
+    documentId: string;
+    packReset: boolean;
+    held: boolean;
+    /** The firm still has the pack with the file before. */
+    kept?: 'posted' | 'ended';
+  }> {
     const row = await this.row(claimId);
     if (!isReplaceableRole(role, isSurvivorClaim(row))) {
       throw new Error('Invalid document: unknown document type');
@@ -1125,7 +1164,7 @@ export class ClaimReviewService {
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await uploadFile(s3Key, buffer, file.type);
-    const { discardPack, packTaken, tellOpsOfDiscard } =
+    const { discardPack, keptBecause, packTaken, tellOpsOfDiscard } =
       await import('./pack-discard');
     const { documentId, pack } = await db.transaction(async (tx: any) => {
       const pack = await discardPack(
@@ -1206,6 +1245,7 @@ export class ClaimReviewService {
       documentId,
       packReset: packTaken(pack),
       held: pack.kind === 'held',
+      ...keptBecause(pack),
     };
   }
 
@@ -1376,9 +1416,15 @@ export class ClaimReviewService {
       if (await hasIdentityWindow(row.id)) continue;
       const ctx = await ClientMessagesService.getContext(row.id);
       if (!ctx?.to) continue;
+      // Posted already, also when only staff recorded it: nothing "will be".
+      if (releasedByPersonOnly(row) && (await postedByDate([row.id])).size)
+        continue;
       // Not marked as sent: once the withdrawal is recorded as not effective
       // and the hold is lifted, it goes out if the date is still ahead.
-      if ((await updatesHeld(row.id)) || (await filingHeld(row.id))) continue;
+      if ((await updatesHeld(row.id)) || (await filingHeld(row.id))) {
+        await noteFilingDateNotTold(row, today);
+        continue;
+      }
       const sent = await sendFileFromConfirmEmail(ctx.to, {
         firstName: row.firstName,
         fileFrom: row.fileFrom!,

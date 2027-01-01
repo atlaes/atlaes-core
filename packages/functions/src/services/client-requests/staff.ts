@@ -679,7 +679,7 @@ export class StaffRequests {
     id: string,
     input: { note?: string | null; makeCurrent?: boolean },
     actor: StaffActor
-  ): Promise<void> {
+  ): Promise<{ kept?: 'posted' | 'ended' }> {
     const before = await requestOf(id);
     notByHand(before);
     if (before.accepts === 'children') throw onItsCard();
@@ -697,7 +697,7 @@ export class StaffRequests {
           'filed'
         );
     }
-    const { discardPack, packTaken, tellOpsOfDiscard } =
+    const { discardPack, keptBecause, packTaken, tellOpsOfDiscard } =
       await import('../pack-discard');
     const { replaced, pack } = await db.transaction(async (tx: any) => {
       let pack: DiscardedPack = { kind: 'none' };
@@ -768,6 +768,7 @@ export class StaffRequests {
       await tellOpsOfDiscard(pack);
       await startCheckIfComplete(claim.id, 'admin', actor.id);
     }
+    return keptBecause(pack);
   }
 
   /**
@@ -780,9 +781,9 @@ export class StaffRequests {
     documentId: string,
     input: { reason: string },
     actor: StaffActor
-  ): Promise<void> {
+  ): Promise<{ kept?: 'posted' | 'ended' }> {
     const claim = await claimOf((await requestOf(id)).claimId);
-    const { discardPack, packTaken, tellOpsOfDiscard } =
+    const { discardPack, keptBecause, packTaken, tellOpsOfDiscard } =
       await import('../pack-discard');
     const { wasCurrent, pack } = await db.transaction(async (tx: any) => {
       let pack: DiscardedPack = { kind: 'none' };
@@ -875,6 +876,7 @@ export class StaffRequests {
       return { wasCurrent: !!current, pack };
     });
     if (wasCurrent) await tellOpsOfDiscard(pack);
+    return keptBecause(pack);
   }
 
   static async close(

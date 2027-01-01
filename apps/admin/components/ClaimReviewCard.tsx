@@ -25,7 +25,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
-import { HELD_FOR_NEW_PACK } from '@/lib/correction-hold-rules';
+import { HELD_FOR_NEW_PACK, packKeptText } from '@/lib/correction-hold-rules';
 import { FILE_FROM_MAIL } from '@/lib/identity-window-rules';
 import { approvalStop } from '@/lib/order-rules';
 import {
@@ -213,7 +213,9 @@ export function ClaimReviewCard({
           ? `Document replaced. ${HELD_FOR_NEW_PACK}`
           : r.packReset
             ? 'Document replaced. The firm’s pack was discarded and will be rebuilt on its next download.'
-            : 'Document replaced.'
+            : r.kept
+              ? `Document replaced. ${packKeptText(r.kept, !!r.review.checks)}`
+              : 'Document replaced.'
       );
     },
   });
