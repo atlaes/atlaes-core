@@ -91,7 +91,7 @@ const page: ArticleData = {
         {
           k: 'a',
           x: 'Start the survivor check →',
-          href: '/get-your-refund?case=survivor',
+          href: '/contact-us',
         },
       ],
     },
@@ -695,7 +695,7 @@ const page: ArticleData = {
         {
           k: 'a',
           x: 'Start the survivor check →',
-          href: '/get-your-refund?case=survivor',
+          href: '/contact-us',
         },
         {
           k: 'a',
@@ -953,7 +953,7 @@ const page: ArticleData = {
   cta: [
     {
       label: 'Start the survivor check →',
-      href: '/get-your-refund?case=survivor',
+      href: '/contact-us',
     },
     {
       label: 'Check your eligibility — free →',
