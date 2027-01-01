@@ -517,6 +517,8 @@ export function preparingNoteFor(
     review?: boolean;
     /** Ordered under the waiting rules: no two-month mail follows. */
     noConfirmMail?: boolean;
+    /** The account heads the open request "Action required" (Q11). */
+    replacement?: boolean;
   } = {}
 ): string | null {
   if (row.reviewStatus !== 'changes_requested') {
@@ -528,7 +530,7 @@ export function preparingNoteFor(
     case 'pending':
       return "We're checking your documents. Once everything is in order, your application goes to our partner law firm, who files it with the pension office.";
     case 'changes_requested':
-      return 'We need a correction from you before we can continue. Please see "Anything for you to do".';
+      return `We need a correction from you before we can continue. Please see "${identity.replacement ? 'Action required' : 'Anything for you to do'}".`;
     case 'approved':
       // A released claim only has a later date while it is stopped.
       if (row.lawFirmReleasedAt && !(row.fileFrom && row.fileFrom > today))
@@ -5932,6 +5934,14 @@ export class ClientUpdatesService {
               noConfirmMail:
                 row.reviewStatus === 'approved' &&
                 (await hasIdentityWindow(row.id)),
+              // As `replacement` in apps/gpr/lib/account-api.ts.
+              replacement: tasks.some(
+                (t) =>
+                  t.source === 'review' &&
+                  !!t.documentRole &&
+                  (t.accepts === 'files' || t.accepts === 'both') &&
+                  !t.documentsReceivedAt
+              ),
             })
           : null,
       ...identity,
