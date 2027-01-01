@@ -176,6 +176,39 @@ export async function originalBlock(
     : block;
 }
 
+const DISMISS_CHECK =
+  'Read the original, or have a manager or a German reader named under Settings check it, and record the check on the letter. Then it can be dismissed.';
+
+/**
+ * Why a letter without a case cannot be dismissed yet; null: it can. What
+ * nobody could read stays in the queue, also while the rule above is off:
+ * it may be somebody's decision. A letter that was read can be dismissed as
+ * unrelated; under the rule it has to be understood first. Pages without
+ * text need no confirmation here as long as there is text on another one.
+ */
+export async function dismissBlock(letter: LetterRow): Promise<Block | null> {
+  const text = await textOf(db, letter.id);
+  // From before texts were kept: no check can be recorded for it.
+  if (!text || text.originalOutcome === 'checked') return null;
+  if (!(await covered(letter))) return null;
+  const unread = text.pages
+    ? text.pages.every((p) => isBlank(p.text))
+    : !letter.ocrText?.trim();
+  if (unread)
+    return {
+      message: `No text could be read from this letter, so nobody knows yet whose it is. ${DISMISS_CHECK}`,
+      code: 'original_unchecked',
+    };
+  const setting = await OpsSettingsService.letterTranslationIfKnown();
+  if (!isCheckRequired(text, setting) || isUnderstood(text)) return null;
+  return {
+    message: `This letter has no complete translation. ${
+      isWaiting(text) ? 'Wait for it, or: ' : ''
+    }${DISMISS_CHECK}`,
+    code: 'original_unchecked',
+  };
+}
+
 /** The staff task follows the letter; safe to call at any time. */
 export function syncOriginalTask(
   exec: Executor,

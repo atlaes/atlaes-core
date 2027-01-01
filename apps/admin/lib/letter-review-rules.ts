@@ -152,6 +152,24 @@ export const readAgainLater = (
   !!review.translation.error &&
   !review.pages.length;
 
+/**
+ * No text at all, and no reading on its way: a person records that they read
+ * the original, rule or not. Without it the letter cannot be dismissed.
+ */
+export const wantsPersonToRead = (
+  review: Pick<LetterReview, 'translation' | 'original' | 'pages'>
+): boolean => {
+  const { status } = review.translation;
+  if (review.original?.outcome === 'checked') return false;
+  if (readAgainLater(review)) return true;
+  return (
+    !!status &&
+    status !== 'waiting' &&
+    status !== 'running' &&
+    review.pages.every((p) => p.blank)
+  );
+};
+
 /** The state of the translation and of the check, for the banner. */
 export function originalNotice(
   review: Pick<LetterReview, 'translation' | 'original' | 'pages'>

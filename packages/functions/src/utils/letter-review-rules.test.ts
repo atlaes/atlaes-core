@@ -18,6 +18,7 @@ import {
   STATE_LABELS,
   suggestedSteps,
   togglePane,
+  wantsPersonToRead,
 } from '../../../../apps/admin/lib/letter-review-rules';
 import { taskTarget } from '../../../../apps/admin/lib/staff-home-rules';
 import {
@@ -265,5 +266,43 @@ describe('pages', () => {
     expect(togglePane('both', 'original')).toBe('original');
     expect(togglePane('original', 'translation')).toBe('translation');
     expect(togglePane('translation', 'translation')).toBe('both');
+  });
+});
+
+describe('wantsPersonToRead: a letter without any text', () => {
+  const review = (
+    status: string | null,
+    pages: boolean[],
+    extra: object = {}
+  ): any => ({
+    translation: { status, error: null },
+    original: null,
+    pages: pages.map((blank) => ({ blank })),
+    ...extra,
+  });
+
+  it('asks for a person when nothing was read, blank pages included', () => {
+    for (const [status, pages] of [
+      ['failed', []],
+      ['off', [true]],
+      ['done', [true, true]],
+    ] as const)
+      expect(wantsPersonToRead(review(status, [...pages])), status).toBe(true);
+    expect(
+      wantsPersonToRead(
+        review('failed', [], { original: { outcome: 'legible_copy' } })
+      )
+    ).toBe(true);
+  });
+
+  it('not when text was read, while it is read, or once it was checked', () => {
+    expect(wantsPersonToRead(review('off', [false, true]))).toBe(false);
+    expect(wantsPersonToRead(review('waiting', []))).toBe(false);
+    expect(wantsPersonToRead(review(null, []))).toBe(false);
+    expect(
+      wantsPersonToRead(
+        review('failed', [], { original: { outcome: 'checked' } })
+      )
+    ).toBe(false);
   });
 });
