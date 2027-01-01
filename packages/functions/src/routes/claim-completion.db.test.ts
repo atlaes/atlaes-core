@@ -5,20 +5,26 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SESClient } from '@aws-sdk/client-ses';
 import { Hono } from 'hono';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import { auditLogs, users } from '../drizzle/schema/shared';
-import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
+import {
+  claimsTable,
+  claimWorkflowStates,
+  contractWithdrawals,
+} from '../drizzle/schema/claims';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import { payoutReleases } from '../drizzle/schema/payout';
 import {
   payoutReleaseHolds,
   payoutReturns,
+  payoutTransferReports,
 } from '../drizzle/schema/payout-holds';
 import { payoutLines } from '../drizzle/schema/payout-queue';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { ClientUpdatesService } from '../services/client-updates';
+import { TransferReportService } from '../services/payout-flow/transfer-reports';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import admin from './admin';
 
@@ -163,13 +169,88 @@ describe('"Mark completed" on a GPR claim', () => {
     const done = await setStatus('manager', id);
     expect(done.status).toBe(200);
     expect(done.body.claim.status).toBe('completed');
+    // The same again: done, and nothing is written twice.
+    const again = await setStatus('manager', id);
+    expect(again.status).toBe(200);
+    expect(again.body.claim.status).toBe('completed');
+    expect(await completions(id)).toEqual({ states: 1, audits: 1 });
+  });
+
+  const completions = async (id: string) => {
     const states = await db
       .select()
       .from(claimWorkflowStates)
       .where(eq(claimWorkflowStates.claimId, id));
-    expect(states.filter((s) => s.state === 'completed')).toHaveLength(1);
-    // Once only.
-    expect((await setStatus('manager', id)).status).toBe(400);
+    const audits = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, id));
+    return {
+      states: states.filter((s) => s.state === 'completed').length,
+      audits: audits.filter(
+        (a) =>
+          a.action === 'claim_status_updated' &&
+          (a.details as { newStatus?: string }).newStatus === 'completed'
+      ).length,
+    };
+  };
+
+  it('four requests at once complete it once', async () => {
+    const id = await makeClaim();
+    const all = await Promise.all(
+      [1, 2, 3, 4].map(() => setStatus('manager', id))
+    );
+    expect(all.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+    expect(await completions(id)).toEqual({ states: 1, audits: 1 });
+  });
+
+  it('never overwrites a claim rejected in the meantime', async () => {
+    const id = await makeClaim();
+    let waiting!: ReturnType<typeof setStatus>;
+    await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, id))
+        .for('update');
+      waiting = setStatus('manager', id);
+      // Until the request has read the claim and waits for the lock.
+      await vi.waitFor(
+        async () => {
+          const rows = await tx.execute(
+            sql`select 1 from pg_locks where not granted`
+          );
+          expect(rows.length).toBeGreaterThan(0);
+        },
+        { timeout: 10_000, interval: 50 }
+      );
+      await tx
+        .update(claimsTable)
+        .set({ status: 'rejected' })
+        .where(eq(claimsTable.id, id));
+    });
+    const res = await waiting;
+    expect(res).toMatchObject({ status: 409, body: { code: 'not_open' } });
+    expect(res.body.error).toContain('rejected');
+    expect(await statusOf(id)).toBe('rejected');
+    expect(await completions(id)).toEqual({ states: 0, audits: 0 });
+  });
+
+  it('is refused on a withdrawn claim', async () => {
+    const id = await makeClaim();
+    await db
+      .insert(contractWithdrawals)
+      .values({
+        claimId: id,
+        userId: ids.client,
+        policyVersion: 'test',
+        declarationText: 'x',
+      } as typeof contractWithdrawals.$inferInsert);
+    expect(await setStatus('manager', id)).toMatchObject({
+      status: 409,
+      body: { code: 'not_open' },
+    });
+    expect(await statusOf(id)).toBe('processing');
   });
 
   const refused = async (id: string, text: string) => {
@@ -223,6 +304,31 @@ describe('"Mark completed" on a GPR claim', () => {
     const missing = await makeClaim();
     await payout(missing, { receiptStatus: 'not_received' });
     await refused(missing, 'did not arrive');
+  });
+
+  it('is refused until a manager has answered a report of the firm', async () => {
+    const id = await makeClaim();
+    // The new transfer is out, so the report placed no hold.
+    const releaseId = await payout(id);
+    const lineId = crypto.randomUUID();
+    await db.insert(payoutTransferReports).values({
+      claimId: id,
+      releaseId,
+      lineId,
+      replaced: true,
+      kind: 'client',
+      part: 1,
+      parts: 1,
+      amount: '4500.00',
+      paidOn: today,
+    });
+    await refused(id, 'the law firm reported a transfer');
+    await TransferReportService.close(
+      [lineId],
+      { outcome: 'not_sent', note: 'Asked the firm' },
+      ids.manager
+    );
+    expect((await setStatus('manager', id)).status).toBe(200);
   });
 
   it('goes through once paid; a cancelled payout does not count', async () => {

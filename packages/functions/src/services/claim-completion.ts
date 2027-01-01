@@ -3,22 +3,32 @@
  * of its payouts is open. Completing ends the client updates and cannot be
  * taken back. The other services keep the plain status change.
  */
-import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { claimsTable, type Claim } from '../drizzle/schema/claims';
 import { payoutReleases } from '../drizzle/schema/payout';
 import {
   payoutReleaseHolds,
   payoutReturns,
+  payoutTransferReports,
 } from '../drizzle/schema/payout-holds';
 import { payoutLines } from '../drizzle/schema/payout-queue';
+import { endedState, type EndedState } from './claim-ended';
 import { ClaimsApplicationService } from './claims-application';
 import { releaseFacts } from './claims-list';
 import type { ReleaseFacts } from './claims-list/rule';
 
 export class ClaimCompletionError extends Error {
   readonly status = 409;
-  readonly code = 'payout_open';
+  constructor(
+    message: string,
+    readonly code: 'payout_open' | 'not_open'
+  ) {
+    super(message);
+  }
 }
+
+/** Somebody completed it a moment before: nothing left to write. */
+class AlreadyCompleted extends Error {}
 
 /** Why this payout keeps the claim open, or null: paid and no question. */
 export function openPayoutReason(r: ReleaseFacts): string | null {
@@ -33,17 +43,46 @@ export function openPayoutReason(r: ReleaseFacts): string | null {
 
 const refuse = (reason: string) =>
   new ClaimCompletionError(
-    `The claim cannot be completed: ${reason}. Settle it under “Payout” first.`
+    `The claim cannot be completed: ${reason}. Settle it under “Payout” first.`,
+    'payout_open'
   );
 
-/** Inside the transaction; the lock keeps new money out until it is saved. */
-async function refuseOpenPayout(tx: any, claimId: string): Promise<void> {
+/**
+ * Inside the transaction; the lock keeps new money and other decisions out
+ * until it is saved. What was read before the lock may be old.
+ */
+async function lockAndCheck(tx: any, claimId: string): Promise<void> {
   const [claim] = await tx
-    .select({ heldAt: claimsTable.payoutHoldAt })
+    .select({
+      status: claimsTable.status,
+      ended: sql<EndedState | null>`${endedState}`,
+      heldAt: claimsTable.payoutHoldAt,
+    })
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId))
     .for('update');
-  if (claim?.heldAt) throw refuse('its payout is on hold');
+  if (claim?.status === 'completed') throw new AlreadyCompleted();
+  if (claim?.status !== 'processing' || claim.ended)
+    throw new ClaimCompletionError(
+      `The claim cannot be completed: it is ${claim?.ended ?? 'not in processing any more'}. Reload the page.`,
+      'not_open'
+    );
+  if (claim.heldAt) throw refuse('its payout is on hold');
+  // Also when the new transfer is out: the client may have been paid twice.
+  const [report] = await tx
+    .select({ id: payoutTransferReports.id })
+    .from(payoutTransferReports)
+    .where(
+      and(
+        eq(payoutTransferReports.claimId, claimId),
+        isNull(payoutTransferReports.resolvedAt)
+      )
+    )
+    .limit(1);
+  if (report)
+    throw refuse(
+      'the law firm reported a transfer that a manager has to check'
+    );
   const releases: (typeof payoutReleases.$inferSelect)[] = await tx
     .select()
     .from(payoutReleases)
@@ -94,20 +133,29 @@ async function refuseOpenPayout(tx: any, claimId: string): Promise<void> {
   }
 }
 
-/** GPR only; the caller has checked the right `claims.decide`. */
-export const completeGprClaim = (
+/**
+ * GPR only; the caller has checked the right `claims.decide`. A repeated
+ * request gets the completed claim and writes nothing.
+ */
+export async function completeGprClaim(
   claimId: string,
   actorId: string,
   note?: string
-): Promise<Claim> =>
-  ClaimsApplicationService.updateClaimStatus(
-    claimId,
-    'completed',
-    actorId,
-    note,
-    {
-      from: ['processing'],
-      metadata: {},
-      before: (tx) => refuseOpenPayout(tx, claimId),
-    }
-  );
+): Promise<Claim> {
+  try {
+    return await ClaimsApplicationService.updateClaimStatus(
+      claimId,
+      'completed',
+      actorId,
+      note,
+      {
+        from: ['processing', 'completed'],
+        metadata: {},
+        before: (tx) => lockAndCheck(tx, claimId),
+      }
+    );
+  } catch (error) {
+    if (!(error instanceof AlreadyCompleted)) throw error;
+    return (await ClaimsApplicationService.getClaimAsAdmin(claimId))!;
+  }
+}
