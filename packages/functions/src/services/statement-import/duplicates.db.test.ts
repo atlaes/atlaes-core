@@ -311,7 +311,7 @@ describe('possible duplicates', () => {
         refused
       );
       await expect(dismiss(caseManager, 'seen')).rejects.toMatchObject(refused);
-      await expect(
+      const outside = (who: string, duplicateEvidence?: string) =>
         OutsideHandoffService.handOver(
           'statement_line',
           lineId,
@@ -322,9 +322,22 @@ describe('possible duplicates', () => {
             noDeadlineReason: 'none',
             handoffNote: 'not ours',
           },
-          caseManager
-        )
-      ).rejects.toMatchObject({ status: 403 });
+          who,
+          { duplicateEvidence }
+        );
+      await expect(outside(caseManager, 'seen')).rejects.toMatchObject({
+        status: 403,
+      });
+      for (const nothing of [undefined, '  '])
+        await expect(outside(manager, nothing)).rejects.toMatchObject({
+          status: 409,
+          code: 'possible_duplicate',
+          message: expect.stringMatching(
+            status === 'dismissed'
+              ? /^This payment is marked as a disputed duplicate: /
+              : /^Possible duplicate: EUR /
+          ),
+        });
       for (const act of [assign, dismiss])
         await expect(act(manager)).rejects.toMatchObject({
           code: 'possible_duplicate',
@@ -336,6 +349,40 @@ describe('possible duplicates', () => {
     expect((await title())[0][0]).toBe('done');
     // Decided: no mark any more.
     await expect(mark(lineId)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('a manager hands one over with evidence, which stays on record', async () => {
+    const [a, b] = [await newCase(), await newCase()];
+    await upload(a.row('1.600,00'));
+    const lineId = (await upload(b.row('1.600,00'))).lines[0].id;
+    const handOver = (duplicateEvidence?: string) =>
+      OutsideHandoffService.handOver(
+        'statement_line',
+        lineId,
+        {
+          externalReference: 'X-2',
+          responsiblePerson: 'Somebody',
+          deadline: null,
+          noDeadlineReason: 'none',
+          handoffNote: 'not ours',
+        },
+        manager,
+        { duplicateEvidence }
+      );
+    await expect(handOver()).rejects.toMatchObject({
+      code: 'possible_duplicate',
+    });
+    await handOver('two credits on the bank statement');
+    const logs = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, lineId));
+    expect(
+      logs.find((l) => l.action === 'outside_handoff_recorded')?.details
+    ).toMatchObject({
+      evidence: 'two credits on the bank statement',
+      similarCredits: [expect.any(String)],
+    });
   });
 
   it('staff dismiss one with evidence only', async () => {

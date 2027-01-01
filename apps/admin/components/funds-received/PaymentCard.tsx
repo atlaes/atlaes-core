@@ -521,7 +521,12 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
           )}
           {l.status === 'unmatched' &&
             (!l.disputed || can('money.approve_difference')) && (
-              <OutsideForm item="payment" id={l.id} onChanged={refresh} />
+              <OutsideForm
+                item="payment"
+                id={l.id}
+                onChanged={refresh}
+                possibleDuplicate={l.disputed}
+              />
             )}
         </>
       )}
