@@ -690,9 +690,46 @@ describe('the next update promised to the client', () => {
     ).toEqual([]);
     await resume(id, holdId);
     expect(await chased(id)).toEqual(chase);
-    // The client has a date: nobody is asked for one.
-    expect(await nextTasks(id)).toEqual([]);
+    // The date has passed: one person has to settle it.
+    expect(await nextTasks(id)).toMatchObject([{ status: 'open' }]);
   });
+
+  it.each([
+    ['passed', -7],
+    ['ahead', 30],
+  ])(
+    'held, not downloaded, then eligible later, date %s: one owned task',
+    async (_name, n) => {
+      const id = await makeClaim();
+      await db
+        .update(claimCase)
+        .set({ nextClientUpdateDue: day(n), communicationOwnerEmail: owner })
+        .where(eq(claimCase.id, id));
+      await hold(id);
+      expect((await claimOf(id)).lawFirmReleasedAt).not.toBeNull();
+      expect(await nextTasks(id)).toEqual([]);
+      await EligibilityDecisionsService.decide(
+        id,
+        {
+          outcome: 'eligible_later',
+          reason: 'The waiting period is still running',
+          earliestFilingDate: day(90),
+        },
+        { id: managerId, role: 'manager' } as any
+      );
+      expect((await claimOf(id)).lawFirmReleasedAt).toBeNull();
+      // The daily run does not look at it: the task is what is left.
+      const { warnings } = await ClientUpdatesService.runDaily();
+      expect(warnings.filter((w) => w.claimId === id)).toEqual([]);
+      const tasks = await nextTasks(id);
+      expect(tasks).toMatchObject([{ status: 'open' }]);
+      expect(tasks[0].ownerId).toBeTruthy();
+      if (n > 0) {
+        expect(tasks[0].dueDate! > day(0)).toBe(true);
+        expect(tasks[0].dueDate! <= day(n)).toBe(true);
+      }
+    }
+  );
 
   it('staff promise a new date during the hold', async () => {
     const id = await late();
@@ -808,7 +845,7 @@ describe('the next update promised to the client', () => {
     const id = await late();
     await heldAndPosted(id);
     expect((await post(id, 1)).status).toBe(200);
-    expect(await nextTasks(id)).toEqual([]);
+    expect(await nextTasks(id)).toMatchObject([{ status: 'done' }]);
     const page = await ClientUpdatesService.getAdminCase(id);
     expect(page!.case.nextClientUpdateDue).not.toBe(day(-7));
   });

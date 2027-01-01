@@ -1,13 +1,15 @@
 /**
- * The task "Set the next update date", for a case that is no longer held at
- * the law firm and whose client has no date. A date the client has stays due
- * during the hold and after it, so it needs no task of its own. At most one
- * open task per case; nothing is e-mailed by it.
+ * The task "Set the next update date", when a case is no longer held at the
+ * law firm and the client has no date, or one that has passed. A date still
+ * ahead needs no task while the daily run watches the case: it warns once the
+ * date passes. A case taken back from the firm is not watched, so its task is
+ * there at once, due by the promised date. At most one open task per case;
+ * nothing is e-mailed by it.
  */
 
 import { and, eq, like } from 'drizzle-orm';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
-import { taskDueDate } from '../utils/staff-tasks';
+import { taskDayOnOrBefore, taskDueDate } from '../utils/staff-tasks';
 import {
   caseWithWithdrawal,
   claimCase,
@@ -51,9 +53,16 @@ export async function askForNextUpdate(
     .where(eq(claimCase.id, claimId));
   // Stopped: also while a rejection is worked on, which has its own task.
   if (!row || row.clientUpdateStoppedAt || noNextUpdate(row)) return;
-  if (row.nextClientUpdateDue) return;
+  const today = todayBerlin();
+  const promised = row.nextClientUpdateDue;
+  const ahead = !!promised && promised >= today;
+  // As `runDaily` and `listWarnings` choose their cases.
+  const watched = !!row.submissionDate || !!row.lawFirmReleasedAt;
+  if (ahead && watched) return;
   if ((await openKeys(tx, claimId)).length) return;
   const { closures } = await OpsSettingsService.forStaffTasks(tx);
+  const first = taskDueDate('customer_update', today, closures, 0);
+  const by = ahead ? taskDayOnOrBefore(promised, closures) : first;
   await insertTask(tx, {
     claimId,
     type: 'customer_update',
@@ -61,7 +70,7 @@ export async function askForNextUpdate(
     detail:
       'The case is no longer held at the law firm. Write to the client under "Client e-mails" on the claim page and give them the date of the next update. Nothing was sent.',
     ownerId: await clientServiceOwner(tx, row, actorId),
-    dueDate: taskDueDate('customer_update', todayBerlin(), closures, 0),
+    dueDate: by > today ? by : first,
     dedupeKey: `${prefixOf(claimId)}${stoppedAt.getTime()}`,
     createdBy: actorId,
     rule: 'firm_hold_ended',

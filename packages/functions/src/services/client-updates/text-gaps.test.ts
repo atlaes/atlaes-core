@@ -35,10 +35,7 @@ it('a further interim update needs its own paragraph', () => {
     expect(
       progressProblem(
         t,
-        next(
-          'It takes longer than expected to get the money. We called them today.',
-          t
-        )
+        next('It takes longer than expected. We called them today.', t)
       )
     ).toBeNull();
   }
@@ -100,9 +97,20 @@ it('a further update about the money does not repeat the decision (Q145)', () =>
   );
   expect(newsIn(text)).toEqual([]);
   expect(progressProblem(t, text)).toBeNull();
+  // No word is asked for (review of wave 13).
+  for (const s of [
+    'The pension office has still not paid. We called them today.',
+    'Nothing has arrived so far, so we called the office today.',
+    'It is taking longer than we expected. We will call again on Monday.',
+  ])
+    expect(progressProblem(t, next(s, t)), s).toBeNull();
+  expect(progressProblem(t, next('', t))).toContain('delay');
   expect(
-    progressProblem(t, next('It takes longer. We called them today.', t))
-  ).toContain('still waiting for the money');
+    progressProblem(
+      t,
+      `Hi Ana,\n\n${own} We'll be in touch by 15 January 2027.`
+    )
+  ).toContain('paragraph of their own');
   // The sentence of the first update is no paragraph of their own.
   const first =
     "We've received the official decision and are now waiting for the funds to arrive in our partner law firm's escrow account.";

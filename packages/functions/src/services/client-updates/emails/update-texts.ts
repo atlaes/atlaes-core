@@ -9,7 +9,7 @@
  * delay, describe the action taken or planned, no second announcement. So
  * they carry the promise and a placeholder staff have to fill before the mail
  * can go out. The approved sentence about the missing decision stays; the one
- * about the missing money repeats the decision, so staff say it themselves.
+ * about the missing money repeats the decision, so it is left out.
  */
 
 import type { ClientUpdateTemplate } from '../../../drizzle/schema/client-updates';
@@ -141,7 +141,7 @@ export const UPDATE_TEXT_TEMPLATES = {
   F2_DECISION_NEXT: {
     key: 'F2_DECISION_NEXT',
     title: 'Funds still outstanding, further update',
-    note: 'The client already knows about the approval. Acknowledge the delay and say what we have done or will do next; do not announce the decision again. Say that the money is still missing.',
+    note: 'The client already knows about the approval. Acknowledge the delay and say what we have done or will do next; do not announce the decision again. You can add that the money is still missing.',
     subject: LATEST_UPDATE,
     paragraphs: [HI, '{{interimProgress}}', DECISION_PROMISE],
     button: '',
