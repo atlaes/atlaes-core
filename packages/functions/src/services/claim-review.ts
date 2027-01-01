@@ -1105,7 +1105,13 @@ export class ClaimReviewService {
     adminUserId: string,
     file: File,
     role: string
-  ): Promise<{ documentId: string; packReset: boolean; held: boolean }> {
+  ): Promise<{
+    documentId: string;
+    packReset: boolean;
+    held: boolean;
+    /** The firm still has the pack with the file before. */
+    kept?: 'posted' | 'ended';
+  }> {
     const row = await this.row(claimId);
     if (!isReplaceableRole(role, isSurvivorClaim(row))) {
       throw new Error('Invalid document: unknown document type');
@@ -1125,7 +1131,7 @@ export class ClaimReviewService {
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await uploadFile(s3Key, buffer, file.type);
-    const { discardPack, packTaken, tellOpsOfDiscard } =
+    const { discardPack, keptBecause, packTaken, tellOpsOfDiscard } =
       await import('./pack-discard');
     const { documentId, pack } = await db.transaction(async (tx: any) => {
       const pack = await discardPack(
@@ -1206,6 +1212,7 @@ export class ClaimReviewService {
       documentId,
       packReset: packTaken(pack),
       held: pack.kind === 'held',
+      ...keptBecause(pack),
     };
   }
 

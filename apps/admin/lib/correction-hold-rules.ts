@@ -10,6 +10,17 @@ import type {
 export const HELD_FOR_NEW_PACK =
   'The law firm has downloaded the old pack, so the case is on hold. Ask the firm whether it was posted and record the answer under “Hold for a correction”. Nobody writes to the firm automatically.';
 
+/** A file was changed, but the firm still has the pack as it was. */
+export function packKeptText(why: 'posted' | 'ended', gpr: boolean): string {
+  if (why === 'ended')
+    return 'The law firm’s pack was kept: the case has ended and the firm has the pack. If the case goes on after all, discard the pack so that the firm gets a new one.';
+  return `The law firm’s pack was kept: a posting is recorded. ${
+    gpr
+      ? 'Hold the case for a correction if the firm must not post it.'
+      : 'Tell the law firm if it must not post it.'
+  }`;
+}
+
 /** What the firm sees and what staff do next, under an open hold. */
 export function holdStatus(state: CorrectionHoldState): {
   tone: 'warn' | 'bad';

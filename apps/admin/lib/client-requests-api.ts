@@ -205,7 +205,7 @@ export type RequestChange =
 export async function changeRequest(
   id: string,
   change: RequestChange
-): Promise<Partial<MailResult>> {
+): Promise<Partial<MailResult> & { kept?: 'posted' | 'ended' }> {
   const { data } = await apiClient.post(
     change.action === 'remove'
       ? `${BASE}/${id}/files/${change.documentId}/remove`
