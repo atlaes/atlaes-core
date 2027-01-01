@@ -45,7 +45,14 @@ const GPR: MenuGroup[] = [
   {
     label: 'Casework',
     entries: [
-      { key: 'claims', label: 'Claims', href: '/claims', needs: 'cases.work' },
+      {
+        key: 'claims',
+        label: 'Claims',
+        href: '/claims',
+        needs: 'cases.work',
+        // "Missing funds or Bescheid" at its old address, for saved links.
+        also: ['/outstanding-documents'],
+      },
       {
         key: 'follow-ups',
         label: 'Follow-ups',
@@ -87,14 +94,6 @@ const GPR: MenuGroup[] = [
         needs: 'cases.work',
         badge: 'payouts',
         badgeHref: '/payouts?focus=attention',
-      },
-      // The list is under Claims (/claims/missing-documents). This entry goes
-      // when the views of Claims are built.
-      {
-        key: 'outstanding-documents',
-        label: 'Outstanding documents',
-        href: '/outstanding-documents',
-        needs: 'cases.work',
       },
     ],
   },

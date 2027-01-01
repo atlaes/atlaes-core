@@ -1041,7 +1041,7 @@ router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
         {
           success: false,
           error:
-            'This task closes when the missing item is matched. Record a follow-up under Outstanding documents.',
+            'This task closes when the missing item is matched. Record a follow-up under Claims → Missing funds or Bescheid.',
         },
         409
       );
