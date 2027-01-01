@@ -108,7 +108,12 @@ import {
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { payoutLinkQuery } from '../service-scope';
-import { alertEndedPayout, endedCauses } from './ended-claim';
+import { stuckEmails } from './stuck';
+import {
+  alertEndedPayout,
+  endedCauses,
+  stoppedByWithdrawal,
+} from './ended-claim';
 import {
   REVIEW_TEMPLATE,
   ReviewInvitationService,
@@ -203,6 +208,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   return_to_sender: 'Paid twice by the sender: give the money back',
   fee_owed_back:
     'Fee was already transferred: correct the invoice / return the fee',
+  email_stuck: 'Payout e-mail may not have reached the client',
 };
 
 /**
@@ -223,6 +229,7 @@ export function taskCapability(
 
 /** Shown in the platform only; no staff e-mail when they open. */
 const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
+  'email_stuck',
   'invite_payout_customer',
   'confirmation_failed',
   'bank_change_hold',
@@ -488,6 +495,18 @@ export class PayoutEmailService {
       );
       return 0;
     });
+    try {
+      for (const { claim, ...stuck } of await stuckEmails(now))
+        if (
+          await this.openTask(
+            { claim, managerEmail: null },
+            { task: 'email_stuck', urgent: false, ...stuck }
+          )
+        )
+          tasks += 1;
+    } catch (error) {
+      logger.error('Payout e-mails: stuck check failed', toErrorMeta(error));
+    }
     return { cases: ids.length, emails, tasks };
   }
 
@@ -831,6 +850,20 @@ export class PayoutEmailService {
           if (causes.length) portalStopped.push({ releaseId: r.id, causes });
         }
 
+    // The law firm's own payment (SEPA, SWIFT, funding of the conversion).
+    const withdrawnSigned = [
+      ...(await stoppedByWithdrawal(
+        releases.filter(
+          (r) =>
+            r.status === 'signed' &&
+            !portalStopped.some((p) => p.releaseId === r.id) &&
+            (r.route === 'B'
+              ? !r.onwardTransferDate
+              : !transfers.get(r.id)?.completedOn)
+        )
+      )),
+    ];
+
     const contactPaused = isContactPaused(claim, today);
     const signingPaused = await OpsSettingsService.signingPaused();
 
@@ -892,6 +925,7 @@ export class PayoutEmailService {
         gated,
         dispatchByPortal,
         portalStopped,
+        withdrawnSigned,
         closed:
           claim.status === 'rejected' ||
           (claim.status === 'completed' &&

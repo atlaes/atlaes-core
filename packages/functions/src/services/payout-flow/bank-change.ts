@@ -476,6 +476,7 @@ export class BankChangeService {
       input.note,
       'Enter how you verified the request with the client'
     );
+    let version = 0;
     const reopened = await db.transaction(async (tx: any) => {
       const { release, claim, lines, holds, risk } = await lockRelease(
         tx,
@@ -554,11 +555,12 @@ export class BankChangeService {
           })),
         })
         .where(eq(payoutReleaseHolds.id, hold.id));
+      version = release.instructionVersion + 1;
       await tx
         .update(payoutReleases)
         .set({
           status: 'open',
-          instructionVersion: release.instructionVersion + 1,
+          instructionVersion: version,
           reopenedAt: now,
           oldReminders: false,
           zeDocumentNumber: null,
@@ -635,7 +637,11 @@ export class BankChangeService {
       return true;
     });
     if (reopened) {
-      await PayoutFlowService.notifyCanContinue(claimId);
+      await PayoutFlowService.notifyCanContinue(
+        claimId,
+        releaseId,
+        `reopen:${version}`
+      );
       await PayoutEmailService.run(claimId);
     }
     return { reopened };

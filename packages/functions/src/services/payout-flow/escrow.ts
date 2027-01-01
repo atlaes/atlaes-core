@@ -89,8 +89,10 @@ import {
 import {
   endedCauses,
   inviteDecisions,
+  stoppedByWithdrawal,
   withdrawalStops,
 } from '../payout-emails/ended-claim';
+import { assertDispatchAllowed } from './dispatch-check';
 import { confirmedDispatches } from '../summitfx-portal/confirmed';
 import type { EndedCause } from '../payout-emails/planner';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -896,6 +898,14 @@ export class PayoutEscrowService {
             409,
             'portal_only'
           );
+        // The portal checks both itself (summitfx-portal, dispatchProblem).
+        if (!input.portal && !input.duringHold)
+          await assertDispatchAllowed(
+            tx,
+            { id: r.id, account: state.account },
+            locked,
+            set.onwardCurrency ?? null
+          );
         if (
           !input.portal &&
           locked.onwardOn &&
@@ -1133,6 +1143,12 @@ export class PayoutEscrowService {
       throw new PayoutFlowError(
         'The transfer to the client is not recorded as sent yet.',
         409
+      );
+    if (row.status === 'pending')
+      throw new PayoutFlowError(
+        'The summary is being created at the moment. If it is not there in ten minutes, create it again.',
+        409,
+        'summary_pending'
       );
     if (row.status === 'failed')
       throw new PayoutFlowError(
@@ -1475,6 +1491,16 @@ export class PayoutEscrowService {
       clientTransfer(
         clientLines.filter((l) => l.payoutReleaseId === releaseId)
       );
+    const withdrawn = await stoppedByWithdrawal(
+      releases.filter(
+        (r) =>
+          r.status === 'open' ||
+          (r.status === 'signed' &&
+            (r.route === 'B'
+              ? !r.onwardTransferDate
+              : !transferOf(r.id)?.completedOn))
+      )
+    );
     const limit = dailyTransferLimitEur();
     const evidence = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
@@ -1611,6 +1637,12 @@ export class PayoutEscrowService {
               r.route === 'B' &&
               !r.onwardTransferDate &&
               (await withdrawalStops(claimId, r.id)),
+            // GPR: no dispatch is recorded before the firm's funding is.
+            waitsForFunding:
+              gated &&
+              r.route === 'B' &&
+              !r.onwardTransferDate &&
+              !transferOf(r.id)?.completedOn,
             hasReceipt: !!r.onwardReceiptDocumentId,
             expectedArrivalDate: r.expectedArrivalDate ?? null,
             receiptStatus: r.receiptStatus ?? null,
@@ -1702,6 +1734,8 @@ export class PayoutEscrowService {
           accountConfirmedAt: iso(r.accountConfirmedAt),
           method: payoutMethodView(claim, r),
           delay: activeDelay(r),
+          // An open contract withdrawal stops the payment; false once sent.
+          withdrawalOpen: withdrawn.has(r.id),
           priority: r.priorityRequestedAt
             ? { reason: r.priorityReason, at: iso(r.priorityRequestedAt) }
             : null,

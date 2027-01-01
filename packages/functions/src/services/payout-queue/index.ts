@@ -89,8 +89,17 @@ import {
 } from './current-accounts';
 import { fillMissingValues } from './fill-accounts';
 import { reportOverLimit } from './over-limit';
+import { reportDuringWithdrawal } from './refused-withdrawn';
 import { firmHoldReason, firmLineText } from './firm-text';
-import { lineWasReplaced, lockForTransfer } from './transfer-lock';
+import {
+  isTransferStopped,
+  lineWasReplaced,
+  lockForTransfer,
+} from './transfer-lock';
+import {
+  stoppedByWithdrawal,
+  withdrawalStops,
+} from '../payout-emails/ended-claim';
 import {
   PayoutOnHoldError,
   PayoutQueueError,
@@ -325,7 +334,13 @@ export class PayoutQueueService {
     }
     // ATLAES payout hold: same rule, no lines while it is set.
     // setPayoutHold queues the signed releases when the hold is cleared.
-    if (claim.payoutHoldAt || release.heldAt) {
+    // An open contract withdrawal stops it the same way; the queue creates
+    // the lines once that is settled.
+    if (
+      claim.payoutHoldAt ||
+      release.heldAt ||
+      (await withdrawalStops(claim.id, release.id))
+    ) {
       logger.info('Payout queue: release waits for the payout hold', {
         claimId: claim.id,
         releaseId,
@@ -373,7 +388,7 @@ export class PayoutQueueService {
       const now = await lockForTransfer(tx, release.id);
       if (
         !now.signed ||
-        now.held ||
+        isTransferStopped(now) ||
         now.instructionVersion !== release.instructionVersion
       )
         return null;
@@ -504,6 +519,7 @@ export class PayoutQueueService {
         .where(inArray(claimsTable.id, claimIds));
       const heldIds = releases.filter((r) => r.heldAt).map((r) => r.id);
       const replaced = await replacedSent(releases.map((r) => r.id));
+      const withdrawn = await stoppedByWithdrawal(releases);
       const holds = new Map(
         heldIds.length
           ? (
@@ -584,7 +600,8 @@ export class PayoutQueueService {
           !!claim?.payoutHoldAt ||
           !!r.heldAt ||
           !!r.assignmentStoppedAt ||
-          replaced.has(r.id);
+          replaced.has(r.id) ||
+          withdrawn.has(r.id);
         const inv =
           invoiceRows
             .filter((i) =>
@@ -842,7 +859,7 @@ export class PayoutQueueService {
         .limit(1);
       if (!target) throw new Error('Line not found');
       const state = await lockForTransfer(tx, target.payoutReleaseId);
-      if (state.held) throw new PayoutOnHoldError();
+      if (isTransferStopped(state)) throw new PayoutOnHoldError();
       if (!state.signed) throw new PayoutQueueError(TRANSFER_CHANGED);
       const lines = await tx
         .select()
@@ -1093,6 +1110,7 @@ export class PayoutQueueService {
         actorId: input.actorId,
         paidOn,
       });
+      await reportDuringWithdrawal(input, paidOn);
     } catch (error) {
       logger.error('[PayoutQueue] refused transfer not reported', {
         lineId: input.lineId,

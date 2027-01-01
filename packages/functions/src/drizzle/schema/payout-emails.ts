@@ -102,6 +102,8 @@ export const PAYOUT_TASK_KINDS = [
   'return_to_sender',
   // Taken off the case after the fee was transferred (wrong-assignment.ts).
   'fee_owed_back',
+  // An e-mail to the client was cut off while it was sent (stuck.ts).
+  'email_stuck',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

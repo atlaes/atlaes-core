@@ -157,7 +157,8 @@ export async function clientTransferView(
         onward: { expectedArrival: route === 'B' ? own : null },
         expectedArrival: route === 'B' ? null : own,
       },
-      timers
+      timers,
+      await OpsSettingsService.closures()
     );
   }
 

@@ -49,7 +49,7 @@ import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
 import { forbiddenMessage } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
 import { differingReleases, isMatchHeld, matchHeldNote } from './match-hold';
-import { auditLogs, documents, users } from '../../drizzle/schema/shared';
+import { auditLogs, documents } from '../../drizzle/schema/shared';
 import {
   claimDocuments,
   claimsTable,
@@ -110,18 +110,21 @@ import {
   type ZahlungserklaerungText,
 } from '../gpr-payout/zahlungserklaerung';
 import { PayoutEmailService } from '../payout-emails';
-import { endedCauses, inviteAnywayKey } from '../payout-emails/ended-claim';
+import {
+  causesToDecide,
+  endedCauses,
+  inviteAnywayKey,
+} from '../payout-emails/ended-claim';
 import { endedText } from '../payout-emails/planner';
 import { PAYOUT_TEMPLATE_VERSION } from '../payout-emails/templates';
 import {
   sendOpsClaimAttentionEmail,
   sendOpsLawFirmActivityEmail,
 } from '../email';
-import { gprReplyTo, mailBrandForClaim } from '../mail-brand';
+import { mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
 import { dailyTransferLimitEur } from '../payout-queue/config';
-import { sendClientUpdateEmail } from '../client-updates/emails/send';
-import { accountUrl, adminCaseUrl } from '../client-updates';
+import { adminCaseUrl } from '../client-updates';
 import { payoutFeeConfig, ROUTE_DISCLOSURE_VERSION } from './config';
 import { addPrior, type BookingTerms } from '../payout-customers/terms';
 import {
@@ -142,7 +145,6 @@ import {
 import {
   companyPayoutFirst,
   otherPayoutOf,
-  payoutLinkQuery,
   withOpenPayout,
   type OtherPayoutView,
 } from '../service-scope';
@@ -168,6 +170,7 @@ import {
 } from './additional-award';
 import { activeDelay, type PayoutDelay } from './confirmations';
 import type { ClientTransferView } from './transfer-view';
+import { sendCanContinue, sendDetailsUpdated } from './client-notices';
 import type { PayoutRouteCode } from './providers';
 import { ecbReferenceRate } from './ecb';
 import { buildQuote, illustrationDiffers, termsDiffer } from './quote';
@@ -195,7 +198,6 @@ import type { ReportDraftView, ReportView } from './decision-report';
 import { holderIsClient, reviewReasons } from './review-flags';
 import {
   autoMatchTarget,
-  isContactPaused,
   readinessGap,
   readinessGated,
   releaseOpenToClient,
@@ -2014,6 +2016,10 @@ export class PayoutFlowService {
    * ATLAES Admin (manager): the claim is rejected or withdrawn, and the
    * client is to be invited to this matched payout all the same. From here
    * on invitation, reminders and the unsigned follow-up run as usual.
+   *
+   * Also for a signed payout that the withdrawal stopped, and for
+   * CompanyPension, where only a withdrawal stops the payout: the firm gets
+   * the transfer (back).
    */
   static async inviteAnyway(
     releaseId: string,
@@ -2034,14 +2040,16 @@ export class PayoutFlowService {
       .limit(1);
     if (!found) throw new PayoutFlowError('Release not found', 404);
     const { claimId } = found;
-    const causes = await endedCauses(await this.getClaim(claimId), releaseId);
+    const claim = await this.getClaim(claimId);
+    const gated = readinessGated(claim);
+    const causes = await causesToDecide(claim, releaseId);
     if (!causes.length)
       throw new PayoutFlowError(
         'Nothing to decide: the claim is not rejected or withdrawn, or this was decided already',
         409
       );
     const now = new Date();
-    await db.transaction(async (tx: any) => {
+    const signed: boolean = await db.transaction(async (tx: any) => {
       await tx
         .select({ id: claimsTable.id })
         .from(claimsTable)
@@ -2055,9 +2063,9 @@ export class PayoutFlowService {
         .from(payoutReleases)
         .where(eq(payoutReleases.id, releaseId))
         .for('update');
-      if (r?.status !== 'open')
+      if (r?.status !== 'open' && r?.status !== 'signed')
         throw new PayoutFlowError('This release is no longer open', 409);
-      if (!r.matchedAt)
+      if (gated && r.status === 'open' && !r.matchedAt)
         throw new PayoutFlowError(
           'Match the decision to these funds first',
           409,
@@ -2104,8 +2112,20 @@ export class PayoutFlowService {
           )
         );
       await StaffTaskSources.payoutAlertsChanged(tx, claimId);
+      return r.status === 'signed';
     });
-    await this.invoiceMatched(releaseId, actor);
+    if (signed) {
+      // Signed or stopped before the firm got its transfers.
+      const { PayoutQueueService } = await import('../payout-queue');
+      await PayoutQueueService.onReleased(releaseId).catch((error) =>
+        // The firm's queue creates them when it is opened next.
+        logger.error('Payout: queueing after "Invite anyway" failed', {
+          claimId,
+          releaseId,
+          ...toErrorMeta(error),
+        })
+      );
+    } else if (gated) await this.invoiceMatched(releaseId, actor);
     await PayoutEmailService.run(claimId);
   }
 
@@ -3087,6 +3107,8 @@ export class PayoutFlowService {
     actor: Actor,
     seen?: string | null
   ): Promise<void> {
+    /** When the reviewed account was saved; null: no review was open. */
+    let reviewed: Date | null = null;
     const r: ReleaseRow = await db.transaction(async (tx: any) => {
       const [row] = await tx
         .select()
@@ -3094,6 +3116,8 @@ export class PayoutFlowService {
         .where(eq(payoutReleases.id, releaseId))
         .for('update');
       if (!row) throw new PayoutFlowError('Release not found', 404);
+      if (row.reviewRequired)
+        reviewed = row.accountConfirmedAt ?? row.updatedAt;
       if (
         seen !== undefined &&
         (row.accountConfirmedAt?.toISOString() ?? null) !== seen
@@ -3139,51 +3163,22 @@ export class PayoutFlowService {
         });
       }
       await PayoutEmailService.run(r.claimId);
-    } else if (r.status === 'open') {
-      await this.notifyCanContinue(r.claimId);
+    } else if (r.status === 'open' && reviewed) {
+      await this.notifyCanContinue(
+        r.claimId,
+        r.id,
+        `review:${(reviewed as Date).toISOString()}`
+      );
     }
   }
 
-  /** "We'll let you know when you can continue" (spec v1.5, 3a). */
-  static async notifyCanContinue(claimId: string): Promise<void> {
-    // The client could not sign; the payout reminders follow afterwards.
-    if (await OpsSettingsService.signingPaused()) return;
-    try {
-      const claim = await this.getClaim(claimId);
-      // As the reminders: they go on once the pause is over.
-      if (isContactPaused(claim, todayBerlin())) return;
-      const [u] = await db
-        .select({ email: users.email })
-        .from(users)
-        .where(eq(users.id, claim.userId))
-        .limit(1);
-      if (!u?.email) return;
-      const names = await OpsSettingsService.payoutSigner();
-      const button = {
-        label: 'Continue with your payout',
-        url: `${accountUrl()}/payout/release${await payoutLinkQuery(claim)}`,
-      };
-      // The spec promises this message but gives no text for it.
-      await sendClientUpdateEmail({
-        to: u.email,
-        subject: 'You can continue with your payout',
-        paragraphs: [
-          `Hi ${claim.firstName || 'there'},`,
-          'We have finished our check. You can now continue with your payout in your Germany Pension Refund account.',
-          // The renderer turns this line into the button.
-          `${button.label}: ${button.url}`,
-          `Best regards,\n${names.teamName}`,
-        ],
-        button,
-        fromName: names.senderName,
-        replyTo: gprReplyTo(mailBrandForClaim(claim)),
-      });
-    } catch (error) {
-      logger.error('Payout: continue notice failed', {
-        claimId,
-        ...toErrorMeta(error),
-      });
-    }
+  /** See client-notices.ts; `event` as there. */
+  static notifyCanContinue(
+    claimId: string,
+    releaseId: string,
+    event: string
+  ): Promise<void> {
+    return sendCanContinue(claimId, releaseId, event, returnUnchecked);
   }
 
   /**
@@ -3241,7 +3236,12 @@ export class PayoutFlowService {
       releaseId,
       ...destination,
     });
-    await this.notifyCanContinue(r.claimId);
+    // `updatedAt` as read before the save: two presses at once are one.
+    await this.notifyCanContinue(
+      r.claimId,
+      releaseId,
+      `destination:${r.updatedAt?.toISOString()}`
+    );
   }
 
   /**
@@ -3940,27 +3940,7 @@ export class PayoutFlowService {
     claim: ClaimRow,
     reasons: PayoutReviewReason[]
   ): Promise<void> {
-    const [u] = await db
-      .select({ email: users.email })
-      .from(users)
-      .where(eq(users.id, claim.userId))
-      .limit(1);
-    if (u?.email) {
-      const names = await OpsSettingsService.payoutSigner();
-      // Wording provisional (the brief names the notice but gives no text).
-      await sendClientUpdateEmail({
-        to: u.email,
-        subject: 'Your payout details were updated',
-        paragraphs: [
-          `Hi ${claim.firstName || 'there'},`,
-          'The bank details for your refund payout were just confirmed in your Germany Pension Refund account. Because they differ from the details we had on file, or the account is held by someone else or in another country, our team will review them before the transfer.',
-          'If you did not make this change, please reply to this e-mail straight away.',
-          `Best regards,\n${names.teamName}`,
-        ],
-        fromName: names.senderName,
-        replyTo: gprReplyTo(mailBrandForClaim(claim)),
-      });
-    }
+    await sendDetailsUpdated(claim);
     await sendOpsLawFirmActivityEmail({
       brand: mailBrandForClaim(claim),
       subject: `Payout details need review: ${claimantName(claim)}`,

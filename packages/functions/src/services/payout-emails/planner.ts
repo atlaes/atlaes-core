@@ -45,6 +45,7 @@ import type { FormalDeadline } from '../payout-flow/deadlines';
 import type { OlderPayout } from './older';
 import type { PayoutProduct, PayoutTemplate } from './templates';
 import {
+  businessDayN,
   NO_CLOSURES,
   businessDaysElapsed,
   type Closures,
@@ -52,7 +53,6 @@ import {
 import {
   addDays,
   diffDays,
-  isWorkingDay,
   nextWorkingDayOnOrAfter,
   type IsoDate,
 } from '../client-updates/schedule';
@@ -204,6 +204,11 @@ export interface PlannerCase {
    * rejected or withdrawn; only while the portal is on.
    */
   portalStopped?: { releaseId: string; causes: EndedCause[] }[];
+  /**
+   * Signed payouts, not fully sent, that an open contract withdrawal stops;
+   * every case type, without those in `portalStopped`.
+   */
+  withdrawnSigned?: string[];
   timers: PayoutTimers;
   /** Rejected, or finished without a payout here: nothing to chase. */
   closed?: boolean;
@@ -262,27 +267,29 @@ export type PlannedAction =
       escalate?: boolean;
     };
 
-export function addWorkingDays(date: IsoDate, n: number): IsoDate {
-  let d = date;
-  let left = n;
-  while (left > 0) {
-    d = addDays(d, 1);
-    if (isWorkingDay(d)) left -= 1;
-  }
-  return d;
-}
+/** Monday to Friday, without the days the company is closed (Settings). */
+export const addWorkingDays = (
+  date: IsoDate,
+  n: number,
+  closures: Closures
+): IsoDate => businessDayN(date, n, closures);
 
 /** Expected arrival at the client's bank, or null (E5 unscheduled). */
 export function expectedArrival(
   r: Pick<PlannerRelease, 'route' | 'expectedArrival' | 'clientLinePaidOn'> & {
     onward: Pick<PlannerRelease['onward'], 'expectedArrival'>;
   },
-  timers: PayoutTimers
+  timers: PayoutTimers,
+  closures: Closures
 ): IsoDate | null {
   if (r.route === 'B') return r.onward.expectedArrival;
   if (r.expectedArrival) return r.expectedArrival;
   if (r.clientLinePaidOn && timers.directArrivalWorkingDays !== null)
-    return addWorkingDays(r.clientLinePaidOn, timers.directArrivalWorkingDays);
+    return addWorkingDays(
+      r.clientLinePaidOn,
+      timers.directArrivalWorkingDays,
+      closures
+    );
   return null;
 }
 
@@ -439,12 +446,13 @@ function planSignedPayout(
       });
     return;
   }
-  const arrival = expectedArrival(r, c.timers);
+  const arrival = expectedArrival(r, c.timers, closures);
   if (
     arrival &&
     !r.completed &&
     (has(`E4:${r.id}`) || has(`E4D:${r.id}`)) &&
-    c.today >= addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays)
+    c.today >=
+      addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays, closures)
   )
     email('E5', `E5:${r.id}`, r.id, { inviteReview: false });
 }
@@ -772,6 +780,19 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       detail: `The payout is signed, but ${endedText(causes)}. SummitFX no longer sees it in the payment portal and must not send it. Decide what happens with the money. If the payout is to go on, settle the withdrawal or the rejection on the claim; SummitFX then sees it again.`,
     });
 
+  // Signed, and the law firm may not send it either.
+  for (const releaseId of c.withdrawnSigned ?? [])
+    out.push({
+      kind: 'task',
+      task: 'ended_claim_payout',
+      key: `ended_claim_payout:${releaseId}:signed:withdrawn`,
+      releaseId,
+      urgent: true,
+      inAppOnly: true,
+      detail:
+        'The payout is signed, but the client withdrew from the contract. The law firm sees it as on hold and nobody can record a payment. Settle the withdrawal on the claim, or let the payout go on: a manager can do that on the case under Escrow payout, with a reason.',
+    });
+
   // 7. Still no signature (GPR: day 21): one personal follow-up. GPR: not
   //    while the client could not sign or must not be contacted.
   if (
@@ -840,11 +861,16 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       );
       continue;
     }
-    const arrival = expectedArrival(r, t);
+    const arrival = expectedArrival(r, t, c.closures ?? NO_CLOSURES);
     if (
       arrival &&
       has(`E4:${r.id}`) &&
-      c.today >= addWorkingDays(arrival, t.arrivalCheckWorkingDays)
+      c.today >=
+        addWorkingDays(
+          arrival,
+          t.arrivalCheckWorkingDays,
+          c.closures ?? NO_CLOSURES
+        )
     ) {
       const inviteReview = !has(`REVIEWINV:${c.claimId}`);
       email('E5', `E5:${r.id}`, r.id, {
