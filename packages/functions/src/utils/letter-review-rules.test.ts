@@ -189,6 +189,22 @@ describe('notices', () => {
     ).toBe('The platform could not read this letter. Read the original.');
   });
 
+  it('says that a letter not read yet is tried again', () => {
+    const of = (checkRequired: boolean, error: string | null) =>
+      originalNotice({
+        translation: { status: 'waiting', error, checkRequired } as any,
+        original: null,
+        pages: [],
+      }).text;
+    expect(of(false, 'The letter could not be read')).toBe(
+      'The platform could not read this letter yet and tries again by itself. Read the original.'
+    );
+    expect(of(true, 'The letter could not be read')).toMatch(
+      /tries again by itself.*German reader can check the original now/
+    );
+    expect(of(false, null)).toBe('The letter is being read.');
+  });
+
   it('marks a deadline nobody confirmed', () => {
     const b = {
       deadline: '2027-01-15',

@@ -48,6 +48,7 @@ import { claimEndings } from './ended-by';
 import {
   addCalendarMonths,
   addDays,
+  clientDateOnOrBefore,
   formatLongDate,
   todayIso,
 } from './schedule';
@@ -621,7 +622,7 @@ describe('after a decision, before the payout invitation', () => {
     const all = await updates(id);
     expect(all.map((x) => x.status).sort()).toEqual(['cancelled', 'open']);
     expect(all.find((x) => x.status === 'open')!.dueDate).toBe(
-      addDays(today, 28)
+      clientDateOnOrBefore(addDays(today, 28))
     );
   });
 

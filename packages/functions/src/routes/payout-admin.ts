@@ -45,6 +45,8 @@
  *   POST  /tasks/:id/resolve              { note? }
  *   GET   /outstanding                    GPR: missing Bescheide and payments
  *   GET   /outstanding/count              of these, to act on today
+ *   GET   /outstanding/partial            GPR: part of the money, no task yet
+ *   POST  /outstanding/partial/:id/:releaseId/task
  *   POST  /outstanding/:id/follow-up      { key, action?, owner?, nextFollowUpOn? }
  *                                          (:id = claim); never resolves an item
  */
@@ -68,12 +70,17 @@ import {
   RefundDocumentsError,
   RefundDocumentsService,
 } from '../services/payout-flow/refund-documents';
+import {
+  followUpPartial,
+  partialPayments,
+} from '../services/partial-payment-list';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
 import { DecisionReportService } from '../services/payout-flow/decision-report';
 import {
   PayoutEmailService,
   PAYOUT_TASK_LABELS,
 } from '../services/payout-emails';
+import { listStuckEmails } from '../services/payout-emails/stuck';
 import { FundsService } from '../services/payout-queue/funds';
 import {
   OUTSIDE_CREDIT,
@@ -486,12 +493,16 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       note?: unknown;
       evidenceDocumentId?: unknown;
+      decisionId?: unknown;
     };
     const evidence = z
       .string()
       .uuid()
       .nullish()
       .safeParse(body.evidenceDocumentId);
+    const decision = z.string().uuid().nullish().safeParse(body.decisionId);
+    if (!decision.success)
+      return bad(c, { decisionId: 'Decision id required' });
     if (!evidence.success)
       return bad(c, { evidenceDocumentId: 'Document id required' });
     await PayoutFlowService.matchRelease(
@@ -499,6 +510,7 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
       {
         note: typeof body.note === 'string' ? body.note : null,
         evidenceDocumentId: evidence.data ?? null,
+        decisionId: decision.data ?? null,
         mayApproveDifference: can(
           await staffRoleOf(c),
           'money.approve_difference'
@@ -1030,6 +1042,15 @@ router.get('/tasks', async (c) => {
   }
 });
 
+// Payout e-mails "sending" for more than an hour: the page behind the task.
+router.get('/stuck-emails', async (c) => {
+  try {
+    return c.json({ success: true, ...(await listStuckEmails()) });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin stuck payout e-mails');
+  }
+});
+
 router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
   const parsed = z
     .object({ note: z.string().trim().max(2000).nullish() })
@@ -1041,7 +1062,7 @@ router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
         {
           success: false,
           error:
-            'This task closes when the missing item is matched. Record a follow-up under Outstanding documents.',
+            'This task closes when the missing item is matched. Record a follow-up under Claims → Missing funds or Bescheid.',
         },
         409
       );
@@ -1083,6 +1104,40 @@ router.get('/outstanding', async (c) => {
     return payoutFail(c, error, 'Admin outstanding refund documents');
   }
 });
+
+// Less arrived than the decision pays out, and no task follows the rest.
+router.get('/outstanding/partial', async (c) => {
+  try {
+    return c.json({ success: true, items: await partialPayments() });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin partial payments');
+  }
+});
+
+router.post(
+  '/outstanding/partial/:id/:releaseId/task',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    try {
+      const opened = await followUpPartial(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        actorOf(c).id
+      );
+      return opened
+        ? c.json({ success: true })
+        : c.json(
+            {
+              success: false,
+              error: 'This payment is no longer in the list. Please reload.',
+            },
+            409
+          );
+    } catch (error) {
+      return payoutFail(c, error, 'Admin partial payment task');
+    }
+  }
+);
 
 router.get('/outstanding/count', async (c) => {
   try {

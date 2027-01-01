@@ -19,6 +19,7 @@ import {
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { addFirmTask } from '../firm-task';
 import { sendGprMail } from '../client-mails/gpr-mail';
+import { updatesHeld } from '../client-updates/withdrawal-hold';
 import { hasPrivacyStop } from '../client-mails/privacy-stop';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -112,6 +113,9 @@ export async function sendReceiptMail(
         .for('update');
       const view = (await originalsOf([claim], tx)).get(claimId);
       if (!view?.needed || view.state !== 'received') return false;
+      // The client withdrew, and that is undecided: the daily run sends it
+      // once the withdrawal is recorded as not effective.
+      if (await updatesHeld(claimId, tx)) return false;
       const rows = await tx
         .update(paperOriginals)
         .set({

@@ -29,6 +29,7 @@ import { checksOf } from '../claim-checks';
 import { endedState, type EndedState } from '../claim-ended';
 import { ClientUpdatesService } from '../client-updates';
 import { claimCase } from '../client-updates/case-columns';
+import { a1002Stop } from './a1002';
 import { activeRequests } from '../client-requests/store';
 import { openCorrectionHold } from '../correction-hold-state';
 import { answeredRejections, filingsOf, type Filing } from '../filings';
@@ -313,20 +314,24 @@ async function toPrepare(
       out.push(`The full application needs: ${missing.join(', ')}`);
     if (await formOpen(claim, exec)) out.push(`Not yet: ${PREPARED_BY_HAND}`);
   }
-  // Compared with the day it goes out; again when the posting is recorded.
-  const a1002Goes =
-    !!row?.fullPackReason ||
-    files.some((f) => chosen.includes(f.id) && f.role === 'certified_id_form');
-  if (a1002Goes) {
-    const { a1002 } = await checksOf(claim, exec);
-    if (!a1002.basis)
-      out.push('Record the certification date of the A1002 first');
-    else if (a1002.tooOld)
-      out.push(
-        `The A1002 could be filed until ${a1002.validUntil}: a new one is needed`
-      );
-  }
   return out;
+}
+
+/** Before the release, and again each time the firm wants the file. */
+async function a1002Problem(
+  { claim, row }: Loaded,
+  files: EnclosureFile[],
+  exec: any
+): Promise<string[]> {
+  const goesAlong =
+    !!row?.fullPackReason ||
+    files.some(
+      (f) =>
+        (row?.documentIds ?? []).includes(f.id) &&
+        f.role === 'certified_id_form'
+    );
+  const stop = goesAlong && a1002Stop((await checksOf(claim, exec)).a1002);
+  return stop ? [stop] : [];
 }
 
 export async function blockedReasons(
@@ -360,9 +365,8 @@ export async function blockedReasons(
     out.push('Enter in the rejection when the waiting period ends');
   else if (r.resubmitFrom > on)
     out.push(`The waiting period ends on ${r.resubmitFrom}`);
-  return row?.state === 'released'
-    ? out
-    : [...out, ...(await toPrepare(l, files, exec))];
+  if (row?.state !== 'released') out.push(...(await toPrepare(l, files, exec)));
+  return [...out, ...(await a1002Problem(l, files, exec))];
 }
 
 /**

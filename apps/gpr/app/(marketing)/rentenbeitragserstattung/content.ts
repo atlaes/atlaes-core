@@ -2,16 +2,19 @@
  * `/rentenbeitragserstattung` — the German hub. Copy verbatim from
  * GPR_DraftC_Hub_Content_Handoff_2026-09-04.md v1.3.3 (7 Sep 2026), page
  * copy PASS (Sol review 3). German number formats as written in the handoff
- * (11.571,66 €, 9,75 %, 76,3 %); the quarterly values (Appendix A: M-04,
- * M-17, TM-01/M-12/M-19/M-20, M-15/M-16, M-14) are literal here because the
- * token store carries only the English renderings — every quarterly refresh
- * must touch this file (last: Q4 values of 25 Nov 2026, Stage C handoff). Links: www URLs as site paths, the de. URLs of the
- * handoff as the same-path pages of this platform (/download,
- * /refund-calculator, /pricing).
+ * (11.571,66 €, 9,75 %, 76,3 %). The quarterly values and the yearly
+ * ceilings come from `content/tokens.json` through `tDe()`, like on the
+ * English pages: a refresh changes them there only. What the text says in
+ * words ("mehr als drei Viertel", "drei Monaten") or uses in the worked
+ * example (9,3 %) stays typed; content.test.ts fails when the store says
+ * something else. Links: www URLs as site paths, the de. URLs of the handoff
+ * as the same-path pages of this platform (/download, /refund-calculator,
+ * /pricing).
  */
 import type { Block, FaqItem, RichText } from '@/content/types';
 import { EXTERNAL, FUNNEL_ENTRY } from '@/content/registries/links';
 import { ORG } from '@/content/site';
+import { tDe } from '@/content/tokens-de';
 
 export const PATH = '/rentenbeitragserstattung';
 
@@ -267,7 +270,7 @@ export const HUB_SECTIONS: HubSection[] = [
       { t: 'h3', x: 'Wie viel kommt zurück?' },
       {
         t: 'p',
-        x: 'Erstattet wird der Arbeitnehmeranteil Ihrer Pflichtbeiträge – seit 2018 sind das 9,3 % des Bruttogehalts bis zur monatlichen Beitragsbemessungsgrenze (8.450 € im Jahr 2026, 8.050 € im Jahr 2025); auf Gehalt oberhalb der Grenze wurden keine Beiträge einbehalten. Der Arbeitgeberanteil bleibt im System. Freiwillige Beiträge und Pflichtbeiträge von Selbstständigen werden gesetzlich nur zur Hälfte erstattet. Rechenbeispiel (vereinfacht): 36 Beitragsmonate seit 2018 mit 4.000 € Bruttogehalt ergeben 36 × 4.000 € × 9,3 % = 13.392 €. Hat die Rentenversicherung früher eine Leistung für Sie finanziert – etwa eine Rehabilitation –, sind nur die danach gezahlten Beiträge erstattungsfähig; die Erstattung löst trotzdem das gesamte Versicherungsverhältnis auf. Über unsere dokumentierten, abgeschlossenen und ausgezahlten Fälle über alle Nationalitäten hinweg lag die durchschnittliche Erstattung bei 11.351,19 € und der Median bei 9.601,78 € (Stand der Berechnung: 25. November 2026) – aktenkundig: abgeschlossene Erstattungen von 112 € bis über 77.000 €. Die Auszahlung erfolgt ohne deutschen Steuerabzug – das deutsche Recht stellt Beitragserstattungen steuerfrei; Ihr Wohnsitzland kann das anders behandeln, und Steuerberatung leisten wir nicht. Ihre eigene Zahl: Unser Erstattungsrechner (Rechner auf Englisch) rechnet mit dem tatsächlichen Arbeitnehmer-Beitragssatz und der Beitragsbemessungsgrenze jedes Jahres seit 1975 – einschließlich DM-Zeiten und der Ost-West-Unterschiede – statt mit einem pauschalen Prozentsatz; die Berechnung selbst läuft in Ihrem Browser.',
+        x: `Erstattet wird der Arbeitnehmeranteil Ihrer Pflichtbeiträge – seit 2018 sind das 9,3 % des Bruttogehalts bis zur monatlichen Beitragsbemessungsgrenze (${tDe('STAT-2026.ceiling2026')} im Jahr 2026, ${tDe('STAT-2026.ceiling2025')} im Jahr 2025); auf Gehalt oberhalb der Grenze wurden keine Beiträge einbehalten. Der Arbeitgeberanteil bleibt im System. Freiwillige Beiträge und Pflichtbeiträge von Selbstständigen werden gesetzlich nur zur Hälfte erstattet. Rechenbeispiel (vereinfacht): 36 Beitragsmonate seit 2018 mit 4.000 € Bruttogehalt ergeben 36 × 4.000 € × 9,3 % = 13.392 €. Hat die Rentenversicherung früher eine Leistung für Sie finanziert – etwa eine Rehabilitation –, sind nur die danach gezahlten Beiträge erstattungsfähig; die Erstattung löst trotzdem das gesamte Versicherungsverhältnis auf. Über unsere dokumentierten, abgeschlossenen und ausgezahlten Fälle über alle Nationalitäten hinweg lag die durchschnittliche Erstattung bei ${tDe('M-04.mean')} und der Median bei ${tDe('M-04.median')} (Stand der Berechnung: ${tDe('M-04.calculatedOn')}) – aktenkundig: abgeschlossene Erstattungen von ${tDe('M-17.low')} bis ${tDe('M-17.high')}. Die Auszahlung erfolgt ohne deutschen Steuerabzug – das deutsche Recht stellt Beitragserstattungen steuerfrei; Ihr Wohnsitzland kann das anders behandeln, und Steuerberatung leisten wir nicht. Ihre eigene Zahl: Unser Erstattungsrechner (Rechner auf Englisch) rechnet mit dem tatsächlichen Arbeitnehmer-Beitragssatz und der Beitragsbemessungsgrenze jedes Jahres seit 1975 – einschließlich DM-Zeiten und der Ost-West-Unterschiede – statt mit einem pauschalen Prozentsatz; die Berechnung selbst läuft in Ihrem Browser.`,
         sp: [{ k: 'a', x: 'Erstattungsrechner', href: CALCULATOR }],
       },
     ],
@@ -317,7 +320,7 @@ export const HUB_SECTIONS: HubSection[] = [
       },
       {
         t: 'p',
-        x: 'Wie lange es dauert. Mehr als drei Viertel unserer 300 zuletzt abgeschlossenen Erstattungen erreichten das Anderkonto unserer deutschen Partnerkanzlei innerhalb von drei Monaten – 234 von 300 (78,0 %) innerhalb von 90 Tagen nach vollständiger Einreichung, bei einem Median von 35 Tagen; 95,0 % erreichten es innerhalb von sechs Monaten (alle Daten und die Methodik, auf Englisch). Das sind unsere dokumentierten abgeschlossenen Fälle, keine Zusage für einen neuen Antrag: Die Dauer im Einzelfall variiert, das Tempo bestimmt der zuständige Rentenversicherungsträger. Das deutsche Recht kann ab dem siebten Kalendermonat nach Eingang eines vollständigen Antrags 4 % Zinsen pro Jahr vorsehen.',
+        x: `Wie lange es dauert. Mehr als drei Viertel unserer ${tDe('M-12.total')} zuletzt abgeschlossenen Erstattungen erreichten das Anderkonto unserer deutschen Partnerkanzlei innerhalb von drei Monaten – ${tDe('M-12.count')} von ${tDe('M-12.total')} (${tDe('M-12.pct')}) innerhalb von ${tDe('M-12.days')} Tagen nach vollständiger Einreichung, bei einem Median von ${tDe('M-19.medianDays')} Tagen; ${tDe('M-20.pct')} erreichten es innerhalb von sechs Monaten (alle Daten und die Methodik, auf Englisch). Das sind unsere dokumentierten abgeschlossenen Fälle, keine Zusage für einen neuen Antrag: Die Dauer im Einzelfall variiert, das Tempo bestimmt der zuständige Rentenversicherungsträger. Das deutsche Recht kann ab dem siebten Kalendermonat nach Eingang eines vollständigen Antrags 4 % Zinsen pro Jahr vorsehen.`,
         sp: [
           { k: 'b', x: 'Wie lange es dauert.' },
           { k: 'a', x: 'alle Daten und die Methodik', href: PROCESSING },
@@ -337,7 +340,7 @@ export const HUB_SECTIONS: HubSection[] = [
 
 /** Trust line in the service block (M-15/M-16 compact form, M-14). */
 export const HUB_TRUST: RichText = {
-  x: '4,98/5 auf ProvenExpert aus mehr als 1.380 Bewertungen · Unsere aktuell dokumentierten Fälle belegen mehr als 22 Millionen Euro erstattete Beiträge seit November 2022. Der Start dauert weniger als eine Minute.',
+  x: `${tDe('M-15.ratingExact')} auf ProvenExpert aus mehr als ${tDe('M-16.countFloor')} Bewertungen · Unsere aktuell dokumentierten Fälle belegen mehr als ${tDe('M-14.amount')} erstattete Beiträge seit ${tDe('M-14.since')}. Der Start dauert weniger als eine Minute.`,
   sp: [{ k: 'a', x: 'ProvenExpert', href: EXTERNAL.provenExpert }],
 };
 

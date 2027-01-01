@@ -4,7 +4,11 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { letterActions } from '@/lib/letter-queue-rules';
-import { handledBlock, waitingText } from '@/lib/letter-action-rules';
+import {
+  handledBlock,
+  officeDateNote,
+  waitingText,
+} from '@/lib/letter-action-rules';
 import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
@@ -409,6 +413,7 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
     l.letterType !== 'refund_decision' ||
     needsDecisionConfirmation(complete.error);
   const noText = l.reading?.blankPages ?? [];
+  const officeDate = officeDateNote(l.reading, formatDate);
   const filled =
     action === 'record_decision'
       ? (!blocked || overridden) &&
@@ -541,6 +546,16 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
             Logs the DRV request on the client-update case and drafts the update
             (E2A when the client must act, E2B when we answer from the file).
             You still review and send it on the claim page.
+          </p>
+          <p
+            className={`text-sm ${officeDate.unconfirmed ? 'text-amber-900' : 'text-gray-600'}`}
+          >
+            {officeDate.text}{' '}
+            {officeDate.unconfirmed && (
+              <Link href={`/letters/${l.id}`} className="font-medium underline">
+                Open the full-screen review
+              </Link>
+            )}
           </p>
           <Field label="What the DRV asks for" htmlFor={`ca-${l.id}`}>
             <textarea

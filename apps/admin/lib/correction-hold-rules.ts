@@ -6,6 +6,10 @@ import type {
 
 /** Texts and forms of the hold on the claim page. Pure, tested. */
 
+/** After a pack the firm has was discarded or one of its files replaced. */
+export const HELD_FOR_NEW_PACK =
+  'The law firm has downloaded the old pack, so the case is on hold. Ask the firm whether it was posted and record the answer under “Hold for a correction”. Nobody writes to the firm automatically.';
+
 /** What the firm sees and what staff do next, under an open hold. */
 export function holdStatus(state: CorrectionHoldState): {
   tone: 'warn' | 'bad';

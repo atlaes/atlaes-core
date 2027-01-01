@@ -136,7 +136,7 @@ async function makeClaim(
       lawFirmRef: 'AZ-1',
       reviewStatus: 'approved',
       lawFirmAssignedAt: new Date(),
-      lawFirmReleasedAt: new Date(),
+      lawFirmReleasedAt: new Date('2026-08-20T10:00:00Z'),
       submittedAt: new Date(),
       ...extra,
     })

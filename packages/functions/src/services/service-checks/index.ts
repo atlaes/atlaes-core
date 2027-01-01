@@ -13,7 +13,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  ne,
   sql,
 } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -63,6 +62,7 @@ import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 import { recordServiceEvent } from '../service-events';
 import { claimOf, employerFacts, refundFacts, type Exec } from './facts';
+import { hasOtherService, ownRefund } from './opportunity';
 import {
   factsFor,
   latestFinding,
@@ -346,11 +346,8 @@ async function quietStage(claim: Shown['claim']): Promise<boolean> {
 /** May this client be invited, and start a check from this claim, now? */
 async function mayAsk({ claim, ended }: Shown): Promise<boolean> {
   if (
-    resolveCaseType(claim) !== 'drv_refund' ||
-    // The employers on it are those of the late spouse.
-    claim.claimType === 'surviving_spouse' ||
+    !ownRefund(claim) ||
     (claim.status ?? 'draft') === 'draft' ||
-    claim.payoutOnly ||
     ended === 'withdrawn' ||
     ended === 'rejected'
   )
@@ -507,27 +504,6 @@ export async function otherRefundsFor(
       ? employerEmail({ name: nameOf(claim), employer: null })
       : null,
   };
-}
-
-/** A client with a company pension claim of their own is not invited. */
-async function hasOtherService(userId: string, claimId: string) {
-  const others = await db
-    .select({
-      caseType: claimsTable.caseType,
-      pensionType: claimsTable.pensionType,
-      applicationId: claimsTable.applicationId,
-    })
-    .from(claimsTable)
-    .where(
-      and(
-        eq(claimsTable.userId, userId),
-        ne(claimsTable.id, claimId),
-        ne(claimsTable.status, 'draft')
-      )
-    );
-  return others.some(
-    (o: (typeof others)[number]) => resolveCaseType(o) !== 'drv_refund'
-  );
 }
 
 export async function maybeLater(

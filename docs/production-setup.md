@@ -87,11 +87,11 @@ Staging's SST secrets (`sst secret set --stage staging`) are not visible to prod
    - deploys
    - applies the database migrations
    - prints the Wix CNAME
-   - smoke-tests the API, CORS, the three sites and the no-index header
+   - smoke-tests the API, CORS, the three sites and whether search engines are kept out (`scripts/gpr-indexing.sh`)
 
 ## 5. Switching GPR to the main domain later
 
-1. Set `GPR_DOMAIN=www.germanypensionrefund.com` and `GPR_ALLOW_INDEXING=true`, then deploy.
+1. Set `GPR_DOMAIN=www.germanypensionrefund.com` and `GPR_ALLOW_INDEXING=true`, then deploy. The workflow refuses `GPR_ALLOW_INDEXING=true` on any other host, and afterwards checks that the site is open to search engines.
 2. At Wix, point `www` at the CloudFront address and forward the apex to `www`.
 3. Check that the canonical and hreflang tags (`apps/gpr/content/registries/links.ts`) match.
 4. Submit the sitemap.

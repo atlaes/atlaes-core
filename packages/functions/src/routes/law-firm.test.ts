@@ -578,7 +578,7 @@ describe('Law firm portal routes', () => {
           lawFirmCaseState: 'downloaded',
           lawFirmRef: '12345-26',
           lawFirmAssignedAt: new Date(),
-          lawFirmReleasedAt: new Date(),
+          lawFirmReleasedAt: new Date('2026-08-20T10:00:00Z'),
           submissionPackS3Key: 'claims/test/submission-pack.pdf',
           ...overrides,
         });
@@ -998,7 +998,7 @@ describe('Law firm portal routes', () => {
           lawFirmId: firmA.id,
           lawFirmCaseState: 'downloaded',
           lawFirmAssignedAt: new Date(),
-          lawFirmReleasedAt: new Date(),
+          lawFirmReleasedAt: new Date('2026-08-20T10:00:00Z'),
           submissionPackS3Key: 'claims/test/submission-pack.pdf',
         });
       const event = (id: string, body: object) =>
@@ -1171,7 +1171,7 @@ describe('Law firm portal routes', () => {
         expect(refused.status).toBe(400);
         expect((await refused.json()).error).toMatch(/not released/);
         expect((await load(claim.id)).law_firm_submitted_at).toBeNull();
-        await release(new Date());
+        await release(new Date('2026-08-20T10:00:00Z'));
         expect((await post(claim.id, '2026-09-10')).status).toBe(200);
       });
 

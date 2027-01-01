@@ -88,6 +88,7 @@ import { MATCH_REASON_TEXT, type MatchReason } from './match';
 import { matchGprCredit, type GprMatch } from './gpr-match';
 import type { TermsForBooking } from '../payout-customers/terms';
 import { matchCandidates } from './gpr-candidates';
+import { draftPeople, unlessDraft } from './drafts';
 import type { DirectionQuestion } from './direction';
 import { checkFile, type FileSummary } from './confirm';
 import type { LayoutEffect } from './effect';
@@ -702,6 +703,7 @@ export class StatementImportService {
     const importId = imp.id;
     const firmId = imp.lawFirmId;
     const candidates = await matchCandidates(firmId);
+    const drafts = await draftPeople();
     const hashes = parsedRows.map((r) => statementLineHash(firmId, r));
     const uploadDay = todayBerlin(imp.createdAt ?? new Date());
     const booked = rowPeriod(
@@ -816,13 +818,15 @@ export class StatementImportService {
           if (nth <= (seen.get(hash) ?? 0)) status = 'duplicate';
           else {
             status = 'unmatched';
-            match = matchGprCredit(
-              {
-                reference: r.reference,
-                payer: r.payer,
-                amountCents: Math.round(r.amount * 100),
-              },
-              candidates
+            const credit = {
+              reference: r.reference,
+              payer: r.payer,
+              amountCents: Math.round(r.amount * 100),
+            };
+            match = unlessDraft(
+              matchGprCredit(credit, candidates),
+              credit,
+              drafts
             );
             suggestions = match.claimId ? [match.claimId] : match.suggestions;
             // Staff decide on a second one; nothing is booked for it.
@@ -909,9 +913,10 @@ export class StatementImportService {
   ): Promise<void> {
     let forStaff: string | null = null;
     try {
-      const now = matchGprCredit(
+      const now = unlessDraft(
+        matchGprCredit(creditOf(line), await matchCandidates(line.lawFirmId)),
         creditOf(line),
-        await matchCandidates(line.lawFirmId)
+        await draftPeople()
       );
       if (now.claimId !== line.claimId) {
         const hand = await this.handRecorded(line, line.claimId);
@@ -1228,10 +1233,15 @@ export class StatementImportService {
       !!actorId &&
       (await StaffRolesService.staffCan(actorId, 'money.approve_difference'));
     const candidates = await matchCandidates(firmId);
+    const drafts = await draftPeople();
     let booked = 0;
     for (const { line } of rows) {
       if (before.includes(line.id)) continue;
-      const found = matchGprCredit(creditOf(line), candidates);
+      const found = unlessDraft(
+        matchGprCredit(creditOf(line), candidates),
+        creditOf(line),
+        drafts
+      );
       if (!found.evidence) continue;
       const book =
         found.claimId &&

@@ -1384,7 +1384,9 @@ describe('a signature only stands on what the client signed', () => {
         await LawFirmService.listClaimsForFirm(firmId, { limit: 100 })
       ).claims.find((c) => c.id === id)!;
     const downloaded = async () => {
-      const id = await makeClaim({ lawFirmReleasedAt: new Date() });
+      const id = await makeClaim({
+        lawFirmReleasedAt: new Date('2026-12-10T10:00:00Z'),
+      });
       expect((await download(id))!.downloadUrl).toBeTruthy();
       return { id, key: (await claimOf(id)).submissionPackS3Key! };
     };
@@ -1437,8 +1439,24 @@ describe('a signature only stands on what the client signed', () => {
       expect((await tasks()).map((t) => t.status)).toEqual(['open']);
       await LawFirmService.resetSubmissionPack(id, who.manager.id, 'x');
       expect((await tasks()).map((t) => t.status)).toEqual(['done']);
+      // The firm had the pack: held until it answered and ATLAES approved.
+      const staff = { id: who.manager.id, role: 'manager' } as never;
+      const holdId = (await CorrectionHoldsService.state(id, staff)).open!.id;
+      await CorrectionHoldsService.answer(
+        id,
+        {
+          holdId,
+          answer: 'not_posted',
+          copiesSetAside: true,
+          note: 'By phone',
+        },
+        staff
+      );
+      await passChecks(id, who.manager.id);
+      await ClaimReviewService.approve(id, who.manager.id);
+      await CorrectionHoldsService.resume(id, { holdId }, staff);
       expect((await download(id))!.downloadUrl).toBeTruthy();
-      expect((await posted(id)).caseState).toBe('submitted');
+      expect((await posted(id, todayBerlin())).caseState).toBe('submitted');
     });
 
     it('a changed detail that only the unsigned pages print', async () => {
@@ -1504,7 +1522,7 @@ describe('a signature only stands on what the client signed', () => {
           {
             sender: 'Office',
             method: 'post',
-            date: new Date().toISOString().slice(0, 10),
+            date: todayBerlin(),
             ...more,
           }
         );

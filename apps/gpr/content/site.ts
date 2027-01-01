@@ -151,4 +151,7 @@ export const FOOTER_SOCIAL: FooterLink[] = [
   { label: 'Email', href: 'mailto:' + ORG.email },
 ];
 
-export const COPYRIGHT = '© 2026 Germany Pension Refund';
+/** Year of the build (BUILD_YEAR, next.config.js). */
+export const COPYRIGHT = `© ${
+  process.env.BUILD_YEAR || new Date().getFullYear()
+} Germany Pension Refund`;

@@ -3,6 +3,7 @@ import {
   cleanChecklist,
   fileFromConfirmDue,
   futureFileFrom,
+  isoToday,
   isReplaceableRole,
   minusMonths,
   releaseBlock,
@@ -98,6 +99,14 @@ describe('releaseBlock', () => {
         fileFrom: '2027-03-01',
       })
     ).toContain('2027-03-01');
+  });
+});
+
+describe('isoToday', () => {
+  it('is the day in Berlin, also in the hours after midnight', () => {
+    expect(isoToday(new Date('2027-01-31T22:59:00Z'))).toBe('2027-01-31');
+    expect(isoToday(new Date('2027-01-31T23:00:00Z'))).toBe('2027-02-01');
+    expect(isoToday(new Date('2026-07-31T22:30:00Z'))).toBe('2026-08-01');
   });
 });
 

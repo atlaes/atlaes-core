@@ -797,6 +797,27 @@ describe('with an official PDF', () => {
     await fill(requestId, 'mother', ['biological', 'foster', 'foster'], SOLE);
     await confirmAll(requestId);
     good(await accept(id));
+    // All were saved at one time. Whatever order the database has them in,
+    // the list and the e-mail name them in the same one.
+    const saved: any[] = await db
+      .select()
+      .from(clientTaskDocuments)
+      .where(eq(clientTaskDocuments.claimId, id));
+    expect(new Set(saved.map((x) => +x.createdAt)).size).toBe(1);
+    const names: string[][] = [];
+    for (const rows of [saved, [...saved].reverse()]) {
+      await db
+        .delete(clientTaskDocuments)
+        .where(eq(clientTaskDocuments.claimId, id));
+      for (const row of rows) await db.insert(clientTaskDocuments).values(row);
+      names.push((await offered(id)).map((c) => c.fileName));
+    }
+    expect(names[1]).toEqual(names[0]);
+    expect(names[0].slice(0, 3)).toEqual([
+      'V0800-version-1.pdf',
+      'V0805-child-2-version-1.pdf',
+      'V0805-child-3-version-1.pdf',
+    ]);
     const items = (await offered(id))
       .filter((c) => /^(V08|birth)/.test(c.label))
       .map(({ source, id: item, label }) => ({ source, id: item, label }));

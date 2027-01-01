@@ -31,7 +31,11 @@ import {
   TRANSFER_CHANGED,
 } from './errors';
 import { firmLineText } from './firm-text';
-import { lockForTransfer, type TransferState } from './transfer-lock';
+import {
+  isTransferStopped,
+  lockForTransfer,
+  type TransferState,
+} from './transfer-lock';
 
 /** What the person had on screen; refused if any of it has changed. */
 export interface SeenTransfer {
@@ -179,7 +183,8 @@ export async function saveTransfer(input: {
 
     // Before the other checks: whatever else is wrong with the entry, the
     // firm says that money left while it should not.
-    if (state.held && !input.duringHold) throw new PayoutOnHoldError();
+    if (isTransferStopped(state) && !input.duringHold)
+      throw new PayoutOnHoldError();
     if (!state.signed) throw new PayoutQueueError(TRANSFER_CHANGED);
     // v1.6 §2: an actual date from the signature through today (Berlin).
     assertSentDay(input.paidOn, signedDayFor(queued.kind, state));

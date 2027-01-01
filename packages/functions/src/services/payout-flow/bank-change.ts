@@ -37,6 +37,7 @@ import { users } from '../../drizzle/schema/shared';
 import { PayoutEmailService } from '../payout-emails';
 import { todayBerlin } from './deadlines';
 import { clientDueEur } from './due';
+import { rematchPending } from './match-hold';
 import { isStoppedByAssignment, readinessGated } from './readiness';
 import {
   doublePaymentRisk,
@@ -476,6 +477,7 @@ export class BankChangeService {
       input.note,
       'Enter how you verified the request with the client'
     );
+    let version = 0;
     const reopened = await db.transaction(async (tx: any) => {
       const { release, claim, lines, holds, risk } = await lockRelease(
         tx,
@@ -554,11 +556,12 @@ export class BankChangeService {
           })),
         })
         .where(eq(payoutReleaseHolds.id, hold.id));
+      version = release.instructionVersion + 1;
       await tx
         .update(payoutReleases)
         .set({
           status: 'open',
-          instructionVersion: release.instructionVersion + 1,
+          instructionVersion: version,
           reopenedAt: now,
           oldReminders: false,
           zeDocumentNumber: null,
@@ -635,7 +638,11 @@ export class BankChangeService {
       return true;
     });
     if (reopened) {
-      await PayoutFlowService.notifyCanContinue(claimId);
+      await PayoutFlowService.notifyCanContinue(
+        claimId,
+        releaseId,
+        `reopen:${version}`
+      );
       await PayoutEmailService.run(claimId);
     }
     return { reopened };
@@ -692,8 +699,12 @@ export class BankChangeService {
         await tx
           .update(payoutReleases)
           .set({
-            // Also stopped as a wrong assignment: that ends by itself.
-            heldAt: isStoppedByAssignment(release) ? release.heldAt : null,
+            // Also stopped as a wrong assignment, or to be matched again:
+            // that ends by itself.
+            heldAt:
+              isStoppedByAssignment(release) || rematchPending(release)
+                ? release.heldAt
+                : null,
             updatedAt: now,
           })
           .where(eq(payoutReleases.id, releaseId));

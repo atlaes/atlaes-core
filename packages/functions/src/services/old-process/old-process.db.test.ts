@@ -848,9 +848,10 @@ describe('a transfer SummitFX returns', () => {
     await arrive([[text(c), amount]]);
     const [r] = await live(c.id);
     await w.sign(c, r.id);
+    const { account } = await release(r.id);
     await db
       .update(payoutReleases)
-      .set({ route: 'B' })
+      .set({ route: 'B', account: { ...account!, currency: 'INR' } })
       .where(eq(payoutReleases.id, r.id));
     await db
       .update(payoutLines)
@@ -976,7 +977,12 @@ describe('free text of the old records', () => {
       .from(oldProcessPayments)
       .where(like(oldProcessPayments.reference, `${at}%`))
       .orderBy(oldProcessPayments.reference);
-    expect(JSON.stringify(rows)).not.toMatch(/3704|0532/);
+    // Ids and hashes are random and can contain these digits by chance.
+    expect(
+      JSON.stringify(
+        rows.map(({ id, dedupeHash, createdBy, ...texts }) => texts)
+      )
+    ).not.toMatch(/3704|0532/);
     expect(rows).toMatchObject([
       { vsnr: c.vsnr, lawFirmRef: null },
       { vsnr: null, lawFirmRef: expect.stringContaining(c.az) },

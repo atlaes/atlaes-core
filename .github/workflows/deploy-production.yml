@@ -75,6 +75,7 @@ jobs:
           LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
           LETTERSHOP_API_KEY: ${{ secrets.LETTERSHOP_API_KEY }}
           NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+          GPR_ALLOW_INDEXING: ${{ vars.GPR_ALLOW_INDEXING }}
         run: |
           missing=0
           for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
@@ -87,6 +88,8 @@ jobs:
               missing=1
             fi
           done
+          # Search engines may only list the public host, never the test host.
+          bash scripts/gpr-indexing.sh config || missing=1
           [ "$missing" = 0 ] || exit 1
 
           account=$(aws sts get-caller-identity --query Account --output text)
@@ -279,6 +282,8 @@ jobs:
       # test (sign-in mail, OCR, a real Checkout, next-morning cron logs) is
       # manual; see docs/production-env-checklist-2026-12-02.md.
       - name: Smoke test
+        env:
+          GPR_ALLOW_INDEXING: ${{ vars.GPR_ALLOW_INDEXING }}
         run: |
           fail=0
           check() { if [ "$2" = "$3" ]; then echo "ok   $1 ($2)"; else echo "::error::$1: expected $3, got $2"; fail=1; fi; }
@@ -311,8 +316,7 @@ jobs:
             check "$url loads" "$code" 200
           done
 
-          if [ "${{ vars.GPR_ALLOW_INDEXING }}" != "true" ]; then
-            robots=$(curl -s $CURL_GPR -o /dev/null -D - "$GPR/" | grep -ci '^x-robots-tag: noindex' || true)
-            check "GPR site not indexed (test phase)" "$robots" 1
-          fi
+          # Hidden from search engines in the test phase, open once
+          # GPR_ALLOW_INDEXING is true.
+          bash scripts/gpr-indexing.sh smoke || fail=1
           exit $fail

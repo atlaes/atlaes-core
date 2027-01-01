@@ -51,6 +51,7 @@ import {
   recordClaimEvent,
   type ClaimEntry,
 } from './service-events';
+import { recordOpportunity } from './service-checks/opportunity';
 import { employerPatch, employersOf } from '../utils/employers';
 import { closeRequests } from './client-requests/store';
 import {
@@ -1968,6 +1969,7 @@ export class ClaimsApplicationService {
           },
           tx
         );
+        await recordOpportunity(updatedClaim, submittedAt, tx);
 
         if (current.caseType === 'drv_refund') {
           await syncUploadTask(tx, claimId, {
@@ -2822,6 +2824,7 @@ export class ClaimsApplicationService {
       // is replaced, as when the firm changes it (setFirmReference).
       let newReference = false;
       let clearedPack: string | null = null;
+      let heldPack: typeof claimsTable.$inferSelect | null = null;
 
       const result = await db.transaction(async (tx: any) => {
         // Decided under the lock: the firm may post or download meanwhile.
@@ -2847,6 +2850,17 @@ export class ClaimsApplicationService {
           (locked.lawFirmRef ?? null) !== lawFirmRef;
         if (routeChanged || newReference) {
           clearedPack = locked.submissionPackS3Key;
+          // The firm must not post the copy with the old number.
+          if (newReference) {
+            const { CorrectionHoldsService } =
+              await import('./correction-holds');
+            heldPack = await CorrectionHoldsService.holdForNewPack(
+              tx,
+              claimId,
+              'The Aktenzeichen was changed by ATLAES',
+              adminUserId
+            );
+          }
           await PackVersionsService.lockCurrent(tx, claimId);
           await PackVersionsService.supersede(tx, claimId, {
             reason: routeChanged ? 'route_changed' : 'reference_changed',
@@ -2971,6 +2985,8 @@ export class ClaimsApplicationService {
       // never be assigned. Lazy import: the law-firm service imports this
       // module.
       const { LawFirmService } = await import('./law-firm');
+      if (heldPack)
+        await LawFirmService.notifyOpsOfCaseUpdate(heldPack, 'stopped');
       if (input.handlingRoute === 'law_firm' && !claim.lawFirmId) {
         await LawFirmService.assignClaimToDefaultFirm(claimId, adminUserId);
       } else if (

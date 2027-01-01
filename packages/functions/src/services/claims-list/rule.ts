@@ -481,7 +481,14 @@ function atFirm(f: ClaimFacts, what?: string): Placement | null {
   );
 }
 
-/** What the client owes, or what came back and has to be checked. */
+/** The name of the A1002 in `missingPapers`. */
+export const A1002_PAPER = 'A1002 (identity confirmation)';
+
+/**
+ * What the client owes, or what came back and has to be checked. The words
+ * are those of `documentStatus` (utils/client-reminder-rules.ts). Not asked
+ * before the identity step is open: the callers look at `identity` first.
+ */
 function owed(f: ClaimFacts): Placement | null {
   const open = f.requests.filter((r) => r.state === 'open');
   const names = [...f.missingPapers, ...open.map((r) => r.title)];
@@ -493,7 +500,14 @@ function owed(f: ClaimFacts): Placement | null {
       ...(names.length ? names : ['The client has to correct something'])
     );
   if (names.length)
-    return at('preparation', 'Documents needed', 'client', ...names);
+    return at(
+      'preparation',
+      names.every((n) => n === A1002_PAPER)
+        ? 'Identity confirmation pending'
+        : 'Documents needed',
+      'client',
+      ...names
+    );
   const back = f.requests.filter((r) => r.state === 'received');
   return back.length
     ? at(

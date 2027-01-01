@@ -83,6 +83,13 @@ export type DeadlineAlert =
   /** Monitoring of this deadline is over. */
   | 'closed';
 
+/** The filed objection was withdrawn (services/objections/withdrawn.ts). */
+export interface WithdrawnObjection {
+  on: IsoDate;
+  /** False: recorded before withdrawals brought the alarm back. */
+  watched: boolean;
+}
+
 export function deadlineAlert(
   r: {
     state: string;
@@ -90,14 +97,20 @@ export function deadlineAlert(
     objectionDeadline: IsoDate | null;
     deadlineVerifiedAt: Date | null;
   },
-  today: IsoDate
+  today: IsoDate,
+  withdrawn: WithdrawnObjection | null = null
 ): DeadlineAlert {
-  if (
-    r.state === 'dismissed' ||
-    r.disposition === 'no_objection' ||
-    r.disposition === 'objection_submitted'
-  )
+  if (r.state === 'dismissed' || r.disposition === 'no_objection')
     return 'closed';
+  const verified = !!r.objectionDeadline && !!r.deadlineVerifiedAt;
+  // Withdrawn while the deadline ran: it is open again until a new choice.
+  // An old withdrawal: only if there is still time to file.
+  const openAgain =
+    !!withdrawn &&
+    (withdrawn.watched
+      ? !verified || r.objectionDeadline! >= withdrawn.on
+      : verified && r.objectionDeadline! >= today);
+  if (r.disposition === 'objection_submitted' && !openAgain) return 'closed';
   if (!r.objectionDeadline || !r.deadlineVerifiedAt) return 'unverified';
   if (r.objectionDeadline < today) return 'passed';
   return r.objectionDeadline <= addDaysIso(today, DEADLINE_ALERT_DAYS)

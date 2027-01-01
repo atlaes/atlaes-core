@@ -7,7 +7,9 @@
  * correction: East-German months up to and including June 1990 are excluded
  * (Rule Sheet § 6), not only those before January 1990.
  *
- * Maintenance: add a row each January from the ATLAES master sheet.
+ * Maintenance: add a row to PERIODS each January from the ATLAES master
+ * sheet. That is the only place to change. Until then the months of the new
+ * year count with the last row's values, and the small print says so.
  */
 import { monthIndex, type YearMonth } from '@/lib/eligibility-rules';
 
@@ -90,6 +92,10 @@ export const FIRST_TABLE_YEAR = PERIODS[0][0];
 
 export type Region = 'west' | 'east';
 
+/** Last month of the table; later months use its last row. */
+const LAST_ROW = PERIODS[PERIODS.length - 1];
+const TABLE_END = monthIndex({ year: LAST_ROW[2], month: LAST_ROW[3] });
+
 /** East months up to and including this one are not refundable. */
 const EAST_CUTOFF: YearMonth = { year: 1990, month: 6 };
 const EURO_START: YearMonth = { year: 2002, month: 1 };
@@ -105,6 +111,7 @@ export function salaryInDm(last: YearMonth): boolean {
 }
 
 function rowFor(idx: number): PeriodRow | null {
+  if (idx > TABLE_END) return LAST_ROW;
   for (const r of PERIODS) {
     const s = monthIndex({ year: r[0], month: r[1] });
     const e = monthIndex({ year: r[2], month: r[3] });
@@ -135,6 +142,8 @@ export interface Estimate {
   scaled: boolean;
   /** East months through June 1990 that were left out. */
   skippedEast: number;
+  /** Years after the table, counted with its last year's values. */
+  estimatedYears: number[];
   /** The period starts before 2002. */
   pre2002: boolean;
   /** The salary was entered in DM. */
@@ -156,7 +165,7 @@ export function estimateRefund(input: EstimateInput): Estimate {
   let skippedEast = 0;
   for (let i = monthIndex(first); i <= monthIndex(last); i++) {
     const row = rowFor(i);
-    if (!row) continue; // outside the table
+    if (!row) continue; // before the table
     const [, , , , rate, capWest, capEast, currency] = row;
     let cap = capWest;
     if (region === 'east') {
@@ -171,6 +180,11 @@ export function estimateRefund(input: EstimateInput): Estimate {
     counted++;
   }
 
+  const estimatedYears: number[] = [];
+  for (let y = Math.max(LAST_ROW[2] + 1, first.year); y <= last.year; y++) {
+    estimatedYears.push(y);
+  }
+
   const months = Math.min(Math.max(1, Math.floor(input.months)), span || 1);
   const scaled = span > 0 && months < span;
   if (scaled) total = (total * months) / span;
@@ -183,6 +197,7 @@ export function estimateRefund(input: EstimateInput): Estimate {
     months,
     scaled,
     skippedEast,
+    estimatedYears,
     pre2002: monthIndex(first) < monthIndex(EURO_START),
     dmEntry,
     incomeEur,
@@ -199,6 +214,12 @@ export function estimateNotes(e: Estimate): string[] {
   const notes = [
     `Based on ${e.shownMonths} contribution months at the statutory employee rate and monthly ceiling of each year. The employer's share is never refunded and is not part of this number.`,
   ];
+  if (e.estimatedYears.length > 0) {
+    const years = e.estimatedYears.join(' and ');
+    notes.push(
+      `This calculator does not have the contribution figures for ${years} yet. Months in ${years} are estimated with the ${LAST_ROW[2]} values.`
+    );
+  }
   if (e.scaled) {
     notes.push(
       `You entered ${e.months} contribution months across a ${e.span}-month period, so the estimate assumes those months were spread evenly.`

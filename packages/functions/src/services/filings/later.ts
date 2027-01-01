@@ -33,8 +33,10 @@ import {
 import { auditLogs } from '../../drizzle/schema/shared';
 import { ClientUpdatesService } from '../client-updates';
 import {
+  caseWithWithdrawal,
   claimCase,
   DEFAULT_COMMUNICATION_OWNER,
+  heldByWithdrawal,
   OFFICE_REJECTION_STOP,
   updatesOff,
   type ClaimCaseRow,
@@ -104,7 +106,7 @@ const nextSteps = (ids: string[]) => ids.map((id) => `rejection_next:${id}`);
 
 const loadCase = async (claimId: string): Promise<ClaimCaseRow> => {
   const [row] = await db
-    .select()
+    .select(caseWithWithdrawal)
     .from(claimCase)
     .where(eq(claimCase.id, claimId));
   if (!row) throw new StaffTaskError('Claim not found', 404);
@@ -216,10 +218,12 @@ async function schedule(
     starts,
     leavesOpen,
     nextClientUpdateDue,
-    draft: await ClientUpdatesService.refiledDraft(
-      { ...row, submissionDate: filedOn, nextClientUpdateDue },
-      filedOn
-    ),
+    draft: heldByWithdrawal(row)
+      ? null
+      : await ClientUpdatesService.refiledDraft(
+          { ...row, submissionDate: filedOn, nextClientUpdateDue },
+          filedOn
+        ),
   };
 }
 

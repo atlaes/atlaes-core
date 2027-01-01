@@ -248,7 +248,7 @@ export async function replaceClaimDocument(
   claimId: string,
   file: File,
   role: string
-): Promise<{ review: ReviewState; packReset: boolean }> {
+): Promise<{ review: ReviewState; packReset: boolean; held: boolean }> {
   const form = new FormData();
   form.append('file', file);
   form.append('role', role);
@@ -263,11 +263,11 @@ export async function replaceClaimDocument(
 export async function resetFirmPack(
   claimId: string,
   reason: string
-): Promise<ReviewState> {
+): Promise<{ review: ReviewState; held: boolean }> {
   const { data } = await apiClient.post(`${base(claimId)}/reset-pack`, {
     reason,
   });
-  return data.review;
+  return data;
 }
 
 /** The firm's pack stamped PREVIEW, as an object URL for the viewer. */

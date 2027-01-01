@@ -28,6 +28,10 @@ export const BLOCKING_OBJECTIONS: Partial<Record<Disposition, string>> = {
     'Whether to object is still under review: decide that in the rejection first',
 };
 
+/** Nobody has chosen: it holds the application like "under review". */
+export const NOT_CHOSEN =
+  'Nobody has decided yet whether to object: choose that in the rejection first';
+
 /**
  * How a filed objection ended, when that still keeps the application from
  * being filed again. Only one without success leaves the way free; "other"
@@ -59,7 +63,9 @@ export function objectionBlocks(
     objection.outcome
   )
     return BLOCKING_OUTCOMES[objection.outcome];
-  return (r.disposition && BLOCKING_OBJECTIONS[r.disposition]) || null;
+  return r.disposition
+    ? (BLOCKING_OBJECTIONS[r.disposition] ?? null)
+    : NOT_CHOSEN;
 }
 
 export const blockingObjection = async (

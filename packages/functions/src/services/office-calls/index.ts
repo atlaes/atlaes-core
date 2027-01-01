@@ -19,7 +19,9 @@ import { can } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import {
   claimCase,
+  caseWithWithdrawal,
   heldAtFirm,
+  heldByWithdrawal,
   isClientUpdateCase,
   isClosedCase,
   updatesOff,
@@ -138,7 +140,7 @@ const OWN_CALL_HOURS = 24;
 
 async function caseRow(claimId: string): Promise<ClaimCaseRow> {
   const [row] = await db
-    .select()
+    .select(caseWithWithdrawal)
     .from(claimCase)
     .where(eq(claimCase.id, claimId))
     .limit(1);
@@ -320,7 +322,7 @@ export class OfficeCallsService {
     const promised =
       updatesOff(row) || row.clientUpdateStoppedAt
         ? openPromiseOf(row)
-        : heldAtFirm(row)
+        : heldAtFirm(row) || heldByWithdrawal(row)
           ? null
           : row.nextClientUpdateDue;
     // The request the client has to answer first, by the client's own date.
@@ -443,7 +445,7 @@ export class OfficeCallsService {
       communicationOwner: row.communicationOwner || DEFAULT_COMMUNICATION_OWNER,
       promisedUpdate: updatesOff(row)
         ? openPromiseOf(row)
-        : heldAtFirm(row)
+        : heldAtFirm(row) || heldByWithdrawal(row)
           ? null
           : row.nextClientUpdateDue,
       clientUpdates: !updatesOff(row),

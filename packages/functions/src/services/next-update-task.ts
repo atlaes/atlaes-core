@@ -8,7 +8,11 @@
 import { and, eq, like } from 'drizzle-orm';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../utils/staff-tasks';
-import { claimCase, noNextUpdate } from './client-updates/case-columns';
+import {
+  caseWithWithdrawal,
+  claimCase,
+  noNextUpdate,
+} from './client-updates/case-columns';
 import { clientServiceOwner } from './office-calls/client-proposal';
 import { OpsSettingsService } from './ops-settings';
 import { todayBerlin } from './payout-flow/deadlines';
@@ -42,7 +46,7 @@ export async function askForNextUpdate(
   actorId: string | null
 ): Promise<void> {
   const [row] = await tx
-    .select()
+    .select(caseWithWithdrawal)
     .from(claimCase)
     .where(eq(claimCase.id, claimId));
   // Stopped: also while a rejection is worked on, which has its own task.

@@ -168,7 +168,7 @@ async function lockHold(
 async function record(
   tx: any,
   claim: ClaimRow,
-  actorId: string,
+  actorId: string | null,
   action: string,
   details: Record<string, unknown>
 ): Promise<void> {
@@ -392,7 +392,7 @@ export class CorrectionHoldsService {
     tx: any,
     claim: ClaimRow,
     reason: string,
-    actorId: string
+    actorId: string | null
   ): Promise<{ hold: CorrectionHoldRow; stopped: boolean }> {
     const claimId = claim.id;
     const posted = !!claim.lawFirmSubmittedAt;
@@ -479,6 +479,36 @@ export class CorrectionHoldsService {
     });
     if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
     return !!held;
+  }
+
+  /**
+   * What is in a pack the firm has changes: held first, in the caller's
+   * transaction, so that the old copy is not posted. Null when there is
+   * nothing to hold: another service, no copy at the firm, held already, or
+   * posted. Who calls it: routes/firm-pack-replaced.db.test.ts.
+   */
+  static async holdForNewPack(
+    tx: any,
+    claimId: string,
+    reason: string,
+    actorId: string | null
+  ): Promise<ClaimRow | null> {
+    const [claim]: ClaimRow[] = await tx
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .for('update');
+    if (
+      !claim ||
+      resolveCaseType(claim) !== 'drv_refund' ||
+      !holdable(claim) ||
+      (await isPosted(claim, tx)) ||
+      (await openCorrectionHold(claimId, tx)) ||
+      !(await firmHasCopies(claimId, tx))
+    )
+      return null;
+    await this.openIn(tx, claim, reason, actorId);
+    return claim;
   }
 
   /**

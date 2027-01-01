@@ -37,8 +37,9 @@ import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
 import { RejectionDraftRows, useRejectionDrafts } from '@/components/RejectionDraftRows';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
-import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
+import { emptyPromise, promiseAfterLoad, promiseView, updateHold } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
+import { NextStepFields } from '@/components/NextStepFields';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { FollowUpOverride, NewsBox } from '@/components/SendAnswers';
 import { keepTyped, needsEvidenceCheck, newsAnswer, newsTick, outdatedKey, outdatedNote, setAsideBecause, type NewsTick } from '@/lib/client-update-rules';
@@ -229,6 +230,10 @@ function DraftTask({
     mutationFn: () => updateTaskDraft(task.id, typed),
     onSuccess: onChanged,
   });
+  const putStep = useMutation({
+    mutationFn: (nextStep: { what: string; date: string }) => updateTaskDraft(task.id, { ...(dirty ? typed : { seenVersion: loaded.version }), nextStep }),
+    onSuccess: () => { replace.current = true; onChanged(); },
+  });
   const old = isOldDeadlineDraft(task);
   const [deadline, setDeadline] = useState('');
   const putDeadline = useMutation({
@@ -334,6 +339,8 @@ function DraftTask({
           {putDeadline.isError && <ErrorText error={putDeadline.error} fallback="Could not change the date" />}
         </div>
       )}
+      <NextStepFields task={task} today={todayBerlin()} pending={putStep.isPending} disabled={newer} onSave={(s) => putStep.mutate(s)} />
+      {putStep.isError && <ErrorText error={putStep.error} fallback="Could not save the next step" />}
       <PromisedDate
         id={`task-promised-${task.id}`}
         subject={subject}
@@ -346,7 +353,7 @@ function DraftTask({
       />
       <NewsBox tick={news} text={body} onChange={setNews} />
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate(undefined)}>
+        <Button variant="primary" size="sm" disabled={send.isPending || !!data.case.withdrawalHeld || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate(undefined)}>
           <Send className="h-3.5 w-3.5" />
           {send.isPending ? 'Sending…' : 'Send to client'}
         </Button>
@@ -461,13 +468,22 @@ export function ClientEmailsCard({
       ) : data ? (
         <>
           <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-            <div><dt className="inline text-gray-500">Next update due </dt><dd className="inline text-gray-900">{data.case.heldAtFirm ? HELD_AT_FIRM : formatDate(data.case.nextClientUpdateDue)}</dd></div>
+            <div><dt className="inline text-gray-500">Next update due </dt><dd className="inline text-gray-900">{updateHold(data.case) ?? formatDate(data.case.nextClientUpdateDue)}</dd></div>
             <div><dt className="inline text-gray-500">Last update sent </dt><dd className="inline text-gray-900">{formatDate(data.case.lastClientUpdateSent)}</dd></div>
             <div><dt className="inline text-gray-500">Owner </dt><dd className="inline text-gray-900">{data.case.communicationOwner}</dd></div>
             {data.case.sequenceStoppedAt && (
               <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{stopText(data.case.sequenceStopReason)}</StatusDot></div>
             )}
           </dl>
+          {!!data.case.newsWaiting?.length && (
+            <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p className="font-medium">News from the pension office is waiting because of the withdrawal. The client has not been told.</p>
+              <ul className="list-disc pl-5">
+                {data.case.newsWaiting.map((n, i) => <li key={i}>{formatDate(n.date)}: {n.outcome}</li>)}
+              </ul>
+              <p>A draft is prepared when a manager records the withdrawal as not effective.</p>
+            </div>
+          )}
           <ContactTakeover claimId={claimId} onChanged={refreshCase} />
           {data.case.openPromise && (
             <OpenPromise claimId={data.case.claimId} date={data.case.openPromise} onChanged={refreshCase} />
@@ -492,7 +508,7 @@ export function ClientEmailsCard({
                   t.kind === 'senior_review' ? (
                     <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} decided={!!data.case.decisionReceivedAt} onChanged={refreshCase} />
                   ) : (
-                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt || !!data.case.heldAtFirm }} onChanged={refreshCase} />
+                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt || !!updateHold(data.case) }} onChanged={refreshCase} />
                   )
                 )}
               </ul>

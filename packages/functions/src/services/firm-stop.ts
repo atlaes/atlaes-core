@@ -53,7 +53,7 @@ export async function holdBackFromFirm(
   claimId: string,
   why: {
     reason: string;
-    actorId: string;
+    actorId: string | null;
     /**
      * A correction: the firm keeps the case, also without a download, and
      * the caller records the hold.
@@ -140,7 +140,7 @@ export async function holdBackFromFirm(
 async function holdStopped(
   tx: any,
   claimId: string,
-  why: { reason: string; actorId: string }
+  why: { reason: string; actorId: string | null }
 ): Promise<void> {
   if (await openCorrectionHold(claimId, tx)) return;
   const last = await PackVersionsService.lastDownloaded(tx, claimId);

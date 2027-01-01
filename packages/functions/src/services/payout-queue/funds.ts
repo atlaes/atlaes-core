@@ -52,6 +52,7 @@ import {
   splitReceivedFunds,
 } from '../payout-flow';
 import { awardState } from '../payout-flow/additional-award';
+import { latestFirst } from '../payout-flow/decision-order';
 import { readinessGated } from '../payout-flow/readiness';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { lockedTerms, needsTermsCheck } from '../payout-customers/gate';
@@ -159,7 +160,7 @@ export class FundsService {
       terms
     );
 
-    const [decision] = await db
+    const onFile = await db
       .select()
       .from(payoutDecisions)
       .where(
@@ -168,8 +169,8 @@ export class FundsService {
           ne(payoutDecisions.source, UPLOAD_REJECTED)
         )
       )
-      .orderBy(desc(payoutDecisions.createdAt))
-      .limit(1);
+      .orderBy(desc(payoutDecisions.createdAt));
+    const [decision] = readinessGated(claim) ? latestFirst(onFile) : onFile;
     const decisionAmount =
       decision?.refundAmountEur != null
         ? Number(decision.refundAmountEur)

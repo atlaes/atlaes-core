@@ -119,7 +119,9 @@ async function approved(
   for (const r of rows)
     if (r.subjectId !== user.id || r.class !== 'account_data')
       await RetentionService.setAside(r.id, 'Not in this test', manager);
-  await RetentionService.approve(batchId, { expected: 1 }, manager);
+  const { eligibleIds } = await RetentionService.batch(batchId);
+  expect(eligibleIds).toHaveLength(1);
+  await RetentionService.approve(batchId, { expected: eligibleIds! }, manager);
   const item = rows.find(
     (r: any) => r.subjectId === user.id && r.class === 'account_data'
   )!;

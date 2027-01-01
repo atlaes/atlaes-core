@@ -66,6 +66,10 @@ export const MOVE_LINES: Record<string, LineText> = {
     label: 'Turkish citizens in Türkiye: application by hand',
     hint: 'They apply on another form than the V0901. Until it is recorded, the firm cannot download a new pack.',
   },
+  firm_payout_staff: {
+    label: 'ATLAES staff with the payout right of a law firm',
+    hint: 'Only a person of the firm may have it. Take it away under Law firms, then give it to the right person.',
+  },
   payouts_invited: {
     label: 'Clients invited to sign',
     hint: 'The reminders keep their old dates. Those for older payouts are on hold until you let the payout e-mails go out.',

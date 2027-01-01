@@ -22,7 +22,8 @@ import { users } from '../../drizzle/schema/shared';
 import { PAYOUT_TASK_LABELS, PayoutEmailService } from '../payout-emails';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { readinessGated } from './readiness';
-import { executionStage } from './release-holds';
+import { withdrawalStops } from '../payout-emails/ended-claim';
+import { executionStage, REPORTED_HOLD } from './release-holds';
 import { PayoutFlowError, PayoutFlowService, type Actor } from './index';
 
 const taskKey = (reportId: string) => `transfer_reported:${reportId}`;
@@ -152,9 +153,13 @@ export class TransferReportService {
       // The same click again: one report, one task.
       if (!report) return null;
 
+      // A withdrawal holds the payout already: no second hold next to it.
+      // The open report stops it by itself (transfer-lock.ts), also when
+      // the withdrawal is settled first.
+      const withdrawn = await withdrawalStops(release.claimId, releaseId, tx);
       // The hold was lifted already: stop what has not gone out yet.
       let held = false;
-      if (!release.heldAt && !claim.payoutHoldAt) {
+      if (!release.heldAt && !claim.payoutHoldAt && !withdrawn) {
         const lines = await tx
           .select()
           .from(payoutLines)
@@ -168,7 +173,7 @@ export class TransferReportService {
               claimId: release.claimId,
               releaseId,
               kind: 'bank_change',
-              reason: 'The law firm reported a stopped transfer as sent.',
+              reason: REPORTED_HOLD,
               execution: 'not_started',
               placedAt: now,
             })
@@ -191,7 +196,9 @@ export class TransferReportService {
           detail: `The law firm marked a transfer of EUR ${Number(report.amount).toFixed(2)} as sent on ${report.paidOn}. ${
             report.replaced
               ? 'It belongs to a payment instruction that has been replaced.'
-              : 'The payout is on hold.'
+              : withdrawn
+                ? 'The payout is on hold because the client withdrew from the contract.'
+                : 'The payout is on hold.'
           } The platform refused it. A manager checks with the firm whether the money left and answers the report on the payout; until then nothing more is paid.`,
         })
         .onConflictDoNothing({ target: payoutTasks.dedupeKey })
@@ -208,6 +215,7 @@ export class TransferReportService {
           paidOn: report.paidOn,
           replaced: report.replaced,
           heldAgain: held,
+          ...(withdrawn ? { withdrawn } : {}),
         },
         tx
       );

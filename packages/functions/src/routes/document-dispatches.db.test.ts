@@ -11,7 +11,7 @@ import { join } from 'path';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import {
   clientRequestEvents,
   clientRequests,
@@ -35,6 +35,7 @@ import {
   returnRequest,
 } from '../services/client-requests';
 import { ClientUpdatesService } from '../services/client-updates';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { E2eCleanupService } from '../services/e2e-cleanup';
 import { listOwnDocuments } from '../services/own-documents';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
@@ -246,6 +247,39 @@ describe('Mark as forwarded', () => {
     expect(results.map((x) => x.status).sort()).toEqual([200, 409]);
     expect(await forwardings(c.id)).toHaveLength(1);
     expect(await drafts(c.id)).toHaveLength(1);
+  });
+
+  it('prepares no update while the client’s withdrawal is undecided', async () => {
+    const c = await filed();
+    const r = await ask(c.id);
+    await upload(c, r);
+    const items = itemsOf(await get(c.id), r);
+    const proofIds = [await proofFor(c.id)];
+    await db.insert(contractWithdrawals).values({
+      claimId: c.id,
+      userId: c.userId,
+      policyVersion: 'test',
+      declarationText: 'I withdraw from the contract.',
+    });
+    const body = input({ items, proofIds });
+    const { status } = await mark(c.id, body, 'manager');
+    expect(status).toBe(200);
+    expect(await forwardings(c.id)).toHaveLength(1);
+    expect(await drafts(c.id)).toEqual([]);
+
+    // Not effective: its e-mail is prepared then, once.
+    await ContractWithdrawalService.markNotEffective(
+      c.id,
+      { id: w.ids.manager },
+      'Outside the 14 days'
+    );
+    const made = (await drafts(c.id)).filter((t) => t.templateKey === 'E3');
+    expect(made).toHaveLength(1);
+    const [dispatch] = await db
+      .select()
+      .from(documentDispatches)
+      .where(eq(documentDispatches.claimId, c.id));
+    expect(dispatch.draftTaskId).toBe(made[0].id);
   });
 
   it('dates only what was sent, and keeps the request with staff', async () => {
