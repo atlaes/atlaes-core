@@ -64,6 +64,7 @@ import {
 import { PAYOUT_TASK_LABELS, PayoutEmailService } from '../payout-emails';
 import { lockSettlements } from '../small-refunds';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { closeClientTold, openClientTold } from '../wrong-payment-told';
 import { lockRelease } from './bank-change';
 import { todayBerlin } from './deadlines';
 import { isStoppedByAssignment, readinessGated } from './readiness';
@@ -677,7 +678,8 @@ export class WrongAssignmentService {
     input: { reason: string; kind?: AssignmentStopKind; uncertain?: boolean },
     actor: Actor | null
   ): Promise<typeof payoutTasks.$inferSelect | null> {
-    const { release, lines } = await lockRelease(tx, claimId, releaseId);
+    const s = await lockRelease(tx, claimId, releaseId);
+    const { release, lines } = s;
     if (release.status === 'cancelled')
       throw new PayoutFlowError('This payout is cancelled already', 409);
     const uncertain = !!input.uncertain;
@@ -717,6 +719,22 @@ export class WrongAssignmentService {
       },
       tx
     );
+    if (kind === 'wrong_case') {
+      const { receipts, issued } = await facts(tx, s);
+      const so = await snapshotOf(tx, s, receipts, issued);
+      if (so.clientTold) {
+        const told = await openClientTold(tx, {
+          claimId,
+          releaseId,
+          detail: `The client was told about ${euro(release.amountReceivedEur)} that may not belong to them. The payout is stopped while this is checked. Tell them so. ${startedText(so).slice(1).join(' ')}`,
+        });
+        await StaffTaskSources.payoutAlertOpened(
+          tx,
+          told,
+          PAYOUT_TASK_LABELS.wrong_payment_told
+        );
+      }
+    }
     return openStaffTask(tx, {
       claimId,
       releaseId,
@@ -827,6 +845,7 @@ export class WrongAssignmentService {
       })
       .where(eq(payoutReleases.id, releaseId));
     await this.closeStopTask(tx, releaseId, actor, 'The payout goes on');
+    await closeClientTold(tx, releaseId, actor.id);
     await PayoutFlowService.audit(
       actor,
       'payout_assignment_confirmed',
@@ -1080,12 +1099,9 @@ export class WrongAssignmentService {
           })
         : null;
       const task = snapshot.clientTold
-        ? await openStaffTask(tx, {
+        ? await openClientTold(tx, {
             claimId,
             releaseId,
-            kind: 'wrong_payment_told',
-            dedupeKey: `wrong_payment_told:${releaseId}`,
-            urgent: true,
             detail: `The client was told about ${euro(release.amountReceivedEur)} that was taken back from this case. Explain it to them. ${startedText(snapshot).slice(1).join(' ')}`,
           })
         : null;

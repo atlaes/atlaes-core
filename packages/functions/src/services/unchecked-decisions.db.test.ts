@@ -210,12 +210,13 @@ describe('a newer decision waits for its check', () => {
         sourceId: newer.id,
         nextStepStatus: 'pending',
         ocrStatus: 'done',
+        matchReason: 'manual',
       } as never)
       .returning();
     const res = await w.call(
       'manager',
       'POST',
-      `/admin/drv-letters/${letter.id}/duplicate`
+      `/admin/letters/${letter.id}/duplicate`
     );
     expect(res.status).toBe(200);
     const [r] = await w.releases(c.id);
