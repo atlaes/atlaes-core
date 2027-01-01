@@ -11,7 +11,7 @@ export interface PortalRecipient {
   country: string;
   currency: string;
   accountLabel: string;
-  ending: string | null;
+  accountEnding: string | null;
 }
 
 export interface FundingTransfer {

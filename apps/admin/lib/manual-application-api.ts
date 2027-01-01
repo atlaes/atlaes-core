@@ -31,7 +31,7 @@ export interface ManualApplication {
 }
 
 const path = (claimId: string) =>
-  `/api/admin/manual-applications/claims/${claimId}`;
+  `/admin/manual-applications/claims/${claimId}`;
 
 export async function getManualApplication(
   claimId: string
