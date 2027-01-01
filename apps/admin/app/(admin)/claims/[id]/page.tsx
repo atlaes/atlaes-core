@@ -377,6 +377,7 @@ export default function ClaimDetailPage() {
           review_file_from_set: meta.fileFrom ? `Earliest filing date set to ${formatDate(meta.fileFrom)}` : 'Earliest filing date removed',
           review_document_replaced: `Document replaced${meta.fileName ? `: ${meta.fileName}` : ''}`,
           review_file_from_confirm_sent: '“Anything changed?” e-mail sent before the filing date',
+          review_file_from_confirm_missed: `Client not told the filing date${meta.fileFrom ? ` ${formatDate(meta.fileFrom)}` : ''}: the claim was on hold until the day before`,
           firm_pack_reset: 'Firm pack discarded (rebuilt on the next download)',
         } as Record<string, string>)[meta.action] ?? meta.action.replace(/_/g, ' ');
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title, body: meta.note ?? null, actor: entry.triggeredBy };

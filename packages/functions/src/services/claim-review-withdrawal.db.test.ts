@@ -3,7 +3,7 @@
  * no "your application is ready" e-mail and no release, against PostgreSQL.
  */
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 vi.mock('./email', async (original) => ({
   ...(await original<object>()),
@@ -17,6 +17,7 @@ import { auditLogs, users } from '../drizzle/schema/shared';
 import {
   CLAIM_SUBMISSION_HOLDS,
   claimsTable,
+  claimWorkflowStates,
   contractWithdrawals,
 } from '../drizzle/schema/claims';
 import { correctionHolds } from '../drizzle/schema/correction-holds';
@@ -68,6 +69,11 @@ async function claim(set: Partial<typeof claimsTable.$inferInsert> = {}) {
 }
 const row = async (id: string) =>
   (await db.select().from(claimsTable).where(eq(claimsTable.id, id)))[0];
+/** As staff record it: only the date, nothing from the firm. */
+const recordPosting = (id: string) =>
+  db.execute(
+    sql`update claims.claims set submission_date = ${inDays(-1)} where id = ${id}`
+  );
 const withdraw = (c: { id: string; owner: { id: string } }) =>
   ContractWithdrawalService.confirm({
     claimId: c.id,
@@ -156,6 +162,43 @@ it('waits for every kind of hold that blocks the filing', async () => {
   await ClaimReviewService.runDaily();
   for (const c of [...held, correction])
     expect(mailsTo(c.owner.email)).toHaveLength(1);
+});
+
+it('is not sent once staff recorded the posting', async () => {
+  const posted = await claim();
+  const bav = await claim({ caseType: 'bav_cashout' });
+  for (const c of [posted, bav]) await recordPosting(c.id);
+  await ClaimReviewService.runDaily();
+  expect(mailsTo(posted.owner.email)).toEqual([]);
+  expect((await row(posted.id)).fileFromConfirmSentAt).toBeNull();
+  // CompanyPension as before.
+  expect(mailsTo(bav.owner.email)).toHaveLength(1);
+});
+
+it('the history says once that a held client was never told the date', async () => {
+  const notes = async (claimId: string) =>
+    (
+      await db
+        .select({ metadata: claimWorkflowStates.metadata })
+        .from(claimWorkflowStates)
+        .where(eq(claimWorkflowStates.claimId, claimId))
+    )
+      .map((n) => n.metadata as Record<string, unknown>)
+      .filter((m) => m?.action === 'review_file_from_confirm_missed');
+  const submissionHold = 'awaiting_provider_data' as const;
+  const last = await claim({ submissionHold, fileFrom: inDays(1) });
+  const early = await claim({ submissionHold, fileFrom: inDays(2) });
+  const posted = await claim({ submissionHold, fileFrom: inDays(1) });
+  await recordPosting(posted.id);
+  await ClaimReviewService.runDaily();
+  await ClaimReviewService.runDaily();
+  expect(await notes(last.id)).toEqual([
+    { action: 'review_file_from_confirm_missed', fileFrom: inDays(1) },
+  ]);
+  // Still time to send it, or nothing to tell.
+  expect(await notes(early.id)).toEqual([]);
+  expect(await notes(posted.id)).toEqual([]);
+  expect(mailsTo(last.owner.email)).toEqual([]);
 });
 
 it('is never sent when staff close the claim after the withdrawal', async () => {
