@@ -71,6 +71,7 @@ import { claimCase } from './case-columns';
 import {
   addCalendarMonths,
   addDays,
+  clientDateOnOrBefore,
   formatLongDate,
   nextScheduledOfficeAction,
   todayIso,
@@ -82,6 +83,8 @@ import { ClientUpdatesService } from '.';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const today = todayIso();
+/** A date suggested to the client is never on a weekend or holiday. */
+const workday = (days: number) => clientDateOnOrBefore(addDays(today, days));
 const later = (days: number) => new Date(Date.now() + days * 86_400_000);
 const userIds: string[] = [];
 const claimIds: string[] = [];
@@ -229,7 +232,7 @@ describe('rotation', () => {
     mails.ok = true;
     const sent = await sendDraft(t.id, actor);
     expect(sent.problems).toEqual([]);
-    expect(sent.nextClientUpdateDue).toBe(addDays(today, 28));
+    expect(sent.nextClientUpdateDue).toBe(workday(28));
     await db
       .update(claimCase)
       .set({ nextClientUpdateDue: today })
@@ -325,7 +328,7 @@ describe('money and decision', () => {
     const [t] = await open(id);
     expect(t).toMatchObject({ id: before.id, templateKey: 'F1_FUNDS' });
     expect(t.draftBody).toContain(
-      `or by ${formatLongDate(addDays(today, 7))} at the latest`
+      `or by ${formatLongDate(workday(7))} at the latest`
     );
     // The promise the client has stays.
     expect((await row(id)).nextClientUpdateDue).toBe(today);
@@ -337,7 +340,7 @@ describe('money and decision', () => {
     mails.ok = true;
     expect(await sendDraft(t.id, actor)).toMatchObject({
       sent: true,
-      nextClientUpdateDue: addDays(today, 7),
+      nextClientUpdateDue: workday(7),
     });
 
     // The next one does not announce it again and waits for staff's words.
@@ -365,7 +368,7 @@ describe('money and decision', () => {
     expect(t.templateKey).toBe('F2_DECISION');
     expect(await sendDraft(t.id, actor)).toMatchObject({
       sent: true,
-      nextClientUpdateDue: addDays(today, 7),
+      nextClientUpdateDue: workday(7),
     });
     await funds(id);
     await ClientUpdatesService.runDaily(later(7));
@@ -418,7 +421,7 @@ describe('a draft staff edited', () => {
     );
     expect(mails.sent).toBe(0);
 
-    const next = formatLongDate(addDays(today, 7));
+    const next = formatLongDate(workday(7));
     await ClientUpdatesService.updateTaskDraft(
       t.id,
       {
@@ -742,7 +745,7 @@ describe('good news is told once: the sender says so (recheck, should 1)', () =>
   async function own(sentence: string) {
     const { id, t } = await edited();
     await funds(id);
-    const next = formatLongDate(addDays(today, 7));
+    const next = formatLongDate(workday(7));
     await ClientUpdatesService.updateTaskDraft(
       t.id,
       {

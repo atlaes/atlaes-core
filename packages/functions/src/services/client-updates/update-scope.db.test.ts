@@ -7,7 +7,7 @@ import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { ClaimsApplicationService } from '../claims-application';
 import { FollowUpsService } from '../follow-ups';
 import { claimCase } from './case-columns';
-import { addDays, todayIso } from './schedule';
+import { addDays, clientDateOnOrBefore, todayIso } from './schedule';
 import { ClientUpdatesService } from '.';
 
 // Routine client updates: GPR claims only, and never on a closed claim.
@@ -422,7 +422,9 @@ describe('other services', () => {
   it('a GPR claim still gets its schedule and first draft', async () => {
     const id = await makeClaim('gpr', 'drv_refund');
     await ClientUpdatesService.onSubmitted(id, today);
-    expect((await row(id)).nextClientUpdateDue).toBe(addDays(today, 28));
+    expect((await row(id)).nextClientUpdateDue).toBe(
+      clientDateOnOrBefore(addDays(today, 28))
+    );
     expect((await tasks(id)).map((t) => t.templateKey)).toEqual(['M0']);
   });
 });

@@ -23,6 +23,7 @@ import * as limits from '../payout-queue/config';
 import { publishedDecision, signaturePng } from '../../test/payout';
 import { priorFeesOf } from './additional-award';
 import { BankChangeService } from './bank-change';
+import { addDaysIso, todayBerlin } from './deadlines';
 import { PayoutEscrowService } from './escrow';
 import * as mail from '../client-updates/emails/send';
 import {
@@ -41,8 +42,7 @@ let manager = { id: '' };
 const claimIds: string[] = [];
 let n = 0;
 
-const day = (offset: number) =>
-  new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+const day = (offset: number) => addDaysIso(todayBerlin(), offset);
 
 async function client() {
   n += 1;
