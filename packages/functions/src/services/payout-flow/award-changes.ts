@@ -13,7 +13,12 @@ import type { claimsTable } from '../../drizzle/schema/claims';
 import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
 import { can } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
-import { awardRecord, carriedAwards, settleAwards } from './missing-awards';
+import {
+  awardRecord,
+  carriedAwards,
+  settleAwards,
+  settledRests,
+} from './missing-awards';
 
 export interface AwardChange {
   decisionId: string;
@@ -210,7 +215,7 @@ export async function changesToConfirm(
     decisions,
     releases,
     oldProcess,
-    new Set(settled.keys())
+    settledRests(record)
   );
   for (const a of carried?.awards ?? [])
     changes.push({

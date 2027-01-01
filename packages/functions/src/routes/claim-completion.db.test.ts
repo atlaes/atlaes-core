@@ -35,11 +35,13 @@ import { restKey, syncMissingRest } from '../services/partial-payment';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import admin from './admin';
 import payoutAdmin from './payout-admin';
+import staffTasksAdmin from './staff-tasks-admin';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
 app.route('/api/admin', admin);
 app.route('/api/admin/payout', payoutAdmin);
+app.route('/api/admin/staff-tasks', staffTasksAdmin);
 
 type Staff = 'manager' | 'case_manager';
 const ids = {} as Record<Staff | 'client', string>;
@@ -755,6 +757,56 @@ describe('"Mark completed" on a GPR claim', () => {
     await confirms(id, [
       { decisionId: d, what: 'amount', from: 'empty', to: 'EUR 2000.00', by },
     ]);
+  });
+
+  it('a closed rest covers no more than was missing then', async () => {
+    const closedFor1 = async () => {
+      const id = await makeClaim();
+      const d = await decide(id);
+      const release = await payout(id, {
+        decisionId: d,
+        amountReceivedEur: '4999.00',
+      });
+      await syncMissingRest(db, id, ids.manager, release);
+      const [task] = await db
+        .select()
+        .from(staffTasks)
+        .where(eq(staffTasks.dedupeKey, restKey(release)));
+      const act = (action: string, reason: string) =>
+        call('manager', 'POST', `/staff-tasks/${task.id}/${action}`, {
+          reason,
+          note: reason,
+        });
+      // Nobody writes another rest into it.
+      const edited = await call(
+        'manager',
+        'POST',
+        `/staff-tasks/${task.id}/edit`,
+        {
+          title: task.title,
+          detail: 'Still due: EUR 9999.00.',
+        }
+      );
+      expect(edited.status).toBe(409);
+      expect((await act('close', 'Nothing more')).status).toBe(200);
+      return { id, d, act };
+    };
+    const { id, d, act } = await closedFor1();
+    await ok(correct('case_manager', id, d, { refundAmountEur: 9000 }));
+    await refused(id, 'EUR 4000.00');
+    // Settled anew: reopened, it names the rest of today.
+    expect((await act('reopen', 'The award was raised')).status).toBe(200);
+    await refused(id, 'EUR 4001.00');
+    expect((await act('close', 'Nothing more')).status).toBe(200);
+    await completed(id);
+
+    const same = await closedFor1();
+    await completed(same.id);
+    const lower = await closedFor1();
+    await ok(
+      correct('manager', lower.id, lower.d, { refundAmountEur: 4999.5 })
+    );
+    await completed(lower.id);
   });
 
   it('a lowered first award pays a further one only when confirmed', async () => {

@@ -136,7 +136,12 @@ describe('money of refund decisions that is missing', () => {
   it('takes a rest as settled once a person noted that nothing will come', () => {
     const part = [credit('r', 'a', '2000.00')];
     expect(missing([a], part)).toEqual([['a', 3000]]);
-    expect(missing([a], part, [], new Set(['r']))).toEqual([]);
+    const closed = new Map([['r', 300000]]);
+    expect(missing([a], part, [], closed)).toEqual([]);
+    // Only that much: lowered later it still holds, raised it does not.
+    const now = (refundAmountEur: string) => ({ ...a, refundAmountEur });
+    expect(missing([now('4000.00')], part, [], closed)).toEqual([]);
+    expect(missing([now('5000.01')], part, [], closed)).toEqual([['a', 0.01]]);
   });
 
   it('counts an old payout without a decision for the one of its time', () => {

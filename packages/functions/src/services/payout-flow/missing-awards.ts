@@ -30,7 +30,7 @@ import {
   oldProcessRefunds,
   type OldProcessRefund,
 } from '../old-process/blocks';
-import { payableCents, restKey } from '../partial-payment';
+import { payableCents, restKey, restOf } from '../partial-payment';
 import { latestFirst } from './decision-order';
 
 type DecisionRow = Pick<
@@ -131,8 +131,8 @@ export function settleAwards(
   decisions: DecisionRow[],
   releases: ReleaseRow[],
   oldProcess: OldProcessRefund[] = [],
-  /** Credits after which a person noted that nothing more will come. */
-  restSettled: Set<string> = new Set()
+  /** Credits after which a person noted that this rest will not come. */
+  restSettled: Map<string, number> = new Map()
 ): { open: MissingAward[]; surplus: Surplus[] } {
   const surplus: Surplus[] = [];
   const above = (releaseId: string | null, c: number) => {
@@ -153,11 +153,11 @@ export function settleAwards(
     if (!credits.length) continue;
     a.got = credits.reduce((sum, r) => sum + cents(r.amountReceivedEur), 0);
     const last = credits[credits.length - 1].id;
-    if (a.need === null || (restSettled.has(last) && a.got < a.need))
-      a.need = 0;
+    if (a.need === null) a.need = 0;
     else {
       above(last, a.got - a.need);
-      a.need = Math.max(0, a.need - a.got);
+      // A rest that grew after the closing is missing again.
+      a.need = Math.max(0, a.need - a.got - (restSettled.get(last) ?? 0));
     }
   }
   // Signed before payouts named their decision (0049): it was the one of
@@ -205,10 +205,10 @@ export interface AwardRecord {
   decisions: (typeof payoutDecisions.$inferSelect)[];
   releases: (typeof payoutReleases.$inferSelect)[];
   oldProcess: OldProcessRefund[];
-  /** Credits whose missing rest a person closed, and who did. */
+  /** Credits whose missing rest (in cents) a person closed, and who did. */
   settled: Map<
     string,
-    { by: string | null; at: Date | null; note: string | null }
+    { by: string | null; at: Date | null; note: string | null; rest: number }
   >;
 }
 
@@ -262,6 +262,7 @@ export async function awardRecord(
         by: t.closedBy,
         at: t.closedAt,
         note: t.closeReason,
+        rest: restOf(t.detail),
       });
   }
   return {
@@ -272,18 +273,16 @@ export async function awardRecord(
   };
 }
 
+export const settledRests = (r: AwardRecord): Map<string, number> =>
+  new Map([...r.settled].map(([id, t]) => [id, t.rest]));
+
 export async function missingAwardsOf(
   claim: typeof claimsTable.$inferSelect,
   exec: any = db
 ): Promise<MissingAward[]> {
   const r = await awardRecord(claim, exec);
   if (!r) return [];
-  return missingAwards(
-    r.decisions,
-    r.releases,
-    r.oldProcess,
-    new Set(r.settled.keys())
-  );
+  return missingAwards(r.decisions, r.releases, r.oldProcess, settledRests(r));
 }
 
 /** A published decision whose amount was corrected to 0.00 afterwards. */
@@ -393,7 +392,7 @@ export function missingAwardText(m: MissingAward, others: number): string {
       'If it is a further award, record under “Payout” whether its amount is the additional amount or the revised total.',
     'If the money is still to come, record the payment under “Payout” and match it to this decision.',
     m.partly &&
-      'If nothing more will come, complete the task “Part of the refund has not arrived” with a note (without such a task, start the follow-up under Outstanding documents → Part of the money missing). Unless a manager completes that task, the manager who completes the claim then has to check and confirm it.',
+      'If nothing more will come, complete the task “Part of the refund has not arrived” with a note (reopen it first if it was completed for a smaller rest; without such a task, start the follow-up under Outstanding documents → Part of the money missing). Unless a manager completes that task, the manager who completes the claim then has to check and confirm it.',
     'If it was paid outside the platform, a manager records it under Funds received → Old process and decides that it is the same money.',
     !m.partly &&
       'If another decision replaced this one, or it is the same letter recorded twice, a manager corrects its amount to 0.00 under “Payout”.',
