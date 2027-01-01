@@ -48,8 +48,10 @@ import {
   clearOpsSettingsCache,
 } from '../services/ops-settings';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { StaffTasksService } from '../services/staff-tasks';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { nextPromise } from '../utils/objections';
+import { taskDueDate } from '../utils/staff-tasks';
 
 const w = letterWorld();
 const today = todayBerlin();
@@ -874,6 +876,179 @@ describe('while a contract withdrawal is undecided', () => {
     expect(await messages(edited.id)).toEqual(before);
     const [task] = await tasksOf(edited.c.id, 'after_withdrawal:');
     expect(task.detail).toContain('has passed');
+  });
+
+  describe('the staff task for the held message', () => {
+    const held = (c: any) => tasksOf(c.id, 'held_message:');
+    const sync = () => StaffTaskSources.daily();
+    const setDeadline = async (id: string, day: string) => {
+      const r = await w.call(
+        'manager',
+        'PUT',
+        `/admin/rejections/${id}/deadline`,
+        {
+          version: (await rejection(id)).version,
+          notificationDate: inDays(-20),
+          objectionDeadline: day,
+        }
+      );
+      expect(r.status).toBe(200);
+    };
+    const setStatus = (c: any, status: string) =>
+      db.update(claimsTable).set({ status }).where(eq(claimsTable.id, c.id));
+
+    it('one for the first rejection message, with the deadline, closed when the hold ends', async () => {
+      const { c, id } = await recorded();
+      await setDeadline(id, inDays(9));
+      expect(await held(c)).toEqual([]);
+      await withdraw(c);
+      send.mockClear();
+      await sync();
+      const [task] = await held(c);
+      expect(task).toMatchObject({
+        type: 'customer_update',
+        status: 'open',
+        priority: 'urgent',
+        hardDeadline: inDays(9),
+        dueDate: taskDueDate(
+          'customer_update',
+          today,
+          (await OpsSettingsService.forStaffTasks(db)).closures,
+          0
+        ),
+      });
+      expect(task.detail).toContain('The decision is being assessed');
+      expect(task.detail).toContain(formatLongDate(inDays(9)));
+      expect(task.detail).toContain('write to the client by hand');
+
+      // Trying to write it, and the next days, add none.
+      const written = await reject(id, 'message', { promisedDate: inDays(5) });
+      expect(written.status).toBe(409);
+      await sync();
+      expect((await held(c)).map((t) => t.id)).toEqual([task.id]);
+
+      // A corrected deadline is corrected in the task.
+      await setDeadline(id, inDays(12));
+      const [corrected] = await held(c);
+      expect(corrected.hardDeadline).toBe(inDays(12));
+      expect(corrected.detail).toContain(formatLongDate(inDays(12)));
+
+      await notEffective(c);
+      expect((await held(c)).map((t) => [t.id, t.status])).toEqual([
+        [task.id, 'done'],
+      ]);
+      await sync();
+      expect((await held(c)).map((t) => t.status)).toEqual(['done']);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('opens at once when staff try to write, and says when no deadline is known', async () => {
+      const { c, id } = await recorded();
+      await withdraw(c);
+      const written = await reject(id, 'message', { promisedDate: inDays(5) });
+      expect(written.status).toBe(409);
+      const [task, ...more] = await held(c);
+      expect(more).toEqual([]);
+      expect(task).toMatchObject({ status: 'open', hardDeadline: null });
+      expect(task.detail).toContain('No verified objection deadline');
+    });
+
+    it('the withdrawal opens it at once, as does a rejection recorded later; "not a rejection" closes it', async () => {
+      const first = await recorded();
+      await ContractWithdrawalService.confirm({
+        claimId: first.c.id,
+        actorUserId: first.c.userId,
+      });
+      expect((await held(first.c)).map((t) => t.status)).toEqual(['open']);
+      const id = await secondRejection(first.c);
+      const rows = await held(first.c);
+      expect(rows.map((t) => t.status)).toEqual(['open', 'open']);
+      const r = await reject(id, 'not-a-rejection', {
+        version: (await rejection(id)).version,
+        reason: 'Read it again',
+      });
+      expect(r.status).toBe(200);
+      const after = await held(first.c);
+      expect(
+        after.map((t) => [t.dedupeKey.includes(id), t.status]).sort()
+      ).toEqual([
+        [false, 'open'],
+        [true, 'cancelled'],
+      ]);
+    });
+
+    it('done by hand it stays done', async () => {
+      const { c } = await recorded();
+      await withdraw(c);
+      await sync();
+      const [task] = await held(c);
+      await StaffTasksService.close(
+        task.id,
+        { note: 'Wrote to the client by hand' },
+        {
+          id: w.ids.manager,
+          role: 'manager',
+        }
+      );
+      await sync();
+      expect((await held(c)).map((t) => t.status)).toEqual(['done']);
+    });
+
+    it('closes with the claim and comes back when the claim is opened again', async () => {
+      const { c } = await recorded();
+      await withdraw(c);
+      await sync();
+      await setStatus(c, 'rejected');
+      await ClientUpdatesService.onStatusChanged(c.id, 'rejected');
+      expect((await held(c)).map((t) => t.status)).toEqual(['done']);
+      await setStatus(c, 'processing');
+      await ClientUpdatesService.onStatusChanged(c.id, 'processing');
+      expect((await held(c)).map((t) => t.status)).toEqual(['open']);
+    });
+
+    it('one for an objection update: the draft that waits, or the one that is due', async () => {
+      const { c, id } = await filed();
+      await withdraw(c);
+      expect((await sendDraft(id)).body.sent).toBe(false);
+      await sync();
+      const [task, ...more] = await held(c);
+      expect(more).toEqual([]);
+      expect(task.detail).toContain('no objection deadline');
+      // It had left before the hold: a person says so, the task is settled.
+      await db
+        .update(drvRejectionMessages)
+        .set({ status: 'sending', sendingAt: new Date(Date.now() - 600_000) })
+        .where(eq(drvRejectionMessages.rejectionId, id));
+      await RejectionMessagesService.settle(
+        id,
+        { delivered: true },
+        { id: w.ids.manager, role: 'manager' }
+      );
+      expect((await held(c)).map((t) => t.status)).toEqual(['done']);
+
+      await promisedOn(c.id, inDays(20));
+      await sync();
+      expect(await held(c)).toHaveLength(1);
+      await promisedOn(c.id, today);
+      await sync();
+      expect((await held(c)).map((t) => t.status)).toEqual(['done', 'open']);
+    });
+
+    it('none when the client was told, or the service is another one', async () => {
+      const told = await recorded();
+      await reject(told.id, 'message', { promisedDate: inDays(5) });
+      expect((await sendDraft(told.id)).body).toMatchObject({ sent: true });
+      await withdraw(told.c);
+      const other = await recorded();
+      await db
+        .update(claimsTable)
+        .set({ caseType: 'bav_cashout' })
+        .where(eq(claimsTable.id, other.c.id));
+      await withdraw(other.c);
+      await sync();
+      expect(await held(told.c)).toEqual([]);
+      expect(await held(other.c)).toEqual([]);
+    });
   });
 });
 

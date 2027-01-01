@@ -67,6 +67,7 @@ import {
   mustBeAble,
   type RejectionView,
 } from './index';
+import { syncHeldMessages } from './held-message';
 import { lockRejection, logEvent } from './tasks';
 import {
   BUTTON_LABEL,
@@ -316,7 +317,10 @@ export class RejectionMessagesService {
     actor: TaskViewer
   ): Promise<RejectionView> {
     mustBeAble(actor, 'customer.contact');
-    const kind = await nextKind(await recorded(id));
+    const row = await recorded(id);
+    const kind = await nextKind(row);
+    if (await updatesHeld(row.claimId!))
+      await syncHeldMessages(row.claimId!, actor.id, { rejectionId: id, kind });
     await this.draft(id, { ...input, kind }, actor.id, true);
     return this.view(id);
   }
@@ -333,7 +337,10 @@ export class RejectionMessagesService {
     replace = false
   ): Promise<boolean> {
     const { claimId } = await recorded(id);
-    if (await updatesHeld(claimId!)) return false;
+    if (await updatesHeld(claimId!)) {
+      await syncHeldMessages(claimId!, actorId);
+      return false;
+    }
     return this.draft(id, input, actorId, replace);
   }
 
@@ -455,7 +462,10 @@ export class RejectionMessagesService {
       problems: why,
     });
     // Before anything that takes a draft out of the way.
-    if (await updatesHeld(row.claimId!)) return refused([WITHDRAWAL_HELD]);
+    if (await updatesHeld(row.claimId!)) {
+      await syncHeldMessages(row.claimId!, actor.id);
+      return refused([WITHDRAWAL_HELD]);
+    }
     const refusedAsOutdated = async (why: string): Promise<SendResult> => {
       await refreshObjection(
         db,
@@ -538,6 +548,7 @@ export class RejectionMessagesService {
     });
     if (held) {
       await this.backToDraft(taken, WITHDRAWAL_HELD);
+      await syncHeldMessages(row.claimId!, actor.id);
       return refused([WITHDRAWAL_HELD]);
     }
     if (!ok) {
@@ -677,6 +688,7 @@ export class RejectionMessagesService {
       { rejectionId: row.id },
       { actorId: actor.id, reason: 'The client was told' }
     );
+    await syncHeldMessages(claimId, actor.id);
     if (m.closesClaim) {
       const problem = await this.close(row);
       if (problem) problems.push(problem);

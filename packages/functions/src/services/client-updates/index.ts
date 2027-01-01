@@ -1882,6 +1882,7 @@ export class ClientUpdatesService {
       keepContactDrafts: true,
     });
     await endComplaintWork(claimId, actor?.id ?? null, 'The claim ended');
+    await this.heldMessagesChanged(claimId, actor);
     await this.audit(actor, 'client_updates_case_closed', claimId, { reason });
   }
 
@@ -2120,6 +2121,7 @@ export class ClientUpdatesService {
     if (status === 'rejected' || status === 'completed')
       return this.onCaseClosed(claimId, status, actor);
     await syncCallTasks(db, claimId, { actorId: actor?.id });
+    await this.heldMessagesChanged(claimId, actor);
     const row = await this.requireCase(claimId);
     if (!row.clientUpdateStoppedAt || !stoppedByClosing(row)) return;
     // Opened again with the rejection still on it: nothing routine yet.
@@ -2143,6 +2145,16 @@ export class ClientUpdatesService {
       status,
       stopReason: row.clientUpdateStopReason,
     });
+  }
+
+  /** A closed claim is not held, a reopened one is again. */
+  private static async heldMessagesChanged(
+    claimId: string,
+    actor: Actor | null
+  ): Promise<void> {
+    // Loaded on use: that file imports this folder.
+    const { syncHeldMessages } = await import('../drv-rejections/held-message');
+    await syncHeldMessages(claimId, actor?.id ?? null);
   }
 
   private static async reviewWasCancelled(claimId: string): Promise<boolean> {

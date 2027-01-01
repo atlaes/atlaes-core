@@ -84,6 +84,7 @@ import {
   setReopened,
   updateFacts,
 } from '../staff-tasks/store';
+import { syncHeldMessages } from './held-message';
 import { hasRecordedRejection } from './lookup';
 import {
   claimOfLetter,
@@ -1036,6 +1037,7 @@ export class RejectionsService {
     );
     if (letter.sourceType === 'payout_decision' && letter.sourceId)
       await this.retireUpload(claimId, letter.sourceId, actor);
+    await syncHeldMessages(claimId, actor.id);
     return (await this.views([saved]))[0];
   }
 
@@ -1246,6 +1248,7 @@ export class RejectionsService {
             await staffActor(actor)
           )
         );
+      await syncHeldMessages(claimId, actor.id);
     }
     return (await this.views([row]))[0];
   }
@@ -1488,6 +1491,7 @@ export class RejectionsService {
       });
       return next;
     });
+    if (row.claimId) await syncHeldMessages(row.claimId, actor.id);
     return (await this.views([row]))[0];
   }
 }

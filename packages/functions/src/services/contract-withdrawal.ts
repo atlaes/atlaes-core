@@ -489,6 +489,8 @@ export class ContractWithdrawalService {
     logger.info(
       `Contract withdrawal confirmed for claim ${resolved.claim.id} (path: ${path}, submitted: ${applicationAlreadySubmitted})`
     );
+    const { syncHeldMessages } = await import('./drv-rejections/held-message');
+    await syncHeldMessages(resolved.claim.id, null);
     const { LawFirmService } = await import('./law-firm');
     await LawFirmService.withdrawEnded(
       resolved.claim.id,
@@ -611,6 +613,8 @@ export class ContractWithdrawalService {
         ...toErrorMeta(error),
       });
     }
+    const { syncHeldMessages } = await import('./drv-rejections/held-message');
+    await syncHeldMessages(claimId, actor.id);
     // The client updates were only held: nothing to undo.
     try {
       const { ClientUpdatesService } = await import('./client-updates');
