@@ -1,0 +1,311 @@
+/**
+ * The update on a database as production has it: migrations up to the old
+ * end, records under way of every kind, then the other migrations and the
+ * first two days of the daily jobs. Nothing is lost, no client and no law
+ * firm gets an e-mail, and the tasks that come are few and named here.
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  OLD_END,
+  oldShapeDatabase,
+  seedInFlight,
+  type OldShape,
+} from '../../test/old-shape';
+
+const mails: { to: string[]; subject: string }[] = [];
+vi.mock('@aws-sdk/client-ses', () => {
+  class SendEmailCommand {
+    constructor(readonly input: any) {}
+  }
+  class SendRawEmailCommand {
+    constructor(readonly input: any) {}
+  }
+  class SESClient {
+    async send({ input: i }: any) {
+      const raw = i.RawMessage ? Buffer.from(i.RawMessage.Data).toString() : '';
+      const header = (name: string) =>
+        new RegExp(`^${name}: (.*)$`, 'm').exec(raw)?.[1]?.trim() ?? '?';
+      mails.push({
+        to: i.Destination?.ToAddresses ?? i.Destinations ?? [header('To')],
+        subject: i.Message?.Subject?.Data ?? header('Subject'),
+      });
+      return { MessageId: 'x' };
+    }
+  }
+  return { SESClient, SendEmailCommand, SendRawEmailCommand };
+});
+vi.mock('../../utils/sst-links', () => ({
+  isLinked: (name: string) => name === 'AtlaesEmail',
+  linkedBucketName: () => undefined,
+}));
+
+const JOBS = [
+  'retention',
+  'letter-reading',
+  'leads',
+  'client-updates',
+  'payout-emails',
+  'document-reminders',
+  'inactive-orders',
+  'application-reminders',
+];
+
+type Json = Record<string, unknown>;
+/** Every row of every table, by table and id. */
+type Copy = Map<string, Map<string, Json>>;
+
+async function copyOf(old: OldShape): Promise<Copy> {
+  const tables = await old.sql<{ name: string }[]>`
+    select table_schema || '.' || table_name as name
+    from information_schema.columns
+    where table_schema in ('shared', 'gpr', 'claims') and column_name = 'id'
+    order by 1`;
+  const copy: Copy = new Map();
+  for (const { name } of tables) {
+    const rows = await old.sql.unsafe(
+      `select id::text as id, to_jsonb(t) as row from ${name} t`
+    );
+    copy.set(name, new Map(rows.map((r) => [r.id, r.row])));
+  }
+  return copy;
+}
+
+/** "table.column" for each value that is another one now, or "table: gone". */
+function changes(before: Copy, after: Copy): Record<string, string[]> {
+  const found: Record<string, string[]> = {};
+  const note = (what: string, id: string) => (found[what] ??= []).push(id);
+  for (const [table, rows] of before)
+    for (const [id, row] of rows) {
+      const now = after.get(table)?.get(id);
+      if (!now) note(`${table}: gone`, id);
+      else
+        for (const [column, value] of Object.entries(row))
+          if (JSON.stringify(now[column]) !== JSON.stringify(value))
+            note(`${table}.${column}`, id);
+    }
+  return found;
+}
+
+const sizes = (copy: Copy) =>
+  Object.fromEntries([...copy].map(([table, rows]) => [table, rows.size]));
+
+describe(`records under way at migration ${OLD_END}`, () => {
+  let old: OldShape;
+  let s: Awaited<ReturnType<typeof seedInFlight>>;
+  let before: Copy;
+  let updated: Copy;
+  const database = process.env.DATABASE_URL!;
+
+  beforeAll(async () => {
+    old = await oldShapeDatabase(database);
+    s = await seedInFlight(old.sql);
+    before = await copyOf(old);
+    await old.update();
+    updated = await copyOf(old);
+    process.env.DATABASE_URL = old.url;
+    process.env.OPS_ALERT_EMAIL ||= 'ops@example.com';
+    vi.resetModules();
+  }, 120_000);
+
+  afterAll(async () => {
+    const { closeDatabaseConnection } = await import('../../utils/db');
+    await closeDatabaseConnection();
+    process.env.DATABASE_URL = database;
+    vi.resetModules();
+    await old.drop();
+  });
+
+  const nameOf = (id: unknown) =>
+    Object.entries(s.ids).find(([, v]) => v === id)?.[0] ?? null;
+  const tasks = async () =>
+    (
+      await old.sql`select claim_id, type, title from shared.staff_tasks
+        where status = 'open' order by type, title`
+    ).map((t) => [t.title, nameOf(t.claim_id)]);
+  const runAll = async () => {
+    for (const job of JOBS) {
+      const { handler } = await import(`../../${job}-cron.handler.ts`);
+      expect([job, (await handler({})).statusCode]).toEqual([job, 200]);
+    }
+  };
+
+  it('the migrations keep every record and every value', () => {
+    const line = [s.ids.lostLine];
+    // Only the money shown as matched that was never booked (0063).
+    expect(changes(before, updated)).toEqual({
+      'claims.statement_imports.unmatched_count': [expect.any(String)],
+      'claims.statement_lines.claim_id': line,
+      'claims.statement_lines.resolution_note': line,
+      'claims.statement_lines.status': line,
+      'claims.statement_lines.suggested_claim_ids': line,
+    });
+  });
+
+  it('the old tasks for clients became requests with the same link', async () => {
+    const rows = await old.sql`
+      select claim_id, state, text, import_note is not null as note,
+        id::text = (select c.open_customer_task->>'id' from claims.claims c
+          where c.id = claim_id) as same_link
+      from claims.client_requests`;
+    expect(
+      Object.fromEntries(
+        rows.map((r) => [nameOf(r.claim_id), [r.state, r.note, r.same_link]])
+      )
+    ).toEqual({
+      requestOpen: ['open', false, true],
+      requestReceived: ['received', false, true],
+      requestUnreadable: ['open', true, false],
+    });
+  });
+
+  it('the first run of the daily jobs: no flood, no e-mail outside', async () => {
+    mails.length = 0;
+    await runAll();
+    expect((await tasks()).map((t) => t.join(': ')).sort()).toEqual([
+      'Objection deadline not verified: decisionUnpublished',
+      ...IN_RELEASE_TASK.map((name) => `Release to the law firm: ${name}`),
+    ]);
+    const outside = new Set([...s.clients, ...s.firmEmails]);
+    expect(
+      mails.filter((m) => m.to.some((to) => outside.has(to.toLowerCase())))
+    ).toEqual([]);
+    expect(mails.map((m) => m.to)).toEqual([['owner@example.com']]);
+  }, 120_000);
+
+  it('no case, payout, draft or request was changed by them', async () => {
+    const after = await copyOf(old);
+    // The plan "written reminder" on a case: set by the old daily job too.
+    const planned = [
+      'claims.claims.next_office_action',
+      'claims.claims.updated_at',
+    ];
+    const touched = Object.keys(changes(updated, after)).filter(
+      (c) =>
+        !planned.includes(c) &&
+        /^claims\.(claims|client_update_tasks|client_requests|payout_releases|payout_lines|payout_decisions|funds_receipts|invoices)\b/.test(
+          c
+        )
+    );
+    expect(touched).toEqual([]);
+  });
+
+  it('a second run adds nothing', async () => {
+    const first = await tasks();
+    const sent = mails.length;
+    await runAll();
+    expect(await tasks()).toEqual(first);
+    expect(mails).toHaveLength(sent);
+  }, 120_000);
+
+  it('the check names what a person has to look at, and writes nothing', async () => {
+    const { moveCheck } = await import('.');
+    const copy = await copyOf(old);
+    const check = await moveCheck();
+    const now = await copyOf(old);
+    expect(changes(copy, now)).toEqual({});
+    expect(sizes(now)).toEqual(sizes(copy));
+
+    expect(check.updatedAt).not.toBeNull();
+    const line = (key: string) => check.lines.find((l) => l.key === key)!;
+    const cases = (key: string) =>
+      line(key)
+        .items.map((i) => nameOf(i.claimId))
+        .sort();
+    expect(
+      Object.fromEntries(
+        check.lines
+          .filter(
+            (l) => l.items.every((i) => i.claimId) && l.key !== 'tasks_missing'
+          )
+          .map((l) => [l.key, cases(l.key)])
+      )
+    ).toEqual(EXPECTED_CASES);
+    expect(line('money_unassigned').items[0].detail).toContain(
+      'No booking is linked to this line'
+    );
+    expect(line('settings_unused').items.map((i) => i.name)).toEqual(
+      expect.arrayContaining([
+        'Working calendar: closed days',
+        'old_feature_switch',
+      ])
+    );
+    expect(line('settings_unused').count).toBe(2);
+    expect(line('payout_accounts').count).toBe(2);
+    expect(line('tasks_missing').count).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('a manager opens the older tasks; again opens none', async () => {
+    const { moveCheck, openOlderTasks } = await import('.');
+    const sent = mails.length;
+    const copy = await copyOf(old);
+    const first = await openOlderTasks(s.ids.staff);
+    expect(first.stillMissing).toBe(0);
+    const titles = (await tasks()).map(([title]) => title);
+    const count = (title: string) => titles.filter((t) => t === title).length;
+    expect(count('Certification date of the A1002 is missing')).toBe(
+      EXPECTED_CASES.a1002_date_missing.length - IN_RELEASE_TASK.length
+    );
+    expect(titles.filter((t) => /by hand/.test(t))).toHaveLength(
+      EXPECTED_CASES.application_by_hand.length
+    );
+    expect(await openOlderTasks(s.ids.staff)).toEqual({
+      opened: 0,
+      stillMissing: 0,
+    });
+    expect(
+      (await moveCheck()).lines.find((l) => l.key === 'tasks_missing')!.count
+    ).toBe(0);
+    // The daily run leaves them open.
+    await runAll();
+    expect((await tasks()).length).toBe(titles.length);
+    expect(mails).toHaveLength(sent);
+    expect(
+      Object.keys(changes(copy, await copyOf(old))).filter((c) =>
+        c.startsWith('claims.claims')
+      )
+    ).toEqual([]);
+  }, 120_000);
+});
+
+/** The release task of these says that the A1002 date is missing. */
+const IN_RELEASE_TASK = ['approvedNow1', 'approvedNow2', 'approvedNow3'];
+const WITH_FIRM = [
+  'australia',
+  'downloaded1',
+  'downloaded2',
+  'downloaded3',
+  'released1',
+  'released2',
+  'released3',
+  'turkiyeDownloaded',
+  'turkiyeReleased1',
+  'turkiyeReleased2',
+];
+const EXPECTED_CASES: Record<string, string[]> = {
+  update_drafts: ['updateEdited', 'updateUntouched'],
+  update_drafts_incomplete: [],
+  requests_open: ['requestOpen'],
+  requests_unreadable: ['requestUnreadable'],
+  requests_lost: [],
+  uploads_waiting: ['requestReceived'],
+  checks_waiting: [
+    'requestReceived',
+    'turkiyeWaiting1',
+    'turkiyeWaiting2',
+    'waitsForCheck',
+  ],
+  intake_unfinished: ['intakeSigned', 'intakeStarted'],
+  with_firm: WITH_FIRM,
+  a1002_date_missing: ['approvedForLater', ...IN_RELEASE_TASK, ...WITH_FIRM],
+  application_by_hand: [
+    'turkiyeReleased1',
+    'turkiyeReleased2',
+    'turkiyeWaiting1',
+    'turkiyeWaiting2',
+  ],
+  payouts_invited: ['payoutInvited'],
+  payouts_signed: ['payoutSigned'],
+  payouts_without_invoice: ['payoutNoInvoice1', 'payoutNoInvoice2'],
+  payouts_held: [],
+  decisions_unpublished: ['decisionUnpublished'],
+};

@@ -40,6 +40,7 @@ import {
 import { claimRefilings } from '../../drizzle/schema/claim-refilings';
 import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { documents } from '../../drizzle/schema/shared';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { submissionPackVersions } from '../../drizzle/schema/submission-packs';
 import { endedState, type EndedState } from '../claim-ended';
 import { isoToday } from '../claim-review-rules';
@@ -59,6 +60,7 @@ import {
   type Executor,
 } from '../staff-tasks/store';
 import { isSurvivorClaim, withInsuredPerson } from '../survivor-claim';
+import { sinceUpdate, updateStart } from '../update-start';
 import { needsOtherForm, PREPARED_BY_HAND } from './rules';
 
 export type ClaimRow = typeof claimsTable.$inferSelect;
@@ -435,18 +437,27 @@ export function syncManualTask(
   });
 }
 
-/** Daily: claims that no event brought up. Returns how many were looked at. */
-export async function syncManualTasks(): Promise<number> {
-  const rows: Pick<
-    ClaimRow,
-    'id' | 'claimType' | 'nationality' | 'currentCountry' | 'lateSpouse'
-  >[] = await db
+type FormRow = Pick<
+  ClaimRow,
+  | 'id'
+  | 'claimType'
+  | 'nationality'
+  | 'currentCountry'
+  | 'lateSpouse'
+  | 'submittedAt'
+  | 'fileFrom'
+>;
+
+const onOtherForm = async (): Promise<FormRow[]> => {
+  const rows: FormRow[] = await db
     .select({
       id: claimsTable.id,
       claimType: claimsTable.claimType,
       nationality: claimsTable.nationality,
       currentCountry: claimsTable.currentCountry,
       lateSpouse: claimsTable.lateSpouse,
+      submittedAt: claimsTable.submittedAt,
+      fileFrom: claimsTable.fileFrom,
     })
     .from(claimsTable)
     .where(
@@ -455,7 +466,43 @@ export async function syncManualTasks(): Promise<number> {
         or(eq(claimsTable.caseType, 'drv_refund'), isNull(claimsTable.caseType))
       )
     );
-  const found = rows.filter((r) => needsOtherForm(r));
+  return rows.filter((r) => needsOtherForm(r));
+};
+
+/** The ids of claims whose form is to be prepared now; changes nothing. */
+export async function formsToPrepare(): Promise<string[]> {
+  const ids: string[] = [];
+  for (const { id } of await onOtherForm()) if (await due(db, id)) ids.push(id);
+  return ids;
+}
+
+/**
+ * Daily: claims that no event brought up. Returns how many were looked at.
+ * A claim that was ready before the update gets its first task from an event
+ * (an approval, a recorded form) or when a manager asks (`older`), not from
+ * here: they would all come at once (services/move-check lists them).
+ */
+export async function syncManualTasks({ older = false } = {}): Promise<number> {
+  const start = older ? null : await updateStart();
+  const known = new Set(
+    start
+      ? (
+          await db
+            .select({ claimId: staffTasks.claimId })
+            .from(staffTasks)
+            .where(eq(staffTasks.type, 'application_by_hand'))
+        ).map((t: { claimId: string | null }) => t.claimId)
+      : []
+  );
+  const found = (await onOtherForm()).filter(
+    (r) =>
+      // The filing date can come after the update.
+      sinceUpdate(
+        start,
+        r.submittedAt,
+        r.fileFrom ? new Date(r.fileFrom) : null
+      ) || known.has(r.id)
+  );
   for (const { id } of found)
     await syncManualTask(db, id, {
       actorId: null,

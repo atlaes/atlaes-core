@@ -1257,6 +1257,26 @@ function view(key: OpsSettingKey, rows: Map<string, OpsSettingView>) {
     : found;
 }
 
+/**
+ * Saved rows this version does not use: `unread`, not in a form it knows, so
+ * the default counts instead; `unknown`, a key it does not have.
+ */
+export async function unusedSettings(): Promise<
+  { key: string; label: string; problem: 'unread' | 'unknown' }[]
+> {
+  const rows: { key: string; value: unknown }[] = await db
+    .select({ key: opsSettings.key, value: opsSettings.value })
+    .from(opsSettings);
+  return rows.flatMap(({ key, value }) => {
+    if (!(key in SETTINGS))
+      return [{ key, label: key, problem: 'unknown' as const }];
+    const { label, schema } = SETTINGS[key as OpsSettingKey];
+    return schema.safeParse(value).success
+      ? []
+      : [{ key, label, problem: 'unread' as const }];
+  });
+}
+
 /** Multiline postal block: name, optional c/o line, street, "PLZ City". */
 export function postalAgentLines(agent: PostalAgent): string[] {
   return [
