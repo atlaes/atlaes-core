@@ -11,6 +11,8 @@ const NO_FRAME_PATHS = ['/account', '/claims', '/dashboard', '/staff-view'];
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  // Year of the build, for the footer's copyright line (content/site.ts).
+  env: { BUILD_YEAR: String(new Date().getFullYear()) },
   experimental: {
     esmExternals: 'loose',
   },
