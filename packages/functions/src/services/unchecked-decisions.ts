@@ -4,8 +4,8 @@
  * automatically: no invoice and no invitation until a person published or
  * rejected the newer one, or a manager matched by hand with a reason.
  *
- * Only for payouts that wait for the match (`readinessGated`); the callers
- * check that.
+ * GPR only; CompanyPension is matched as before. The callers leave out
+ * payouts that do not wait for a match (`readinessGated`).
  */
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '../utils/db';
@@ -23,6 +23,7 @@ export const UNCHECKED_NOTE = `${UNCHECKED_REASON} Verify and publish it, or rej
  */
 const newerUnchecked = (claim: SQL) => sql`
   from claims.payout_decisions d
+  join claims.claims c on c.id = d.claim_id
   join lateral (
     select p.created_at, p.decision_date
     from claims.payout_decisions p
@@ -30,6 +31,10 @@ const newerUnchecked = (claim: SQL) => sql`
     order by p.created_at desc limit 1
   ) latest on true
   where ${claim}
+    and coalesce(c.case_type, case
+      when c.pension_type = 'private' then 'bav_cashout'
+      when c.application_id is not null then 'drv_refund'
+      else 'vbl_refund' end) = 'drv_refund'
     and d.published_at is null
     and d.source <> ${UPLOAD_REJECTED}
     and (d.created_at > latest.created_at

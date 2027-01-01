@@ -195,8 +195,10 @@ letterQueue.post(
       );
     const letter = await LawFirmLettersService.getAdmin(id(c));
     // Funds that waited only for this check are compared again.
-    if (letter?.claimId)
-      await PayoutFlowService.uncheckedSettled(letter.claimId, { id: me(c) });
+    if (letter.case)
+      await PayoutFlowService.uncheckedSettled(letter.case.claimId, {
+        id: me(c),
+      });
     return { letter };
   })
 );
