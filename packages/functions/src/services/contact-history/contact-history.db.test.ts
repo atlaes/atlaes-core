@@ -51,7 +51,11 @@ import {
   type OptionalMail,
 } from './optional-emails';
 import { optionalOptOutToken } from './opt-out-link';
-import { optionalPermission, recordPermission } from './permission';
+import {
+  optionalPermission,
+  optOutByLink,
+  recordPermission,
+} from './permission';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
@@ -594,6 +598,38 @@ it('taking back a review opt-out brings no older permission back', async () => {
   await recordPermission(c.userId, allow);
   await review(false);
   expect((await optionalPermission(c.userId)).state).toBe('given');
+});
+
+it('the order counts, also within one millisecond', async () => {
+  const c = await client('same-moment');
+  const review = (optedOut: boolean) =>
+    ReviewInvitationService.setOptOut(
+      c.claimId,
+      { optedOut, note: 'By phone' },
+      { id: staff.manager }
+    );
+  const state = async () => (await optionalPermission(c.userId)).state;
+  // Every entry below is made at the very moment of this opt-out.
+  await review(true);
+  const [{ at }] = await db
+    .select({ at: reviewOptOuts.createdAt })
+    .from(reviewOptOuts)
+    .where(eq(reviewOptOuts.userId, c.userId));
+  vi.useFakeTimers({ toFake: ['Date'], now: at });
+  try {
+    await recordPermission(c.userId, allow);
+    expect(await state()).toBe('given');
+    await review(false);
+    expect(await state()).toBe('given');
+    for (let i = 0; i < 5; i++) {
+      await optOutByLink(optionalOptOutToken(c.userId));
+      expect(await state()).toBe('opted_out');
+      await recordPermission(c.userId, allow);
+      expect(await state()).toBe('given');
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('lists requests, a stopped claim and a withdrawal', async () => {

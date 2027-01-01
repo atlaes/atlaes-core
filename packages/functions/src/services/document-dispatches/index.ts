@@ -236,6 +236,34 @@ async function sentBefore(
   return out;
 }
 
+/**
+ * Files saved in one step have the same time. Then the forms come before the
+ * certificates, in the order of their numbers and children: the client's
+ * e-mail names the documents in the order of this list.
+ */
+const inSendingOrder =
+  (labels: Map<string, { label: string; version: number | null }>) =>
+  (a: any, b: any): number => {
+    const key = ({ row, doc }: any) => {
+      const l = labels.get(doc.id);
+      return {
+        l,
+        at: row.createdAt?.getTime() ?? 0,
+        name: doc.fileName,
+        id: row.id,
+      };
+    };
+    const [x, y] = [key(a), key(b)];
+    const text = (s: string, t: string) => (s < t ? -1 : s > t ? 1 : 0);
+    return (
+      x.at - y.at ||
+      Number(x.l?.version == null) - Number(y.l?.version == null) ||
+      text(x.l?.label ?? '', y.l?.label ?? '') ||
+      text(x.name, y.name) ||
+      text(x.id, y.id)
+    );
+  };
+
 /** Everything of the claim that can have been sent, newest files last. */
 async function candidatesOf(
   exec: any,
@@ -281,13 +309,17 @@ async function candidatesOf(
             eq(clientRequestEvents.action, 'answered')
           )
         )
-        .orderBy(asc(clientRequestEvents.createdAt))
+        .orderBy(
+          asc(clientRequestEvents.createdAt),
+          asc(clientRequestEvents.id)
+        )
     : [];
   const current = await exec
     .select({ row: claimDocuments, doc: documents })
     .from(claimDocuments)
     .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
-    .where(eq(claimDocuments.claimId, claimId));
+    .where(eq(claimDocuments.claimId, claimId))
+    .orderBy(asc(documents.createdAt), asc(documents.id));
   const sent = await sentBefore(exec, claimId);
   const labels = await fileLabels(
     exec,
@@ -298,9 +330,9 @@ async function candidatesOf(
       .map((f: any) => f.doc.id)
   );
   const offer = await offerOf(exec, requests, answers);
-  const ready = files.filter((f: any) =>
-    offer.mayForwardFile(byId.get(f.row.customerTaskId)!)
-  );
+  const ready = files
+    .filter((f: any) => offer.mayForwardFile(byId.get(f.row.customerTaskId)!))
+    .sort(inSendingOrder(labels));
 
   const fromClient: DispatchCandidate[] = ready.map(({ row, doc }: any) => {
     const request = byId.get(row.customerTaskId)!;

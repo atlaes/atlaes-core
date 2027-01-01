@@ -1522,7 +1522,7 @@ describe('a signature only stands on what the client signed', () => {
           {
             sender: 'Office',
             method: 'post',
-            date: new Date().toISOString().slice(0, 10),
+            date: todayBerlin(),
             ...more,
           }
         );

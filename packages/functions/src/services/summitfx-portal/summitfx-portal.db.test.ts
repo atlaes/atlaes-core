@@ -40,6 +40,7 @@ import * as mail from '../email';
 import { PayoutEmailService } from '../payout-emails';
 import * as send from '../payout-emails/send';
 import { BankChangeService } from '../payout-flow/bank-change';
+import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import { PayoutEscrowService } from '../payout-flow/escrow';
 import { PayoutOverviewService } from '../payout-flow/overview';
 import { pendingTransferMateRows } from '../payout-flow/transfermate-sheet';
@@ -48,8 +49,7 @@ import * as limits from '../payout-queue/config';
 
 const w = moneyWorld();
 const ACCOUNT = '000123456789';
-const day = (offset: number) =>
-  new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+const day = (offset: number) => addDaysIso(todayBerlin(), offset);
 const today = day(0);
 const mails: string[] = [];
 let n = 0;

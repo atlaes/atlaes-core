@@ -47,6 +47,7 @@ import { ClaimReviewService } from '../services/claim-review';
 import { dateA1002, passChecks } from '../test/review-checks';
 import { CorrectionHoldsService } from '../services/correction-holds';
 import { LawFirmService } from '../services/law-firm';
+import { isoToday } from '../services/claim-review-rules';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import files from './files';
 import lawFirm from './law-firm';
@@ -551,7 +552,8 @@ describe('stopped after the download', () => {
     );
     const resume = () => CorrectionHoldsService.resume(id, { holdId }, manager);
     await expect(resume()).rejects.toThrow(/can only be filed from/);
-    await patch(id, { fileFrom: todayBerlin() });
+    // This date is compared with the day in UTC.
+    await patch(id, { fileFrom: isoToday() });
     await dateA1002(id, new Date());
     await resume();
     expect(await claimOf(id)).toMatchObject({
