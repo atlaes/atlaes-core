@@ -444,6 +444,34 @@ describe('what does not fit the case', () => {
     expect(row.decisionDate).toBe('2026-12-01');
   });
 
+  it('keeps a date once published; another day can be entered', async () => {
+    const c = await setup();
+    const d = await record(c, await clientLetter(c));
+    const correct = (id: string, patch: object) =>
+      PayoutFlowService.updateDecision(c.id, id, patch, manager);
+    const day = async (id: string) => (await decision(id)).decisionDate;
+    // Not published yet: as before.
+    await correct(d.id, { decisionDate: null });
+    expect(await day(d.id)).toBeNull();
+    await publish(c, d.id, { decisionDate: '2026-12-01' });
+    await expect(
+      correct(d.id, { decisionDate: null, office: 'DRV Other' })
+    ).rejects.toMatchObject({ status: 409, code: 'decision_date_missing' });
+    expect(await day(d.id)).toBe('2026-12-01');
+    await correct(d.id, { decisionDate: '2026-12-02' });
+    expect(await day(d.id)).toBe('2026-12-02');
+    // One that was published without a date stays as it is.
+    await db
+      .update(payoutDecisions)
+      .set({ decisionDate: null })
+      .where(eq(payoutDecisions.id, d.id));
+    await correct(d.id, { decisionDate: null, office: 'DRV Other' });
+    expect(await decision(d.id)).toMatchObject({
+      decisionDate: null,
+      office: 'DRV Other',
+    });
+  });
+
   it('amounts and missing details are shown, but hold nothing', () => {
     const found = decisionFindings({
       claim: {

@@ -2800,6 +2800,17 @@ export class PayoutFlowService {
     if (!d) throw new PayoutFlowError('Decision not found', 404);
     if (d.source === UPLOAD_REJECTED)
       throw new PayoutFlowError('This upload was rejected', 409);
+    if (
+      patch.decisionDate === null &&
+      d.decisionDate &&
+      d.publishedAt &&
+      hasFormalDeadline(claim)
+    )
+      throw new PayoutFlowError(
+        'The decision is published and needs its date: enter the date on the decision',
+        409,
+        'decision_date_missing'
+      );
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       correctedBy: actor.id,
       correctedAt: new Date(),
