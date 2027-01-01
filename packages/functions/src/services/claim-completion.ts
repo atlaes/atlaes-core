@@ -3,9 +3,9 @@
  * of its payouts is open. Completing ends the client updates and cannot be
  * taken back. The other services keep the plain status change.
  */
-import { and, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { claimsTable, type Claim } from '../drizzle/schema/claims';
-import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
+import { payoutReleases } from '../drizzle/schema/payout';
 import {
   payoutReleaseHolds,
   payoutReturns,
@@ -16,9 +16,10 @@ import { endedState, type EndedState } from './claim-ended';
 import { ClaimsApplicationService } from './claims-application';
 import { releaseFacts } from './claims-list';
 import type { ReleaseFacts } from './claims-list/rule';
-import { isDirectDrvRefund } from './drv-pack/route';
-import { paidByOldProcess } from './old-process/blocks';
-import { latestPublished } from './payout-flow/decision-order';
+import {
+  missingAwardsOf,
+  missingAwardText,
+} from './payout-flow/missing-awards';
 
 export class ClaimCompletionError extends Error {
   readonly status = 409;
@@ -51,34 +52,20 @@ const refuse = (reason: string) =>
   );
 
 /**
- * A published decision awards money and the claim has no payout: the money
- * is missing, which is open work. Not asked where no payout can come: the
- * DRV pays the client directly, the decision awards nothing, or a manager
- * decided under "Old process" that the refund was paid outside the platform.
+ * Every published decision has to be paid: by completed payouts, or, as a
+ * manager decided, by the old process. The payouts were checked before.
  */
-async function refuseMissingPayout(tx: any, claimId: string): Promise<void> {
-  const decisions: (typeof payoutDecisions.$inferSelect)[] = await tx
-    .select()
-    .from(payoutDecisions)
-    .where(
-      and(
-        eq(payoutDecisions.claimId, claimId),
-        isNotNull(payoutDecisions.publishedAt)
-      )
-    );
-  const decision = latestPublished(decisions);
-  // An amount nobody entered is not nothing.
-  const { refundAmountEur: awarded } = decision ?? {};
-  if (!decision || (awarded != null && Number(awarded) === 0)) return;
+async function refuseMissingMoney(tx: any, claimId: string): Promise<void> {
   const [claim]: (typeof claimsTable.$inferSelect)[] = await tx
     .select()
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
-  if (isDirectDrvRefund(claim) || (await paidByOldProcess(tx, claimId))) return;
-  throw new ClaimCompletionError(
-    'The claim cannot be completed: a refund decision is published and no payout is completed. Record the payment under “Payout” first. If the refund was paid outside the platform, a manager records it under Funds received → Old process and decides that it is the same money.',
-    'payout_open'
-  );
+  const [first, ...others] = await missingAwardsOf(claim, tx);
+  if (first)
+    throw new ClaimCompletionError(
+      `The claim cannot be completed: ${missingAwardText(first, others.length)}`,
+      'payout_open'
+    );
 }
 
 /**
@@ -126,7 +113,7 @@ async function lockAndCheck(tx: any, claimId: string): Promise<void> {
         ne(payoutReleases.status, 'cancelled')
       )
     );
-  if (!releases.length) return refuseMissingPayout(tx, claimId);
+  if (!releases.length) return refuseMissingMoney(tx, claimId);
   const ids = releases.map((r) => r.id);
   const lines: (typeof payoutLines.$inferSelect)[] = await tx
     .select()
@@ -165,6 +152,7 @@ async function lockAndCheck(tx: any, claimId: string): Promise<void> {
     const reason = openPayoutReason(releaseFacts(r, rest));
     if (reason) throw refuse(reason);
   }
+  await refuseMissingMoney(tx, claimId);
 }
 
 /**

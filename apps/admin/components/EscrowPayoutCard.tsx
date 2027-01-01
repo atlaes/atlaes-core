@@ -342,6 +342,28 @@ export function EscrowPayoutCard({
               onDone={refresh}
             />
           )}
+          {(s.openAwards ?? []).map((d) => (
+            <div key={`${d.decisionId}:${d.refundAmountEur}`}>
+              <p className="mb-2 text-sm text-gray-700">
+                Earlier decision{' '}
+                {d.decisionDate
+                  ? `of ${formatDate(d.decisionDate)}`
+                  : 'without a date'}
+                :{' '}
+                {d.missingEur === null
+                  ? 'its amount is not clear, and no payout covers it.'
+                  : `€${d.missingEur.toFixed(2)} are not paid out.`}{' '}
+                The claim cannot be completed before this is settled. If another
+                decision replaced it, correct the amount to 0.00.
+              </p>
+              <DecisionAmount
+                claimId={claimId}
+                decision={d}
+                waiting={null}
+                onDone={refresh}
+              />
+            </div>
+          ))}
           {s.decision && (
             <DecisionPeriods
               key={`${s.decision.decisionId}:${JSON.stringify(s.decision.periods)}`}

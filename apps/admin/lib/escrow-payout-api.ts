@@ -330,6 +330,11 @@ export interface EscrowView {
   readinessGated: boolean;
   /** Latest published decision. */
   decision: EscrowDecision | null;
+  /** Earlier decisions whose money is missing: the claim stays open. */
+  openAwards?: (Pick<
+    EscrowDecision,
+    'decisionId' | 'refundAmountEur' | 'award'
+  > & { decisionDate: string | null; missingEur: number | null })[];
   reports: DecisionReport[];
   /** Decisions nobody has checked yet, newest first: internal until then. */
   pendingUploads: WaitingDecision[];

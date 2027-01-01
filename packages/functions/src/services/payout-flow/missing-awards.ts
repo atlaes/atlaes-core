@@ -1,0 +1,255 @@
+/**
+ * Money of published refund decisions that no payout of the case and no
+ * refund of the old process covers. GPR only. Each decision counts for
+ * itself: a later one does not cancel an earlier award, unless the record
+ * says so, which is one of
+ *
+ *  - a manager recorded the later one as the revised total, with less
+ *    "awarded before" than the earlier decisions name;
+ *  - the amount of the replaced decision was corrected (to 0.00);
+ *  - both have the same date and amount: one letter, recorded twice.
+ */
+import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
+import type { claimsTable } from '../../drizzle/schema/claims';
+import {
+  payoutDecisions,
+  payoutReleases,
+  UPLOAD_REJECTED,
+} from '../../drizzle/schema/payout';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
+import { db } from '../../utils/db';
+import { isDirectDrvRefund } from '../drv-pack/route';
+import {
+  oldProcessRefunds,
+  type OldProcessRefund,
+} from '../old-process/blocks';
+import { payableCents, restKey } from '../partial-payment';
+import { latestFirst } from './decision-order';
+
+type DecisionRow = Pick<
+  typeof payoutDecisions.$inferSelect,
+  | 'id'
+  | 'decisionDate'
+  | 'createdAt'
+  | 'refundAmountEur'
+  | 'awardBasis'
+  | 'priorAwardEur'
+  | 'awardApprovedBy'
+>;
+type ReleaseRow = Pick<
+  typeof payoutReleases.$inferSelect,
+  'id' | 'decisionId' | 'amountReceivedEur' | 'signedAt' | 'matchedAt'
+>;
+
+export interface MissingAward {
+  decisionId: string;
+  decisionDate: string | null;
+  /** What the decision pays out itself; null: not known yet. */
+  payableEur: number | null;
+  /** Null: the amount, or what it stands for, is not recorded. */
+  missingEur: number | null;
+  /** Part of the money arrived. */
+  partly: boolean;
+  /** Not the first award, and nobody said what its amount stands for. */
+  unexplained: boolean;
+}
+
+const cents = (v: string | number) => Math.round(Number(v) * 100);
+
+/** One open award: `need` null is an amount nobody recorded. */
+interface Award {
+  d: DecisionRow;
+  payable: number | null;
+  need: number | null;
+  got: number;
+}
+
+const isOpen = (a: Award) => a.need === null || a.need > 0;
+
+/** What each decision pays out itself, in cents, oldest first. */
+function awardsOf(decisions: DecisionRow[]): Award[] {
+  const awards: Award[] = [];
+  for (const d of latestFirst(decisions).reverse()) {
+    const nothing = d.refundAmountEur != null && !Number(d.refundAmountEur);
+    const payable = nothing ? 0 : payableCents(d);
+    // The revised total of a manager: what came before is the prior award.
+    if (d.awardBasis === 'cumulative' && d.awardApprovedBy && payable) {
+      let over =
+        awards.reduce((sum, a) => sum + (a.need ?? 0), 0) -
+        cents(d.priorAwardEur!);
+      for (const a of [...awards].reverse()) {
+        const less = Math.min(Math.max(over, 0), a.need ?? 0);
+        if (a.need !== null) a.need -= less;
+        over -= less;
+      }
+    }
+    awards.push({ d, payable, need: payable, got: 0 });
+  }
+  return awards;
+}
+
+const sameLetter = (a: DecisionRow, b: DecisionRow): boolean =>
+  !a.awardBasis &&
+  !b.awardBasis &&
+  !!a.decisionDate &&
+  a.decisionDate === b.decisionDate &&
+  a.refundAmountEur != null &&
+  a.refundAmountEur === b.refundAmountEur;
+
+/** Pure; `decisions` published, `releases` not cancelled. */
+export function missingAwards(
+  decisions: DecisionRow[],
+  releases: ReleaseRow[],
+  oldProcess: OldProcessRefund[] = [],
+  /** Credits after which a person noted that nothing more will come. */
+  restSettled: Set<string> = new Set()
+): MissingAward[] {
+  // The second credit of a refund paid twice belongs to the sender.
+  const toSender = new Set(
+    oldProcess.filter((o) => o.decision === 'twice').map((o) => o.releaseId)
+  );
+  const own = (d: DecisionRow) =>
+    releases.filter((r) => r.decisionId === d.id && !toSender.has(r.id));
+  const awards = awardsOf(
+    decisions.filter(
+      (d, i) =>
+        own(d).length ||
+        !decisions.some(
+          (x, j) =>
+            sameLetter(d, x) && (own(x).length > 0 || (j < i && x.id !== d.id))
+        )
+    )
+  );
+
+  let spare = 0;
+  for (const a of awards) {
+    const credits = own(a.d).sort(
+      (x, y) => (x.matchedAt?.getTime() ?? 0) - (y.matchedAt?.getTime() ?? 0)
+    );
+    if (!credits.length) continue;
+    a.got = credits.reduce((sum, r) => sum + cents(r.amountReceivedEur), 0);
+    const settled = restSettled.has(credits[credits.length - 1].id);
+    if (a.need === null || (settled && a.got < a.need)) a.need = 0;
+    else {
+      spare += Math.max(0, a.got - a.need);
+      a.need = Math.max(0, a.need - a.got);
+    }
+  }
+  // Signed before payouts named their decision (0049): it was the one of
+  // that time. Recorded later, only the money counts.
+  for (const r of releases) {
+    if (r.decisionId || toSender.has(r.id)) continue;
+    const then = [...awards]
+      .reverse()
+      .find((a) => !r.signedAt || (a.d.createdAt ?? 0) <= r.signedAt);
+    const amount = cents(r.amountReceivedEur);
+    spare += then ? Math.max(0, amount - (then.need ?? amount)) : amount;
+    if (then) then.need = 0;
+  }
+  for (const o of oldProcess) {
+    // Said before the award was known: not about it, if there was another.
+    const known = awards.filter((a) => (a.d.createdAt ?? 0) <= o.decidedAt);
+    const open = (known.length ? known : awards).filter(isOpen);
+    if (o.amount === null) {
+      if (open.length) open[0].need = 0;
+      continue;
+    }
+    let left = cents(o.amount);
+    const fits = open.find((a) => a.need === left);
+    for (const a of fits ? [fits] : open) {
+      if (left <= 0) break;
+      const used = a.need ?? left;
+      a.need = Math.max(0, used - left);
+      left -= used;
+    }
+  }
+  // One credit can hold the money of two decisions.
+  for (const a of awards) {
+    if (!a.need) continue;
+    const used = Math.min(a.need, spare);
+    a.need -= used;
+    spare -= used;
+  }
+  return awards.filter(isOpen).map((a) => ({
+    decisionId: a.d.id,
+    decisionDate: a.d.decisionDate,
+    payableEur: a.payable === null ? null : a.payable / 100,
+    missingEur: a.need === null ? null : a.need / 100,
+    partly: a.got > 0,
+    unexplained:
+      !a.d.awardBasis &&
+      awards.slice(0, awards.indexOf(a)).some((x) => x.payable !== 0),
+  }));
+}
+
+/** From the record. The DRV pays a direct claim to the client itself. */
+export async function missingAwardsOf(
+  claim: typeof claimsTable.$inferSelect,
+  exec: any = db
+): Promise<MissingAward[]> {
+  if (isDirectDrvRefund(claim)) return [];
+  const decisions: (typeof payoutDecisions.$inferSelect)[] = await exec
+    .select()
+    .from(payoutDecisions)
+    .where(
+      and(
+        eq(payoutDecisions.claimId, claim.id),
+        isNotNull(payoutDecisions.publishedAt),
+        ne(payoutDecisions.source, UPLOAD_REJECTED)
+      )
+    );
+  if (!decisions.length) return [];
+  const releases: (typeof payoutReleases.$inferSelect)[] = await exec
+    .select()
+    .from(payoutReleases)
+    .where(
+      and(
+        eq(payoutReleases.claimId, claim.id),
+        ne(payoutReleases.status, 'cancelled')
+      )
+    );
+  const settled: { key: string | null }[] = releases.length
+    ? await exec
+        .select({ key: staffTasks.dedupeKey })
+        .from(staffTasks)
+        .where(
+          and(
+            inArray(
+              staffTasks.dedupeKey,
+              releases.map((r) => restKey(r.id))
+            ),
+            eq(staffTasks.status, 'done'),
+            // Nobody: it closed by itself.
+            isNotNull(staffTasks.closedBy)
+          )
+        )
+    : [];
+  const keys = new Set(settled.map((t) => t.key));
+  return missingAwards(
+    decisions,
+    releases,
+    await oldProcessRefunds(exec, claim.id),
+    new Set(releases.filter((r) => keys.has(restKey(r.id))).map((r) => r.id))
+  );
+}
+
+/** Why the claim stays open, and what a manager does to go on. */
+export function missingAwardText(m: MissingAward, others: number): string {
+  const which = `the refund decision ${m.decisionDate ? `of ${m.decisionDate}` : 'without a date'}`;
+  const more = others
+    ? ` The same is open for ${others} more decision${others > 1 ? 's' : ''}.`
+    : '';
+  if (m.missingEur === null)
+    return `no payout is completed for ${which}, and its amount is not clear. Record under “Payout” which amount it awards and, for a further decision, whether that is the additional amount or the revised total.${more}`;
+  const ways = [
+    m.unexplained &&
+      'If it is a further award, record under “Payout” whether its amount is the additional amount or the revised total.',
+    'If the money is still to come, record the payment under “Payout” and match it to this decision.',
+    m.partly &&
+      'If nothing more will come, complete the task “Part of the refund has not arrived” with a note (without such a task, start the follow-up under Outstanding documents → Part of the money missing).',
+    'If it was paid outside the platform, a manager records it under Funds received → Old process and decides that it is the same money.',
+    !m.partly &&
+      'If another decision replaced this one, correct its amount to 0.00 under “Payout”.',
+  ].filter(Boolean);
+  return `EUR ${m.missingEur.toFixed(2)} of ${which} ${m.partly ? 'are missing' : 'are not paid: no payout is completed for it'}. ${ways.join(' ')}${more}`;
+}

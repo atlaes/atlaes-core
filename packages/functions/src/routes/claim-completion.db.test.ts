@@ -30,11 +30,16 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { ClientUpdatesService } from '../services/client-updates';
 import { TransferReportService } from '../services/payout-flow/transfer-reports';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { PayoutEscrowService } from '../services/payout-flow/escrow';
+import { restKey, syncMissingRest } from '../services/partial-payment';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import admin from './admin';
+import payoutAdmin from './payout-admin';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
 app.route('/api/admin', admin);
+app.route('/api/admin/payout', payoutAdmin);
 
 type Staff = 'manager' | 'case_manager';
 const ids = {} as Record<Staff | 'client', string>;
@@ -336,16 +341,20 @@ describe('"Mark completed" on a GPR claim', () => {
   const decide = (
     claimId: string,
     over: Partial<typeof payoutDecisions.$inferInsert> = {}
-  ) =>
-    db.insert(payoutDecisions).values({
-      claimId,
-      receivedAt: today,
-      decisionDate: today,
-      clientReviewBy: today,
-      refundAmountEur: '5000.00',
-      publishedAt: new Date(),
-      ...over,
-    } as typeof payoutDecisions.$inferInsert);
+  ): Promise<string> =>
+    db
+      .insert(payoutDecisions)
+      .values({
+        claimId,
+        receivedAt: today,
+        decisionDate: today,
+        clientReviewBy: today,
+        refundAmountEur: '5000.00',
+        publishedAt: new Date(),
+        ...over,
+      } as typeof payoutDecisions.$inferInsert)
+      .returning()
+      .then(([d]: { id: string }[]) => d.id);
 
   it('is refused with a published decision and no completed payout', async () => {
     const missing = await makeClaim();
@@ -404,6 +413,146 @@ describe('"Mark completed" on a GPR claim', () => {
       await db
         .delete(oldProcessPayments)
         .where(eq(oldProcessPayments.id, entry.id));
+    }
+  });
+
+  const correct = (who: Staff, id: string, decisionId: string, body: object) =>
+    app.request(`/api/admin/payout/claims/${id}/decision/${decisionId}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${tokens[who]}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  const completed = async (id: string) =>
+    expect((await setStatus('manager', id)).status).toBe(200);
+
+  it('a later decision over nothing does not cancel an unpaid award', async () => {
+    const id = await makeClaim();
+    const first = await decide(id, { decisionDate: addDaysIso(today, -9) });
+    await decide(id, { refundAmountEur: '0.00' });
+    await refused(id, 'EUR 5000.00 of the refund decision of');
+    await refused(id, 'correct its amount to 0.00');
+    // Staff see it on the case, beside the latest one.
+    const view = await PayoutEscrowService.adminView(id);
+    expect(view.openAwards).toEqual([
+      expect.objectContaining({ decisionId: first, missingEur: 5000 }),
+    ]);
+    // The record says now that the first one no longer counts.
+    const mails = vi.mocked(SESClient.prototype.send).mock.calls.length;
+    expect(
+      (await correct('manager', id, first, { refundAmountEur: 0 })).status
+    ).toBe(200);
+    expect(vi.mocked(SESClient.prototype.send).mock.calls.length).toBe(mails);
+    await completed(id);
+  });
+
+  it('is refused while a further award is unpaid', async () => {
+    const id = await makeClaim();
+    await payout(id, {
+      decisionId: await decide(id, { decisionDate: addDaysIso(today, -9) }),
+    });
+    const further = await decide(id, { refundAmountEur: '900.00' });
+    await refused(id, 'EUR 900.00');
+    await refused(id, 'additional amount or the revised total');
+    expect(
+      (
+        await correct('manager', id, further, {
+          refundAmountEur: 900,
+          awardBasis: 'additional',
+          priorAwardEur: 5000,
+        })
+      ).status
+    ).toBe(200);
+    await refused(id, 'EUR 900.00');
+    await payout(id, { decisionId: further, amountReceivedEur: '900.00' });
+    await completed(id);
+    // A further award that pays nothing after all.
+    const other = await makeClaim();
+    await payout(other, {
+      decisionId: await decide(other, { decisionDate: addDaysIso(today, -9) }),
+    });
+    const none = await decide(other, {
+      refundAmountEur: '900.00',
+      awardBasis: 'additional',
+      priorAwardEur: '5000.00',
+    });
+    await refused(other, 'EUR 900.00');
+    expect(
+      (
+        await correct('manager', other, none, {
+          refundAmountEur: 0,
+          awardBasis: null,
+          priorAwardEur: null,
+        })
+      ).status
+    ).toBe(200);
+    await completed(other);
+  });
+
+  it('is refused while part of the award is missing', async () => {
+    const id = await makeClaim();
+    const release = await payout(id, {
+      decisionId: await decide(id),
+      amountReceivedEur: '2000.00',
+    });
+    await refused(id, 'EUR 3000.00');
+    await refused(id, 'Part of the refund has not arrived');
+    await syncMissingRest(db, id, ids.manager, release);
+    const key = eq(staffTasks.dedupeKey, restKey(release));
+    // Open, or closed by itself: nobody decided.
+    await refused(id, 'EUR 3000.00');
+    await db.update(staffTasks).set({ status: 'done' }).where(key);
+    await refused(id, 'EUR 3000.00');
+    await db.update(staffTasks).set({ closedBy: ids.manager }).where(key);
+    await completed(id);
+    // The rest arrives.
+    const two = await makeClaim();
+    const decisionId = await decide(two);
+    await payout(two, { decisionId, amountReceivedEur: '2000.00' });
+    await payout(two, { decisionId, amountReceivedEur: '3000.00' });
+    await completed(two);
+  });
+
+  it('a refund of the old process pays one award, not a later one', async () => {
+    const id = await makeClaim();
+    await decide(id, { decisionDate: addDaysIso(today, -9) });
+    const made: string[] = [];
+    const paidOutside = async (amount: string | null) => {
+      const [entry] = await db
+        .insert(oldProcessPayments)
+        .values({
+          firstName: 'Mei',
+          lastName: 'Specimen',
+          amount,
+          source: 'manual',
+          dedupeHash: crypto.randomUUID(),
+        } as typeof oldProcessPayments.$inferInsert)
+        .returning();
+      made.push(entry.id);
+      await db.insert(oldProcessDecisions).values({
+        entryId: entry.id,
+        claimId: id,
+        decision: 'same',
+        reason: 'Checked',
+        decidedBy: ids.manager,
+      });
+    };
+    try {
+      await paidOutside(null);
+      await decide(id, {
+        refundAmountEur: '900.00',
+        awardBasis: 'additional',
+        priorAwardEur: '5000.00',
+      });
+      await refused(id, 'EUR 900.00');
+      await paidOutside('900.00');
+      await completed(id);
+    } finally {
+      await db
+        .delete(oldProcessPayments)
+        .where(inArray(oldProcessPayments.id, made));
     }
   });
 
