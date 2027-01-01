@@ -7,6 +7,7 @@ import {
   saveOpsSetting,
   type WorkingCalendarSetting,
 } from '@/lib/ops-settings-api';
+import { holidaysToAdd } from '@/lib/public-holidays';
 import {
   Button,
   ErrorText,
@@ -20,7 +21,8 @@ const QUERY_KEY = ['admin-ops-settings'];
 
 /**
  * Settings → Working calendar. Days the team, the law firm or the banks
- * are closed; payout day counts and the law firm's transfer plan skip them.
+ * are closed; payout day counts, the law firm's transfer plan, due dates and
+ * overdue alerts of staff tasks and suggested office calls skip them.
  */
 export function WorkingCalendarCard() {
   const queryClient = useQueryClient();
@@ -28,6 +30,9 @@ export function WorkingCalendarCard() {
   const setting = settings.data?.find((s) => s.key === 'working_calendar');
   const closures =
     (setting?.value as WorkingCalendarSetting | undefined)?.closures ?? [];
+  const missing = setting
+    ? holidaysToAdd(closures, new Date().getFullYear())
+    : null;
   const [date, setDate] = useState('');
   const [label, setLabel] = useState('');
   const save = useMutation({
@@ -43,9 +48,10 @@ export function WorkingCalendarCard() {
     <section className="rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-gray-900">Working calendar</h2>
       <p className="mt-0.5 text-xs text-gray-500">
-        Closed days besides weekends. Payout follow-ups and the law firm’s
-        transfer plan skip them. Add regional holidays and closures of the law
-        firm here.
+        Closed days besides weekends. Payouts, refund documents, the law firm’s
+        transfer plan, due dates and overdue alerts of staff tasks, and
+        suggested office calls skip them. Add regional holidays and closures of
+        the law firm here.
       </p>
       {settings.isLoading ? (
         <Spinner />
@@ -84,6 +90,22 @@ export function WorkingCalendarCard() {
               </li>
             ))}
           </ul>
+          {missing && (
+            <div className="space-y-1">
+              <p className="text-sm text-gray-800">
+                The public holidays of {missing.year} are not listed yet.
+              </p>
+              <Button
+                size="sm"
+                disabled={save.isPending}
+                onClick={() =>
+                  save.mutate({ closures: [...closures, ...missing.days] })
+                }
+              >
+                Add the nationwide holidays of {missing.year}
+              </Button>
+            </div>
+          )}
           <form
             className="flex flex-wrap items-end gap-3"
             onSubmit={(e) => {

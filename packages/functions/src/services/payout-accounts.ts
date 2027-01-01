@@ -297,7 +297,7 @@ export class PayoutAccountsService {
         detailLines: changes.map(
           (c) => `${c.field}: ${c.from ?? '—'} → ${c.to ?? '—'}`
         ),
-        settingsUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/settings`,
+        settingsUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/settings?group=payments#payout-accounts`,
       }).catch((error: unknown) =>
         logger.error('[PayoutAccounts] change mail failed', toErrorMeta(error))
       );
