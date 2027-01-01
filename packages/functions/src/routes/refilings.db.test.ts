@@ -147,6 +147,11 @@ async function rejected(over: { resubmitFrom?: string } = {}) {
     }
   );
   expect(r.body.error).toBeUndefined();
+  // Chosen by staff; without it nothing is filed again (S9).
+  await db
+    .update(drvRejections)
+    .set({ disposition: 'no_objection' })
+    .where(eq(drvRejections.claimId, c.id));
   // The waiting period is over by now.
   if (!over.resubmitFrom)
     await db
@@ -750,7 +755,7 @@ describe('what must wait', () => {
 
   // One rule (filings/rejections.ts) for the release and for every screen.
   it.each([
-    ['no objection', null, null, null],
+    ['nobody has chosen', null, null, null],
     ['decided against one', 'no_objection', null, null],
     ['under review', 'under_review', null, null],
     ['submitted, without a record', 'objection_submitted', null, null],
@@ -811,7 +816,7 @@ describe('what must wait', () => {
       if (sent)
         expect(
           /announces a new application/.test(sent.body.problems.join())
-        ).toBe(!goes);
+        ).toBe(!goes && disposition !== null);
       if (['under_review', 'other'].includes(outcome ?? disposition ?? ''))
         expect(sent).not.toBeNull();
       if (goes)
@@ -886,6 +891,38 @@ describe('what must wait', () => {
       .where(eq(drvRejections.claimId, c.id));
     expect((await firmPosted(c.id)).status).toBe(200);
     await heldPosting(c.id, /planned/);
+  });
+
+  it('an A1002 that ran out since the release stops the download, with one task', async () => {
+    const c = await atFirm();
+    await db
+      .update(claimDocuments)
+      .set({ documentRole: 'certified_id_form' })
+      .where(eq(claimDocuments.claimId, c.id));
+    await dateA1002(c.id, at(today));
+    const file = () =>
+      RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+    expect((await file()).length).toBeGreaterThan(0);
+    await dateA1002(c.id, at(addDays(today, -200)));
+    await expect(file()).rejects.toThrow(/do not send/);
+    await expect(file()).rejects.toThrow(/do not send/);
+    expect((await view(c.id)).refiling.problems.join()).toMatch(
+      /The A1002 could be filed until/
+    );
+    const tasks = await db
+      .select()
+      .from(staffTasks)
+      .where(
+        and(
+          eq(staffTasks.claimId, c.id),
+          eq(staffTasks.createdByRule, 'refiling_a1002')
+        )
+      );
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ status: 'open', priority: 'urgent' });
+    // A posting that happened is a fact: recorded, and not held for this.
+    expect((await firmPosted(c.id)).status).toBe(200);
+    expect(await postedTask(c.id)).toBeUndefined();
   });
 
   it('taking back stays possible while something stops it', async () => {

@@ -98,7 +98,18 @@ import { confirmedDispatches } from '../summitfx-portal/confirmed';
 import type { EndedCause } from '../payout-emails/planner';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
-import { isMatchHeld, matchHeldNote } from './match-hold';
+import {
+  isMatchHeld,
+  matchHeldNote,
+  rematchPending,
+  rematchReason,
+} from './match-hold';
+import {
+  arrivedAfterMatch,
+  newerUncheckedDecision,
+  UNCHECKED_NOTE,
+  UNCHECKED_REASON,
+} from '../unchecked-decisions';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
@@ -1451,6 +1462,7 @@ export class PayoutEscrowService {
       .orderBy(desc(payoutDecisions.createdAt));
     const published = decisions.at(0);
     const award = gated && published ? awardState(published, releases) : null;
+    const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
     // Every file nobody has checked yet, newest first.
     const pending = (await waitingDecisions(claimId)).filter(
       (d) => d.source === 'client_upload' || mustBeChecked(claim)
@@ -1759,7 +1771,9 @@ export class PayoutEscrowService {
           })(),
           readiness: {
             gated,
-            matchedAt: iso(r.matchedAt),
+            matchedAt: rematchPending(r) ? null : iso(r.matchedAt),
+            /** A newer decision ended the match: why, for a manager. */
+            rematch: gated ? rematchReason(r) : null,
             matchedBy:
               r.matchedBy === 'auto' || r.matchedBy === 'backfill'
                 ? r.matchedBy
@@ -1769,20 +1783,32 @@ export class PayoutEscrowService {
             gap: gated ? readinessGap(published ?? null, r, releases) : null,
             decisionAmountEur: award?.payableEur ?? publishedAmount,
             // The difference that was seen, also after a correction.
-            heldReason: gated && isMatchHeld(r) ? r.matchHeldReason : null,
+            heldReason:
+              gated && (isMatchHeld(r) || rematchPending(r))
+                ? r.matchHeldReason
+                : unchecked && !r.matchedAt
+                  ? UNCHECKED_REASON
+                  : null,
             // Set while only a manager may match (match-hold.ts).
             managerNote:
-              gated &&
-              isMatchHeld(r) &&
-              readinessGap(published ?? null, r, releases) === null
-                ? matchHeldNote(r)
-                : null,
+              unchecked && !r.matchedAt
+                ? UNCHECKED_NOTE
+                : gated &&
+                    isMatchHeld(r) &&
+                    readinessGap(published ?? null, r, releases) === null
+                  ? matchHeldNote(r)
+                  : null,
+            // Matched before it arrived: the client is not invited yet.
+            uncheckedSinceMatch:
+              r.status === 'open' &&
+              !r.invitedAt &&
+              arrivedAfterMatch(unchecked, r.matchedAt),
             // Why the client is not invited although matched; [] = no such
             // reason, or a manager decided to invite anyway.
             endedCauses: ended.get(r.id) ?? [],
             // Matched by hand, with a reason: who and why.
             approval:
-              r.matchedAt && r.matchedBy && r.matchNote
+              r.matchedAt && !rematchPending(r) && r.matchedBy && r.matchNote
                 ? {
                     by: approvers.get(r.matchedBy) ?? null,
                     reason: r.matchNote,

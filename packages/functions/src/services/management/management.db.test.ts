@@ -309,6 +309,7 @@ describe('open cases now', () => {
       claimId: made.Again,
       state: 'recorded',
       nextAction: 'schedule_resubmission',
+      disposition: 'no_objection',
       resubmitFrom: '2027-02-15',
       decisionDate: '2026-12-01',
       recordedAt: at('2026-12-03'),

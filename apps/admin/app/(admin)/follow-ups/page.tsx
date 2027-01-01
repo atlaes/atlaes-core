@@ -42,7 +42,7 @@ const LISTS: { key: FollowUpList; label: string; hint: string }[] = [
   {
     key: 'office',
     label: 'Pension office',
-    hint: 'Calls and letters to the pension office: the next office action set on each case. GPR payments without a Bescheid are under Outstanding documents.',
+    hint: 'Calls and letters to the pension office: the next office action set on each case. GPR payments without a Bescheid are under Claims → Missing funds or Bescheid.',
   },
   {
     key: 'client',

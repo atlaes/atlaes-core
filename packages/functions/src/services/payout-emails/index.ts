@@ -85,6 +85,7 @@ import { RefundConfirmationService } from '../payout-flow/refund-confirmation';
 import { PayoutSummaryService } from '../payout-flow/summary';
 import { isAdditionalRefund } from '../payout-flow/additional-award';
 import { PayoutCompletionService } from '../payout-flow/completion';
+import { rematchPending } from '../payout-flow/match-hold';
 import {
   executionStage,
   holdStep,
@@ -126,6 +127,10 @@ import {
   reviewInvitationKey,
 } from './review-invitation';
 import { senderIdentity } from './signers';
+import {
+  arrivedAfterMatch,
+  newerUncheckedDecision,
+} from '../unchecked-decisions';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -330,14 +335,16 @@ export class PayoutEmailService {
     claimId: string,
     now: Date = new Date(),
     /** The daily check: review invitations go out together, after it. */
-    daily = false
+    daily = false,
+    /** Only the staff tasks: nothing is sent to the client now. */
+    tasksOnly = false
   ): Promise<PlannedAction[]> {
-    await PayoutCompletionService.sync(claimId, now);
+    if (!tasksOnly) await PayoutCompletionService.sync(claimId, now);
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
       // Every other run follows something a person did: not older any more.
-      if (!daily && snap.plan.older) {
+      if (!daily && !tasksOnly && snap.plan.older) {
         await noteAction(claimId);
         snap.plan.older = null;
       }
@@ -350,13 +357,14 @@ export class PayoutEmailService {
       if (
         !stopped &&
         !held &&
+        !tasksOnly &&
         snap.decision &&
         aboutToInvite(snap.plan) &&
         (await refreshReviewDate(snap.decision, snap.plan.today))
       )
         snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan).filter(
-        (a) => !(held && a.kind === 'email')
+        (a) => !((held || tasksOnly) && a.kind === 'email')
       );
       await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
@@ -417,7 +425,7 @@ export class PayoutEmailService {
           });
         }
       }
-      if (!daily) await ReviewInvitationService.run(claimId, now);
+      if (!daily && !tasksOnly) await ReviewInvitationService.run(claimId, now);
       // After the invitation, and after the alerts it depends on.
       for (const a of thanks)
         if (
@@ -425,7 +433,7 @@ export class PayoutEmailService {
           (await ReviewInvitationService.thankInstead(claimId, now))
         )
           await this.sendEmail(snap, a);
-      await RefundConfirmationService.sync(claimId, now);
+      if (!tasksOnly) await RefundConfirmationService.sync(claimId, now);
       // Alerts this run ended, escalated or described anew.
       await StaffTaskSources.payoutAlertsChanged(db, claimId);
       return actions;
@@ -741,29 +749,36 @@ export class PayoutEmailService {
     }
 
     const gated = readinessGated(claim);
+    const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
     const closures = await OpsSettingsService.closures();
     const days = await OpsSettingsService.refundDocuments();
-    const refundTasks =
-      gated && !['draft', 'rejected'].includes(claim.status ?? '')
-        ? refundItems(
-            refundCase({
-              claimId,
-              today,
-              closures,
-              days,
-              decision: published,
-              releases,
-              status: claim.status,
-              fundsReceivedAt: cc?.fundsReceivedAt ?? null,
-              decisionReceivedAt: cc?.decisionReceivedAt ?? null,
-            })
-          ).flatMap((item) => {
-            const task = refundTask(item, caseReference(claim), days);
-            return task
-              ? [{ key: item.key, releaseId: item.releaseId, ...task }]
-              : [];
+    const refundTasks = gated
+      ? refundItems(
+          refundCase({
+            claimId,
+            today,
+            closures,
+            days,
+            decision: published,
+            releases,
+            status: claim.status,
+            fundsReceivedAt: cc?.fundsReceivedAt ?? null,
+            decisionReceivedAt: cc?.decisionReceivedAt ?? null,
+            uncheckedNewer: !!unchecked,
           })
-        : [];
+        ).flatMap((item) => {
+          // Of these only a payout that is held for a manager.
+          if (
+            ['draft', 'rejected'].includes(claim.status ?? '') &&
+            !item.rematch
+          )
+            return [];
+          const task = refundTask(item, caseReference(claim), days);
+          return task
+            ? [{ key: item.key, releaseId: item.releaseId, ...task }]
+            : [];
+        })
+      : [];
     const confirmations = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
     );
@@ -802,7 +817,8 @@ export class PayoutEmailService {
         // A reopened payout starts the reminders again.
         invitedOn: berlinDate(r.reopenedAt ?? r.invitedAt),
         signable: !!(claim.lawFirmRef && atlaesIban) && calculated(r),
-        matched: !!r.matchedAt,
+        matched: !!r.matchedAt && !rematchPending(r),
+        uncheckedSinceMatch: arrivedAfterMatch(unchecked, r.matchedAt),
         decisionId: r.decisionId,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),

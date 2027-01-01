@@ -130,7 +130,9 @@ export function formalDeadline(
 export function verifiedDatesProblem(
   notificationDate: IsoDate | null,
   deadline: IsoDate | null,
-  today: IsoDate
+  today: IsoDate,
+  /** Of the decision the dates are about, once it is known. */
+  decisionDate: IsoDate | null = null
 ): string | null {
   if (!notificationDate || !deadline)
     return 'Enter both the notification date and the formal objection deadline verified by Vividius';
@@ -138,6 +140,8 @@ export function verifiedDatesProblem(
   if (!isIsoDate(deadline)) return 'Invalid objection deadline';
   if (notificationDate > today)
     return 'The notification date cannot be in the future';
+  if (decisionDate && notificationDate < decisionDate)
+    return `The notification date cannot be before the date of the decision (${decisionDate})`;
   if (deadline <= notificationDate)
     return 'The objection deadline must be after the notification date';
   return null;

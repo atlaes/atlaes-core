@@ -22,6 +22,7 @@ import {
   NEXT_ACTION_LABELS,
   REASON_LABELS,
   dispositionBody,
+  lateFiling,
   recordBody,
   type Disposition,
   type NextAction,
@@ -365,6 +366,11 @@ function RejectionItem({
                 </a>
               </>
             )}
+          </p>
+        )}
+        {r.disposition?.late && (
+          <p className="font-medium text-red-700">
+            {lateFiling(r.disposition.filedOn, r.deadline)}
           </p>
         )}
       </div>
@@ -800,6 +806,11 @@ function DispositionForm({
               className={inputClass}
             />
           </Field>
+          {lateFiling(filedOn, r.deadline) && (
+            <p role="alert" className="text-sm font-medium text-red-700">
+              {lateFiling(filedOn, r.deadline)}
+            </p>
+          )}
           <Field label="Proof: a new file" htmlFor={`proof-${r.id}`}>
             <input
               id={`proof-${r.id}`}

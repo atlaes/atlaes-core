@@ -41,6 +41,7 @@ import {
 } from '../../drizzle/schema/drv-rejections';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { recheckA1002 } from '../a1002-watch';
+import { isA1002Stop, tellStaffOfA1002 } from './a1002';
 import { mustBeAble } from '../drv-rejections';
 import type { Filing } from '../filings';
 import {
@@ -641,7 +642,7 @@ export class RefilingsService {
     // The switch closes releases; it says nothing about this application.
     const stops = async (exec: any) =>
       (await refilingBlockedBy(claimId, exec, input.filedOn)).filter(
-        (reason) => reason !== SWITCHED_OFF
+        (reason) => reason !== SWITCHED_OFF && !isA1002Stop(reason)
       );
     const before = await stops(db);
     const prepared = await prepareLaterFiling(
@@ -791,15 +792,20 @@ export class RefilingsService {
         []
       );
     return Promise.all(
-      rows.map(async ({ r, claim }) => ({
-        claimId: claim.id,
-        name: [claim.firstName, claim.lastName].filter(Boolean).join(' '),
-        lawFirmRef: claim.lawFirmRef,
-        releasedOn: todayBerlin(r.releasedAt!),
-        downloadedAt: r.downloadedAt,
-        contents: r.contents ?? [],
-        blocked: (await refilingBlockedBy(claim.id)).length > 0,
-      }))
+      rows.map(async ({ r, claim }) => {
+        const stops = await refilingBlockedBy(claim.id);
+        const a1002 = stops.find(isA1002Stop);
+        if (a1002) await tellStaffOfA1002(db, r, a1002);
+        return {
+          claimId: claim.id,
+          name: [claim.firstName, claim.lastName].filter(Boolean).join(' '),
+          lawFirmRef: claim.lawFirmRef,
+          releasedOn: todayBerlin(r.releasedAt!),
+          downloadedAt: r.downloadedAt,
+          contents: r.contents ?? [],
+          blocked: stops.length > 0,
+        };
+      })
     );
   }
 

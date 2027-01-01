@@ -147,6 +147,18 @@ export function dispositionBody(
     : null;
 }
 
+/** Shown with an objection filed after the verified deadline, or null. */
+export const lateFiling = (
+  filedOn: string | null,
+  deadline: { objectionDeadline: string | null; verifiedAt: string | null }
+): string | null =>
+  filedOn &&
+  deadline.verifiedAt &&
+  deadline.objectionDeadline &&
+  filedOn > deadline.objectionDeadline
+    ? 'Filed after the verified deadline. Check both dates. An urgent task is opened for the owner.'
+    : null;
+
 /** Why "Send" is not possible yet, or null. */
 export function sendBlocked(
   m: { status: string; outdated: boolean; otherKind: boolean },
