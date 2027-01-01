@@ -157,6 +157,7 @@ const draftPatchSchema = z.object({
   customerActionDue: isoDate.optional(),
   draftSubject: z.string().max(300).optional(),
   draftBody: z.string().max(20000).optional(),
+  nextStep: z.object({ what: z.string().max(300), date: isoDate }).optional(),
 });
 
 /** PATCH /tasks/:taskId — pick the template part / fill placeholders / edit text. */

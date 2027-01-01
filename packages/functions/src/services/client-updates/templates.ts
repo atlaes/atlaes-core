@@ -271,6 +271,8 @@ export function resolveDerivedVariables(input: RenderInput): TemplateVariables {
     if (!v.responseSummary) v.responseSummary = M6A_NO_RESPONSE;
     if (!v.waitLength) v.waitLength = 'six months';
   }
+  // Drafts from before the months were counted read as they did.
+  if (input.template === 'M6B' && !v.waitLength) v.waitLength = 'six months';
   if (input.template === 'M6_ONWARD' && !v.latestDevelopment) {
     v.latestDevelopment = M6_ONWARD_NO_NEWS;
   }

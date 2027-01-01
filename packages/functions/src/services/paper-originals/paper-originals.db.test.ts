@@ -30,7 +30,11 @@ import {
   users,
 } from '../../drizzle/schema/shared';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
-import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
+import {
+  claimDocuments,
+  claimsTable,
+  contractWithdrawals,
+} from '../../drizzle/schema/claims';
 import { identityCorrections } from '../../drizzle/schema/identity-corrections';
 import {
   paperOriginalEvents,
@@ -627,6 +631,30 @@ describe('postal receipt e-mail', () => {
     expect(
       mails.filter((m) => m.to === `${tag}-client@example.com`)
     ).toHaveLength(1);
+  });
+
+  it('waits while a contract withdrawal is undecided', async () => {
+    await switchOn({ receiptMailFrom: today });
+    const id = await makeClaim();
+    mailWorks = false;
+    await receipt(id);
+    mailWorks = true;
+    await db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId: (await claimOf(id)).userId!,
+      policyVersion: 'test',
+      declarationText: 'I withdraw from the contract.',
+      applicationAlreadySubmitted: false,
+    });
+    await sendDueReceiptMails();
+    expect(mails).toHaveLength(0);
+    expect((await rowOf(id)).receiptMailAttempts).toBe(1);
+    await db
+      .update(contractWithdrawals)
+      .set({ notEffectiveAt: new Date() })
+      .where(eq(contractWithdrawals.claimId, id));
+    await sendDueReceiptMails();
+    expect(mails).toHaveLength(1);
   });
 
   it('a retry waits while a problem is open, then goes out once', async () => {

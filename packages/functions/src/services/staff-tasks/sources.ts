@@ -1201,6 +1201,12 @@ export class StaffTaskSources {
       const { ObjectionsService } = await import('../objections');
       return ObjectionsService.daily();
     });
+    await step('messages held by a withdrawal', async () => {
+      // Loaded on use, as above.
+      const { syncAllHeldMessages } =
+        await import('../drv-rejections/held-message');
+      return syncAllHeldMessages();
+    });
     await step('additional services', async () => {
       const { syncOpenChecks } = await import('../service-checks/tasks');
       return syncOpenChecks();

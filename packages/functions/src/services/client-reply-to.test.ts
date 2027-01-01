@@ -147,7 +147,7 @@ describe('GPR client mails', () => {
       if (!/\.ts$/.test(file) || /\.test\.ts$/.test(file)) continue;
       const source = readFileSync(join(__dirname, file), 'utf8');
       for (const m of source.matchAll(
-        /await (?:sendClientUpdateEmail|sendRawPayoutEmail)\(\{[\s\S]*?\n\s*\}\);/g
+        /await (?:(?:sendClientUpdateEmail|sendRawPayoutEmail)\(|mailClientUpdate\([^,()]+, )\{[\s\S]*?\n\s*\}\);/g
       ))
         calls.push(/replyTo:/.test(m[0]) ? 'ok' : `${file}: ${m[0]}`);
     }

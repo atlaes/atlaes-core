@@ -579,7 +579,9 @@ describe('two tabs (review, must 2)', () => {
     );
     const confirmed = await sendDraft(first.id, actor);
     expect(confirmed.sent).toBe(false);
-    expect(confirmed.problems.join()).toContain('Correct the date in the text');
+    expect(confirmed.problems.join()).toContain(
+      `put ${formatLongDate(addDays(today, 12))} in the text`
+    );
     expect(mails.sent).toBe(0);
 
     await edit(

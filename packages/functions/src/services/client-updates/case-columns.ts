@@ -19,9 +19,13 @@ import {
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
+import { getTableColumns, sql, type AnyColumn } from 'drizzle-orm';
 import type { NextOfficeAction } from '../../drizzle/schema/client-updates';
 
-import { resolveCaseType } from '../../drizzle/schema/claims';
+import {
+  contractWithdrawals,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
 import { isRoutineOfficeAction } from './schedule';
 
 const claimsSchema = pgSchema('claims');
@@ -87,7 +91,25 @@ export const claimCase = claimsSchema.table('claims', {
   }),
 });
 
-export type ClaimCaseRow = typeof claimCase.$inferSelect;
+/**
+ * The client withdrew from the contract, and no manager recorded that this
+ * was not effective. Nested, or drizzle drops the table names inside.
+ */
+export const openWithdrawalOf = (claimId: AnyColumn) => {
+  const onFile = sql`exists (select 1 from ${contractWithdrawals} where ${contractWithdrawals.claimId} = ${claimId} and ${contractWithdrawals.notEffectiveAt} is null)`;
+  return sql<boolean>`${onFile}`;
+};
+
+/** The case with what holds its client updates (`heldByWithdrawal`). */
+export const caseWithWithdrawal = {
+  ...getTableColumns(claimCase),
+  withdrawalOpen: openWithdrawalOf(claimCase.id),
+};
+
+export type ClaimCaseRow = typeof claimCase.$inferSelect & {
+  /** Only when read with `caseWithWithdrawal`. */
+  withdrawalOpen?: boolean;
+};
 
 type CaseKind = Pick<
   ClaimCaseRow,
@@ -129,6 +151,22 @@ export const heldAtFirm = (
 ): boolean => !!row.lawFirmStoppedAt && !row.lawFirmSubmittedAt;
 
 /**
+ * The client withdrew after the application went out, and it is not decided
+ * yet: no update is drafted or sent, and no date is shown. Drafts and the
+ * promised date stay as they are, so the schedule goes on from there once a
+ * manager records the withdrawal as not effective. A claim that staff closed
+ * follows the rules of a closed claim. GPR only: nothing changes for a
+ * CompanyPension claim.
+ */
+export const heldByWithdrawal = (
+  row: CaseKind & Pick<ClaimCaseRow, 'status' | 'withdrawalOpen'>
+): boolean =>
+  !!row.withdrawalOpen && isClientUpdateCase(row) && !isClosedCase(row);
+
+export const WITHDRAWAL_HELD =
+  'The client withdrew from the contract, so client updates are on hold. They go on once a manager records the withdrawal as not effective on the claim page';
+
+/**
  * Closed, stopped or held: no next update can be promised to the client. One
  * can while a rejection is worked on: the claim is open, only the routine
  * updates have ended.
@@ -143,13 +181,15 @@ export function noNextUpdate(
       | 'clientUpdateStopReason'
       | 'lawFirmStoppedAt'
       | 'lawFirmSubmittedAt'
+      | 'withdrawalOpen'
     >
 ): boolean {
   return (
     updatesOff(row) ||
     (!!row.clientUpdateStoppedAt &&
       row.clientUpdateStopReason !== OFFICE_REJECTION_STOP) ||
-    heldAtFirm(row)
+    heldAtFirm(row) ||
+    heldByWithdrawal(row)
   );
 }
 
@@ -201,7 +241,10 @@ export function officeActionEnded(
   row: CaseKind &
     Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'> &
     Partial<
-      Pick<ClaimCaseRow, 'payoutOnly' | 'decisionReceivedAt' | 'fundsReceivedAt'>
+      Pick<
+        ClaimCaseRow,
+        'payoutOnly' | 'decisionReceivedAt' | 'fundsReceivedAt'
+      >
     >,
   action: Pick<NextOfficeAction, 'type' | 'label'>
 ): boolean {
@@ -250,9 +293,10 @@ export function openPromiseOf(
       | 'nextClientUpdateDue'
       | 'clientUpdateStoppedAt'
       | 'clientUpdateStopReason'
+      | 'withdrawalOpen'
     >
 ): string | null {
-  if (!isClientUpdateCase(row)) return null;
+  if (!isClientUpdateCase(row) || heldByWithdrawal(row)) return null;
   if (row.clientUpdateStopReason === OFFICE_REJECTION_STOP)
     return row.nextClientUpdateDue;
   if (!isClosedCase(row)) return null;

@@ -38,7 +38,11 @@ import {
   profiles,
   users,
 } from '../drizzle/schema/shared';
-import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
+import {
+  claimsTable,
+  claimWorkflowStates,
+  contractWithdrawals,
+} from '../drizzle/schema/claims';
 import {
   clientContactLog,
   clientUpdateTasks,
@@ -53,6 +57,7 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClientMessagesService } from '../services/client-messages';
 import { ClientUpdatesService } from '../services/client-updates';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { claimCase } from '../services/client-updates/case-columns';
 import { berlinClosures, taskDueDate } from '../utils/staff-tasks';
 import {
@@ -468,6 +473,34 @@ describe('what the caller proposes for the client', () => {
     await syncIdentityTask(db, claimId, by);
     expect(await open()).toEqual([1, 0]);
     vi.mocked(sendClientUpdateEmail).mockClear();
+  });
+
+  it('"now" during a contract withdrawal: the draft follows after it', async () => {
+    const { claimId, userId, key } = await running();
+    await db.insert(contractWithdrawals).values({
+      claimId,
+      userId,
+      policyVersion: 'test',
+      declarationText: 'I withdraw from the contract.',
+    });
+    const logged = await log(
+      'manager',
+      claimId,
+      answer(key, { clientUpdate: 'now' })
+    );
+    expect(logged).toMatchObject({ status: 201 });
+    expect(await drafts(claimId)).toEqual([]);
+    const shown = (await ClientUpdatesService.getAdminCase(claimId))!.case;
+    expect(shown.newsWaiting).toHaveLength(1);
+    await ContractWithdrawalService.markNotEffective(
+      claimId,
+      { id: ids.manager },
+      'Outside the 14 days'
+    );
+    const made = await drafts(claimId);
+    expect(made).toHaveLength(1);
+    expect(made[0].draftBody).toContain('expects to decide in March');
+    expect(await openTasks(claimId, 'after_withdrawal:')).toEqual([]);
   });
 
   it('"now": one task and one draft with the sentence, nothing sent', async () => {

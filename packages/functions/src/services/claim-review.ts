@@ -46,6 +46,7 @@ import {
 } from './client-requests/store';
 import { isRealDate, type RequestAccepts } from './client-requests/rules';
 import { accountUrl } from './client-updates';
+import { updatesHeld } from './client-updates/withdrawal-hold';
 import {
   sendClaimCorrectionRequestEmail,
   sendFileFromConfirmEmail,
@@ -63,6 +64,7 @@ import {
   recordApproval,
   type A1002View,
 } from './claim-checks';
+import { waitsForFirm } from './correction-hold-state';
 import { gprGateOf, releasedByPersonOnly, withFirm } from './firm-release';
 import { watchReleases } from './a1002-watch';
 import { closeReleaseTaskUnlessReady } from './staff-tasks/release-ready';
@@ -113,6 +115,22 @@ type Actor = {
 const UPLOAD_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png']);
 const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const OPEN_STATUSES = ['submitted', 'processing'];
+
+/**
+ * A hold blocks the filing of a GPR claim: any submission hold, or one for a
+ * correction at the law firm. Read now; the release gate asks the same two.
+ */
+async function filingHeld(claimId: string): Promise<boolean> {
+  const [row] = await db
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  return (
+    !!row &&
+    releasedByPersonOnly(row) &&
+    (!!row.submissionHold || (await waitsForFirm(claimId)))
+  );
+}
 
 export interface ReviewCorrection {
   taskId: string;
@@ -1338,6 +1356,9 @@ export class ClaimReviewService {
       if (await hasIdentityWindow(row.id)) continue;
       const ctx = await ClientMessagesService.getContext(row.id);
       if (!ctx?.to) continue;
+      // Not marked as sent: once the withdrawal is recorded as not effective
+      // and the hold is lifted, it goes out if the date is still ahead.
+      if ((await updatesHeld(row.id)) || (await filingHeld(row.id))) continue;
       const sent = await sendFileFromConfirmEmail(ctx.to, {
         firstName: row.firstName,
         fileFrom: row.fileFrom!,
