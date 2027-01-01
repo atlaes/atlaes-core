@@ -100,6 +100,7 @@ import {
   syncUploadTask,
   UNCHECKED_REASON_LABELS,
 } from './unchecked-uploads';
+import { syncSignatureTask } from './identity-signature-task';
 
 const roleLabel = (role: string): string =>
   DOCUMENT_ROLE_LABELS[role as ReplaceableDocumentRole] ?? role;
@@ -1106,12 +1107,12 @@ export class ClaimReviewService {
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await uploadFile(s3Key, buffer, file.type);
-    const { CorrectionHoldsService } = await import('./correction-holds');
-    const { documentId, held } = await db.transaction(async (tx: any) => {
-      const held = await CorrectionHoldsService.holdForNewPack(
+    const { discardPack, tellOpsOfDiscard } = await import('./pack-discard');
+    const { documentId, pack } = await db.transaction(async (tx: any) => {
+      const pack = await discardPack(
         tx,
         claimId,
-        `${roleLabel(role)} replaced by ATLAES`,
+        `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`,
         adminUserId
       );
       const [doc] = await tx
@@ -1153,7 +1154,9 @@ export class ClaimReviewService {
         actorId: adminUserId,
         reason: `${roleLabel(role)} replaced by ATLAES`,
       });
-      return { documentId: doc.id as string, held };
+      if (pack.kind === 'reset' && resolveCaseType(row) === 'drv_refund')
+        await syncSignatureTask(tx, claimId, adminUserId);
+      return { documentId: doc.id as string, pack };
     });
     if (role === 'passport')
       void readReplacedPassport(claimId, documentId, {
@@ -1179,14 +1182,12 @@ export class ClaimReviewService {
         });
       }
     }
-    const { LawFirmService } = await import('./law-firm');
-    const { reset } = await LawFirmService.resetSubmissionPack(
-      claimId,
-      adminUserId,
-      `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`
-    );
-    if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
-    return { documentId, packReset: reset || !!held, held: !!held };
+    await tellOpsOfDiscard(pack);
+    return {
+      documentId,
+      packReset: pack.kind !== 'none',
+      held: pack.kind === 'held',
+    };
   }
 
   /**
@@ -1199,23 +1200,12 @@ export class ClaimReviewService {
     reason: string
   ): Promise<{ reset: boolean; held: boolean }> {
     const row = await this.row(claimId);
-    const why = reason.trim() || 'reset by ATLAES';
     const { LawFirmService } = await import('./law-firm');
-    const { CorrectionHoldsService } = await import('./correction-holds');
-    const held = await db.transaction((tx: any) =>
-      CorrectionHoldsService.holdForNewPack(tx, claimId, why, adminUserId)
+    const result = await LawFirmService.resetSubmissionPack(
+      claimId,
+      adminUserId,
+      reason.trim() || 'reset by ATLAES'
     );
-    if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
-    const result = held
-      ? { reset: true, held: true }
-      : {
-          ...(await LawFirmService.resetSubmissionPack(
-            claimId,
-            adminUserId,
-            why
-          )),
-          held: false,
-        };
     if (result.reset) {
       await db.insert(claimWorkflowStates).values({
         claimId,

@@ -13,6 +13,8 @@ import {
   it,
   vi,
 } from 'vitest';
+import { execFileSync } from 'child_process';
+import { resolve } from 'path';
 import { Hono } from 'hono';
 import { eq, inArray } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
@@ -35,12 +37,17 @@ import {
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { clientTaskDocuments } from '../drizzle/schema/client-updates';
 import { correctionHolds as holdRows } from '../drizzle/schema/correction-holds';
+import { paperOriginals } from '../drizzle/schema/paper-originals';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimReviewService } from '../services/claim-review';
+import { ClaimsApplicationService } from '../services/claims-application';
 import { CorrectionHoldsService } from '../services/correction-holds';
 import { StaffRequests } from '../services/client-requests/staff';
 import { LawFirmService } from '../services/law-firm';
+import { recordManualApplication } from '../services/manual-application';
+import { decideOriginals, resetStalePacks } from '../services/paper-originals';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { PackVersionsService } from '../services/pack-versions';
 import { passChecks } from '../test/review-checks';
 import lawFirm from './law-firm';
 
@@ -237,8 +244,39 @@ const replacePassport = (id: string) =>
     'passport'
   );
 
-/** The four places where staff change a pack the firm may have. */
-const WAYS: [string, (id: string) => Promise<unknown>][] = [
+/** Turkish client: staff decided that the V0901 is the right form. */
+const V0901 = {
+  claim: { nationality: 'TR', currentCountry: 'TR' },
+  before: (id: string) =>
+    recordManualApplication(id, managerId, {
+      outcome: 'ordinary_form',
+      reason: 'Checked',
+    }),
+};
+/** An office that asks for originals; the pack has crossed-out pages. */
+const ORIGINALS = {
+  claim: { nationality: 'AU', currentCountry: 'AU', vsnr: '28120390S512' },
+  before: async (id: string) => {
+    await db
+      .insert(paperOriginals)
+      .values({ claimId: id, needed: true, source: 'staff', reason: 'x' });
+  },
+};
+const notNeeded = (id: string) =>
+  db
+    .update(paperOriginals)
+    .set({ needed: false })
+    .where(eq(paperOriginals.claimId, id));
+
+/** Every way in which something else than the firm discards its pack. */
+const WAYS: [
+  string,
+  (id: string) => Promise<unknown>,
+  {
+    claim: Partial<typeof claimsTable.$inferInsert>;
+    before: (id: string) => Promise<unknown>;
+  }?,
+][] = [
   ['staff replace a document', replacePassport],
   [
     'staff discard the pack',
@@ -268,11 +306,99 @@ const WAYS: [string, (id: string) => Promise<unknown>][] = [
       );
     },
   ],
+  [
+    'a manager takes back "the V0901 is right"',
+    (id) =>
+      recordManualApplication(id, managerId, {
+        outcome: 'taken_back',
+        reason: 'A mistake',
+      }),
+    V0901,
+  ],
+  [
+    'staff decide on the paper originals',
+    (id) => decideOriginals(id, managerId, { needed: false, reason: 'Asked' }),
+    ORIGINALS,
+  ],
+  [
+    'the daily run finds the wrong kind of pages',
+    async (id) => {
+      await notNeeded(id);
+      await resetStalePacks();
+    },
+    ORIGINALS,
+  ],
+  [
+    'the firm downloads again a pack with the wrong kind of pages',
+    async (id) => {
+      await notNeeded(id);
+      await firm(id, '/package');
+    },
+    ORIGINALS,
+  ],
+  [
+    'staff enter another Aktenzeichen',
+    (id) =>
+      ClaimsApplicationService.setHandlingRoute(id, managerId, {
+        handlingRoute: 'law_firm',
+        lawFirmRef: 'AZ-2',
+      }),
+  ],
+  [
+    'staff take the case back',
+    (id) => LawFirmService.withdrawRelease(id, managerId, 'correction asked'),
+  ],
 ];
 
+/** Who may take a pack away, and how often in each file. */
+const PLACES: Record<string, number> = {
+  // The one place, and what it uses.
+  'services/pack-discard.ts discardPack(': 1,
+  'services/pack-discard.ts holdForNewPack(': 1,
+  'services/pack-discard.ts ...PACK_RESET_FIELDS': 1,
+  'services/pack-discard.ts submissionPackS3Key: null,': 1,
+  'services/pack-discard.ts .supersede(': 1,
+  // Through it; each of these is in WAYS above.
+  'services/claim-review.ts discardPack(': 1,
+  'services/claim-review.ts resetSubmissionPack(': 1,
+  'services/client-requests/staff.ts discardPack(': 2,
+  'services/manual-application/index.ts discardPack(': 1,
+  'services/paper-originals/index.ts resetSubmissionPack(': 2,
+  // Its definition, and a pack with the wrong kind of pages.
+  'services/law-firm.ts resetSubmissionPack(': 2,
+  'services/law-firm.ts discardPack(': 1,
+  // Taken back by staff: held first in withdrawRelease. An ended claim
+  // (second call) is withdrawn only without a download.
+  'services/claim-review.ts .withdrawRelease(': 1,
+  'services/law-firm.ts .withdrawRelease(': 1,
+  'services/law-firm.ts holdForNewPack(': 1,
+  'services/law-firm.ts ...PACK_RESET_FIELDS': 1,
+  // Another Aktenzeichen by staff: held first. Another route: refused while
+  // the firm has a copy (stopForRouteChange, guardRouteChange).
+  'services/claims-application.ts holdForNewPack(': 1,
+  'services/claims-application.ts submissionPackS3Key: null,': 2,
+  'services/claims-application.ts .supersede(': 1,
+  // The stop itself: the hold and the eligibility decision.
+  'services/firm-stop.ts holdBackFromFirm(': 1,
+  'services/firm-stop.ts submissionPackS3Key: null,': 1,
+  'services/firm-stop.ts .supersede(': 1,
+  'services/correction-holds.ts holdBackFromFirm(': 2,
+  'services/correction-holds.ts holdForNewPack(': 1,
+  'services/eligibility-decisions.ts holdBackFromFirm(': 2,
+  // No hold: the firm changes its own Aktenzeichen, so it knows.
+  'services/law-firm.ts submissionPackS3Key: null,': 1,
+  // That change, withdrawRelease, and two that only close version rows: a
+  // pack just built, and the others once one is posted.
+  'services/law-firm.ts .supersede(': 4,
+  'services/pack-versions.ts .supersede(': 1,
+  // The direct route has no firm.
+  'routes/direct-submission-admin.ts .withdrawRelease(': 1,
+};
+
 describe('the pack is replaced', () => {
-  it.each(WAYS)('%s: downloaded before, so held', async (_, change) => {
-    const id = await makeClaim();
+  it.each(WAYS)('%s: downloaded before, so held', async (_, change, way) => {
+    const id = await makeClaim(way?.claim);
+    await way?.before(id);
     await download(id);
     await change(id);
 
@@ -304,15 +430,58 @@ describe('the pack is replaced', () => {
     expect(subjects.some((s) => /pack reset/.test(s))).toBe(false);
   });
 
-  it.each(WAYS)('%s: never downloaded, so no hold', async (_, change) => {
-    const id = await makeClaim();
+  it.each(WAYS)('%s: never downloaded, so no hold', async (_, change, way) => {
+    const id = await makeClaim(way?.claim);
+    await way?.before(id);
     await change(id);
     expect(await holdsOf(id)).toEqual([]);
-    expect(await seen(id)).toMatchObject({
-      onHold: false,
-      dataCorrected: false,
+    const now = await claimOf(id);
+    expect(now).toMatchObject({
+      reviewStatus: 'approved',
+      lawFirmStoppedAt: null,
     });
-    expect((await claimOf(id)).reviewStatus).toBe('approved');
+    if (now.lawFirmReleasedAt)
+      expect(await seen(id)).toMatchObject({
+        onHold: false,
+        dataCorrected: false,
+      });
+  });
+
+  // A new place that takes a pack away fails here. It goes through
+  // discardPack, or it is added with the reason why it needs no hold.
+  it('every place in the code that takes a pack away is known', () => {
+    const src = resolve(__dirname, '..');
+    const places = execFileSync(
+      'grep',
+      [
+        '-rnoE',
+        'resetSubmissionPack\\(|discardPack\\(|holdForNewPack\\(|\\.withdrawRelease\\(|holdBackFromFirm\\(|submissionPackS3Key: null,|\\.supersede\\(|\\.\\.\\.PACK_RESET_FIELDS',
+        '.',
+        '--include=*.ts',
+        '--exclude=*.test.ts',
+      ],
+      { cwd: src, encoding: 'utf8' }
+    )
+      .trim()
+      .split('\n')
+      .map((l) => l.replace(/^\.\//, '').replace(/:\d+:/, ' '));
+    const count: Record<string, number> = {};
+    for (const p of places) count[p] = (count[p] ?? 0) + 1;
+    expect(count).toEqual(PLACES);
+  });
+
+  it('a pack the firm got before the Aktenzeichen changed counts too', async () => {
+    const id = await makeClaim(V0901.claim);
+    await V0901.before(id);
+    await download(id);
+    await LawFirmService.setFirmReference(firmId, id, managerId, 'AZ-3');
+    // The firm changed it itself: it knows, nothing is held.
+    expect(await holdsOf(id)).toEqual([]);
+    await recordManualApplication(id, managerId, {
+      outcome: 'taken_back',
+      reason: 'A mistake',
+    });
+    expect(await holdsOf(id)).toHaveLength(1);
   });
 
   it('goes back with the notice after the answer and a new check', async () => {
@@ -354,14 +523,83 @@ describe('the pack is replaced', () => {
     expect(await holdsOf(id)).toHaveLength(1);
   });
 
-  it('discarded without a hold: the notice until the next download', async () => {
+  it('discarded before this rule: the notice until the next download', async () => {
     const id = await makeClaim();
     await download(id);
-    await LawFirmService.resetSubmissionPack(id, null, 'by the system');
+    await db.transaction((tx: any) =>
+      PackVersionsService.supersede(tx, id, {
+        reason: 'pack_reset',
+        actorId: null,
+      })
+    );
+    await patch(id, { submissionPackS3Key: null, lawFirmDownloadedAt: null });
     expect((await seen(id)).dataCorrected).toBe(true);
     await download(id);
     expect((await seen(id)).dataCorrected).toBe(false);
   });
+});
+
+describe('a file is replaced while the pack is built', () => {
+  const usesNewFile = () =>
+    vi
+      .mocked(s3.downloadFile)
+      .mock.calls.some(([key]) => String(key).includes('/replaced/'));
+  /** Runs once, between the build and the moment its pack is stored. */
+  const whileBuilding = (run: (id: string) => Promise<unknown>) => {
+    const real = LawFirmService.buildPack.bind(LawFirmService);
+    return vi
+      .spyOn(LawFirmService, 'buildPack')
+      .mockImplementationOnce(async (...args) => {
+        const built = await real(...args);
+        await run(args[0].id);
+        return built;
+      });
+  };
+
+  it('the pack is built again with the new file', async () => {
+    const id = await makeClaim();
+    const build = whileBuilding(replacePassport);
+    await download(id);
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(usesNewFile()).toBe(true);
+    // The firm never got the old one: nothing to ask it.
+    expect(await holdsOf(id)).toEqual([]);
+    expect((await claimOf(id)).lawFirmDownloadedAt).toBeTruthy();
+  });
+
+  it('replaced again during the second build: no pack, until it is quiet', async () => {
+    const id = await makeClaim();
+    whileBuilding(replacePassport);
+    whileBuilding(replacePassport);
+    const r = await firm(id, '/package');
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/changed at the same moment/);
+    expect(await claimOf(id)).toMatchObject({
+      submissionPackS3Key: null,
+      lawFirmDownloadedAt: null,
+    });
+    await download(id);
+  });
+
+  it('both at once: the new file in the pack, or a hold', async () => {
+    for (const wait of [0, 5, 15, 30, 60, 120, 250, 400]) {
+      vi.mocked(s3.downloadFile).mockClear();
+      const id = await makeClaim();
+      const [answer] = await Promise.all([
+        firm(id, '/package'),
+        new Promise((done) => setTimeout(done, wait)).then(() =>
+          replacePassport(id)
+        ),
+      ]);
+      const held = (await holdsOf(id)).length === 1;
+      const got = !!(await claimOf(id)).lawFirmDownloadedAt;
+      const state = `after ${wait} ms: ${JSON.stringify({ held, got, status: answer.status, fresh: usesNewFile() })}`;
+      // Handed out without a hold: only with the new file.
+      if (!held && answer.status === 200)
+        expect(usesNewFile(), state).toBe(true);
+      if (!held && got) expect(answer.status, state).toBe(200);
+    }
+  }, 60_000);
 });
 
 describe('posting date', () => {
@@ -390,6 +628,76 @@ describe('posting date', () => {
     });
     expect((await post(id, addDaysIso(today, -1))).status).toBe(400);
     expect((await post(id, today)).status).toBe(200);
+  });
+
+  /** Held for a new passport, answered, approved and given back. */
+  async function secondVersion() {
+    const id = await makeClaim();
+    await download(id);
+    await replacePassport(id);
+    const [hold] = await holdsOf(id);
+    await CorrectionHoldsService.answer(
+      id,
+      {
+        holdId: hold.id,
+        answer: 'not_posted',
+        copiesSetAside: true,
+        note: 'Phoned the office',
+      },
+      actor()
+    );
+    await passChecks(id, managerId);
+    await ClaimReviewService.approve(id, managerId);
+    await CorrectionHoldsService.resume(id, { holdId: hold.id }, actor());
+    await download(id);
+    return id;
+  }
+  const early = async (id: string) =>
+    (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter((t) => t.dedupeKey?.startsWith('posting_before_release:'));
+  const day = RELEASED.toISOString().slice(0, 10);
+
+  it('version 2: not before it was released; staff can correct it', async () => {
+    const id = await secondVersion();
+    const today = todayBerlin();
+    for (const date of [day, addDaysIso(today, -1)])
+      expect((await post(id, date)).status, date).toBe(400);
+    expect((await post(id, today)).status).toBe(200);
+    await LawFirmService.correctPostingDate(
+      id,
+      { id: managerId, email: `${tag}-manager@example.com` },
+      { date: day, reason: 'Receipt of the post office' }
+    );
+    expect(
+      (await claimOf(id)).lawFirmSubmittedAt!.toISOString().slice(0, 10)
+    ).toBe(day);
+  });
+
+  it('refused: one task for the case and the date, also once it is done', async () => {
+    const id = await makeClaim();
+    await download(id);
+    expect(await early(id)).toEqual([]);
+    await Promise.all([post(id, '2026-11-30'), post(id, '2026-11-30')]);
+    const [task, ...more] = await early(id);
+    expect(more).toEqual([]);
+    expect(task).toMatchObject({
+      status: 'open',
+      title:
+        'Posting date 2026-11-30 is before the release: check with the firm',
+    });
+    expect(task.detail).toContain('“Correct posting date”');
+    await db
+      .update(staffTasks)
+      .set({ status: 'done' })
+      .where(eq(staffTasks.id, task.id));
+    await post(id, '2026-11-30');
+    expect(await early(id)).toMatchObject([{ status: 'done' }]);
+    await post(id, '2026-11-29');
+    expect(await early(id)).toHaveLength(2);
+    // A date in the future is a typing error, nothing to ask.
+    await post(id, addDaysIso(todayBerlin(), 3));
+    expect(await early(id)).toHaveLength(2);
   });
 });
 

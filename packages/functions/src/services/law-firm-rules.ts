@@ -200,23 +200,29 @@ export function submissionPackFileName(
 }
 
 /**
- * A posting before the firm was given the case, or before it had the pack,
- * is a typing error, as for a second application (services/refilings). The
- * earlier day counts: a case released again keeps an older download. The
- * portal reads "submission date is not a valid date" as its German text for
- * a wrong date (apps/admin/lib/portal/errors.ts).
+ * A posting before the pack was released to the firm is a typing error, as
+ * for a second application (services/refilings); a real one is recorded by
+ * staff. The portal reads "submission date is not a valid date" as its
+ * German text for a wrong date (apps/admin/lib/portal/errors.ts).
  */
+export class PostedBeforeReleaseError extends Error {
+  constructor(
+    readonly date: string,
+    readonly releasedOn: string
+  ) {
+    super(
+      `Invalid event: the submission date is not a valid date: the pack was released on ${releasedOn}`
+    );
+  }
+}
+
 export function refusePostingBefore(
   date: string,
-  releasedOrDownloaded: (Date | null)[]
+  releasedAt: Date | null
 ): void {
-  const times = releasedOrDownloaded.flatMap((d) => (d ? [d.getTime()] : []));
-  if (!times.length) return;
-  const first = todayBerlin(new Date(Math.min(...times)));
-  if (date < first)
-    throw new Error(
-      `Invalid event: the submission date is not a valid date: the case was released on ${first}`
-    );
+  if (!releasedAt) return;
+  const first = todayBerlin(releasedAt);
+  if (date < first) throw new PostedBeforeReleaseError(date, first);
 }
 
 export interface CopyBlockField {

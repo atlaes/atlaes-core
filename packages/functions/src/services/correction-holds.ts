@@ -168,7 +168,7 @@ async function lockHold(
 async function record(
   tx: any,
   claim: ClaimRow,
-  actorId: string,
+  actorId: string | null,
   action: string,
   details: Record<string, unknown>
 ): Promise<void> {
@@ -392,7 +392,7 @@ export class CorrectionHoldsService {
     tx: any,
     claim: ClaimRow,
     reason: string,
-    actorId: string
+    actorId: string | null
   ): Promise<{ hold: CorrectionHoldRow; stopped: boolean }> {
     const claimId = claim.id;
     const posted = !!claim.lawFirmSubmittedAt;
@@ -482,18 +482,16 @@ export class CorrectionHoldsService {
   }
 
   /**
-   * Staff change what is in a pack the firm has (a document, or the pack is
-   * discarded by hand): held first, in the caller's transaction, so that the
-   * old copy is not posted. Null when there is nothing to hold: another
-   * service, no copy at the firm, held already, or posted. After the commit
-   * the caller passes the claim to `LawFirmService.notifyOpsOfCaseUpdate`
-   * (an internal e-mail; the firm is not told).
+   * What is in a pack the firm has changes: held first, in the caller's
+   * transaction, so that the old copy is not posted. Null when there is
+   * nothing to hold: another service, no copy at the firm, held already, or
+   * posted. Who calls it: routes/firm-pack-replaced.db.test.ts.
    */
   static async holdForNewPack(
     tx: any,
     claimId: string,
     reason: string,
-    actorId: string
+    actorId: string | null
   ): Promise<ClaimRow | null> {
     const [claim]: ClaimRow[] = await tx
       .select()

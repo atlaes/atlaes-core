@@ -4,7 +4,17 @@
  * the service.
  */
 
-import { and, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+} from 'drizzle-orm';
 import { db } from '../utils/db';
 import { whenTableExists } from '../utils/missing-table';
 import { claimsTable } from '../drizzle/schema/claims';
@@ -12,7 +22,10 @@ import {
   correctionHolds,
   type CorrectionHoldRow,
 } from '../drizzle/schema/correction-holds';
-import { submissionPackVersions } from '../drizzle/schema/submission-packs';
+import {
+  submissionPackVersions,
+  type PackVersionRow,
+} from '../drizzle/schema/submission-packs';
 
 /**
  * The open hold of a claim. In a savepoint when it runs in a transaction:
@@ -111,6 +124,55 @@ export async function firmHasCopies(
     0
   );
   return aside < last.version;
+}
+
+/**
+ * Since when the firm could post this version: the latest of the release of
+ * the case, the end of a hold and the day the version before was replaced,
+ * as far as they are not after its download (a case released again keeps an
+ * older one).
+ */
+export async function packReleasedAt(
+  tx: any,
+  claim: Pick<typeof claimsTable.$inferSelect, 'id' | 'lawFirmReleasedAt'>,
+  version: PackVersionRow | null
+): Promise<Date | null> {
+  if (!version) return claim.lawFirmReleasedAt;
+  const had = version.firstDownloadedAt ?? version.generatedAt;
+  const [before]: { at: Date | null }[] = await tx
+    .select({ at: submissionPackVersions.supersededAt })
+    .from(submissionPackVersions)
+    .where(
+      and(
+        eq(submissionPackVersions.claimId, claim.id),
+        lt(submissionPackVersions.version, version.version)
+      )
+    )
+    .orderBy(desc(submissionPackVersions.version))
+    .limit(1);
+  const resumed: Date | null = await whenTableExists(
+    () =>
+      tx.transaction(async (sub: any) => {
+        const [hold] = await sub
+          .select({ at: correctionHolds.endedAt })
+          .from(correctionHolds)
+          .where(
+            and(
+              eq(correctionHolds.claimId, claim.id),
+              eq(correctionHolds.endKind, 'resumed'),
+              lte(correctionHolds.endedAt, had)
+            )
+          )
+          .orderBy(desc(correctionHolds.endedAt))
+          .limit(1);
+        return hold?.at ?? null;
+      }),
+    null
+  );
+  const times = [claim.lawFirmReleasedAt, before?.at, resumed].flatMap((d) =>
+    d && d <= had ? [d.getTime()] : []
+  );
+  return times.length ? new Date(Math.max(...times)) : had;
 }
 
 /**
