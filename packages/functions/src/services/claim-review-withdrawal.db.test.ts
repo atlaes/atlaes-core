@@ -14,9 +14,15 @@ vi.mock('./email', async (original) => ({
 
 import { db } from '../utils/db';
 import { auditLogs, users } from '../drizzle/schema/shared';
-import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
+import {
+  CLAIM_SUBMISSION_HOLDS,
+  claimsTable,
+  contractWithdrawals,
+} from '../drizzle/schema/claims';
+import { correctionHolds } from '../drizzle/schema/correction-holds';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import * as mail from './email';
+import { ClaimHoldService } from './claim-holds';
 import { ClaimReviewService } from './claim-review';
 import { ContractWithdrawalService } from './contract-withdrawal';
 import { releaseByPerson } from './firm-release';
@@ -73,6 +79,8 @@ const notEffective = async (id: string) =>
     { id: (await user(`m${userIds.length}`)).id },
     'Outside the 14 days'
   );
+const liftHold = (claimId: string) =>
+  ClaimHoldService.clearHold(claimId, { triggeredBy: 'admin' });
 const mailsTo = (email: string) =>
   filingMail.mock.calls.filter(([to]) => to === email).map(([, m]) => m);
 
@@ -87,7 +95,7 @@ afterAll(async () => {
   await db.delete(users).where(inArray(users.id, userIds));
 });
 
-it('the filing-date e-mail waits for the decision, then goes out once', async () => {
+it('the filing-date e-mail waits for the decision and the hold, then goes out once', async () => {
   const c = await claim();
   await withdraw(c);
   // The claim itself stays open: nothing but the hold stops the e-mail.
@@ -96,7 +104,14 @@ it('the filing-date e-mail waits for the decision, then goes out once', async ()
   expect(mailsTo(c.owner.email)).toEqual([]);
   expect((await row(c.id)).fileFromConfirmSentAt).toBeNull();
 
+  // The submission hold stays until staff lift it: nothing can be filed.
   await notEffective(c.id);
+  await ClaimReviewService.runDaily();
+  expect((await row(c.id)).submissionHold).toBe('withdrawal_received');
+  expect(mailsTo(c.owner.email)).toEqual([]);
+  expect((await row(c.id)).fileFromConfirmSentAt).toBeNull();
+
+  await liftHold(c.id);
   await ClaimReviewService.runDaily();
   await ClaimReviewService.runDaily();
   const sent = mailsTo(c.owner.email);
@@ -113,9 +128,34 @@ it('never names a date that came during the hold', async () => {
       .set({ fileFrom: inDays(day) })
       .where(eq(claimsTable.id, c.id));
     await notEffective(c.id);
+    await liftHold(c.id);
     await ClaimReviewService.runDaily();
     expect(mailsTo(c.owner.email), String(day)).toEqual([]);
   }
+});
+
+it('waits for every kind of hold that blocks the filing', async () => {
+  const held = [];
+  for (const submissionHold of CLAIM_SUBMISSION_HOLDS)
+    held.push(await claim({ submissionHold }));
+  const correction = await claim();
+  await db.insert(correctionHolds).values({
+    claimId: correction.id,
+    reason: 'test',
+    filingState: 'released',
+  });
+  await ClaimReviewService.runDaily();
+  for (const c of [...held, correction])
+    expect(mailsTo(c.owner.email)).toEqual([]);
+
+  for (const c of held) await liftHold(c.id);
+  await db
+    .update(correctionHolds)
+    .set({ endedAt: new Date(), endKind: 'resumed' })
+    .where(eq(correctionHolds.claimId, correction.id));
+  await ClaimReviewService.runDaily();
+  for (const c of [...held, correction])
+    expect(mailsTo(c.owner.email)).toHaveLength(1);
 });
 
 it('is never sent when staff close the claim after the withdrawal', async () => {
@@ -162,14 +202,9 @@ it('nothing is released during the hold, by the job or by a person', async () =>
     expect(await LawFirmService.releaseIfReady(c.id, null)).toMatchObject(no);
     expect(await releaseByPerson(c.id, staff)).toMatchObject(no);
   };
-  const liftHold = () =>
-    db
-      .update(claimsTable)
-      .set({ submissionHold: null })
-      .where(eq(claimsTable.id, c.id));
   // The withdrawal holds the submission, and blocks it by itself as well.
   await tried('hold');
-  await liftHold();
+  await liftHold(c.id);
   await tried('ended');
   await ClaimReviewService.runDaily();
   expect(await open()).toEqual([]);
