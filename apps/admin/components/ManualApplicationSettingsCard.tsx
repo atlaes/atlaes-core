@@ -10,7 +10,7 @@ import { ErrorText, Spinner } from '@/components/ui';
 
 const QUERY_KEY = ['admin-ops-settings'];
 
-/** Settings → stop the V0901 for Turkish citizens who live in Türkiye. */
+/** Settings → stop the V0901 for Turkish citizens outside Germany. */
 export function ManualApplicationSettingsCard() {
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
@@ -24,13 +24,14 @@ export function ManualApplicationSettingsCard() {
   return (
     <section className="rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-gray-900">
-        Turkish citizens in Türkiye: application by hand (GPR)
+        Turkish citizens abroad: application by hand (GPR)
       </h2>
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
-        They apply on another form than the V0901. While this is on, no pack is
-        built and no claim is released with the V0901; a manager records the
-        form prepared by hand on the claim. Packs that exist already stay as
-        they are. A recorded form stays in its pack when this is switched off.
+        They live outside Germany, in any country, and apply on another form
+        than the V0901. While this is on, no pack is built and no claim is
+        released with the V0901; a manager records the form prepared by hand on
+        the claim. Packs that exist already stay as they are. A recorded form
+        stays in its pack when this is switched off.
       </p>
       {settings.isLoading ? (
         <Spinner />

@@ -2,8 +2,9 @@
  * When a claim needs another application form than the V0901 (launch task
  * 181). Pure.
  *
- * Turkish citizens who live in Türkiye apply on a form of their own (the
- * pension office publishes a German/Turkish one, E5816). The platform has no
+ * Turkish citizens who live outside Germany, in any country, apply on a form
+ * of their own (the pension office publishes a German/Turkish one, E5816: "für
+ * türkische Staatsangehörige bei Aufenthalt im Ausland"). The platform has no
  * filler for it, so such a claim is prepared by hand.
  *
  *   dual citizenship  the claim keeps one citizenship, that of the passport
@@ -20,6 +21,7 @@ import { countryIso } from '../law-firm-pack';
 import { isSurvivorClaim } from '../survivor-claim';
 
 const TURKIYE = 'TR';
+const GERMANY = 'DE';
 
 export interface FormFacts {
   claimType?: string | null;
@@ -33,7 +35,8 @@ export interface FormFacts {
  * The one place that says who needs the other form.
  */
 export function needsOtherForm(claim: FormFacts): boolean {
-  if (countryIso(claim.currentCountry) !== TURKIYE) return false;
+  const home = countryIso(claim.currentCountry);
+  if (!home || home === GERMANY) return false;
   return (
     countryIso(claim.nationality) === TURKIYE ||
     (isSurvivorClaim(claim) &&
@@ -56,7 +59,7 @@ export type ManualOutcome = (typeof MANUAL_OUTCOMES)[number];
 
 /** Follows "Invalid release: " or "Invalid download: ", and stands alone. */
 export const PREPARED_BY_HAND =
-  'a Turkish citizen who lives in Türkiye applies on another form than the V0901; ATLAES prepares this application by hand';
+  'a Turkish citizen who lives outside Germany applies on another form than the V0901; ATLAES prepares this application by hand';
 
 /** Printed in the cover letters, whose font has no other letters. */
 const FORM_NAME = /^[A-Za-z0-9ÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß ./()-]{0,29}$/;

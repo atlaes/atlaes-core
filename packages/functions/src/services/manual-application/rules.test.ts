@@ -12,12 +12,16 @@ describe('who applies on another form than the V0901', () => {
     ['Turkish', 'Türkiye'],
     ['Turkey', 'Turkey'],
     ['TUR', 'TUR'],
-  ])('a Turkish citizen in Türkiye: %s, %s', (nationality, country) => {
+    ['TR', 'CH'],
+    ['Turkish', 'United States'],
+    ['TR', 'FR'],
+  ])('a Turkish citizen outside Germany: %s, %s', (nationality, country) => {
     expect(needsOtherForm(claim(nationality, country))).toBe(true);
   });
 
   it.each([
-    ['a Turkish citizen elsewhere', 'TR', 'CH'],
+    ['a Turkish citizen in Germany', 'TR', 'DE'],
+    ['a Turkish citizen in Germany, in words', 'Turkish', 'Germany'],
     ['another citizen in Türkiye', 'IN', 'TR'],
     ['neither', 'IN', 'IN'],
   ])('not %s', (_who, nationality, country) => {
@@ -51,8 +55,10 @@ describe('who applies on another form than the V0901', () => {
       expect(needsOtherForm(survivor('IN', 'TR', 'TR'))).toBe(true);
       expect(needsOtherForm(survivor('IN', null, 'TR'))).toBe(false);
     });
-    it('the applicant has to live in Türkiye', () => {
-      expect(needsOtherForm(survivor('TR', 'TR', 'IN'))).toBe(false);
+    it('the applicant has to live outside Germany', () => {
+      expect(needsOtherForm(survivor('TR', 'TR', 'IN'))).toBe(true);
+      expect(needsOtherForm(survivor('IN', 'TR', 'US'))).toBe(true);
+      expect(needsOtherForm(survivor('TR', 'TR', 'DE'))).toBe(false);
     });
     it('a late spouse on an ordinary claim says nothing', () => {
       expect(

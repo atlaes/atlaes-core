@@ -739,7 +739,7 @@ it('two claims for one late spouse: staff read it, and no approval is lost', asy
   expect(await release(first)).toMatchObject({ released: true });
 });
 
-// With the guard for Turkish citizens in Türkiye (launch task 181).
+// With the guard for Turkish citizens abroad (launch task 181).
 const manualSwitch = async (enabled: boolean | null) => {
   await db.delete(opsSettings).where(eq(opsSettings.key, 'manual_application'));
   if (enabled !== null)
@@ -778,11 +778,12 @@ async function recordForm(id: string, outcome: 'by_hand' | 'ordinary_form') {
 }
 
 it.each([
-  ['the client is Turkish', 'TR', 'IN'],
-  ['the late spouse was Turkish', 'IN', 'TR'],
-])('lives in Türkiye, %s: no survivor pack', async (_, client, spouse) => {
+  ['the client is Turkish', 'TR', 'IN', 'TR'],
+  ['the late spouse was Turkish', 'IN', 'TR', 'TR'],
+  ['they live in another country', 'TR', 'TR', 'IN'],
+])('abroad, %s: no survivor pack', async (_, client, spouse, country) => {
   await turn(true);
-  const id = await makeClaim(people(client, spouse));
+  const id = await makeClaim(people(client, spouse, country));
   const sent = Object.keys(mail)
     .filter((k) => k.startsWith('send'))
     .map((k) => vi.spyOn(mail, k as never).mockResolvedValue(true as never));
@@ -810,7 +811,7 @@ it.each([
 
 it.each([
   ['nobody is Turkish', 'IN', 'IN', 'TR'],
-  ['they live elsewhere', 'TR', 'TR', 'IN'],
+  ['nobody is Turkish, elsewhere', 'IN', 'IN', 'US'],
 ])('%s: the survivor pack as always', async (_, client, spouse, country) => {
   await turn(true);
   const id = await makeClaim(people(client, spouse, country));

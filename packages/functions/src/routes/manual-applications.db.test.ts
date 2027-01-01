@@ -1,6 +1,6 @@
 /**
  * Applications prepared by hand against PostgreSQL (launch task 181): a
- * Turkish citizen who lives in Türkiye gets no pack with the V0901, on
+ * Turkish citizen who lives outside Germany gets no pack with the V0901, on
  * neither route, until a manager recorded the form; what existed before
  * stays as it is. Made-up data; no file or mail leaves the test.
  */
@@ -335,8 +335,17 @@ describe('the stop, on by default', () => {
     ).rejects.toThrow(`Invalid download: ${PREPARED_BY_HAND}`);
   });
 
-  it('another client is released and gets the V0901 as before', async () => {
+  it('a Turkish citizen in another country waits for the form too', async () => {
     const id = await approved({ currentCountry: 'CH' });
+    expect(await view(id)).toMatchObject({ needed: true, held: true });
+    expect((await release(id)).body.released).toBe(false);
+    // A manager can still choose the V0901.
+    await record(id, { outcome: 'ordinary_form' });
+    expect((await release(id)).body.released).toBe(true);
+  });
+
+  it('another client is released and gets the V0901 as before', async () => {
+    const id = await approved({ nationality: 'Indian', currentCountry: 'CH' });
     expect(await view(id)).toMatchObject({ needed: false, held: false });
     expect((await release(id)).body.released).toBe(true);
     expect((await download(id)).status).toBe(200);
@@ -406,13 +415,13 @@ describe('the task', () => {
     ]);
   });
 
-  it('closes when the client turns out to live elsewhere', async () => {
+  it('closes when the client turns out to live in Germany', async () => {
     const id = await makeClaim();
     await syncManualTasks();
     expect(await tasks(id)).toMatchObject([{ status: 'open' }]);
     await db
       .update(claimsTable)
-      .set({ currentCountry: 'CH' })
+      .set({ currentCountry: 'DE' })
       .where(eq(claimsTable.id, id));
     await StaffTaskSources.closeStale();
     expect(await tasks(id)).toMatchObject([{ status: 'done' }]);
@@ -655,7 +664,7 @@ describe('the cover letter names the form that is enclosed', () => {
     expect(text).toContain('Antrag E5816');
     expect(text).toContain('im E5816');
     expect(text).not.toContain('V0901');
-    const other = await makeClaim({ ...direct, currentCountry: 'CH' });
+    const other = await makeClaim({ ...direct, nationality: 'Indian' });
     await DirectSubmissionService.generate(other, { id: ids.manager });
     expect(await packText(other)).toContain('Antrag V0901');
   });

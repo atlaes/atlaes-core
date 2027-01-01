@@ -424,8 +424,8 @@ export function syncManualTask(
       claimId,
       detail: `${
         isSurvivorClaim(claim)
-          ? 'The client lives in Türkiye, and the client or the late spouse is a Turkish citizen: they apply'
-          : 'The client is a Turkish citizen who lives in Türkiye and applies'
+          ? 'The client lives outside Germany, and the client or the late spouse is a Turkish citizen: they apply'
+          : 'The client is a Turkish citizen who lives outside Germany and applies'
       } on another form than the V0901. Prepare that form; a manager then records it on the claim. ${
         CHECK_THE_FORM[claim.handlingRoute === 'direct' ? 'direct' : 'law_firm']
       }`,
