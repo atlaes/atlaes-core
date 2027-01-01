@@ -330,12 +330,13 @@ describe('translation turned on', () => {
 
   it('after the second failure opens one task, with one clock', async () => {
     await setting({ enabled: true });
+    const c = await newCase();
     let calls = 0;
-    translator.translate = async () => {
-      calls++;
+    // The sweep may take up letters of other tests too.
+    translator.translate = async (text) => {
+      if (text === c.letter) calls++;
       throw new Error('Service away');
     };
-    const c = await newCase();
     const l = await clientLetter(c, c.letter);
     expect(calls).toBe(2);
     expect(await textRow(l.id)).toMatchObject({
@@ -546,11 +547,20 @@ describe('the setting cannot be loaded', () => {
 
 describe('a letter that cannot be stored', () => {
   it('is read three times with a growing wait, then one task is open', async () => {
+    // The sweep looks at the whole database. Letters another test left
+    // unread, here one that is due a little sooner, are not counted below.
+    const other = await clientLetter(await newCase(), null);
+    await db
+      .update(letterTexts)
+      .set({ readAfter: new Date(Date.now() + 10 * 60_000) })
+      .where(eq(letterTexts.letterId, other.id));
+
     const c = await newCase();
     const ocr = vi.fn(async () => 'Text mit \0 darin');
     const real = deps.ocr;
     // PostgreSQL stores no NUL: the reading fails after the paid OCR.
-    deps.ocr = ocr;
+    deps.ocr = async (file) =>
+      w.texts.get(file.name) === c.letter ? ocr() : real(file);
     try {
       const l = await clientLetter(c, c.letter);
       const minutes = async () => {
@@ -566,6 +576,7 @@ describe('a letter that cannot be stored', () => {
       const later = () =>
         sweepLetterReading(new Date(Date.now() + 16 * 60_000));
       await later();
+      expect((await textRow(other.id)).readAttempts).toBe(2);
       expect(ocr).toHaveBeenCalledTimes(2);
       expect(await minutes()).toBe(60);
       await later();
