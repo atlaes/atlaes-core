@@ -213,6 +213,10 @@ function answerBlock(hold: CorrectionHoldRow): string | null {
     : 'The law firm has to set its copies of the old pack aside first.';
 }
 
+/** Taken out of the portal during the hold (firm-stop.ts): see `endWithRelease`. */
+const TAKEN_BACK =
+  'The case was taken back from the law firm. Release it again in the ATLAES check; that ends the hold.';
+
 /** The same checks as before the first release (firm-release.ts). */
 async function gateBlock(
   claim: ClaimRow,
@@ -334,7 +338,9 @@ export class CorrectionHoldsService {
     const settle = can(viewer.role, 'correction_holds.settle');
     const waits = current && !posted ? answerBlock(current) : null;
     const gate = current && !posted && !waits ? await gateBlock(claim) : null;
-    const resumeBlock = waits ?? gate?.message ?? null;
+    const takenBack = !!current && !posted && !claim.lawFirmReleasedAt;
+    const resumeBlock =
+      waits ?? gate?.message ?? (takenBack ? TAKEN_BACK : null);
     return {
       claimId,
       open: views.find((v) => !v.endedAt) ?? null,
@@ -357,6 +363,7 @@ export class CorrectionHoldsService {
           !!current &&
           manage &&
           !posted &&
+          !takenBack &&
           (!resumeBlock || gate?.block === 'files_changed'),
         settle: !!current && settle && posted,
       },
@@ -663,6 +670,7 @@ export class CorrectionHoldsService {
         );
       const waits = answerBlock(hold);
       if (waits) throw conflict(waits, 'not_ready');
+      if (!claim.lawFirmReleasedAt) throw conflict(TAKEN_BACK, 'not_ready');
       const gate = await gateBlock(claim, tx);
       if (gate) {
         // As at the first release: kept, so it is not thrown in here.
@@ -700,6 +708,24 @@ export class CorrectionHoldsService {
     });
     if (refused) throw conflict(refused, 'not_ready');
     return this.state(claimId, actor);
+  }
+
+  /**
+   * A person released a case that was taken back during its hold: the firm
+   * may file now, so the hold ends with it. In the release's transaction.
+   */
+  static async endWithRelease(
+    tx: any,
+    claim: ClaimRow,
+    actorId: string
+  ): Promise<void> {
+    const hold = await openCorrectionHold(claim.id, tx);
+    if (!hold) return;
+    await this.end(tx, hold, 'resumed', null, actorId);
+    await record(tx, claim, actorId, 'correction_hold_resumed', {
+      holdId: hold.id,
+      releasedAgain: true,
+    });
   }
 
   /** The application was posted: a manager ends the hold with the outcome. */

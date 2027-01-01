@@ -65,6 +65,7 @@ import {
   type A1002View,
 } from './claim-checks';
 import { postedByDate } from './document-signing/pack-current';
+import { openCorrectionHold } from './correction-hold-state';
 import { gprGateOf, releasedByPersonOnly, withFirm } from './firm-release';
 import { watchReleases } from './a1002-watch';
 import { closeReleaseTaskUnlessReady } from './staff-tasks/release-ready';
@@ -134,7 +135,9 @@ async function notReadyToFile(claimId: string): Promise<boolean> {
   return (
     !!row &&
     releasedByPersonOnly(row) &&
-    !!(await gprGateOf(row, new Date(`${row.fileFrom}T12:00:00Z`))).block
+    // Open until a person releases it, also when the case was taken back.
+    (!!(await openCorrectionHold(claimId)) ||
+      !!(await gprGateOf(row, new Date(`${row.fileFrom}T12:00:00Z`))).block)
   );
 }
 

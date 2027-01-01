@@ -281,6 +281,8 @@ export async function releaseByPerson(
             updatedAt: now,
           })
           .where(eq(claimsTable.id, claimId));
+        const { CorrectionHoldsService } = await import('./correction-holds');
+        await CorrectionHoldsService.endWithRelease(tx, row, staffId);
       }
       const details = {
         firmId: row.lawFirmId,

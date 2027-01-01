@@ -48,6 +48,7 @@ import { FollowUpsService } from '../services/follow-ups';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { formatLongDate } from '../services/client-updates/schedule';
 import { EligibilityDecisionsService } from '../services/eligibility-decisions';
+import { releaseByPerson } from '../services/firm-release';
 import { LawFirmService } from '../services/law-firm';
 import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
 import files from './files';
@@ -1058,43 +1059,186 @@ describe('a correction asked from the client', () => {
     expect((await admin(id)).body.correctionHold.history).toEqual([]);
   });
 
+  const manager = () => ({ id: managerId, role: 'manager' }) as never;
+  const waitUntil = (id: string, n = 30) =>
+    EligibilityDecisionsService.decide(
+      id,
+      {
+        outcome: 'eligible_later',
+        reason: 'x',
+        earliestFilingDate: addDaysIso(todayBerlin(), n),
+      },
+      manager()
+    );
+  const close = (id: string) =>
+    EligibilityDecisionsService.decide(
+      id,
+      { outcome: 'closed_ineligible', reason: 'x', confirmed: true },
+      manager()
+    );
+  const nextTasks = async (id: string) =>
+    (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter((t) => t.title === 'Set the next update date');
+  /** The firm neither sees nor fetches nor posts it. */
+  const outOfThePortal = async (id: string) => {
+    expect((await claimOf(id)).lawFirmReleasedAt).toBeNull();
+    for (const path of ['', '/package'])
+      expect((await firm(id, path)).status, path).toBe(404);
+    const posted = await post(id);
+    expect(posted.status).toBe(400);
+    expect(posted.body.error).toMatch(/not released to you/);
+    expect((await claimOf(id)).lawFirmSubmittedAt).toBeNull();
+  };
+
   it.each(['eligible later', 'closed and opened again'])(
-    'held before the download, then %s: still held, and it can be resumed',
+    'held before the download, then %s: taken back, and a person releases it again',
     async (what) => {
       const id = await askBeforeDownload();
-      const actor = { id: managerId, role: 'manager' } as never;
+      const before = await openHold(id);
+      const first = (await claimOf(id)).lawFirmReleasedAt!;
+      const later = new Date(Date.now() + 31 * 86_400_000);
+      await db
+        .update(claimCase)
+        .set({ nextClientUpdateDue: addDaysIso(todayBerlin(), 20) })
+        .where(eq(claimCase.id, id));
+      vi.mocked(mail.sendClaimCorrectionRequestEmail).mockClear();
       if (what === 'eligible later') {
-        await EligibilityDecisionsService.decide(
-          id,
-          {
-            outcome: 'eligible_later',
-            reason: 'x',
-            earliestFilingDate: addDaysIso(todayBerlin(), 30),
-          },
-          actor
-        );
-        await patch(id, { fileFrom: null });
+        await waitUntil(id);
+        // Once more: nothing is left to take back.
+        await waitUntil(id, 29);
       } else {
-        await EligibilityDecisionsService.decide(
-          id,
-          { outcome: 'closed_ineligible', reason: 'x', confirmed: true },
-          actor
-        );
+        await close(id);
         await EligibilityDecisionsService.reopen(
           id,
           { reason: 'x', nextAction: 'Check again' },
-          actor
+          manager()
         );
       }
-      const open = await openHold(id);
-      expect(open).not.toBeNull();
-      expect((await claimOf(id)).lawFirmReleasedAt).not.toBeNull();
+      await outOfThePortal(id);
+      expect(mail.sendClaimCorrectionRequestEmail).not.toHaveBeenCalled();
+
+      // The date promised to the client has one owner. Opened again, it is
+      // the next action that somebody has.
+      if (what === 'eligible later') {
+        const promised = await nextTasks(id);
+        expect(promised).toMatchObject([{ status: 'open' }]);
+        expect(promised[0].ownerId).toBeTruthy();
+      } else expect(await openTasks(id)).toContain('Check again');
+
+      // Neither the hold nor the question to the client is lost.
+      expect((await openHold(id)).id).toBe(before.id);
+      expect((await claimOf(id)).reviewStatus).not.toBe('approved');
+      await expect(approve(id)).rejects.toThrow();
       await ClaimReviewService.closeCorrection(id, managerId);
       await approve(id);
-      const r = await admin(id, '/resume', { holdId: open.id });
-      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const held = (await admin(id)).body.correctionHold;
+      expect(held.allowed.resume).toBe(false);
+      const r = await admin(id, '/resume', { holdId: before.id });
+      expect(r.status).toBe(409);
+      expect(r.body.error).toMatch(/Release it again/);
+
+      if (what === 'eligible later') {
+        expect(await releaseByPerson(id, managerId)).toMatchObject({
+          released: false,
+          block: 'file_from',
+        });
+        // Nobody writes to the client about the date during the hold.
+        const told = vi.spyOn(mail, 'sendFileFromConfirmEmail');
+        await ClaimReviewService.runDaily();
+        expect(told).not.toHaveBeenCalled();
+        // The date alone does not send it.
+        await ClaimReviewService.runDaily(later);
+        await outOfThePortal(id);
+      }
+      expect(
+        await releaseByPerson(
+          id,
+          managerId,
+          what === 'eligible later' ? later : undefined
+        )
+      ).toMatchObject({ released: true, alreadyReleased: false });
+      const after = await claimOf(id);
+      expect(after.lawFirmReleasedAt!.getTime()).toBeGreaterThan(
+        first.getTime()
+      );
+      expect(after.lawFirmStoppedAt).toBeNull();
+      const { open, history } = (await admin(id)).body.correctionHold;
+      expect(open).toBeNull();
+      expect(history).toMatchObject([{ id: before.id, endKind: 'resumed' }]);
+      await download(id);
+      // A second correction holds it again.
+      expect(await hold(id)).not.toBe(before.id);
     }
   );
+
+  it('eligible later without a hold: taken back, no task for a date', async () => {
+    const id = await makeClaim();
+    await waitUntil(id);
+    await outOfThePortal(id);
+    expect((await admin(id)).body.correctionHold.open).toBeNull();
+    expect(await nextTasks(id)).toEqual([]);
+  });
+
+  it('taken back with a posting date on the claim: that is cleared up first', async () => {
+    const id = await makeClaim();
+    await hold(id);
+    await waitUntil(id);
+    await patch(id, { fileFrom: null });
+    await db
+      .update(claimCase)
+      .set({ submissionDate: '2026-09-10' })
+      .where(eq(claimCase.id, id));
+    await approve(id);
+    const { open, allowed } = (await admin(id)).body.correctionHold;
+    expect(allowed).toMatchObject({ answer: true, resume: false });
+    expect(await releaseByPerson(id, managerId)).toMatchObject({
+      released: false,
+    });
+    expect(await openHold(id)).toMatchObject({ id: open.id });
+  });
+
+  it('downloaded, held, then eligible later: stays stopped with its hold', async () => {
+    const id = await makeClaim();
+    await download(id);
+    const holdId = await hold(id);
+    const before = await claimOf(id);
+    await waitUntil(id);
+    const after = await claimOf(id);
+    expect(after.lawFirmReleasedAt).toEqual(before.lawFirmReleasedAt);
+    expect(after.lawFirmStoppedAt).toEqual(before.lawFirmStoppedAt);
+    expect((await openHold(id)).id).toBe(holdId);
+    expect((await firm(id, '/package')).status).toBe(400);
+    expect((await post(id, 1)).status).toBe(400);
+    expect(await nextTasks(id)).toEqual([]);
+    await approve(id);
+    expect(await releaseByPerson(id, managerId)).toMatchObject({
+      released: false,
+    });
+  });
+
+  it('held before the download, then not eligible: gone from the portal', async () => {
+    const id = await askBeforeDownload();
+    await close(id);
+    expect((await firm(id)).status).toBe(404);
+    expect((await firm(id, '/package')).status).not.toBe(200);
+    expect(await nextTasks(id)).toEqual([]);
+    expect(await releaseByPerson(id, managerId)).toMatchObject({
+      released: false,
+    });
+  });
+
+  it('eligible later, then eligible: recorded, and nothing goes out by itself', async () => {
+    const id = await askBeforeDownload();
+    await waitUntil(id);
+    await EligibilityDecisionsService.decide(
+      id,
+      { outcome: 'eligible', reason: 'x', nextAction: 'Check again' },
+      manager()
+    );
+    await outOfThePortal(id);
+    expect(await openHold(id)).not.toBeNull();
+  });
 });
 
 describe('stopped for another reason after the download', () => {

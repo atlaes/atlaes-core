@@ -200,20 +200,24 @@ export async function packReleasedAt(
 
 /**
  * The case must not go back to the firm by itself: it is held, or it was
- * stopped and nobody recorded yet whether the firm posted its pack.
+ * stopped and nobody recorded yet whether the firm posted its pack. Not when
+ * it was taken out of the portal during a hold and the firm never had a pack:
+ * a person releases it like a new one, and that ends the hold.
  */
 export async function waitsForFirm(
   claimId: string,
   exec: any = db
 ): Promise<boolean> {
-  if (await openCorrectionHold(claimId, exec)) return true;
+  const hold = await openCorrectionHold(claimId, exec);
   const [claim] = await exec
     .select({
+      releasedAt: claimsTable.lawFirmReleasedAt,
       stoppedAt: claimsTable.lawFirmStoppedAt,
       submittedAt: claimsTable.lawFirmSubmittedAt,
     })
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
+  if (hold) return !!claim?.releasedAt || !(await neverHadPack(exec, hold));
   return (
     !!claim?.stoppedAt &&
     !claim.submittedAt &&
@@ -283,15 +287,15 @@ export async function guardRouteChange(
  * claim: staff record first that nothing was posted. Lazy import: that
  * module reads from here.
  */
-async function neverHadPack(tx: any, hold: CorrectionHoldRow) {
+async function neverHadPack(exec: any, hold: CorrectionHoldRow) {
   if (
     hold.filingState !== 'released' ||
     hold.firmAnswer === 'posted' ||
-    (await firmHasCopies(hold.claimId, tx))
+    (await firmHasCopies(hold.claimId, exec))
   )
     return false;
   const { postedByDate } = await import('./document-signing/pack-current');
-  return !(await postedByDate([hold.claimId], tx)).has(hold.claimId);
+  return !(await postedByDate([hold.claimId], exec)).has(hold.claimId);
 }
 
 export const FIRM_HAS_PACK =
