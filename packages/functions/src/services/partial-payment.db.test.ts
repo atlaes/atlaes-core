@@ -176,6 +176,8 @@ it('a task a person completed stays closed; a corrected decision closes an open 
     { refundAmountEur: 8000 },
     w.actor()
   );
+  // A corrected amount holds the payout until a manager matches it again.
+  await match(r.id);
   const [open] = await restTasks(c.id);
   expect(open.status).toBe('open');
   await db
@@ -188,6 +190,7 @@ it('a task a person completed stays closed; a corrected decision closes an open 
     { refundAmountEur: 8100 },
     w.actor()
   );
+  await match(r.id);
   expect((await restTasks(c.id))[0].status).toBe('done');
 });
 
