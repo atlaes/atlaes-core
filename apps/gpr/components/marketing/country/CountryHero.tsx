@@ -31,17 +31,20 @@ export function TrustLine({ sentence }: { sentence: string }) {
 export interface CountryHeroProps {
   crumbs: Array<{ label: string; href: string }>;
   /** Eyebrow without the "››" glyph, e.g. "Country guide". */
-  eyebrow: string;
+  eyebrow?: string;
   h1: string;
   /** Hero copy: the first paragraph renders as the 18px lead. */
   hero: Block[];
   /** CTA pills (wrapped in `.mk-cta-row`). */
   actions: ReactNode;
-  glanceLabel: string;
-  trust: string;
-  /** "At a glance" bullets without the leading check mark. */
-  bullets: string[];
-  jump: JumpMenuItem[];
+  /** "At a glance" card; the A–Z directory has none. */
+  glance?: {
+    label: string;
+    trust: string;
+    /** Bullets without the leading check mark. */
+    bullets: string[];
+  };
+  jump?: JumpMenuItem[];
   /**
    * Leave the jump row and hairline out of the hero; the page renders
    * `CountryJumpBar` right after it instead (so it can stick on scroll).
@@ -61,10 +64,8 @@ export function CountryHero({
   h1,
   hero,
   actions,
-  glanceLabel,
-  trust,
-  bullets,
-  jump,
+  glance,
+  jump = [],
   jumpOutside = false,
 }: CountryHeroProps) {
   return (
@@ -91,25 +92,29 @@ export function CountryHero({
         </nav>
         <div className="mk-chero-row">
           <div className="mk-chero-copy">
-            <p className="mk-chero-eyebrow">›› {eyebrow.toUpperCase()}</p>
+            {eyebrow ? (
+              <p className="mk-chero-eyebrow">›› {eyebrow.toUpperCase()}</p>
+            ) : null}
             <h1 className="mk-h1">{h1}</h1>
             <div className="mk-chero-text">
               <Blocks blocks={hero} />
             </div>
             <div className="mk-cta-row mk-chero-actions">{actions}</div>
           </div>
-          <aside className="mk-glance" aria-label={glanceLabel}>
-            <p className="mk-glance-label">{glanceLabel.toUpperCase()}</p>
-            <TrustLine sentence={trust} />
-            <ul className="mk-glance-list">
-              {bullets.map((b, i) => (
-                <li key={i}>
-                  <span aria-hidden="true">✅ </span>
-                  <Inline x={b} />
-                </li>
-              ))}
-            </ul>
-          </aside>
+          {glance ? (
+            <aside className="mk-glance" aria-label={glance.label}>
+              <p className="mk-glance-label">{glance.label.toUpperCase()}</p>
+              <TrustLine sentence={glance.trust} />
+              <ul className="mk-glance-list">
+                {glance.bullets.map((b, i) => (
+                  <li key={i}>
+                    <span aria-hidden="true">✅ </span>
+                    <Inline x={b} />
+                  </li>
+                ))}
+              </ul>
+            </aside>
+          ) : null}
         </div>
         {jump.length && !jumpOutside ? (
           <div className="mk-chero-jump">

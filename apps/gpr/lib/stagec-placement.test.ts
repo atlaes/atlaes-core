@@ -10,6 +10,9 @@
  * site footer has it on every page. Form guides keep theirs (standing
  * trigger case) and are not checked here.
  *
+ * §4.3: a passage offering the free do-it-yourself route also says what the
+ * managed route and the fee cover, at most once per page.
+ *
  * §4.4 (D-41): the /pricing timing statistic does not sit beside the DIY
  * comparison.
  */
@@ -70,6 +73,32 @@ describe('Stage C §4 — disclaimer placement', () => {
     const hits = Object.entries(pages)
       .filter(([, page]) => PRIVATE.test(strings(page, []).join('\n')))
       .map(([name]) => name);
+    expect(hits).toEqual([]);
+  });
+
+  it('country and rules pages pair the free route with the fee, once', () => {
+    const pages: Record<string, unknown> = {
+      // schemaFaq only feeds the JSON-LD; it is not text on the page.
+      ...Object.fromEntries(
+        countryPageList.map((p) => [p.slug, { ...p, schemaFaq: undefined }])
+      ),
+      'other-countries': OTHER_COUNTRIES,
+      'former-yugoslavia': FORMER_YUGOSLAVIA,
+    };
+    const hits = Object.entries(pages).flatMap(([name, page]) => {
+      const passages = new Set(
+        strings(page, []).filter((s) =>
+          /apply directly to Deutsche Rentenversicherung/.test(s)
+        )
+      );
+      const bare = [...passages].filter(
+        (s) => !/fee is due only after a successful refund/.test(s)
+      );
+      return [
+        ...bare.map((s) => `${name}: no fee: ${s.slice(0, 160)}`),
+        ...(passages.size > 1 ? [`${name}: ${passages.size} passages`] : []),
+      ];
+    });
     expect(hits).toEqual([]);
   });
 
