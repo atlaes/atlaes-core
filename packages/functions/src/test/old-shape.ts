@@ -11,13 +11,11 @@ import { randomBytes, randomUUID } from 'crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
-import postgres from 'postgres';
+import type postgres from 'postgres';
+import { MIGRATIONS, migrateFrom, ownDatabase } from './own-database';
 
 /** The last migration production has (`main`, 29 Dec 2026). */
 export const OLD_END = 62;
-const MIGRATIONS = join(__dirname, '../drizzle/migrations');
 
 type Row = Record<string, unknown>;
 export type OldSql = ReturnType<typeof postgres>;
@@ -36,23 +34,8 @@ export interface OldShape {
   drop(): Promise<void>;
 }
 
-/** On a connection of its own: drizzle changes how one writes dates. */
-async function migrateFrom(url: string, migrationsFolder: string) {
-  const client = postgres(url, { max: 1, onnotice: () => {} });
-  await migrate(drizzle(client), { migrationsFolder });
-  await client.end();
-}
-
 export async function oldShapeDatabase(baseUrl: string): Promise<OldShape> {
-  const name = `old_shape_${randomBytes(4).toString('hex')}`;
-  const base = postgres(baseUrl, { max: 1, onnotice: () => {} });
-  await base.unsafe(`create database ${name}`);
-  await base.end();
-  const url = baseUrl.replace(/\/[^/?]+(\?|$)/, `/${name}$1`);
-  const sql = postgres(url, { max: 1, onnotice: () => {} });
-  for (const schema of ['shared', 'gpr', 'claims', 'vbl'])
-    await sql.unsafe(`create schema if not exists ${schema}`);
-
+  const { url, sql, drop } = await ownDatabase('old_shape', baseUrl);
   const old = mkdtempSync(join(tmpdir(), 'old-shape-'));
   try {
     cpSync(MIGRATIONS, old, { recursive: true });
@@ -69,13 +52,8 @@ export async function oldShapeDatabase(baseUrl: string): Promise<OldShape> {
   return {
     url,
     sql,
-    update: () => migrateFrom(url, MIGRATIONS),
-    async drop() {
-      await sql.end();
-      const admin = postgres(baseUrl, { max: 1, onnotice: () => {} });
-      await admin.unsafe(`drop database if exists ${name} with (force)`);
-      await admin.end();
-    },
+    update: () => migrateFrom(url),
+    drop,
   };
 }
 

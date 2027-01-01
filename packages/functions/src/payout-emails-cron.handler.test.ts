@@ -1,8 +1,10 @@
 /** The client e-mails come first; the invoice check uses what is left. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { order, emails, sweep } = vi.hoisted(() => ({
+const { order, problems, start, emails, sweep } = vi.hoisted(() => ({
   order: [] as string[],
+  problems: [] as string[],
+  start: vi.fn(),
   emails: vi.fn(),
   sweep: vi.fn(),
 }));
@@ -14,11 +16,18 @@ vi.mock('./services/payout-emails', () => ({
 vi.mock('./services/payout-flow', () => ({
   PayoutFlowService: { sweepMissingInvoices: sweep },
 }));
+vi.mock('./services/update-start', () => ({ updateStart: start }));
+vi.mock('./services/scheduled-runs', () => ({
+  recordRun: (_job: string, run: (p: unknown) => unknown) =>
+    run((what: string) => problems.push(what)),
+}));
 
 import { handler } from './payout-emails-cron.handler';
 
 beforeEach(() => {
   order.length = 0;
+  problems.length = 0;
+  start.mockReset().mockResolvedValue(new Date());
   emails.mockReset().mockImplementation(async () => {
     order.push('e-mails');
     return {};
@@ -43,5 +52,14 @@ describe('daily payout job', () => {
     expect(order).toEqual(['invoices']);
     sweep.mockRejectedValueOnce(new Error('down'));
     expect((await handler({})).statusCode).toBe(200);
+  });
+
+  it('reports that the moment of the update is missing, and goes on', async () => {
+    await handler({});
+    expect(problems).not.toContain('Payouts from before the update');
+    start.mockResolvedValue(null);
+    expect((await handler({})).statusCode).toBe(200);
+    expect(problems).toContain('Payouts from before the update');
+    expect(order.slice(2)).toEqual(['e-mails', 'invoices']);
   });
 });

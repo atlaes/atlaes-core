@@ -90,6 +90,7 @@ import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
 } from '../gpr-payout/email-templates/layout';
+import { noteAction, olderPayout } from './older';
 import {
   endedText,
   planPayoutActions,
@@ -107,7 +108,6 @@ import {
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { payoutLinkQuery } from '../service-scope';
-import { sinceUpdate, updateStart } from '../update-start';
 import { alertEndedPayout, endedCauses } from './ended-claim';
 import {
   REVIEW_TEMPLATE,
@@ -280,7 +280,7 @@ export interface DueMail {
 export interface DailyPreview {
   /** Sent by the run. */
   due: DueMail[];
-  /** Due, but on hold: from before the update (`heldSinceUpdate`). */
+  /** Due, but on hold: from before the update (older.ts). */
   held: DueMail[];
   /** Due as soon as what it waits for is there; on hold or not. */
   waiting: (DueMail & { waitsFor: string[]; held: boolean })[];
@@ -292,31 +292,6 @@ export interface DailyPreview {
 const aboutToInvite = (plan: PlannerCase): boolean =>
   plan.gated &&
   plan.releases.some((r) => r.status === 'open' && r.matched && !r.invitedOn);
-
-/**
- * The daily run writes to nobody because of a payout on which nothing has
- * happened since the update, until a manager lets these e-mails go under
- * "After the update" (services/move-check). Whatever staff or the client do
- * on the payout sends its e-mails as always.
- */
-async function heldSinceUpdate(snap: Snapshot): Promise<boolean> {
-  if ((await OpsSettingsService.olderPayoutMails()).send) return false;
-  const d = snap.decision;
-  return !sinceUpdate(
-    await updateStart(),
-    ...(d ? [d.createdAt, d.publishedAt, d.reviewedAt] : []),
-    ...snap.releases
-      .filter((r) => r.status !== 'cancelled')
-      .flatMap((r) => [
-        r.createdAt,
-        r.matchedAt,
-        r.invitedAt,
-        r.reopenedAt,
-        r.signedAt,
-        r.receiptStatusAt,
-      ])
-  );
-}
 
 const isStopped = (r: Pick<ReleaseRow, 'status' | 'assignmentStoppedAt'>) =>
   r.status !== 'cancelled' && isStoppedByAssignment(r);
@@ -348,7 +323,12 @@ export class PayoutEmailService {
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
-      const held = daily && (await heldSinceUpdate(snap));
+      // Every other run follows something a person did: not older any more.
+      if (!daily && snap.plan.older) {
+        await noteAction(claimId);
+        snap.plan.older = null;
+      }
+      const held = !!snap.plan.older?.onHold;
       // The payment may belong to somebody else: the client hears nothing
       // and only the deadlines of the decision go on.
       const stopped =
@@ -589,7 +569,7 @@ export class PayoutEmailService {
           (m) => !due.some((d) => d.key === m.key)
         )
       : [];
-    const held = due.length + later.length > 0 && (await heldSinceUpdate(snap));
+    const held = !!plan.older?.onHold;
     return {
       due: held ? [] : due,
       held: held ? due : [],
@@ -920,6 +900,7 @@ export class PayoutEmailService {
         reviewInvitationsFrom: (await OpsSettingsService.reviewInvitation())
           .startsOn,
         refundTasks,
+        older: await olderPayout(claimId),
       },
     };
   }

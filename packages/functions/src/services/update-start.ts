@@ -6,7 +6,9 @@
  *
  * The moment is the row that migration 0073 wrote for the list of daily
  * jobs. Production runs all migrations in one go, so it is the moment of
- * the update there. Without the row nothing counts as older.
+ * the update there. Without the row no staff task counts as older; what
+ * reaches a client waits instead (payout-emails/older.ts, the invoice check
+ * of payout-flow), and the daily payout job reports it.
  */
 import { eq } from 'drizzle-orm';
 import { db } from '../utils/db';

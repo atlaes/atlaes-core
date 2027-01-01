@@ -80,7 +80,7 @@ export const MOVE_LINES: Record<string, LineText> = {
   },
   payout_mails_held: {
     label: 'Clients who get a payout e-mail once you let it go out',
-    hint: 'Due at the next daily run, but on hold since the update. Look at each payout, then decide below the list.',
+    hint: 'Due at the next daily run, but on hold since the update. CompanyPension payouts are included. Look at each payout, then decide below the list.',
   },
   payout_mails_waiting: {
     label: 'Clients who get a payout e-mail as soon as something else is done',
@@ -187,11 +187,27 @@ const emails = (n: number): string => `${n} ${n === 1 ? 'e-mail' : 'e-mails'}`;
 
 /** The state of the payout e-mails about payouts from before the update. */
 export const mailsState = (
-  check: Pick<MoveCheck, 'lines' | 'mails'>
+  check: Pick<MoveCheck, 'updatedAt' | 'mails'>
 ): string =>
   check.mails.sending
     ? 'The daily run also writes to clients about payouts from before the update.'
-    : 'Payout e-mails about payouts from before the update are on hold: the daily run does not send them. What staff or the client do on a payout still sends its e-mails.';
+    : check.updatedAt
+      ? 'Payout e-mails about payouts from before the update are on hold: the daily run does not send them. This ends for a payout as soon as staff, the client or the law firm do something on it, for example when it is paid. Its e-mails then go out as usual.'
+      : 'The daily run sends no payout e-mails to clients at all.';
+
+/** Without it nobody can tell older payouts from new ones. */
+export const momentMissing = (
+  check: Pick<MoveCheck, 'updatedAt'>
+): string | null =>
+  check.updatedAt
+    ? null
+    : 'The moment of the update is not recorded. Every payout therefore counts as older, and no invoice is created automatically. Tell the developers before you let any e-mails go out.';
+
+/** What a long hold does to the e-mails (payout-emails/planner.ts). */
+export const MAILS_KEPT =
+  'These stay due however long the hold lasts: invitations, requests for the decision or its check, one reminder to sign, notices of a payment and the question whether the money arrived.';
+export const MAILS_DROPPED =
+  'These are not sent later, because they would no longer be right: a reminder to check the decision after its date (staff get a task), an update on a delay after the day it promised (staff get a task), and “Signature received” and the thank-you after 7 days.';
 
 export const confirmMails = (
   check: Pick<MoveCheck, 'lines' | 'mails'>,
