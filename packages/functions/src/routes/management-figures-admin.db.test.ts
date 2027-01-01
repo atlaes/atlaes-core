@@ -285,6 +285,28 @@ describe('leads', () => {
     ]);
   });
 
+  it('counts paid clicks that carry only a mark of the ad platform', async () => {
+    const visit = (touch: object) => ({
+      attribution: { touches: [touch, { utmSource: 'news' }] },
+    });
+    await lead('ios', '2014-06-03', visit({ gbraid: 'x' }));
+    await lead('app', '2014-06-03', visit({ wbraid: 'x' }));
+    await lead('bing', '2014-06-03', visit({ msclkid: 'x' }));
+    await w.newCase({
+      createdAt: at('2014-06-04'),
+      ...visit({ msclkid: 'x' }),
+    });
+    // Only the first visit counts, as for every other source.
+    await lead('later', '2014-06-03', {
+      attribution: { touches: [{ landingPage: '/' }, { gbraid: 'x' }] },
+    });
+    const { sources } = await get('/leads?period=month&day=2014-06-20');
+    expect(sources.map((s: any) => [s.key, s.total])).toEqual([
+      ['paid', 4],
+      ['none', 1],
+    ]);
+  });
+
   it('gives a page of the filtered leads', async () => {
     for (let i = 0; i < 27; i++)
       await lead(`page${i}`, '2013-05-03', {

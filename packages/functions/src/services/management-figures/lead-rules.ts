@@ -42,6 +42,9 @@ export interface SourceFacts {
   utmCampaign?: string | null;
   utmTerm?: string | null;
   gclid?: string | null;
+  gbraid?: string | null;
+  wbraid?: string | null;
+  msclkid?: string | null;
   fbclid?: string | null;
 }
 
@@ -98,6 +101,13 @@ const PAID_MEDIUMS = new Set([
   'paidsocial',
   'displayads',
 ]);
+/** Marks an ad platform puts on a paid click, and that platform. */
+const PAID_CLICKS = [
+  ['gclid', 'google'],
+  ['gbraid', 'google'],
+  ['wbraid', 'google'],
+  ['msclkid', 'microsoft'],
+] as const;
 const OWN_HOST =
   /(^|\.)(germanypensionrefund\.com|atlaes\.de|companypension\.de|localhost)$/;
 
@@ -127,9 +137,11 @@ export function sourceOf(s: SourceFacts): LeadSource {
   const campaign = text(s.utmCampaign);
   const keyword = text(s.utmTerm);
   const medium = (text(s.utmMedium) ?? '').toLowerCase().replace(/[^a-z]/g, '');
-  if (text(s.gclid) || PAID_MEDIUMS.has(medium)) {
+  const platform = PAID_CLICKS.find(([mark]) => text(s[mark]))?.[1];
+  if (platform || PAID_MEDIUMS.has(medium)) {
+    const from = utm ?? platform;
     const parts = [
-      utm ?? (text(s.gclid) ? 'google' : 'source not recorded'),
+      from ?? 'source not recorded',
       campaign ?? 'campaign not recorded',
       keyword ? `“${keyword}”` : 'keyword not recorded',
     ];
@@ -137,7 +149,7 @@ export function sourceOf(s: SourceFacts): LeadSource {
       kind: 'paid',
       key: 'paid',
       label: 'Paid search and ads',
-      detailKey: JSON.stringify([utm ?? '', campaign ?? '', keyword ?? '']),
+      detailKey: JSON.stringify([from ?? '', campaign ?? '', keyword ?? '']),
       detailLabel: parts.join(' · '),
     };
   }
