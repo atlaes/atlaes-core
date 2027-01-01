@@ -31,9 +31,12 @@ const actionKey = (claimId: string) => `ACT:${claimId}`;
  * of this claim, its decision, its transfers or its instruction. Left out:
  * what the daily jobs set as well (`updated_at`, `completed_at`, e-mails,
  * invoices, payment summaries, alerts that ended by themselves), and two
- * dates that are set without a person:
+ * groups of dates that are set without a person:
  * - `match_held_at` without `match_held_by`: migration 0066 writes it during
  *   the update. After an action the action itself has its moment.
+ * - `created_at` of a transfer and `released_at` of the funds: a page view of
+ *   the law firm creates the missing transfers of a signed payout. Only the
+ *   further parts of a split are made by a person.
  * - `held_at` of a payout that the comparison with the old process stopped.
  *   If a person's entry led to the stop, `noteAction` has kept that.
  */
@@ -57,10 +60,10 @@ async function lastMoment(claimId: string): Promise<Date | null> {
           receipt_status_at)
         from claims.payout_releases where claim_id = ${claimId}
       union all
-      select greatest(created_at, paid_at)
+      select greatest(case when part > 1 then created_at end, paid_at)
         from claims.payout_lines where claim_id = ${claimId}
       union all
-      select greatest(created_at, released_at)
+      select created_at
         from claims.funds_receipts where claim_id = ${claimId}
       union all
       select greatest(created_at, submitted_at, resolved_at)

@@ -31,6 +31,8 @@ import {
   DEFAULT_COMMUNICATION_OWNER,
   claimCase,
   heldAtFirm,
+  heldByWithdrawal,
+  openWithdrawalOf,
   openPromiseOf,
   shownOfficeAction,
   updatesOff,
@@ -270,6 +272,9 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
     .select({
       id: claimCase.id,
       status: claimCase.status,
+      caseType: claimCase.caseType,
+      pensionType: claimCase.pensionType,
+      applicationId: claimCase.applicationId,
       firstName: claimCase.firstName,
       lastName: claimCase.lastName,
       pensionOffice: claimCase.pensionOffice,
@@ -282,6 +287,7 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       clientUpdateStopReason: claimCase.clientUpdateStopReason,
       lawFirmStoppedAt: claimCase.lawFirmStoppedAt,
       lawFirmSubmittedAt: claimCase.lawFirmSubmittedAt,
+      withdrawalOpen: openWithdrawalOf(claimCase.id),
     })
     .from(claimCase)
     .where(
@@ -346,7 +352,10 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
         ? shownOfficeAction({ ...r, ...kind }, r.nextOfficeAction)
         : r.nextOfficeAction,
       reportedOffice: reported.get(r.id) ?? null,
-      nextClientUpdateDue: heldAtFirm(r) ? null : isoOf(r.nextClientUpdateDue),
+      nextClientUpdateDue:
+        heldAtFirm(r) || heldByWithdrawal(r)
+          ? null
+          : isoOf(r.nextClientUpdateDue),
       clientRequests: asked.get(r.id) ?? [],
       decisionReceivedAt: isoOf(r.decisionReceivedAt),
       fundsReceivedAt: isoOf(r.fundsReceivedAt),

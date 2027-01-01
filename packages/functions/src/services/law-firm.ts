@@ -17,6 +17,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   ne,
   or,
   sql,
@@ -86,6 +87,8 @@ import {
   rereleaseUntil,
   submissionDeadline,
   submissionPackFileName,
+  PostedBeforeReleaseError,
+  refusePostingBefore,
   type CaseVisibility,
 } from './law-firm-rules';
 import {
@@ -122,6 +125,7 @@ import {
 import { a1002LanguageForResidence } from './drv-pack/a1002-form';
 import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
+import { refusePayoutRightForStaff } from './firm-payout-staff';
 import { survivorCopyFields } from './drv-pack/survivor';
 import { SURVIVOR_FIELD_LABELS } from './drv-pack/survivor-texts';
 import {
@@ -140,6 +144,7 @@ import {
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
 import { payoutDecisions } from '../drizzle/schema/payout';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
@@ -154,6 +159,7 @@ import {
 import {
   mustDownloadAgain,
   openCorrectionHold,
+  packReleasedAt,
   postingRefused,
   refusePostingDuringHold,
   waitsForFirm,
@@ -171,6 +177,15 @@ import {
   sameAsBuilt,
 } from './document-signing/pack-current';
 import { syncSignatureTask } from './identity-signature-task';
+import {
+  PACK_RESET_FIELDS,
+  discardPack,
+  keptBecause,
+  packTaken,
+  tellOpsOfDiscard,
+} from './pack-discard';
+import { closeForSource } from './staff-tasks/store';
+import { addFirmTask } from './firm-task';
 import {
   PACK_CHANGED,
   keepOriginalsWithPack,
@@ -502,18 +517,77 @@ export function firmVisibleScope(firmId: string) {
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
+/** What the GPR case screen reads from the history: when, and no more. */
+const GPR_SCREEN_EVENTS = ['reference_set', 'downloaded', 'submitted'];
+const firmEventTimes = (events: CaseEventEntry[]): CaseEventEntry[] =>
+  events
+    .filter((e) => GPR_SCREEN_EVENTS.includes(e.event))
+    .map((e) => ({ ...e, actor: null, note: null, date: null, channel: null }));
+
 const SIGNATURE_WAITED_FOR =
   'Invalid download: a document changed and the client has not signed it again yet; please contact ATLAES';
 
-/** Clears the frozen pack: the next firm download builds it again. */
-const PACK_RESET_FIELDS = {
-  submissionPackS3Key: null,
-  submissionPackGeneratedAt: null,
-  submissionPackManifest: null,
-  lawFirmDownloadedAt: null,
-  lawFirmCaseState: 'new',
-  lawFirmOverdueWarnedAt: null,
-} as const;
+/** A file of the claim, or its pack, was replaced at the same moment. */
+class PackFilesChanged extends Error {
+  constructor() {
+    super(
+      'Invalid download: the pack changed at the same moment; reload the case and try again'
+    );
+  }
+}
+
+/**
+ * The firm reads only that the date is not valid. Perhaps it did post that
+ * early: a person asks. The key is used once, so never two tasks for the
+ * same case and date. Without it the refusal stands all the same.
+ */
+async function askAboutEarlyPosting(
+  claim: ClaimRow,
+  refused: PostedBeforeReleaseError,
+  userId: string
+): Promise<void> {
+  await db
+    .transaction((tx: any) =>
+      addFirmTask(tx, {
+        claimId: claim.id,
+        title: `Posting date ${refused.date} is before the release: check with the firm`,
+        detail: `The law firm tried to record ${refused.date} as the posting date. The pack it has was released on ${refused.releasedOn}, so the date was refused. Nobody has written to the firm. Ask it when it posted the application, and which pack. If the earlier date is right, let the firm save the day of the release, then correct it with “Correct posting date” and a reason.`,
+        key: `posting_before_release:${claim.id}:${refused.date}`,
+        actorId: null,
+        rule: 'posting_before_release',
+      })
+    )
+    .catch((error: unknown) =>
+      logger.error('No task for a posting date before the release', {
+        claimId: claim.id,
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    );
+}
+
+/** The refused date was a typing error: the firm now gave a possible one. */
+async function closeEarlyPosting(
+  tx: any,
+  claimId: string,
+  date: string
+): Promise<void> {
+  const open: { key: string }[] = await tx
+    .select({ key: staffTasks.dedupeKey })
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.claimId, claimId),
+        eq(staffTasks.status, 'open'),
+        like(staffTasks.dedupeKey, `posting_before_release:${claimId}:%`)
+      )
+    );
+  await closeForSource(
+    tx,
+    { dedupeKeys: open.map((t) => t.key) },
+    { actorId: null, reason: `The firm recorded ${date} as the posting date` }
+  );
+}
 
 /** Release gate input (claim-review-rules) from a claim row or Claim. */
 export function gateInputOf(
@@ -973,7 +1047,8 @@ export class LawFirmService {
    * Sets the given rights of an active member; the others stay. Takes
    * effect on the member's next request (getFirmContext reads them each
    * time). Payouts belong to one person per firm: a second one is refused
-   * until the right is taken from the first. Null = no such active member.
+   * until the right is taken from the first. ATLAES staff never get it
+   * (firm-payout-staff.ts). Null = no such active member.
    */
   static async setMemberRights(
     firmId: string,
@@ -1018,6 +1093,9 @@ export class LawFirmService {
           'Invalid rights: another person at the firm has the payout right. Take it away there first.'
         );
       }
+
+      if (after.payouts && !before.payouts)
+        await refusePayoutRightForStaff(tx, member.userId);
 
       const [row] = await tx
         .update(lawFirmMembers)
@@ -1634,7 +1712,8 @@ export class LawFirmService {
       (await this.reportMissingData(claim, missingData));
 
     // DRV letters go through the Posteingang; the case shows none of them.
-    const caseLetters = resolveCaseType(claim) !== 'drv_refund';
+    const gpr = resolveCaseType(claim) === 'drv_refund';
+    const caseLetters = !gpr;
     const correspondence =
       rights.letters && caseLetters
         ? await this.listCorrespondence(claimId, {
@@ -1707,6 +1786,7 @@ export class LawFirmService {
           !isStopped(claim) &&
           !claim.lawFirmSubmittedAt &&
           !ended &&
+          gpr &&
           (await mustDownloadAgain(claimId)),
         download: refused
           ? { allowed: false as const, reason: refused }
@@ -1735,7 +1815,8 @@ export class LawFirmService {
           lastName: claim.lastName,
           dateOfBirth: claim.dateOfBirth,
           nationality: claim.nationality,
-          email: userInfo?.email ?? null,
+          // The GPR screen shows neither, so they are not sent.
+          email: gpr ? null : (userInfo?.email ?? null),
           address: {
             line1: claim.currentAddressLine1,
             line2: claim.currentAddressLine2,
@@ -1749,7 +1830,7 @@ export class LawFirmService {
             city: claim.germanCity,
             moveOutDate: claim.moveOutDate,
           },
-          taxId: claim.taxId,
+          taxId: gpr ? null : claim.taxId,
           ibanMasked: rights.payouts ? maskIban(claim.iban) : null,
           accountHolderName: rights.payouts ? claim.accountHolderName : null,
         },
@@ -1779,7 +1860,7 @@ export class LawFirmService {
         },
       },
       correspondence,
-      events,
+      events: gpr ? firmEventTimes(events) : events,
       downloads: downloads.entries,
       downloadsTotal: downloads.total,
     };
@@ -1855,6 +1936,35 @@ export class LawFirmService {
       ipAddress: ip?.slice(0, 45) ?? null,
     });
 
+    if (kind === 'package') {
+      // Ended, on hold, replaced or taken back while the pack was built: do
+      // not hand it out.
+      const still = await this.getClaimRowForFirm(firmId, claimId, {
+        visibleOnly: true,
+      });
+      if (!still) return null;
+      await refuseStopped(still);
+      // Under the lock: a pack replaced now is not handed out, and whoever
+      // replaces it later sees that the firm has it.
+      await db.transaction(async (tx: any) => {
+        const [now] = await tx
+          .select({ key: claimsTable.submissionPackS3Key })
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claimId))
+          .for('update');
+        if (now?.key !== key) throw new PackFilesChanged();
+        await PackVersionsService.markDownloaded(tx, claimId, key);
+        await tx
+          .update(claimsTable)
+          .set({ lawFirmDownloadedAt: new Date() })
+          .where(
+            and(
+              eq(claimsTable.id, claimId),
+              isNull(claimsTable.lawFirmDownloadedAt)
+            )
+          );
+      });
+    }
     if (
       kind === 'package' &&
       ((claim.lawFirmCaseState ?? 'new') === 'new' ||
@@ -1868,20 +1978,6 @@ export class LawFirmService {
           error: error instanceof Error ? error.message : String(error),
         })
       );
-    }
-    if (kind === 'package') {
-      // Ended, on hold, replaced or taken back while the pack was built: do
-      // not hand it out.
-      const still = await this.getClaimRowForFirm(firmId, claimId, {
-        visibleOnly: true,
-      });
-      if (!still) return null;
-      await refuseStopped(still);
-      if (still.submissionPackS3Key !== key)
-        throw new Error(
-          'Invalid download: the pack changed at the same moment; reload the case and try again'
-        );
-      await PackVersionsService.markDownloaded(db, claimId, key);
     }
 
     return { downloadUrl, fileName };
@@ -2008,7 +2104,9 @@ export class LawFirmService {
    */
   static async ensureSubmissionPack(
     claim: ClaimRow,
-    userId: string
+    userId: string,
+    /** Once more when a file was replaced while the pack was built. */
+    retry = true
   ): Promise<string | null> {
     // Route isolation (direct spec 29 Oct 2026): a direct client
     // submission never reaches the firm, not even through a stale pack.
@@ -2024,7 +2122,20 @@ export class LawFirmService {
       const outdated = await this.outdatedStop(claim);
       if (outdated) throw new Error(`Invalid download: ${outdated}`);
       if (await packStillFits(claim)) return claim.submissionPackS3Key;
-      await this.resetSubmissionPack(claim.id, null, PACK_CHANGED);
+      const { held, kept } = await this.resetSubmissionPack(
+        claim.id,
+        null,
+        PACK_CHANGED
+      );
+      if (held)
+        throw new Error(
+          `Invalid download: ${FIRM_BLOCK_TEXT} ATLAES has put this case on hold.`
+        );
+      // Posted or ended since the questions above.
+      if (kept)
+        throw new Error(
+          'Invalid download: the case changed at the same moment; reload it and try again'
+        );
     }
     this.refuseNewPackIfPosted(claim);
     if (resolveCaseType(claim) === 'drv_refund') {
@@ -2038,6 +2149,7 @@ export class LawFirmService {
     }
     const generatedAt = new Date();
     const key = submissionPackKey(claim.id, generatedAt);
+    const files = await this.filesInPack(claim);
     const built = await this.buildPack(claim, userId, {
       aktenzeichen: claim.lawFirmRef!,
       date: generatedAt,
@@ -2054,10 +2166,19 @@ export class LawFirmService {
     let current: string;
     try {
       current = await db.transaction((tx: any) =>
-        this.storePack(tx, claim, userId, { key, manifest, generatedAt })
+        this.storePack(tx, claim, userId, {
+          key,
+          manifest,
+          generatedAt,
+          files,
+        })
       );
     } catch (error) {
       await this.dropUnusedPack(key);
+      if (error instanceof PackFilesChanged && retry) {
+        const now = await this.getClaimRow(claim.id);
+        if (now) return this.ensureSubmissionPack(now, userId, false);
+      }
       throw error;
     }
     if (current !== key) {
@@ -2090,7 +2211,13 @@ export class LawFirmService {
     tx: any,
     claim: ClaimRow,
     userId: string,
-    pack: { key: string; manifest: unknown; generatedAt: Date }
+    pack: {
+      key: string;
+      manifest: unknown;
+      generatedAt: Date;
+      /** The claim's files when the build began. */
+      files: string | null;
+    }
   ): Promise<string> {
     const [now]: ClaimRow[] = await tx
       .select()
@@ -2127,6 +2254,9 @@ export class LawFirmService {
       throw new Error(
         'Invalid download: the pack changed at the same moment; reload the case and try again'
       );
+    // Whoever replaces a file locks the claim first (pack-discard.ts).
+    if ((await this.filesInPack(claim, tx)) !== pack.files)
+      throw new PackFilesChanged();
     await refuseOtherForm(tx, now, pack.manifest);
     // Last: it writes the rule's answer down.
     await keepOriginalsWithPack(tx, now, pack.manifest);
@@ -2154,6 +2284,28 @@ export class LawFirmService {
       generatedBy: userId,
     });
     return pack.key;
+  }
+
+  /**
+   * Which files the claim has now, to see that none was replaced while its
+   * pack was built. Null for the services whose build stores files itself.
+   */
+  private static async filesInPack(
+    claim: ClaimRow,
+    exec: any = db
+  ): Promise<string | null> {
+    if (resolveCaseType(claim) !== 'drv_refund') return null;
+    const rows: { role: string; id: string }[] = await exec
+      .select({
+        role: claimDocuments.documentRole,
+        id: claimDocuments.documentId,
+      })
+      .from(claimDocuments)
+      .where(eq(claimDocuments.claimId, claim.id));
+    return rows
+      .map((r) => `${r.role}:${r.id}`)
+      .sort()
+      .join();
   }
 
   /** What was posted is fixed: no other pack for it (handover, ch. 03). */
@@ -2882,7 +3034,20 @@ export class LawFirmService {
       return { withdrawn: false };
     }
     const now = new Date();
+    const { CorrectionHoldsService } = await import('./correction-holds');
+    let held = false;
     const withdrawn = await db.transaction(async (tx: any) => {
+      // Downloaded since the caller looked: held, not taken away.
+      if (
+        !opts.onlyIfNotDownloaded &&
+        (await CorrectionHoldsService.holdForNewPack(
+          tx,
+          claimId,
+          reason,
+          actorId
+        ))
+      )
+        return (held = true);
       await PackVersionsService.lockCurrent(tx, claimId);
       const updated = await tx
         .update(claimsTable)
@@ -2928,7 +3093,7 @@ export class LawFirmService {
       throw new Error(alreadySent);
     }
     if (claim.lawFirmReleasedAt && claim.lawFirmId) {
-      await this.notifyOpsOfCaseUpdate(claim, 'paused');
+      await this.notifyOpsOfCaseUpdate(claim, held ? 'stopped' : 'paused');
     }
     return { withdrawn: true };
   }
@@ -3015,64 +3180,28 @@ export class LawFirmService {
   }
 
   /**
-   * Discards the firm's frozen pack after ops corrected a document, so the
-   * next download builds it again (with the corrected files). Refused once
-   * the firm saved its submission date. The firm is told to download it
-   * again when the case is visible to it.
+   * Discards the firm's frozen pack, so the next download builds it again.
+   * Refused once the firm saved its submission date. A downloaded GPR pack:
+   * the case is held instead. `kept`: it was posted, or the case has ended
+   * and the firm has it (pack-discard.ts).
    */
   static async resetSubmissionPack(
     claimId: string,
     actorId: string | null,
-    reason: string,
-    /** Saved together with it (manual-application). */
-    also?: (tx: any) => Promise<void>
-  ): Promise<{ reset: boolean }> {
-    const claim = await this.getClaimRow(claimId);
-    if (!claim) throw new Error('Claim not found');
-    if (claim.lawFirmSubmittedAt) {
-      throw new Error(
-        'Invalid change: the firm already sent this case to the provider'
-      );
-    }
-    if (!claim.submissionPackS3Key) return { reset: false };
-    const now = new Date();
-    await db.transaction(async (tx: any) => {
-      await PackVersionsService.lockCurrent(tx, claimId);
-      const updated = await tx
-        .update(claimsTable)
-        .set({ ...PACK_RESET_FIELDS, updatedAt: now })
-        .where(
-          and(
-            eq(claimsTable.id, claimId),
-            // Posted since the claim was read above.
-            isNull(claimsTable.lawFirmSubmittedAt)
-          )
-        )
-        .returning({ id: claimsTable.id });
-      if (!updated.length)
-        throw new Error(
-          'Invalid change: the firm already sent this case to the provider'
-        );
-      await PackVersionsService.supersede(tx, claimId, {
-        reason: 'pack_reset',
-        note: reason,
-        actorId,
-      });
-      await tx.insert(auditLogs).values({
-        userId: actorId,
-        action: 'law_firm_pack_reset',
-        resource: 'claim',
-        resourceId: claimId,
-        details: { firmId: claim.lawFirmId, reason },
-      });
-      await also?.(tx);
-      if (resolveCaseType(claim) === 'drv_refund')
+    reason: string
+  ): Promise<{ reset: boolean; held: boolean; kept?: 'posted' | 'ended' }> {
+    const pack = await db.transaction(async (tx: any) => {
+      const pack = await discardPack(tx, claimId, reason, actorId);
+      if (packTaken(pack) && resolveCaseType(pack.claim) === 'drv_refund')
         await syncSignatureTask(tx, claimId, actorId);
+      return pack;
     });
-    if (claim.lawFirmReleasedAt && claim.lawFirmId) {
-      await this.notifyOpsOfCaseUpdate(claim, 'pack_updated');
-    }
-    return { reset: true };
+    await tellOpsOfDiscard(pack);
+    return {
+      reset: packTaken(pack),
+      held: pack.kind === 'held',
+      ...keptBecause(pack),
+    };
   }
 
   /**
@@ -3337,7 +3466,11 @@ export class LawFirmService {
     /** Once more when the case changed between the check and the save. */
     retry = true
   ): Promise<{ caseState: LawFirmCaseState }> {
-    const claim = await this.getClaimRowForFirm(firmId, claimId);
+    // Anything but a posting needs a case the firm can open now. A posting
+    // has its own checks below, with the reason.
+    const claim = await this.getClaimRowForFirm(firmId, claimId, {
+      visibleOnly: input.event !== 'submitted',
+    });
     if (!claim || claim.status === 'draft') throw new Error('Claim not found');
     const current = (claim.lawFirmCaseState ?? 'new') as LawFirmCaseState;
     const check = canRecordEvent(current, input.event);
@@ -3428,7 +3561,7 @@ export class LawFirmService {
     if (input.event === 'response_received') patch.lawFirmResponseAt = when;
     if (input.event === 'closed') patch.lawFirmClosedAt = now;
 
-    const recorded = await db.transaction(async (tx: any) => {
+    const save = async (tx: any) => {
       // A withdrawal or a new status waits for this lock, or is seen here.
       const [now] = await tx
         .select({
@@ -3460,6 +3593,14 @@ export class LawFirmService {
               packVersion: correction?.postedVersion ?? input.packVersion,
             })
           : null;
+      let releasedAt: Date | null = null;
+      if (
+        input.event === 'submitted' &&
+        resolveCaseType(claim) === 'drv_refund'
+      ) {
+        releasedAt = await packReleasedAt(tx, claim, posted);
+        refusePostingBefore(input.date!, releasedAt);
+      }
       const updated = await tx
         .update(claimsTable)
         .set(patch)
@@ -3476,17 +3617,18 @@ export class LawFirmService {
                   ? undefined
                   : isNotNull(claimsTable.submissionPackS3Key)
               )
-            : input.event === 'downloaded'
-              ? and(
-                  eq(claimsTable.id, claimId),
-                  // Taken back meanwhile: the pack is not handed out.
-                  isNotNull(claimsTable.lawFirmReleasedAt)
-                )
-              : eq(claimsTable.id, claimId)
+            : and(
+                eq(claimsTable.id, claimId),
+                // Taken back meanwhile: the pack is not handed out.
+                isNotNull(claimsTable.lawFirmReleasedAt)
+              )
         )
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
       if (posted) await this.keepPosted(tx, claimId, posted);
+      // On the day of the release it may stand in for an earlier date.
+      if (releasedAt && input.date! > todayBerlin(releasedAt))
+        await closeEarlyPosting(tx, claimId, input.date!);
       if (input.event === 'submitted' && stopped)
         await postedWhileStopped(
           tx,
@@ -3544,7 +3686,15 @@ export class LawFirmService {
         },
       });
       return true;
-    });
+    };
+    let recorded: boolean;
+    try {
+      recorded = await db.transaction(save);
+    } catch (error) {
+      if (error instanceof PostedBeforeReleaseError)
+        await askAboutEarlyPosting(claim, error, userId);
+      throw error;
+    }
     // The posting, a hold or a withdrawal was saved meanwhile: check again.
     if (!recorded) {
       if (retry)

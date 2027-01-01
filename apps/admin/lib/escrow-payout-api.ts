@@ -29,6 +29,8 @@ export interface EscrowTransfer {
   onwardTransferDate: string | null;
   /** The client withdrew before it was sent: nothing may be recorded. */
   withdrawalOpen?: boolean;
+  /** GPR: the law firm's transfer to SummitFX is not recorded as paid. */
+  waitsForFunding?: boolean;
   hasReceipt: boolean;
   expectedArrivalDate: string | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
@@ -152,6 +154,15 @@ export interface EscrowRelease {
       rateDate: string | null;
     } | null;
   };
+  /**
+   * An open contract withdrawal stops the payment; false once the client's
+   * money and our share are out.
+   */
+  withdrawalOpen?: boolean;
+  /** Signed, and all of the client's money is out. */
+  clientPaid?: boolean;
+  /** The firm's "sent" on a stopped transfer waits for an answer. */
+  transferReportOpen?: boolean;
   /** Told to the client in place of the usual estimate. */
   delay: { reason: string; updateBy: string } | null;
   /** "Priority payout requested", shown to the law firm. */
@@ -187,8 +198,23 @@ export interface EscrowRelease {
     decisionAmountEur: number | null;
     /** The difference that was seen, also after a correction. */
     heldReason?: string | null;
+    /** A newer decision with another amount ended the match: why. */
+    rematch?: string | null;
     /** Set while only a manager may match, with the reason. */
     managerNote?: string | null;
+    /** Matched, but a newer decision came since and waits for its check. */
+    uncheckedSinceMatch?: boolean;
+    /** A newer decision has to be checked or matched before anything else. */
+    decisionHold?: string | null;
+    /** Signed: a newer decision is unchecked. Said, not stopped. */
+    uncheckedNote?: string | null;
+    /** Decisions the payment can belong to, latest first. */
+    decisionChoices?: {
+      decisionId: string;
+      decisionDate: string | null;
+      amountEur: number | null;
+      suggested: boolean;
+    }[];
     /** Matched, but not invited: a manager has to decide. */
     endedCauses?: ('rejected' | 'withdrawn')[];
     /** Matched by hand with a reason: who (e-mail) and why. */
@@ -675,10 +701,12 @@ export async function clearReleaseReview(
 export async function matchRelease(
   releaseId: string,
   note: string | null,
-  evidenceDocumentId: string | null = null
+  evidenceDocumentId: string | null = null,
+  decisionId: string | null = null
 ) {
   await apiClient.post(`/admin/payout/releases/${releaseId}/match`, {
     note,
+    decisionId,
     evidenceDocumentId,
   });
 }
@@ -706,7 +734,10 @@ export async function setTransferPlan(releaseId: string) {
   await apiClient.post(`/admin/payouts/releases/${releaseId}/transfer-plan`);
 }
 
-/** Rejected or withdrawn claim: a manager lets the invitation go out. */
+/**
+ * Rejected or withdrawn claim: a manager lets the invitation go out, or a
+ * payout go on that an open withdrawal stopped.
+ */
 export async function inviteAnyway(releaseId: string, reason: string) {
   await apiClient.post(`/admin/payout/releases/${releaseId}/invite-anyway`, {
     reason,

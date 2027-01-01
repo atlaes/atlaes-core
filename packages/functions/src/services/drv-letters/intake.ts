@@ -70,6 +70,8 @@ export interface LetterIntake {
   correspondenceId?: string | null;
   /** Transfer of older letters: when it really came in. */
   createdAt?: Date;
+  /** Did not get in when it came: worked like any new letter. */
+  missed?: boolean;
   /** Refuse the same file, by this way, for this case (AlreadyTaken). */
   oncePerFile?: boolean;
 }
@@ -170,7 +172,7 @@ export async function takeIn(input: LetterIntake): Promise<string | null> {
       },
     });
     // Older letters (the transfer) are worked as they always were.
-    if (!input.createdAt) await expectText(tx, row.id);
+    if (!input.createdAt || input.missed) await expectText(tx, row.id);
     await StaffTaskSources.letterReceived(tx, row.id);
     return row.id as string;
   });

@@ -53,6 +53,15 @@ export function putPromise(body: string, iso: string): string {
 /** In place of the date of the next update. */
 export const HELD_AT_FIRM =
   'Held at the law firm – the next update follows when the case resumes';
+export const HELD_BY_WITHDRAWAL =
+  'On hold – the client withdrew from the contract. Updates go on once a manager records the withdrawal as not effective';
+
+/** Why there is no date of the next update for now; null: there can be. */
+export const updateHold = (c: {
+  heldAtFirm?: boolean;
+  withdrawalHeld?: boolean;
+}): string | null =>
+  c.withdrawalHeld ? HELD_BY_WITHDRAWAL : c.heldAtFirm ? HELD_AT_FIRM : null;
 
 export interface PromiseForm {
   /** Chosen in the field; undefined: what the wording suggests. */

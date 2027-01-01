@@ -46,11 +46,17 @@ import { taskDueDate, type TaskViewer } from '../../utils/staff-tasks';
 import { claimCase, isClosedCase } from '../client-updates/case-columns';
 import { formatLongDate, isDraftDue } from '../client-updates/schedule';
 import { conflict, invalid, mustBeAble } from '../drv-rejections';
+import { syncHeldMessages } from '../drv-rejections/held-message';
 import { RejectionMessagesService } from '../drv-rejections/messages';
-import { lockRejection, logEvent } from '../drv-rejections/tasks';
+import {
+  lockRejection,
+  logEvent,
+  syncRejectionTasks,
+} from '../drv-rejections/tasks';
 import { clientServiceOwner } from '../office-calls/client-proposal';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { WATCHED } from './withdrawn';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import { eligibleOwner, insertTask } from '../staff-tasks/store';
 import {
@@ -196,6 +202,7 @@ async function change(
     tx: any
   ) => Promise<Partial<DrvObjectionRow>>
 ): Promise<void> {
+  let claimId = null as string | null;
   await db.transaction(async (tx: any) => {
     const found = await lockObjection(tx, { rejectionId });
     if (!found) throw new StaffTaskError('No objection is recorded', 404);
@@ -215,6 +222,7 @@ async function change(
         outcome,
         outcomeOn,
         note: next.outcomeNote,
+        ...(outcome === 'withdrawn' && WATCHED),
       }),
       ...(action === 'objection_reopened' && { taken: o.outcome }),
     });
@@ -222,7 +230,18 @@ async function change(
       actorId: actor.id,
       reason: REASONS[action],
     });
+    // Withdrawn: the original deadline counts again.
+    if (action !== 'objection_reviewed')
+      await syncRejectionTasks(tx, r, {
+        actorId: actor.id,
+        reason:
+          next.outcome === 'withdrawn'
+            ? 'The objection was withdrawn'
+            : REASONS[action],
+      });
+    claimId = r.claimId;
   });
+  if (claimId) await syncHeldMessages(claimId, actor.id);
 }
 
 const changed = () =>
@@ -523,6 +542,28 @@ export class ObjectionsService {
   }
 
   /**
+   * The update a pending objection is due for now: W1 while none was sent,
+   * then W2. Null: none, or a draft is there.
+   */
+  static async dueUpdate(
+    r: DrvRejectionRow
+  ): Promise<'objection_submitted' | 'objection_pending' | null> {
+    if (!r.claimId || !isPending(await objectionOf(r.id), r)) return null;
+    const { updateDays } = await OpsSettingsService.objections();
+    const u = await updatesOf(r, updateDays);
+    if (u.draft || u.closed) return null;
+    // An unread letter does not make the filing (W1) untrue; a new decision
+    // does.
+    if (u.first)
+      return (await untrueReason(r, 'objection_submitted'))
+        ? null
+        : 'objection_submitted';
+    return !isDraftDue(u.due, u.today) || (await staleReason(r))
+      ? null
+      : 'objection_pending';
+  }
+
+  /**
    * Writes the draft that is due now: W1 while none was sent, then W2. Safe
    * to repeat: with a draft there, or nothing due, it does nothing.
    */
@@ -531,26 +572,63 @@ export class ObjectionsService {
     actorId: string | null
   ): Promise<boolean> {
     const r = await rejection(rejectionId);
-    if (!r.claimId || !isPending(await objectionOf(r.id), r)) return false;
+    const kind = await this.dueUpdate(r);
+    if (!kind) return false;
     const { updateDays } = await OpsSettingsService.objections();
-    const u = await updatesOf(r, updateDays);
-    if (u.draft || u.closed) return false;
-    // An unread letter does not make the filing (W1) untrue; a new decision
-    // does.
-    if (
-      u.first
-        ? await untrueReason(r, 'objection_submitted')
-        : !isDraftDue(u.due, u.today) || (await staleReason(r))
-    )
-      return false;
     return RejectionMessagesService.prepare(
       r.id,
       {
-        kind: u.first ? 'objection_submitted' : 'objection_pending',
-        promisedDate: nextPromise(u.today, updateDays),
+        kind,
+        promisedDate: nextPromise(todayBerlin(), updateDays),
       },
       actorId
     );
+  }
+
+  /**
+   * The contract withdrawal of the claim was not effective: the updates that
+   * waited go on. An untouched draft whose promised day has passed is written
+   * again; one staff changed stays and is named in the answer.
+   */
+  static async afterWithdrawal(
+    claimId: string,
+    actorId: string
+  ): Promise<string[]> {
+    const kept: string[] = [];
+    const rows: DrvRejectionRow[] = await db
+      .select()
+      .from(drvRejections)
+      .where(
+        and(
+          eq(drvRejections.claimId, claimId),
+          eq(drvRejections.state, 'recorded')
+        )
+      );
+    for (const r of rows) {
+      const open = (await messagesOf(r.id)).find((m) => m.status === 'draft');
+      const today = todayBerlin();
+      if (open?.promisedDate && open.promisedDate < today) {
+        if (open.version === 1 && isObjectionKind(open.kind)) {
+          const { updateDays } = await OpsSettingsService.objections();
+          if (isPending(await objectionOf(r.id), r))
+            await RejectionMessagesService.prepare(
+              r.id,
+              {
+                kind: open.kind as 'objection_submitted' | 'objection_pending',
+                promisedDate: nextPromise(today, updateDays),
+              },
+              actorId,
+              true
+            );
+        } else
+          kept.push(
+            `${open.subject}: the day it promises (${formatLongDate(open.promisedDate)}) has passed. It is under "DRV rejection" on the claim page`
+          );
+      }
+      if (await this.prepareUpdate(r.id, actorId))
+        await refreshObjection(db, { rejectionId: r.id });
+    }
+    return kept;
   }
 
   /**

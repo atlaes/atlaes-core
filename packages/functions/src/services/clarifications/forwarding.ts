@@ -4,7 +4,7 @@
  * evidence staff chose. The client's English words and the files nobody
  * chose are not offered.
  */
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, isNotNull } from 'drizzle-orm';
 import { clarifications } from '../../drizzle/schema/clarifications';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import { documents } from '../../drizzle/schema/shared';
@@ -53,6 +53,7 @@ export async function withClarifications<T extends Candidate>(
               isNotNull(clarifications.requestId)
             )
           )
+          .orderBy(asc(clarifications.createdAt), asc(clarifications.id))
       ),
     []
   );

@@ -862,13 +862,14 @@ describe('ATLAES check before the law firm', () => {
       .where(eq(claimsTable.id, claimId));
     expect(
       await ClaimReviewService.resetPack(claimId, admin.id, 'new scan')
-    ).toEqual({ reset: true });
+    ).toEqual({ reset: true, held: true }); // it was downloaded
     const r = await row(claimId);
     expect(r.submissionPackS3Key).toBeNull();
     expect(r.lawFirmReleasedAt).not.toBeNull(); // still with the firm
-    expect(await audits(claimId, 'law_firm_pack_reset')).toHaveLength(1);
+    expect(await audits(claimId, 'law_firm_case_stopped')).toHaveLength(1);
     expect(await ClaimReviewService.resetPack(claimId, admin.id, '')).toEqual({
       reset: false,
+      held: false,
     });
   });
 
@@ -891,7 +892,7 @@ describe('ATLAES check before the law firm', () => {
       await checkApproveRelease(claimId, admin.id);
       await db
         .update(claimsTable)
-        .set(downloaded)
+        .set({ ...downloaded, lawFirmDownloadedAt: null })
         .where(eq(claimsTable.id, claimId));
       await ClaimReviewService.resetPack(claimId, admin.id, 'new scan');
       await db

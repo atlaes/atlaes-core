@@ -475,6 +475,8 @@ const EXPECTED_CASES: Record<string, string[]> = {
     'turkiyeWaiting1',
     'turkiyeWaiting2',
   ],
+  // The firm of these records has no member from ATLAES.
+  firm_payout_staff: [],
   payouts_invited: ['payoutInvited', 'payoutReminderDue', 'payoutReviewDue'],
   payouts_signed: ['payoutSigned'],
   payouts_without_invoice: ['payoutNoInvoice1', 'payoutNoInvoice2'],

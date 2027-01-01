@@ -25,6 +25,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { HELD_FOR_NEW_PACK, packKeptText } from '@/lib/correction-hold-rules';
 import { FILE_FROM_MAIL } from '@/lib/identity-window-rules';
 import { approvalStop } from '@/lib/order-rules';
 import {
@@ -208,18 +209,24 @@ export function ClaimReviewCard({
       setReplaceRole('');
       done(
         r.review,
-        r.packReset
-          ? 'Document replaced. The firm’s pack was discarded and will be rebuilt on its next download.'
-          : 'Document replaced.'
+        r.held
+          ? `Document replaced. ${HELD_FOR_NEW_PACK}`
+          : r.packReset
+            ? 'Document replaced. The firm’s pack was discarded and will be rebuilt on its next download.'
+            : r.kept
+              ? `Document replaced. ${packKeptText(r.kept, !!r.review.checks)}`
+              : 'Document replaced.'
       );
     },
   });
   const reset = useMutation({
     mutationFn: () => resetFirmPack(claimId, 'reset by ATLAES'),
-    onSuccess: (data) =>
+    onSuccess: (r) =>
       done(
-        data,
-        'Pack discarded; the firm gets a fresh one on its next download.'
+        r.review,
+        r.held
+          ? HELD_FOR_NEW_PACK
+          : 'Pack discarded; the firm gets a fresh one on its next download.'
       ),
   });
 
@@ -331,7 +338,7 @@ export function ClaimReviewCard({
             variant="ghost"
             disabled={busy}
             onClick={() => reset.mutate()}
-            title="Discard the pack the firm built; it is rebuilt on the next download"
+            title="Discard the pack the firm built; it is rebuilt on the next download. If the firm has downloaded a GPR pack already, the case is put on hold first."
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Discard firm pack

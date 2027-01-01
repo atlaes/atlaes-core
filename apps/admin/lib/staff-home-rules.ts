@@ -220,6 +220,12 @@ export function taskTarget(
       hash: '',
       label: 'Open payments',
     };
+  if (t.source?.type === 'email_backlog')
+    return {
+      path: '/payouts/stuck-emails',
+      hash: '',
+      label: 'Open the list',
+    };
   if (t.source?.type === 'outside_handoff')
     return {
       path: '/payments?tab=attention',

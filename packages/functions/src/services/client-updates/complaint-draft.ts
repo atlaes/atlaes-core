@@ -34,6 +34,10 @@ export interface ComplaintDates {
   today: IsoDate;
 }
 
+/** How long the client has waited, in full months ("eight months"). */
+export const waitLengthOf = (posted: IsoDate, today: IsoDate): string =>
+  waitInWords(elapsedOf(posted, today)?.months ?? 0);
+
 /** The last day this text may promise. */
 const lastDay = (today: IsoDate) => addDays(today, FORTNIGHTLY_INTERVAL_DAYS);
 
@@ -58,7 +62,7 @@ function dayOf(written: string | null | undefined): IsoDate | null {
  * blocks sending until the call is logged or planned again.
  */
 export const complaintVariables = (d: ComplaintDates): TemplateVariables => ({
-  waitLength: waitInWords(elapsedOf(d.submissionDate, d.today)?.months ?? 0),
+  waitLength: waitLengthOf(d.submissionDate, d.today),
   actionDate:
     d.callDue && d.callDue >= d.today ? formatLongDate(d.callDue) : null,
   customerUpdateDate: formatLongDate(clientDate(d)),
@@ -141,6 +145,19 @@ export function oldCallProblem(draft: Draft): string | null {
 
 const COUNTED =
   /\bwaiting (?:for )?((?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+) months?)\b/gi;
+
+/**
+ * The opening sentence of M6B counts other months than have passed; null: it
+ * is right, or staff wrote another one.
+ */
+export function waitProblem(body: string, wait: string): string | null {
+  const said = /\bYou['’]ve been waiting (\w+ months?)\b/i.exec(body)?.[1];
+  if (!said) return null;
+  const n = Number.parseInt(said, 10);
+  return (n ? waitInWords(n) : said.toLowerCase()) === wait
+    ? null
+    : `The text says the client has been waiting ${said}, but it is ${wait}: correct it`;
+}
 
 /** Why the draft, brought up to date, still cannot go out; null: it can. */
 export function complaintProblem(

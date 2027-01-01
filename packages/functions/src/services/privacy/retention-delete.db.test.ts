@@ -121,7 +121,7 @@ import { eraseWaitingFiles } from './erase-files';
 import { openMatters } from './open-matters';
 import { PrivacyPeriodsService } from './periods';
 import { RetentionService } from './retention';
-import { deleteItem } from './retention-delete';
+import { RetentionDeleteService, deleteItem } from './retention-delete';
 
 vi.mock('../../utils/s3-erase', () => ({ eraseStoredFile: vi.fn() }));
 const eraseFile = vi.mocked(eraseStoredFile);
@@ -312,7 +312,7 @@ async function approved(
           eq(retentionBatchItems.state, 'eligible')
         )
       );
-    let left = 0;
+    const left: string[] = [];
     for (const r of rows)
       if (
         subjectIds.includes(r.subjectId) &&
@@ -320,14 +320,26 @@ async function approved(
           ? classes(r)
           : !classes || classes.includes(r.class))
       )
-        left += 1;
+        left.push(r.id);
       else await RetentionService.setAside(r.id, 'Not in this test', manager);
-    if (!left) continue;
-    await RetentionService.approve(id, { expected: left }, manager);
+    if (!left.length) continue;
+    // An earlier test may have set aside what this one is about.
+    await RetentionService.approve(
+      id,
+      { expected: left, setAsideBefore: await beforeIds(id) },
+      manager
+    );
     ids.push(id);
   }
   return ids;
 }
+
+/** The items of a run the approval has to name, as the screen gets them. */
+const beforeIds = async (id: string): Promise<string[]> =>
+  (await RetentionService.batch(id)).setAsideBefore!.map((i) => i.id);
+
+const eligibleIds = async (id: string): Promise<string[]> =>
+  (await RetentionService.batch(id)).eligibleIds!;
 
 /** 2 months for the short ones, 2 years for the long ones: both rhythms. */
 const confirmPeriods = async (amount: number) => {
@@ -1342,6 +1354,251 @@ describe('what another claim still uses', () => {
     expect(eraseFile.mock.calls.flat()).toContain(c.passport.s3Key);
   });
 
+  describe('a passport of two claims, both set aside before', () => {
+    async function two() {
+      const c = await makeContract();
+      const other = await second(c, {
+        status: 'rejected',
+        submittedAt: old,
+        createdAt: old,
+      });
+      await add(claimDocuments, {
+        claimId: other,
+        documentId: c.passport.id,
+        documentRole: 'passport',
+      });
+      await add(retentionClosures, {
+        claimId: other,
+        kind: 'rejection_final',
+        closedOn: '2001-06-01',
+        evidence: 'Test',
+      });
+      const claims = [c.claimId, other];
+      const identity = async (batch: string) =>
+        db
+          .select()
+          .from(retentionBatchItems)
+          .where(
+            and(
+              eq(retentionBatchItems.batchId, batch),
+              inArray(retentionBatchItems.subjectId, claims),
+              eq(retentionBatchItems.class, 'contract_identity')
+            )
+          );
+      const b = (await RetentionService.prepare('quarterly', manager))!;
+      for (const i of await identity(b))
+        await RetentionService.setAside(i.id, 'Court case', manager);
+      await RetentionService.dismiss(b, 'Not used', manager);
+      await setLive(true);
+      return { c, other, claims, identity };
+    }
+    const entries = async (batches: string[]) =>
+      (
+        await Promise.all(batches.map((b) => RetentionDeleteService.view(b)))
+      ).flatMap((v) => v.log);
+
+    it('goes when both are confirmed', async () => {
+      const { c, claims } = await two();
+      const batches = await approved(claims);
+      for (const b of batches) await run(b);
+      for (const id of claims)
+        expect(await exists(claimsTable, id)).toBe(false);
+      expect(await exists(documents, c.passport.id)).toBe(false);
+      expect(eraseFile.mock.calls.flat()).toContain(c.passport.s3Key);
+      const log = await entries(batches);
+      expect(new Set(log.map((l) => l.result))).toEqual(new Set(['deleted']));
+      expect(log.every((l) => l.kept === null)).toBe(true);
+    });
+
+    it('stays when one is confirmed, and goes in a second run', async () => {
+      const { c, other, identity } = await two();
+      // The claim that lists the passport goes first.
+      const first = await approved([c.claimId], ['contract_identity']);
+      await run(first[0]);
+      expect(await exists(documents, c.passport.id)).toBe(true);
+      expect(eraseFile.mock.calls.flat()).not.toContain(c.passport.s3Key);
+      const view = await RetentionDeleteService.view(first[0]);
+      expect(view).toMatchObject({ approved: 1, deleted: 0, partly: 1 });
+      expect(view.log[0]).toMatchObject({
+        result: 'partly',
+        reasons: [],
+        kept: { records: 1, claims: [other] },
+      });
+      expect(await RetentionService.batch(first[0])).toMatchObject({
+        deleted: 0,
+        deletedPartly: 1,
+      });
+
+      const next = await approved([other], ['contract_identity']);
+      expect(
+        (await identity(next[0])).find(
+          (i: { subjectId: string }) => i.subjectId === other
+        )!.setAsideAt
+      ).not.toBeNull();
+      await run(next[0]);
+      expect(await exists(documents, c.passport.id)).toBe(false);
+      expect(eraseFile.mock.calls.flat()).toContain(c.passport.s3Key);
+      expect(await entries([...first, ...next])).toMatchObject([
+        { result: 'deleted', reasons: ['shared_gone'], kept: null },
+        { result: 'deleted', reasons: [], kept: null },
+      ]);
+    });
+
+    it('stays when its own confirmation is missing, and says so', async () => {
+      const { c, claims, identity } = await two();
+      const batches = await approved(claims, ['contract_identity']);
+      const items = await identity(batches[0]);
+      const lister = items.find((i: { records: unknown }) =>
+        JSON.stringify(i.records).includes(c.passport.id)
+      )!;
+      const last = items.find((i: { id: string }) => i.id !== lister.id)!;
+      expect((await deleteItem(lister.id, manager)).state).toBe('deleted');
+      await db
+        .update(retentionBatchItems)
+        .set({ setAsideReason: null, setAsideBy: null, setAsideAt: null })
+        .where(eq(retentionBatchItems.id, lister.id));
+      expect((await deleteItem(last.id, manager)).state).toBe('deleted');
+      expect(await exists(documents, c.passport.id)).toBe(true);
+      const log = await entries(batches);
+      expect(log.find((l) => l.itemId === lister.id)).toMatchObject({
+        result: 'partly',
+        kept: { records: 1, claims: [] },
+      });
+      expect(log.find((l) => l.itemId === last.id)).toMatchObject({
+        result: 'partly',
+        reasons: [],
+        kept: { records: 1, claims: [] },
+      });
+      const stored = await logOf(batches);
+      const code = `unconfirmed_kept:shared.documents:${c.passport.id}`;
+      expect(stored.find((l) => l.itemId === last.id)!.reasons).toEqual([code]);
+
+      // Deleted later, whatever the way: both items follow the facts.
+      await db.delete(documents).where(eq(documents.id, c.passport.id));
+      expect(await RetentionDeleteService.view(batches[0])).toMatchObject({
+        deleted: 2,
+        partly: 0,
+      });
+      expect(await RetentionService.batch(batches[0])).toMatchObject({
+        deleted: 2,
+        deletedPartly: 0,
+      });
+      for (const l of await entries(batches))
+        expect(l).toMatchObject({
+          result: 'deleted',
+          reasons: ['shared_gone'],
+          kept: null,
+        });
+      // The history stays in the log.
+      expect(await logOf(batches)).toEqual(stored);
+    });
+  });
+
+  describe('a passport that only a later run lists', () => {
+    /** Run 1 without the passport, because of a hold; run 2 lists it. */
+    async function runs() {
+      const c = await makeContract();
+      const other = await second(c, {
+        status: 'rejected',
+        submittedAt: old,
+        createdAt: old,
+      });
+      await add(claimDocuments, {
+        claimId: other,
+        documentId: c.passport.id,
+        documentRole: 'passport',
+      });
+      await add(retentionClosures, {
+        claimId: other,
+        kind: 'rejection_final',
+        closedOn: '2001-06-01',
+        evidence: 'Test',
+      });
+      const hold = await RetentionService.placeHold(
+        {
+          subject: { type: 'claim', id: other },
+          kind: 'dispute',
+          reason: 'Test',
+        },
+        manager
+      );
+      const only = ['contract_identity'];
+      const [one] = await approved([c.claimId], only);
+      await RetentionService.releaseHold(hold.id, 'Over', manager);
+      const two = (await RetentionService.prepare('quarterly', manager))!;
+      const items = async (batch: string) =>
+        (
+          await db
+            .select()
+            .from(retentionBatchItems)
+            .where(
+              and(
+                eq(retentionBatchItems.batchId, batch),
+                inArray(retentionBatchItems.subjectId, [c.claimId, other]),
+                eq(retentionBatchItems.class, 'contract_identity')
+              )
+            )
+        ).map((i: { records: unknown }) => ({
+          ...i,
+          lists: JSON.stringify(i.records).includes(c.passport.id),
+        }));
+      const of = (rows: any[], id: string) =>
+        rows.find((i) => i.subjectId === id && i.state !== 'excluded');
+      const first = of(await items(one), c.claimId);
+      const a2 = of(await items(two), c.claimId);
+      const b2 = of(await items(two), other);
+      // The scenario: otherwise this proves nothing.
+      expect([first.lists, a2.lists, b2.lists]).toEqual([false, true, false]);
+      const approve = async () =>
+        RetentionService.approve(
+          two,
+          {
+            expected: await eligibleIds(two),
+            setAsideBefore: await beforeIds(two),
+          },
+          manager
+        );
+      await setLive(true);
+      return { c, two, first, a2, b2, approve };
+    }
+
+    it('goes with the last claim when the item that lists it is approved', async () => {
+      const { c, two, first, b2, approve } = await runs();
+      await approve();
+      expect((await deleteItem(first.id, manager)).state).toBe('deleted');
+      expect(await exists(documents, c.passport.id)).toBe(true);
+      expect((await deleteItem(b2.id, manager)).state).toBe('deleted');
+      expect(await exists(documents, c.passport.id)).toBe(false);
+      const { log } = await RetentionDeleteService.view(two);
+      expect(log.find((l) => l.itemId === b2.id)).toMatchObject({
+        result: 'deleted',
+        reasons: [],
+        kept: null,
+      });
+    });
+
+    it('stays when that item is not approved, and the last item says so', async () => {
+      const { c, two, first, a2, b2, approve } = await runs();
+      await approve();
+      // As if it had been left out of the approval.
+      await db
+        .update(retentionBatchItems)
+        .set({ state: 'eligible' })
+        .where(eq(retentionBatchItems.id, a2.id));
+      expect((await deleteItem(first.id, manager)).state).toBe('deleted');
+      expect(await deleteItem(b2.id, manager)).toMatchObject({
+        state: 'deleted',
+        kept: true,
+      });
+      expect(await exists(documents, c.passport.id)).toBe(true);
+      const view = await RetentionDeleteService.view(two);
+      expect(view.log.find((l) => l.itemId === b2.id)).toMatchObject({
+        result: 'partly',
+        kept: { records: 1, claims: [] },
+      });
+    });
+  });
+
   // Which claim the rules read first decides under which one a shared
   // record is listed.
   describe.each(['first', 'second'])('read last: the %s claim', (last) => {
@@ -1583,6 +1840,378 @@ describe('what another claim still uses', () => {
       await release();
       await Promise.all([deleting, setting]);
       expect(order).toEqual(['deleted', 'set aside']);
+    });
+  });
+
+  /**
+   * Run A is approved and deleted; run B, with the same record, has it set
+   * aside. Every order of the steps, with B approved, dismissed or still
+   * open at the end.
+   */
+  describe('two runs that share a record', () => {
+    type Step = 'prepare A' | 'approve A' | 'prepare B' | 'set aside in B';
+    type Decide = 'approve B' | 'dismiss B';
+    const mixed = <T>(a: T[], b: T[]): T[][] =>
+      !a.length || !b.length
+        ? [[...a, ...b]]
+        : [
+            ...mixed(a.slice(1), b).map((r) => [a[0], ...r]),
+            ...mixed(a, b.slice(1)).map((r) => [b[0], ...r]),
+          ];
+    const orders = ([[], ['approve B'], ['dismiss B']] as Decide[][]).flatMap(
+      (decide) =>
+        mixed<Step | Decide>(
+          ['prepare A', 'approve A'],
+          ['prepare B', 'set aside in B', ...decide]
+        )
+    );
+    const eligible = async (batchId: string) =>
+      db
+        .select()
+        .from(retentionBatchItems)
+        .where(
+          and(
+            eq(retentionBatchItems.batchId, batchId),
+            eq(retentionBatchItems.state, 'eligible')
+          )
+        );
+
+    async function play(steps: readonly string[], confirm = false) {
+      const c = await makeContract();
+      // The rest of the run: never set aside.
+      const rest = await makeContract();
+      const runs: Record<string, { batch: string; item: string }> = {};
+      const approve = async (id: string) =>
+        RetentionService.approve(
+          id,
+          {
+            expected: await eligibleIds(id),
+            setAsideBefore: confirm ? await beforeIds(id) : undefined,
+          },
+          manager
+        );
+      for (const step of steps) {
+        const name = step.slice(-1);
+        if (step.startsWith('prepare')) {
+          const batch = (await RetentionService.prepare('quarterly', manager))!;
+          const item = (await eligible(batch)).find(
+            (i: { subjectId: string; class: string }) =>
+              i.subjectId === c.claimId && i.class === 'contract_identity'
+          )!;
+          runs[name] = { batch, item: item.id };
+        } else if (step.startsWith('approve')) await approve(runs[name].batch);
+        else if (step.startsWith('dismiss'))
+          await RetentionService.dismiss(runs[name].batch, 'Not used', manager);
+        else
+          await RetentionService.setAside(
+            runs[name].item,
+            step.startsWith('put back') ? null : 'Keep this',
+            manager
+          );
+      }
+      await setLive(true);
+      const { state } = await deleteItem(runs.A.item, manager);
+      const [other] = await db
+        .select({ id: retentionBatchItems.id })
+        .from(retentionBatchItems)
+        .where(
+          and(
+            eq(retentionBatchItems.batchId, runs.A.batch),
+            eq(retentionBatchItems.subjectId, rest.claimId),
+            eq(retentionBatchItems.class, 'contract_identity')
+          )
+        );
+      await deleteItem(other.id, manager);
+      const [log] = await db
+        .select()
+        .from(retentionDeletions)
+        .where(eq(retentionDeletions.itemId, runs.A.item));
+      return {
+        state,
+        reasons: log?.reasons ?? [],
+        kept: await exists(documents, c.passport.id),
+        rest: await exists(documents, rest.passport.id),
+      };
+    }
+
+    it('covers every order', () => {
+      expect(new Set(orders.map(String)).size).toBe(26);
+    });
+
+    it.each(orders.map((o) => [o.join(', '), o] as const))(
+      '%s',
+      async (_, steps) => {
+        const decided = steps.findIndex((s) => /^(approve|dismiss) B/.test(s));
+        // Only a run prepared after the decision asks about it anew, and
+        // it has to be confirmed separately.
+        const askedAgain = decided >= 0 && decided < steps.indexOf('prepare A');
+        expect(await play(steps)).toEqual(
+          askedAgain
+            ? { state: 'not_approved', reasons: [], kept: true, rest: false }
+            : {
+                state: 'skipped',
+                reasons: ['set_aside'],
+                kept: true,
+                rest: false,
+              }
+        );
+        if (askedAgain)
+          expect(await play(steps, true)).toEqual({
+            state: 'deleted',
+            reasons: [],
+            kept: false,
+            rest: false,
+          });
+      }
+    );
+
+    it('a swap of plain items after the page was loaded is refused', async () => {
+      const x = await makeContract();
+      const y = await makeContract();
+      // Keeps the run from being empty.
+      await makeContract();
+      const id = (await RetentionService.prepare('quarterly', manager))!;
+      const itemOf = async (claimId: string) =>
+        (
+          await db
+            .select()
+            .from(retentionBatchItems)
+            .where(
+              and(
+                eq(retentionBatchItems.batchId, id),
+                eq(retentionBatchItems.subjectId, claimId),
+                eq(retentionBatchItems.class, 'contract_identity')
+              )
+            )
+        )[0].id as string;
+      const [itemX, itemY] = [await itemOf(x.claimId), await itemOf(y.claimId)];
+      const setAside = (item: string, on: boolean) =>
+        RetentionService.setAside(item, on ? 'Keep this' : null, manager);
+      await setAside(itemY, true);
+      const seen = await eligibleIds(id);
+      expect(seen).toContain(itemX);
+      expect(seen).not.toContain(itemY);
+      const refused = async () =>
+        expect(
+          RetentionService.approve(id, { expected: seen }, manager)
+        ).rejects.toMatchObject({
+          status: 409,
+          code: 'items_changed',
+          message: expect.stringMatching('Load it again'),
+        });
+      // One more, then a swap, then one less.
+      await setAside(itemY, false);
+      await refused();
+      await setAside(itemX, true);
+      expect(await eligibleIds(id)).toHaveLength(seen.length);
+      await refused();
+      await setAside(itemY, true);
+      await refused();
+      await setLive(true);
+      expect(await deleteItem(itemY, manager)).toEqual({
+        state: 'not_approved',
+      });
+      expect(await exists(documents, y.passport.id)).toBe(true);
+
+      await setAside(itemX, false);
+      await RetentionService.approve(id, { expected: seen }, manager);
+      expect((await deleteItem(itemX, manager)).state).toBe('deleted');
+      expect(await deleteItem(itemY, manager)).toEqual({
+        state: 'not_approved',
+      });
+    });
+
+    describe('set aside in a run decided before this one', () => {
+      async function askedAgain() {
+        const c = await makeContract();
+        const rest = await makeContract();
+        const itemOf = async (batch: string, id: string) =>
+          (await eligible(batch)).find(
+            (i: { subjectId: string; class: string }) =>
+              i.subjectId === id && i.class === 'contract_identity'
+          )!;
+        const b = (await RetentionService.prepare('quarterly', manager))!;
+        await RetentionService.setAside(
+          (await itemOf(b, c.claimId)).id,
+          'Court case',
+          manager
+        );
+        await RetentionService.dismiss(b, 'Not used', manager);
+        const a = (await RetentionService.prepare('quarterly', manager))!;
+        const expected = await eligibleIds(a);
+        const again = await beforeIds(a);
+        return {
+          c,
+          rest,
+          a,
+          expected,
+          again,
+          item: (await itemOf(a, c.claimId)).id as string,
+          other: (await itemOf(a, rest.claimId)).id as string,
+        };
+      }
+      const list = async (batch: string) => {
+        const out = [];
+        for (let page = 1; ; page += 1) {
+          const r = await RetentionService.items(batch, {
+            state: 'set_aside_before',
+            page,
+          });
+          out.push(...r.items);
+          if (out.length >= r.total) return out;
+        }
+      };
+
+      it('is marked in the list and counted', async () => {
+        const { a, item, other, again } = await askedAgain();
+        const items = await list(a);
+        expect(items.map((i) => i.id).sort()).toEqual([...again].sort());
+        expect(items.find((i) => i.id === item)).toMatchObject({
+          state: 'eligible',
+          setAside: null,
+          setAsideBefore: {
+            reason: 'Court case',
+            at: expect.any(String),
+            by: { id: manager.id },
+          },
+        });
+        expect(items.some((i) => i.id === other)).toBe(false);
+      });
+
+      it('without the confirmation it stays, the rest goes', async () => {
+        const { c, rest, a, item, other, expected, again } = await askedAgain();
+        const view = await RetentionService.approve(a, { expected }, manager);
+        const sum = (key: 'approved' | 'eligible' | 'setAsideBefore') =>
+          view.classes.reduce((n, k) => n + k[key]!, 0);
+        expect(sum('approved')).toBe(expected.length - again.length);
+        expect(sum('eligible')).toBe(again.length);
+        expect(sum('setAsideBefore')).toBe(again.length);
+        await setLive(true);
+        expect(await deleteItem(item, manager)).toEqual({
+          state: 'not_approved',
+        });
+        expect((await deleteItem(other, manager)).state).toBe('deleted');
+        expect(await exists(documents, c.passport.id)).toBe(true);
+        expect(await exists(documents, rest.passport.id)).toBe(false);
+      });
+
+      it('with the confirmation it goes', async () => {
+        const { c, a, item, expected, again } = await askedAgain();
+        await RetentionService.approve(
+          a,
+          { expected, setAsideBefore: again },
+          manager
+        );
+        await setLive(true);
+        expect((await deleteItem(item, manager)).state).toBe('deleted');
+        expect(await exists(documents, c.passport.id)).toBe(false);
+      });
+
+      it('counts only for exactly the items that were seen', async () => {
+        const x = await makeContract();
+        const y = await makeContract();
+        const itemOf = async (batch: string, id: string) =>
+          (
+            await db
+              .select()
+              .from(retentionBatchItems)
+              .where(
+                and(
+                  eq(retentionBatchItems.batchId, batch),
+                  eq(retentionBatchItems.subjectId, id),
+                  eq(retentionBatchItems.class, 'contract_identity')
+                )
+              )
+          )[0].id as string;
+        const setAside = async (batch: string, id: string, on = true) =>
+          RetentionService.setAside(
+            await itemOf(batch, id),
+            on ? 'Court case' : null,
+            manager
+          );
+        const first = (await RetentionService.prepare('quarterly', manager))!;
+        await setAside(first, x.claimId);
+        await setAside(first, y.claimId);
+        await RetentionService.dismiss(first, 'Not used', manager);
+
+        const run2 = (await RetentionService.prepare('quarterly', manager))!;
+        await setAside(run2, y.claimId);
+        // One manager sees X; another one then changes the run.
+        const seen = await beforeIds(run2);
+        expect(seen).toContain(await itemOf(run2, x.claimId));
+        expect(seen).not.toContain(await itemOf(run2, y.claimId));
+        const approve = async (setAsideBefore: string[]) =>
+          RetentionService.approve(
+            run2,
+            { expected: await eligibleIds(run2), setAsideBefore },
+            manager
+          );
+        const refused = async () => {
+          await expect(approve(seen)).rejects.toMatchObject({
+            status: 409,
+            code: 'items_changed',
+            message: expect.stringMatching('Load it again'),
+          });
+          expect((await RetentionService.batch(run2)).status).toBe('prepared');
+        };
+        // Added.
+        await setAside(run2, y.claimId, false);
+        await refused();
+        // Swapped: as many as before, but another one.
+        await setAside(run2, x.claimId);
+        expect(await beforeIds(run2)).toHaveLength(seen.length);
+        await refused();
+        // Removed.
+        await setAside(run2, y.claimId);
+        await refused();
+        expect(await exists(documents, y.passport.id)).toBe(true);
+
+        await setAside(run2, x.claimId, false);
+        await approve(seen);
+        const state = async (id: string) =>
+          (
+            await db
+              .select()
+              .from(retentionBatchItems)
+              .where(eq(retentionBatchItems.id, id))
+          )[0].state;
+        expect(await state(await itemOf(run2, x.claimId))).toBe('approved');
+        expect(await state(await itemOf(run2, y.claimId))).toBe('set_aside');
+      });
+
+      it('an approval from before this rule is no confirmation', async () => {
+        const { c, a, item, expected, again } = await askedAgain();
+        await RetentionService.approve(
+          a,
+          { expected, setAsideBefore: again },
+          manager
+        );
+        await db
+          .update(retentionBatchItems)
+          .set({ setAsideReason: null, setAsideBy: null, setAsideAt: null })
+          .where(eq(retentionBatchItems.id, item));
+        await setLive(true);
+        expect((await deleteItem(item, manager)).state).toBe('skipped');
+        const [log] = await db
+          .select()
+          .from(retentionDeletions)
+          .where(eq(retentionDeletions.itemId, item));
+        expect(log.reasons).toEqual(['set_aside_before']);
+        expect(await exists(documents, c.passport.id)).toBe(true);
+      });
+    });
+
+    it('put back before the decision: it counts no longer', async () => {
+      expect(
+        await play([
+          'prepare B',
+          'prepare A',
+          'set aside in B',
+          'put back in B',
+          'approve A',
+          'approve B',
+        ])
+      ).toMatchObject({ state: 'deleted', kept: false });
     });
   });
 

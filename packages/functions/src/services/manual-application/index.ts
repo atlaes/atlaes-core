@@ -349,7 +349,6 @@ async function takeBack(
   reason: string
 ): Promise<void> {
   const claim = await claimRow(claimId);
-  const packToo = routeOf(claim) !== 'direct' && !!claim.submissionPackS3Key;
   const write = async (tx: any) => {
     const now = await claimRow(claimId, tx, true);
     const record = await latestRecord(claimId, tx);
@@ -377,21 +376,22 @@ async function takeBack(
   // Before the pack is touched, for a readable answer; asked again above.
   const locked = await takeBackLocked(claim);
   if (locked) throw new ManualApplicationError(locked, 409);
-  if (!packToo) return db.transaction(write);
+  if (routeOf(claim) === 'direct') return db.transaction(write);
   // Loaded on use: that file imports this folder.
-  const { LawFirmService } = await import('../law-firm');
-  const { reset } = await LawFirmService.resetSubmissionPack(
-    claimId,
-    actorId,
-    `The V0901 is not the right form: ${reason}`,
-    write
-  );
-  // Put aside by somebody else at the same moment: nothing was recorded.
-  if (!reset)
-    throw new ManualApplicationError(
-      'The claim was changed in the meantime. Reload the page.',
-      409
+  const { discardPack, packTaken, tellOpsOfDiscard } =
+    await import('../pack-discard');
+  const pack = await db.transaction(async (tx: any) => {
+    const pack = await discardPack(
+      tx,
+      claimId,
+      `The V0901 is not the right form: ${reason}`,
+      actorId
     );
+    await write(tx);
+    if (packTaken(pack)) await syncSignatureTask(tx, claimId, actorId);
+    return pack;
+  });
+  await tellOpsOfDiscard(pack);
 }
 
 async function mayRecord(claim: ClaimRow, exec: any = db): Promise<void> {

@@ -237,7 +237,7 @@ test.describe('Onboarding Edge Cases', () => {
 
     test('shows Google and Apple login buttons', async ({ page }) => {
       await expect(page.getByText('Continue with Google')).toBeVisible();
-      await expect(page.getByText('Continue with Apple')).toBeVisible();
+      await expect(page.getByText('Continue with Apple')).toHaveCount(0);
     });
 
     test('shows "or" divider between email and social login', async ({

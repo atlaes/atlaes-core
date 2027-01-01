@@ -50,7 +50,11 @@ import {
   lockRequest,
 } from '../client-requests/store';
 import { ClientUpdatesService } from '../client-updates';
-import { claimCase, noNextUpdate } from '../client-updates/case-columns';
+import {
+  claimCase,
+  heldByWithdrawal,
+  noNextUpdate,
+} from '../client-updates/case-columns';
 import {
   NO_NEXT_UPDATE,
   SENT_FROM_FILE,
@@ -232,6 +236,34 @@ async function sentBefore(
   return out;
 }
 
+/**
+ * Files saved in one step have the same time. Then the forms come before the
+ * certificates, in the order of their numbers and children: the client's
+ * e-mail names the documents in the order of this list.
+ */
+const inSendingOrder =
+  (labels: Map<string, { label: string; version: number | null }>) =>
+  (a: any, b: any): number => {
+    const key = ({ row, doc }: any) => {
+      const l = labels.get(doc.id);
+      return {
+        l,
+        at: row.createdAt?.getTime() ?? 0,
+        name: doc.fileName,
+        id: row.id,
+      };
+    };
+    const [x, y] = [key(a), key(b)];
+    const text = (s: string, t: string) => (s < t ? -1 : s > t ? 1 : 0);
+    return (
+      x.at - y.at ||
+      Number(x.l?.version == null) - Number(y.l?.version == null) ||
+      text(x.l?.label ?? '', y.l?.label ?? '') ||
+      text(x.name, y.name) ||
+      text(x.id, y.id)
+    );
+  };
+
 /** Everything of the claim that can have been sent, newest files last. */
 async function candidatesOf(
   exec: any,
@@ -277,13 +309,17 @@ async function candidatesOf(
             eq(clientRequestEvents.action, 'answered')
           )
         )
-        .orderBy(asc(clientRequestEvents.createdAt))
+        .orderBy(
+          asc(clientRequestEvents.createdAt),
+          asc(clientRequestEvents.id)
+        )
     : [];
   const current = await exec
     .select({ row: claimDocuments, doc: documents })
     .from(claimDocuments)
     .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
-    .where(eq(claimDocuments.claimId, claimId));
+    .where(eq(claimDocuments.claimId, claimId))
+    .orderBy(asc(documents.createdAt), asc(documents.id));
   const sent = await sentBefore(exec, claimId);
   const labels = await fileLabels(
     exec,
@@ -294,9 +330,9 @@ async function candidatesOf(
       .map((f: any) => f.doc.id)
   );
   const offer = await offerOf(exec, requests, answers);
-  const ready = files.filter((f: any) =>
-    offer.mayForwardFile(byId.get(f.row.customerTaskId)!)
-  );
+  const ready = files
+    .filter((f: any) => offer.mayForwardFile(byId.get(f.row.customerTaskId)!))
+    .sort(inSendingOrder(labels));
 
   const fromClient: DispatchCandidate[] = ready.map(({ row, doc }: any) => {
     const request = byId.get(row.customerTaskId)!;
@@ -704,10 +740,13 @@ export class DocumentDispatchesService {
       ...(allFromClient(input.items) ? {} : { [SENT_FROM_FILE]: 'true' }),
       ...(noNextUpdate(row) ? { [NO_NEXT_UPDATE]: 'true' } : {}),
     };
-    const draft = await ClientUpdatesService.forwardingDraft(row, {
-      contactDate: input.forwardedOn,
-      details,
-    });
+    // No update is prepared while a contract withdrawal is undecided.
+    const draft = heldByWithdrawal(row)
+      ? null
+      : await ClientUpdatesService.forwardingDraft(row, {
+          contactDate: input.forwardedOn,
+          details,
+        });
 
     const saved = await db.transaction(async (tx: any) => {
       // One after the other per claim: a repeated call finds the first one.
@@ -758,14 +797,18 @@ export class DocumentDispatchesService {
           templateKey: 'E3',
         })
         .returning({ id: clientContactLog.id });
-      const [task] = await tx
-        .insert(clientUpdateTasks)
-        .values({ ...draft, contactLogId: contact.id })
-        .returning({ id: clientUpdateTasks.id });
-      await tx
-        .update(clientContactLog)
-        .set({ draftTaskId: task.id })
-        .where(eq(clientContactLog.id, contact.id));
+      const [task] = draft
+        ? await tx
+            .insert(clientUpdateTasks)
+            .values({ ...draft, contactLogId: contact.id })
+            .returning({ id: clientUpdateTasks.id })
+        : [];
+      const taskId: string | null = task?.id ?? null;
+      if (taskId)
+        await tx
+          .update(clientContactLog)
+          .set({ draftTaskId: taskId })
+          .where(eq(clientContactLog.id, contact.id));
       const [dispatch] = await tx
         .insert(documentDispatches)
         .values({
@@ -781,7 +824,7 @@ export class DocumentDispatchesService {
           notes: input.notes?.trim() || null,
           accessCodeExpiresOn: input.accessCodeExpiresOn,
           contactLogId: contact.id,
-          draftTaskId: task.id,
+          draftTaskId: taskId,
           recordedBy: actor.id,
         })
         .returning({ id: documentDispatches.id });
@@ -830,11 +873,11 @@ export class DocumentDispatchesService {
         details: {
           dispatchId: dispatch.id,
           contactId: contact.id,
-          taskId: task.id,
+          taskId,
           items: chosen.length,
         },
       });
-      return { dispatchId: dispatch.id, taskId: task.id, repeated: false };
+      return { dispatchId: dispatch.id, taskId, repeated: false };
     });
     if (saved.taskId)
       await ClientUpdatesService.forwardingDraftReady(saved.taskId);

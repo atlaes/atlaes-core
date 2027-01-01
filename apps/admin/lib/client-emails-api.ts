@@ -84,6 +84,11 @@ export interface ClientUpdateTask {
   createdAt: string | null;
   /** Staff changed the text; another template would replace it. */
   edited?: boolean;
+  /**
+   * From six months: what the update has to name; null: not needed. `planned`
+   * is the day of the next open step with the office, which it has to match.
+   */
+  nextStep?: { what: string | null; date: string | null; planned?: string | null } | null;
   /** Names the text above: a save, a confirmation and a send carry it. */
   version?: string;
   /** The texts the platform replaced by itself, the latest first. */
@@ -145,6 +150,10 @@ export interface ClientUpdateCase {
     sequenceStoppedAt: string | null;
     /** Not posted and stopped at the law firm: no date until it resumes. */
     heldAtFirm?: boolean;
+    /** The client withdrew from the contract, not decided yet. */
+    withdrawalHeld?: boolean;
+    /** News from the office that waits for that decision. */
+    newsWaiting?: { date: string; outcome: string }[];
     sequenceStopReason: string | null;
   };
   warnings: { kind: string; since: string; detail: string }[];
@@ -220,6 +229,8 @@ export async function updateTaskDraft(
     customerActionDue?: string;
     variables?: Record<string, string | null>;
     templateKey?: string;
+    /** What happens next and by when; also put in the text. */
+    nextStep?: { what: string; date: string };
     /** The changed text may be replaced. */
     replaceEdits?: boolean;
     /** The text was checked against what was logged after it. */

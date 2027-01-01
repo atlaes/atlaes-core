@@ -2,14 +2,23 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import { ArrowUpRight, FileClock } from 'lucide-react';
 import {
   OUTSTANDING_COUNT_KEY,
   OUTSTANDING_KEY,
+  PARTIAL_KEY,
+  followUpPartialPayment,
   getOutstandingRefunds,
+  getPartialPayments,
   recordRefundFollowUp,
   type OutstandingRefund,
+  type PartialPayment,
 } from '@/lib/refund-documents-api';
 import {
   Button,
@@ -35,6 +44,7 @@ import {
  */
 
 type Filter = 'all' | 'today' | 'escalated';
+type Shown = Filter | 'partial';
 
 const euro = (n: number | null) =>
   n === null
@@ -68,6 +78,10 @@ function Status({ i }: { i: OutstandingRefund }) {
 }
 
 function help(i: OutstandingRefund): string {
+  if (i.rematch)
+    return `${i.rematch} A manager matches the payment again on the case, with a reason.`;
+  if (i.kind === 'reconcile' && i.uncheckedNewer)
+    return 'A newer decision waits for its check. Verify and publish it, or reject it, on the case; the payment is compared again then.';
   if (i.kind === 'reconcile')
     return i.otherAmountEur === null
       ? 'The decision is on file without a refund amount. Enter it on the case, or confirm the match there.'
@@ -88,11 +102,15 @@ function help(i: OutstandingRefund): string {
 }
 
 export function MissingFundsOrBescheid() {
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filter, setFilter] = useState<Shown>('all');
   const [open, setOpen] = useState<string | null>(null);
   const q = useQuery({
     queryKey: OUTSTANDING_KEY,
     queryFn: getOutstandingRefunds,
+  });
+  const partial = useQuery({
+    queryKey: PARTIAL_KEY,
+    queryFn: getPartialPayments,
   });
   const all = q.data?.items ?? [];
   const lists: Record<Filter, OutstandingRefund[]> = {
@@ -100,7 +118,7 @@ export function MissingFundsOrBescheid() {
     today: all.filter((i) => i.dueToday),
     escalated: all.filter((i) => i.phase === 'escalated'),
   };
-  const items = lists[filter];
+  const items = filter === 'partial' ? [] : lists[filter];
 
   return (
     <div>
@@ -114,6 +132,7 @@ export function MissingFundsOrBescheid() {
             ['all', 'All'],
             ['today', 'Due today'],
             ['escalated', 'Escalated'],
+            ['partial', 'Part of the money missing'],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -126,12 +145,19 @@ export function MissingFundsOrBescheid() {
                 : 'text-gray-600 hover:text-gray-900'
             }`}
           >
-            {label} <span className="tabular-nums">{lists[key].length}</span>
+            {label}{' '}
+            <span className="tabular-nums">
+              {key === 'partial'
+                ? (partial.data?.length ?? '')
+                : lists[key].length}
+            </span>
           </button>
         ))}
       </div>
 
-      {q.isLoading ? (
+      {filter === 'partial' ? (
+        <PartialPayments q={partial} />
+      ) : q.isLoading ? (
         <Spinner full />
       ) : q.isError ? (
         <ErrorText
@@ -183,6 +209,94 @@ export function MissingFundsOrBescheid() {
         Settings.
       </p>
     </div>
+  );
+}
+
+function PartialPayments({
+  q,
+}: {
+  q: UseQueryResult<PartialPayment[], unknown>;
+}) {
+  const queryClient = useQueryClient();
+  const open = useMutation({
+    mutationFn: followUpPartialPayment,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PARTIAL_KEY }),
+  });
+  if (q.isLoading) return <Spinner full />;
+  if (q.isError)
+    return <ErrorText error={q.error} fallback="Could not load the payments" />;
+  const items = q.data ?? [];
+  return (
+    <>
+      <p className="mb-2 text-sm text-gray-700">
+        Less money arrived than the decision pays out, and no task follows the
+        rest. Nothing is sent from here.
+      </p>
+      {open.isError && (
+        <ErrorText error={open.error} fallback="Could not open the task" />
+      )}
+      {items.length === 0 ? (
+        <div className="border-t border-gray-200">
+          <EmptyState
+            icon={<FileClock className="h-8 w-8" />}
+            title="No such payment without a task"
+          />
+        </div>
+      ) : (
+        <Table minWidth={820}>
+          <TableHead>
+            <Th>Case</Th>
+            <Th align="right">Decision</Th>
+            <Th align="right">Received</Th>
+            <Th align="right">Missing</Th>
+            <Th>Last payment</Th>
+            <Th align="right"></Th>
+          </TableHead>
+          <TableBody>
+            {items.map((i) => (
+              <tr key={i.releaseId} className="align-top hover:bg-gray-50">
+                <Td>
+                  <div className="font-medium text-gray-900">{i.reference}</div>
+                  <div className="text-xs text-gray-500">{i.client}</div>
+                </Td>
+                <Td align="right" className="tabular-nums">
+                  {euro(Number(i.payableEur))}
+                </Td>
+                <Td align="right" className="tabular-nums">
+                  {euro(Number(i.receivedEur))}
+                  {i.credits > 1 && (
+                    <div className="text-xs text-gray-500">
+                      {i.credits} payments
+                    </div>
+                  )}
+                </Td>
+                <Td align="right" className="tabular-nums text-gray-900">
+                  {euro(Number(i.missingEur))}
+                </Td>
+                <Td className="whitespace-nowrap tabular-nums">
+                  {formatDate(i.lastOn)}
+                </Td>
+                <Td align="right" className="whitespace-nowrap">
+                  <Button
+                    size="sm"
+                    disabled={open.isPending}
+                    onClick={() => open.mutate(i)}
+                  >
+                    Open a task
+                  </Button>
+                  <Link
+                    href={`/claims/${i.claimId}`}
+                    className="ml-3 inline-flex items-center gap-1 text-xs text-gray-500 hover:text-brand-dark"
+                  >
+                    Open <ArrowUpRight className="h-3 w-3" />
+                  </Link>
+                </Td>
+              </tr>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </>
   );
 }
 

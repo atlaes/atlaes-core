@@ -141,6 +141,16 @@ const factsOf = (letterIds: string[]) =>
       )
     : Promise.resolve([]);
 
+/** The date on the letter, only when a person confirmed or entered it. */
+export async function confirmedLetterDate(
+  letterId: string
+): Promise<string | null> {
+  const last = (await factsOf([letterId]))
+    .filter((f) => f.field === 'issue_date')
+    .at(-1);
+  return (last?.value as string | null | undefined) ?? null;
+}
+
 const isOpen = (l: Pick<LetterRow, 'status' | 'nextStepStatus'>) =>
   l.status === 'needs_review' || l.nextStepStatus === 'pending';
 
@@ -189,7 +199,8 @@ export async function letterBadges(
         ? null
         : text.originalOutcome === 'legible_copy'
           ? 'legible_copy'
-          : isWaiting(text)
+          : // Could not be read so far: a reader need not wait for the retry.
+            isWaiting(text) && !text.translationError
             ? 'translating'
             : 'needed',
       blankPages: ruled ? pagesToConfirm(text) : [],

@@ -990,6 +990,18 @@ it('the same date again changes nothing, and the log has a limit', async () => {
   expect(await logged('client_form_more_time')).toBe(10);
   expect((await itemsIn(c))[0].expectedDate).toBe(day(25));
 
+  // Half an hour past midnight in Berlin is still the day before in UTC.
+  await db
+    .update(auditLogs)
+    .set({
+      createdAt: new Date(
+        Date.parse(`${todayBerlin()}T00:00:00Z`) - 30 * 60_000
+      ),
+    })
+    .where(eq(auditLogs.resourceId, c.claimId));
+  expect(await press('more-time', { expectedDate: day(12) })).toBe(200);
+  expect(await logged('client_form_more_time')).toBe(10);
+
   const help = [];
   for (let i = 0; i < 12; i++)
     help.push(await press('help', { message: `Question ${i}` }));

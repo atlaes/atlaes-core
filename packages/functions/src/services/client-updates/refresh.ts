@@ -261,7 +261,13 @@ async function mark(
     draft,
     {
       variables: (wanted
-        ? { ...rest, [OUTDATED]: outdated!.reason, [OUTDATED_KEY]: wanted }
+        ? {
+            ...rest,
+            [OUTDATED]: [outdated!.reason, outdated!.todo]
+              .filter(Boolean)
+              .join(' '),
+            [OUTDATED_KEY]: wanted,
+          }
         : rest) as Record<string, string | null>,
     },
     wanted ? 'marked as outdated' : 'no longer outdated',

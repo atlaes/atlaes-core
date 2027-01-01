@@ -29,6 +29,7 @@ import {
   UPDATE_TEXTS,
 } from './emails/update-texts';
 import type { Interim } from './interim';
+import { NAMES_STEP, PLAN_FIRST } from './next-step';
 import { promisedDates } from './promise';
 import { datesIn } from './promise-text';
 import {
@@ -131,18 +132,13 @@ export interface Outdated {
   /** What changed: one confirmation covers one change. */
   key: string;
   reason: string;
+  /** What staff do about it, when the reason alone does not say so. */
+  todo?: string;
 }
 
 const NO_CORRESPONDENCE = /haven't received any further correspondence/i;
 export const saysNoLetters = (body: string): boolean =>
   NO_CORRESPONDENCE.test(body.replace(/[’‘]/g, "'"));
-
-/** The texts that name the next step with the office and its date. */
-const NAMES_STEP: ClientUpdateTemplate[] = [
-  ...UPDATE_TEXTS.filter((t) => !INTERIM_TEXTS.includes(t)),
-  'M3_ONWARD',
-  'M6_ONWARD',
-];
 
 /** The days on which the text says that we follow up with the office. */
 export function statedFollowUps(body: string, today: IsoDate): IsoDate[] {
@@ -171,6 +167,9 @@ export function statedFollowUps(body: string, today: IsoDate): IsoDate[] {
   return [...out];
 }
 
+const OTHER_DAY =
+  'If the step is really on the day in the text, log a call under "DRV calls" with that day as "Next follow-up", or ask a manager to send it as it is, with a reason.';
+
 /**
  * The text names another follow-up than the one that is planned. Every such
  * day is in the key and the reason: who confirms them has seen them all, and
@@ -196,13 +195,24 @@ export function followUpReason(
     (a, b) => Date.parse(`${a} UTC`) - Date.parse(`${b} UTC`)
   );
   const named = wrong.join(' and ');
+  const isPast = (d: string) =>
+    Date.parse(`${d} UTC`) < Date.parse(`${f.today}T00:00:00Z`);
+  const past = wrong.filter(isPast).join(' and ');
+  const unplanned = wrong.filter((d) => !isPast(d)).join(' and ');
   return {
     key: `action:${wrong.join(',')}:${now ?? 'none'}`,
     reason: now
       ? `The next step with the pension office is planned for ${now}, not ${named}.`
-      : wrong.length > 1
-        ? `The steps named for ${named} have passed, were removed or are not planned.`
-        : `The step named for ${named} has passed, was removed or is not planned.`,
+      : [
+          past && `The day named for the next step (${past}) has passed.`,
+          unplanned &&
+            `The text names a step on ${unplanned}, but no open step with the pension office is planned for today or later.`,
+        ]
+          .filter(Boolean)
+          .join(' '),
+    todo: now
+      ? `The text has to name the planned day: put ${now} in the text (also in the field "By", if it is shown). ${OTHER_DAY}`
+      : `${PLAN_FIRST} Then name that day in the text. A manager can also send the text as it is, with a reason.`,
   };
 }
 

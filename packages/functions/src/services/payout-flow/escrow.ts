@@ -68,6 +68,7 @@ import {
 import { clientDueEur } from './due';
 import { normaliseCurrency } from './currency-routing';
 import { clientTransfer } from '../payout-queue/lines';
+import { clientIsPaid, isUnsent } from '../payout-queue/unsent';
 import { dailyTransferLimitEur } from '../payout-queue/config';
 import { DecisionReportService } from './decision-report';
 import { PayoutSummaryService } from './summary';
@@ -89,13 +90,28 @@ import {
 import {
   endedCauses,
   inviteDecisions,
+  stoppedByWithdrawal,
   withdrawalStops,
 } from '../payout-emails/ended-claim';
+import { assertDispatchAllowed } from './dispatch-check';
 import { confirmedDispatches } from '../summitfx-portal/confirmed';
 import type { EndedCause } from '../payout-emails/planner';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
-import { isMatchHeld, matchHeldNote } from './match-hold';
+import {
+  isMatchHeld,
+  matchHeldNote,
+  rematchPending,
+  rematchReason,
+} from './match-hold';
+import {
+  arrivedAfterMatch,
+  newerUncheckedDecision,
+  UNCHECKED_NOTE,
+  UNCHECKED_REASON,
+} from '../unchecked-decisions';
+import { decisionHoldText, uncheckedOnSigned } from './decision-hold';
+import { latestFirst, matchChoices, suggestedDecision } from './decision-order';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
@@ -896,6 +912,14 @@ export class PayoutEscrowService {
             409,
             'portal_only'
           );
+        // The portal checks both itself (summitfx-portal, dispatchProblem).
+        if (!input.portal && !input.duringHold)
+          await assertDispatchAllowed(
+            tx,
+            { id: r.id, account: state.account },
+            locked,
+            set.onwardCurrency ?? null
+          );
         if (
           !input.portal &&
           locked.onwardOn &&
@@ -1133,6 +1157,12 @@ export class PayoutEscrowService {
       throw new PayoutFlowError(
         'The transfer to the client is not recorded as sent yet.',
         409
+      );
+    if (row.status === 'pending')
+      throw new PayoutFlowError(
+        'The summary is being created at the moment. If it is not there in ten minutes, create it again.',
+        409,
+        'summary_pending'
       );
     if (row.status === 'failed')
       throw new PayoutFlowError(
@@ -1432,18 +1462,20 @@ export class PayoutEscrowService {
         )
       )
       .orderBy(desc(payoutDecisions.createdAt));
-    const published = decisions.at(0);
+    const published = gated ? latestFirst(decisions).at(0) : decisions.at(0);
     const award = gated && published ? awardState(published, releases) : null;
+    const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
     // Every file nobody has checked yet, newest first.
     const pending = (await waitingDecisions(claimId)).filter(
       (d) => d.source === 'client_upload' || mustBeChecked(claim)
     );
-    const clientLines = await db
+    const allLines = await db
       .select()
       .from(payoutLines)
-      .where(
-        and(eq(payoutLines.claimId, claimId), eq(payoutLines.kind, 'client'))
-      );
+      .where(eq(payoutLines.claimId, claimId));
+    const clientLines = allLines.filter((l) => l.kind === 'client');
+    const linesOf = (releaseId: string) =>
+      allLines.filter((l) => l.payoutReleaseId === releaseId);
     const { InvoicingService } = await import('../invoicing');
     const typedNumbers = new Map<string, string | null>();
     for (const r of releases)
@@ -1475,6 +1507,18 @@ export class PayoutEscrowService {
       clientTransfer(
         clientLines.filter((l) => l.payoutReleaseId === releaseId)
       );
+    const withdrawn = await stoppedByWithdrawal(
+      releases.filter(
+        (r) =>
+          r.status === 'open' ||
+          (r.status === 'signed' && isUnsent(r, linesOf(r.id)))
+      )
+    );
+    const reported = new Set(
+      (await openTransferReports(releases.map((r) => r.id))).map(
+        (r) => r.releaseId
+      )
+    );
     const limit = dailyTransferLimitEur();
     const evidence = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
@@ -1611,6 +1655,12 @@ export class PayoutEscrowService {
               r.route === 'B' &&
               !r.onwardTransferDate &&
               (await withdrawalStops(claimId, r.id)),
+            // GPR: no dispatch is recorded before the firm's funding is.
+            waitsForFunding:
+              gated &&
+              r.route === 'B' &&
+              !r.onwardTransferDate &&
+              !transferOf(r.id)?.completedOn,
             hasReceipt: !!r.onwardReceiptDocumentId,
             expectedArrivalDate: r.expectedArrivalDate ?? null,
             receiptStatus: r.receiptStatus ?? null,
@@ -1702,6 +1752,12 @@ export class PayoutEscrowService {
           accountConfirmedAt: iso(r.accountConfirmedAt),
           method: payoutMethodView(claim, r),
           delay: activeDelay(r),
+          // An open contract withdrawal stops the payment; false once the
+          // client's money and our share are out.
+          withdrawalOpen: withdrawn.has(r.id),
+          clientPaid: r.status === 'signed' && clientIsPaid(r, linesOf(r.id)),
+          // The firm's "sent" on a stopped transfer waits for an answer.
+          transferReportOpen: reported.has(r.id),
           priority: r.priorityRequestedAt
             ? { reason: r.priorityReason, at: iso(r.priorityRequestedAt) }
             : null,
@@ -1717,7 +1773,9 @@ export class PayoutEscrowService {
           })(),
           readiness: {
             gated,
-            matchedAt: iso(r.matchedAt),
+            matchedAt: rematchPending(r) ? null : iso(r.matchedAt),
+            /** A newer decision ended the match: why, for a manager. */
+            rematch: gated ? rematchReason(r) : null,
             matchedBy:
               r.matchedBy === 'auto' || r.matchedBy === 'backfill'
                 ? r.matchedBy
@@ -1727,20 +1785,55 @@ export class PayoutEscrowService {
             gap: gated ? readinessGap(published ?? null, r, releases) : null,
             decisionAmountEur: award?.payableEur ?? publishedAmount,
             // The difference that was seen, also after a correction.
-            heldReason: gated && isMatchHeld(r) ? r.matchHeldReason : null,
+            heldReason:
+              gated && (isMatchHeld(r) || rematchPending(r))
+                ? r.matchHeldReason
+                : unchecked && !r.matchedAt
+                  ? UNCHECKED_REASON
+                  : null,
             // Set while only a manager may match (match-hold.ts).
             managerNote:
-              gated &&
-              isMatchHeld(r) &&
-              readinessGap(published ?? null, r, releases) === null
-                ? matchHeldNote(r)
+              unchecked && !r.matchedAt
+                ? UNCHECKED_NOTE
+                : gated &&
+                    isMatchHeld(r) &&
+                    readinessGap(published ?? null, r, releases) === null
+                  ? matchHeldNote(r)
+                  : null,
+            // Matched before it arrived: the client is not invited yet.
+            uncheckedSinceMatch:
+              r.status === 'open' &&
+              !r.invitedAt &&
+              arrivedAfterMatch(unchecked, r.matchedAt),
+            // Signed: an unchecked newer decision stops nothing, but the
+            // manager who lets the payout go on should know of it.
+            uncheckedNote:
+              unchecked && r.status === 'signed'
+                ? uncheckedOnSigned(unchecked)
                 : null,
+            // Held, and more than one decision: the manager says which one
+            // the payment belongs to.
+            decisionChoices:
+              gated && r.status === 'open' && !r.matchedAt
+                ? matchChoices(decisions, releases, r.id).map((d) => ({
+                    decisionId: d.id,
+                    decisionDate: d.decisionDate ?? null,
+                    amountEur:
+                      d.refundAmountEur === null
+                        ? null
+                        : Number(d.refundAmountEur),
+                    suggested:
+                      d.id === suggestedDecision(decisions, releases, r)?.id,
+                  }))
+                : [],
+            // A newer decision comes first, whatever else is decided here.
+            decisionHold: gated ? decisionHoldText(r, unchecked) : null,
             // Why the client is not invited although matched; [] = no such
             // reason, or a manager decided to invite anyway.
             endedCauses: ended.get(r.id) ?? [],
             // Matched by hand, with a reason: who and why.
             approval:
-              r.matchedAt && r.matchedBy && r.matchNote
+              r.matchedAt && !rematchPending(r) && r.matchedBy && r.matchNote
                 ? {
                     by: approvers.get(r.matchedBy) ?? null,
                     reason: r.matchNote,

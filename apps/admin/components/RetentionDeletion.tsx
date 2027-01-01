@@ -26,6 +26,7 @@ import {
   filesWaitingText,
   logText,
   noticeText,
+  resultText,
 } from '@/lib/privacy-deletion-rules';
 import { PRIVACY_KEY, type BatchView } from '@/lib/privacy-api';
 import {
@@ -432,11 +433,7 @@ export function BatchDeletion({ batch }: { batch: BatchView }) {
                           : 'wait'
                     }
                   >
-                    {l.result === 'deleted'
-                      ? 'Deleted'
-                      : l.result === 'failed'
-                        ? 'Failed'
-                        : 'Skipped'}
+                    {resultText(l)}
                   </StatusDot>
                 </Td>
                 <Td nowrap={false}>{logText(l, formatDate)}</Td>

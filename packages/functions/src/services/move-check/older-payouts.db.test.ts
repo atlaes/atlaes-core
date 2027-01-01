@@ -193,7 +193,7 @@ describe('payouts from before the update', () => {
         'onward_recorded_at',
         'receipt_status_at',
       ],
-      funds_receipts: ['created_at', 'released_at'],
+      funds_receipts: ['created_at'],
     };
     expect(await isHeld(id)).toBe(true);
     for (const [table, names] of Object.entries(columns))
@@ -232,6 +232,13 @@ describe('payouts from before the update', () => {
       const table = /into (\S+)/.exec(query)![1];
       await old.sql.unsafe(`delete from ${table} where claim_id = $1`, [id]);
     }
+    // A view of the law firm creates the transfers of a signed payout and
+    // notes the funds as released: nobody did anything on the payout.
+    await old.sql`update claims.funds_receipts set released_at = now()
+      where claim_id = ${id}`;
+    await old.sql`update claims.payout_lines set created_at = now()
+      where claim_id = ${id}`;
+    expect(await isHeld(id)).toBe(true);
     // What the jobs write does not.
     await old.sql`update claims.payout_releases set updated_at = now(),
       completed_at = null where claim_id = ${id}`;

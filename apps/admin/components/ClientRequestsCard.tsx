@@ -45,6 +45,7 @@ import {
 import { getDocumentDownloadUrl } from '@/lib/admin-api';
 import { getMessageContext } from '@/lib/client-emails-api';
 import { emptyPromise, promiseView } from '@/lib/promise-rules';
+import { packKeptText } from '@/lib/correction-hold-rules';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ForwardLink } from '@/components/DocumentDispatchCard';
 import { ReminderPanel } from '@/components/DocumentRemindersCard';
@@ -99,6 +100,7 @@ export function ClientRequestsCard({
     setNotice(message);
     for (const queryKey of [
       ['client-requests', claimId],
+      ['admin-claim', claimId],
       ['admin-claim-review', claimId],
       ['staff-tasks'],
       remindersKey,
@@ -287,7 +289,14 @@ function RequestRow({
     onSuccess: (result) => {
       const mailed = r.kind === 'correction' && form?.kind === 'reopen';
       setForm(null);
-      onSaved(mailed ? mailNote(result, true) : 'Saved.');
+      onSaved(
+        mailed
+          ? mailNote(result, true)
+          : // This card is on GPR claims only.
+            ['Saved.', result.kept && packKeptText(result.kept, true)]
+              .filter(Boolean)
+              .join(' ')
+      );
     },
   });
   const open = (next: RowForm) => {
@@ -528,7 +537,8 @@ function RequestRow({
             {form.kind === 'remove' && (
               <p className="text-xs text-gray-500">
                 It also leaves the claim’s documents if it is there. It is kept
-                as an earlier version.
+                as an earlier version. If the law firm has downloaded the pack,
+                the case is then put on hold until its answer is recorded.
               </p>
             )}
             {form.kind === 'accept' && mayMakeCurrent(r) && (
@@ -546,7 +556,9 @@ function RequestRow({
                   {r.documentLabel ?? 'document'}
                   <span className="block text-xs text-gray-500">
                     The whole document is replaced, not only a page. The one
-                    there now is kept as an earlier version.
+                    there now is kept as an earlier version. If the law firm has
+                    downloaded the pack, the case is put on hold until its
+                    answer is recorded.
                   </span>
                 </span>
               </label>

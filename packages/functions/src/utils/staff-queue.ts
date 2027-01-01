@@ -134,6 +134,7 @@ const TYPE_FILTERS: TypeFilter[] = [
       'payout_alert',
       'provider_details',
       'possible_duplicate',
+      'email_backlog',
       'outside_payment',
     ],
   },

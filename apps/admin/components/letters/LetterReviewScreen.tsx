@@ -15,6 +15,7 @@ import {
   LINK_FRESH_MS,
   openItems,
   originalNotice,
+  readAgainLater,
   pdfPage,
   suggestedSteps,
   togglePane,
@@ -514,7 +515,9 @@ function OriginalCheck({
   });
   const n = originalNotice(review);
   // Not read at all: a person can say that they read it, rule or not.
-  const unread = review.translation.status === 'failed' && !review.pages.length;
+  const unread =
+    readAgainLater(review) ||
+    (review.translation.status === 'failed' && !review.pages.length);
   const needed =
     open &&
     (!!l.reading?.original ||

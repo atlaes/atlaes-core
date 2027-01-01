@@ -20,6 +20,7 @@ import {
   claimCase,
   isClientUpdateCase,
   noNextUpdate,
+  openWithdrawalOf,
 } from './client-updates/case-columns';
 import { updateLimit } from './client-updates/interim';
 import { promiseOfText, type PromiseAnswer } from './client-updates/promise';
@@ -126,6 +127,7 @@ async function loadClaim(claimId: string) {
       clientUpdateStopReason: caseView.clientUpdateStopReason,
       lawFirmStoppedAt: caseView.lawFirmStoppedAt,
       lawFirmSubmittedAt: caseView.lawFirmSubmittedAt,
+      withdrawalOpen: openWithdrawalOf(caseView.id),
       workflowState: claimsTable.workflowState,
       caseType: claimsTable.caseType,
       pensionType: claimsTable.pensionType,

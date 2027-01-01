@@ -23,7 +23,7 @@ describe('menu per role', () => {
     expect(labels('manager')).toEqual([
       ['Start', 'Home'],
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
-      ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
+      ['Payments', 'Funds received', 'Payouts'],
       [
         'Leads & services',
         'Eligibility leads',
@@ -39,7 +39,7 @@ describe('menu per role', () => {
     expect(labels('case_manager')).toEqual([
       ['Start', 'Home'],
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
-      ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
+      ['Payments', 'Funds received', 'Payouts'],
       ['Leads & services', 'Eligibility leads', 'Additional services'],
       ['Directory', 'Employers'],
     ]);
@@ -113,4 +113,12 @@ it('the law firm figures belong to Home, but not for the caller', () => {
   expect(isCallerPage('/home')).toBe(true);
   expect(isCallerPage('/law-firm-monitor')).toBe(false);
   expect(isCallerPage('/management-records')).toBe(false);
+});
+
+it('"Outstanding documents" is a list of Claims, not an entry', () => {
+  const entries = menuFor(() => true, 'manager').flatMap((g) => g.entries);
+  expect(entries.some((e) => e.href === '/outstanding-documents')).toBe(false);
+  const claims = entries.find((e) => e.key === 'claims')!;
+  expect(isActive(claims, '/claims/missing-documents')).toBe(true);
+  expect(isActive(claims, '/outstanding-documents')).toBe(true);
 });

@@ -15,6 +15,7 @@
  */
 
 import { toPdfText } from '../utils/pdf-text';
+import { todayBerlin } from './payout-flow/deadlines';
 
 /** Length of claims.law_firm_ref. */
 export const AKTENZEICHEN_MAX_LENGTH = 100;
@@ -196,6 +197,32 @@ export function submissionPackFileName(
       .filter(Boolean)
       .join('_') + '.pdf'
   );
+}
+
+/**
+ * A posting before the pack was released to the firm is a typing error, as
+ * for a second application (services/refilings); a real one is recorded by
+ * staff. The portal reads "submission date is not a valid date" as its
+ * German text for a wrong date (apps/admin/lib/portal/errors.ts).
+ */
+export class PostedBeforeReleaseError extends Error {
+  constructor(
+    readonly date: string,
+    readonly releasedOn: string
+  ) {
+    super(
+      `Invalid event: the submission date is not a valid date: the pack was released on ${releasedOn}`
+    );
+  }
+}
+
+export function refusePostingBefore(
+  date: string,
+  releasedAt: Date | null
+): void {
+  if (!releasedAt) return;
+  const first = todayBerlin(releasedAt);
+  if (date < first) throw new PostedBeforeReleaseError(date, first);
 }
 
 export interface CopyBlockField {

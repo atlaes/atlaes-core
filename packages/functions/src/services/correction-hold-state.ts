@@ -4,7 +4,17 @@
  * the service.
  */
 
-import { and, desc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+} from 'drizzle-orm';
 import { db } from '../utils/db';
 import { whenTableExists } from '../utils/missing-table';
 import { claimsTable } from '../drizzle/schema/claims';
@@ -12,7 +22,10 @@ import {
   correctionHolds,
   type CorrectionHoldRow,
 } from '../drizzle/schema/correction-holds';
-import { submissionPackVersions } from '../drizzle/schema/submission-packs';
+import {
+  submissionPackVersions,
+  type PackVersionRow,
+} from '../drizzle/schema/submission-packs';
 
 /**
  * The open hold of a claim. In a savepoint when it runs in a transaction:
@@ -113,6 +126,78 @@ export async function firmHasCopies(
   return aside < last.version;
 }
 
+/** The same details of the client; false when one pack does not say. */
+function sameContent(a: unknown, b: unknown): boolean {
+  const of = (m: unknown) =>
+    (m as { content?: Record<string, string> } | null)?.content;
+  const [one, two] = [of(a), of(b)];
+  if (!one || !two) return false;
+  const fields = new Set([...Object.keys(one), ...Object.keys(two)]);
+  return [...fields].every((f) => one[f] === two[f]);
+}
+
+/**
+ * Since when the firm could post this version: the latest of the release of
+ * the case, the end of a hold and the day the version before was replaced,
+ * as far as they are not after its download (a case released again keeps an
+ * older one). Not the day the firm corrected its own Aktenzeichen, if nothing
+ * else in the pack changed: a posting of the version before is a true one.
+ */
+export async function packReleasedAt(
+  tx: any,
+  claim: Pick<typeof claimsTable.$inferSelect, 'id' | 'lawFirmReleasedAt'>,
+  version: PackVersionRow | null
+): Promise<Date | null> {
+  if (!version) return claim.lawFirmReleasedAt;
+  const had = version.firstDownloadedAt ?? version.generatedAt;
+  const earlier: {
+    at: Date | null;
+    reason: string | null;
+    manifest: unknown;
+  }[] = await tx
+    .select({
+      at: submissionPackVersions.supersededAt,
+      reason: submissionPackVersions.supersededReason,
+      manifest: submissionPackVersions.manifest,
+    })
+    .from(submissionPackVersions)
+    .where(
+      and(
+        eq(submissionPackVersions.claimId, claim.id),
+        lt(submissionPackVersions.version, version.version)
+      )
+    )
+    .orderBy(desc(submissionPackVersions.version));
+  const before = earlier.find(
+    (v) =>
+      v.reason !== 'reference_changed' ||
+      !sameContent(v.manifest, version.manifest)
+  );
+  const resumed: Date | null = await whenTableExists(
+    () =>
+      tx.transaction(async (sub: any) => {
+        const [hold] = await sub
+          .select({ at: correctionHolds.endedAt })
+          .from(correctionHolds)
+          .where(
+            and(
+              eq(correctionHolds.claimId, claim.id),
+              eq(correctionHolds.endKind, 'resumed'),
+              lte(correctionHolds.endedAt, had)
+            )
+          )
+          .orderBy(desc(correctionHolds.endedAt))
+          .limit(1);
+        return hold?.at ?? null;
+      }),
+    null
+  );
+  const times = [claim.lawFirmReleasedAt, before?.at, resumed].flatMap((d) =>
+    d && d <= had ? [d.getTime()] : []
+  );
+  return times.length ? new Date(Math.max(...times)) : had;
+}
+
 /**
  * The case must not go back to the firm by itself: it is held, or it was
  * stopped and nobody recorded yet whether the firm posted its pack.
@@ -196,10 +281,23 @@ export const FIRM_HAS_PACK =
   'the law firm has the pack and its portal shows the case as stopped. Record its answer under “Hold for a correction” first: not posted, and all copies set aside';
 
 /**
- * The case was resumed, whatever stopped it, the firm had a pack before and
- * has not fetched a new one since: its copy is not valid any more.
+ * The pack the firm downloaded last is not valid any more and it has not
+ * fetched a new one since. Either the case was resumed, whatever stopped it,
+ * or the pack was discarded without a hold.
  */
 export async function mustDownloadAgain(claimId: string): Promise<boolean> {
+  const [had] = await db
+    .select({ why: submissionPackVersions.supersededReason })
+    .from(submissionPackVersions)
+    .where(
+      and(
+        eq(submissionPackVersions.claimId, claimId),
+        isNotNull(submissionPackVersions.firstDownloadedAt)
+      )
+    )
+    .orderBy(desc(submissionPackVersions.version))
+    .limit(1);
+  if (had?.why === 'pack_reset') return true;
   return whenTableExists(async () => {
     const [last] = await db
       .select()

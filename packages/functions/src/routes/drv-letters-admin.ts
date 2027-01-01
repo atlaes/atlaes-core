@@ -40,6 +40,8 @@ import {
   OutsideHandoffService,
 } from '../services/outside-handoffs';
 import { StatementImportService } from '../services/statement-import';
+import { PayoutFlowService } from '../services/payout-flow';
+import { newerUncheckedDecision } from '../services/unchecked-decisions';
 
 type Result = Record<string, unknown>;
 
@@ -184,6 +186,8 @@ letterQueue.post(
   '/:id/duplicate',
   validateUuidParams('id'),
   run('Failed to save', async (c) => {
+    const { claimId } = await loadLetter(id(c));
+    const before = claimId ? await newerUncheckedDecision(claimId) : null;
     const result = await closeAsCopy(id(c), me(c));
     if (result === 'nothing_published')
       throw new LetterError('No decision is published on this claim yet', 409);
@@ -192,7 +196,11 @@ letterQueue.post(
         'This is not an open copy of a refund decision. Please reload.',
         409
       );
-    return { letter: await LawFirmLettersService.getAdmin(id(c)) };
+    const letter = await LawFirmLettersService.getAdmin(id(c));
+    // Funds that waited only for this check are compared again.
+    if (claimId)
+      await PayoutFlowService.uncheckedSettled(claimId, { id: me(c) }, before);
+    return { letter };
   })
 );
 

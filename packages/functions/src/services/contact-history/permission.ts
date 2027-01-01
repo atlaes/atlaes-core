@@ -29,6 +29,15 @@ const newestChoice = (userId: string, exec: Executor) =>
     .orderBy(desc(optionalContactChoices.createdAt))
     .limit(1);
 
+/**
+ * Later than what it follows, also within one millisecond: of two words the
+ * newer one counts, and only the time tells which that is.
+ */
+const timeAfter = (...earlier: (Date | null | undefined)[]): Date =>
+  new Date(
+    Math.max(Date.now(), ...earlier.flatMap((d) => (d ? [+d + 1] : [])))
+  );
+
 export async function optionalPermission(
   userId: string,
   exec: Executor = db
@@ -93,7 +102,16 @@ async function record(
           optedOut &&
           (!last.byStaff || entry.source === 'staff');
     if (same) return 'ok';
-    const now = new Date();
+    // A permission also follows an opt-out from reviews or reminders.
+    const [review] = await tx
+      .select({ at: reviewOptOuts.createdAt })
+      .from(reviewOptOuts)
+      .where(eq(reviewOptOuts.userId, userId));
+    const [stop] = await tx
+      .select({ at: clientReminderStops.stoppedAt })
+      .from(clientReminderStops)
+      .where(eq(clientReminderStops.userId, userId));
+    const now = timeAfter(last?.at, review?.at, stop?.at);
     await tx.insert(optionalContactChoices).values({
       userId,
       choice,
@@ -160,12 +178,13 @@ export async function endPermission(
   userId: string,
   by: { staffId: string | null; note: string }
 ): Promise<void> {
+  const [last] = await newestChoice(userId, tx);
   await tx.insert(optionalContactChoices).values({
     userId,
     choice: 'cleared',
     source: REVIEW_TAKEN_BACK,
     note: by.note,
     createdBy: by.staffId,
-    createdAt: new Date(),
+    createdAt: timeAfter(last?.at),
   });
 }

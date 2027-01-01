@@ -46,6 +46,7 @@ import {
 } from './client-requests/store';
 import { isRealDate, type RequestAccepts } from './client-requests/rules';
 import { accountUrl } from './client-updates';
+import { updatesHeld } from './client-updates/withdrawal-hold';
 import {
   sendClaimCorrectionRequestEmail,
   sendFileFromConfirmEmail,
@@ -63,6 +64,8 @@ import {
   recordApproval,
   type A1002View,
 } from './claim-checks';
+import { waitsForFirm } from './correction-hold-state';
+import { postedByDate } from './document-signing/pack-current';
 import { gprGateOf, releasedByPersonOnly, withFirm } from './firm-release';
 import { watchReleases } from './a1002-watch';
 import { closeReleaseTaskUnlessReady } from './staff-tasks/release-ready';
@@ -100,6 +103,7 @@ import {
   syncUploadTask,
   UNCHECKED_REASON_LABELS,
 } from './unchecked-uploads';
+import { syncSignatureTask } from './identity-signature-task';
 
 const roleLabel = (role: string): string =>
   DOCUMENT_ROLE_LABELS[role as ReplaceableDocumentRole] ?? role;
@@ -113,6 +117,54 @@ type Actor = {
 const UPLOAD_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png']);
 const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const OPEN_STATUSES = ['submitted', 'processing'];
+
+/**
+ * A hold blocks the filing of a GPR claim: any submission hold, or one for a
+ * correction at the law firm. Read now; the release gate asks the same two.
+ */
+async function filingHeld(claimId: string): Promise<boolean> {
+  const [row] = await db
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  return (
+    !!row &&
+    releasedByPersonOnly(row) &&
+    (!!row.submissionHold || (await waitsForFirm(claimId)))
+  );
+}
+
+/**
+ * The last run before the filing date, and the e-mail is still held: it is
+ * dropped, because its text would be wrong later. Staff see that in the
+ * history, once per date.
+ */
+async function noteFilingDateNotTold(row: ClaimRow, today: string) {
+  const next = new Date(`${today}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  if (row.fileFrom !== next.toISOString().slice(0, 10)) return;
+  const action = 'review_file_from_confirm_missed';
+  const [noted] = await db
+    .select({ id: claimWorkflowStates.id })
+    .from(claimWorkflowStates)
+    .where(
+      and(
+        eq(claimWorkflowStates.claimId, row.id),
+        sql`${claimWorkflowStates.metadata}->>'action' = ${action}`,
+        sql`${claimWorkflowStates.metadata}->>'fileFrom' = ${row.fileFrom}`
+      )
+    )
+    .limit(1);
+  if (noted) return;
+  const state = row.workflowState ?? row.status ?? 'submitted';
+  await db.insert(claimWorkflowStates).values({
+    claimId: row.id,
+    state,
+    previousState: state,
+    triggeredBy: 'system',
+    metadata: { action, fileFrom: row.fileFrom },
+  });
+}
 
 export interface ReviewCorrection {
   taskId: string;
@@ -1086,7 +1138,13 @@ export class ClaimReviewService {
     adminUserId: string,
     file: File,
     role: string
-  ): Promise<{ documentId: string; packReset: boolean }> {
+  ): Promise<{
+    documentId: string;
+    packReset: boolean;
+    held: boolean;
+    /** The firm still has the pack with the file before. */
+    kept?: 'posted' | 'ended';
+  }> {
     const row = await this.row(claimId);
     if (!isReplaceableRole(role, isSurvivorClaim(row))) {
       throw new Error('Invalid document: unknown document type');
@@ -1106,7 +1164,15 @@ export class ClaimReviewService {
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await uploadFile(s3Key, buffer, file.type);
-    const documentId = await db.transaction(async (tx: any) => {
+    const { discardPack, keptBecause, packTaken, tellOpsOfDiscard } =
+      await import('./pack-discard');
+    const { documentId, pack } = await db.transaction(async (tx: any) => {
+      const pack = await discardPack(
+        tx,
+        claimId,
+        `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`,
+        adminUserId
+      );
       const [doc] = await tx
         .insert(documents)
         .values({
@@ -1146,7 +1212,9 @@ export class ClaimReviewService {
         actorId: adminUserId,
         reason: `${roleLabel(role)} replaced by ATLAES`,
       });
-      return doc.id as string;
+      if (packTaken(pack) && resolveCaseType(row) === 'drv_refund')
+        await syncSignatureTask(tx, claimId, adminUserId);
+      return { documentId: doc.id as string, pack };
     });
     if (role === 'passport')
       void readReplacedPassport(claimId, documentId, {
@@ -1172,28 +1240,38 @@ export class ClaimReviewService {
         });
       }
     }
-    const { LawFirmService } = await import('./law-firm');
-    const { reset } = await LawFirmService.resetSubmissionPack(
-      claimId,
-      adminUserId,
-      `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`
-    );
-    return { documentId, packReset: reset };
+    await tellOpsOfDiscard(pack);
+    return {
+      documentId,
+      packReset: packTaken(pack),
+      held: pack.kind === 'held',
+      ...keptBecause(pack),
+    };
   }
 
-  /** Ops discard the firm's pack by hand (it is rebuilt on download). */
+  /**
+   * Ops discard the firm's pack by hand (it is rebuilt on download). One the
+   * firm has already: the case is held until its answer is recorded. Refused
+   * for a pack that stays on file (pack-discard.ts).
+   */
   static async resetPack(
     claimId: string,
     adminUserId: string,
     reason: string
-  ): Promise<{ reset: boolean }> {
+  ): Promise<{ reset: boolean; held: boolean }> {
     const row = await this.row(claimId);
     const { LawFirmService } = await import('./law-firm');
-    const result = await LawFirmService.resetSubmissionPack(
+    const { kept, ...result } = await LawFirmService.resetSubmissionPack(
       claimId,
       adminUserId,
       reason.trim() || 'reset by ATLAES'
     );
+    if (kept)
+      throw new Error(
+        kept === 'posted'
+          ? 'Invalid change: the application was already posted, so its pack stays on file'
+          : 'Invalid change: the case has ended and the law firm has the pack, so the pack stays on file'
+      );
     if (result.reset) {
       await db.insert(claimWorkflowStates).values({
         claimId,
@@ -1338,6 +1416,15 @@ export class ClaimReviewService {
       if (await hasIdentityWindow(row.id)) continue;
       const ctx = await ClientMessagesService.getContext(row.id);
       if (!ctx?.to) continue;
+      // Posted already, also when only staff recorded it: nothing "will be".
+      if (releasedByPersonOnly(row) && (await postedByDate([row.id])).size)
+        continue;
+      // Not marked as sent: once the withdrawal is recorded as not effective
+      // and the hold is lifted, it goes out if the date is still ahead.
+      if ((await updatesHeld(row.id)) || (await filingHeld(row.id))) {
+        await noteFilingDateNotTold(row, today);
+        continue;
+      }
       const sent = await sendFileFromConfirmEmail(ctx.to, {
         firstName: row.firstName,
         fileFrom: row.fileFrom!,

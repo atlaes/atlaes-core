@@ -147,7 +147,10 @@ async function change(
       .update(claimsTable)
       .set({ lastCustomerActivityAt: now })
       .where(eq(claimsTable.id, claimId));
-    const roundBegan = new Date(`${row.dayZero}T00:00:00Z`);
+    // The day is Berlin's: it begins up to two hours before the one in UTC.
+    const roundBegan = new Date(
+      Date.parse(`${row.dayZero}T00:00:00Z`) - 2 * 3_600_000
+    );
     if (!set.expectedDate || (await logged(roundBegan)) < DATES_LOGGED)
       await tx.insert(auditLogs).values({
         userId,

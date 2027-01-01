@@ -51,6 +51,7 @@ import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { releaseAnchor } from '@/lib/claim-tabs';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
+import { PayoutWithdrawalHold } from './PayoutWithdrawalHold';
 import { PayoutReleaseDetail } from './PayoutReleaseDetail';
 import { mayComplete, taskNoteHint } from '@/lib/payout-task-rules';
 import { useCan } from '@/contexts/AuthContext';
@@ -91,6 +92,7 @@ export const TEMPLATE_LABELS: Record<string, string> = {
   E4B: 'E4B SummitFX payment sent',
   E5: 'E5 arrival check',
   E5R: 'E5R review invitation',
+  CONT: '“You can continue with your payout”',
 };
 
 const ROUTE_LABEL = METHOD_NAMES;
@@ -1183,19 +1185,28 @@ function ReleaseRow({
           )}
         </div>
       )}
-      {r.status === 'open' && r.readiness.gated && (
+      {(r.status === 'open' || r.readiness.rematch) && r.readiness.gated && (
         <Readiness
           claimId={claimId}
           r={r}
           busy={act.isPending}
-          onMatch={(note, evidence) =>
-            act.mutate(() => matchRelease(r.releaseId, note, evidence))
+          onMatch={(note, evidence, decisionId) =>
+            act.mutate(() =>
+              matchRelease(r.releaseId, note, evidence, decisionId)
+            )
           }
           onInvite={(reason) =>
             act.mutate(() => inviteAnyway(r.releaseId, reason))
           }
         />
       )}
+      <PayoutWithdrawalHold
+        r={r}
+        busy={act.isPending}
+        onContinue={(reason) =>
+          act.mutate(() => inviteAnyway(r.releaseId, reason))
+        }
+      />
       <StaffDecisions r={r} />
       <PayoutMethodLine
         r={r}
@@ -1230,9 +1241,15 @@ function ReleaseRow({
               </li>
             ))}
           </ul>
+          {r.status === 'open' && r.readiness.decisionHold && (
+            <p className="text-xs font-medium">{r.readiness.decisionHold}</p>
+          )}
           <Button
             variant="primary"
-            disabled={act.isPending}
+            disabled={
+              act.isPending ||
+              (r.status === 'open' && !!r.readiness.decisionHold)
+            }
             onClick={() => {
               if (
                 window.confirm(
@@ -1298,7 +1315,7 @@ function StaffDecisions({ r }: { r: EscrowRelease }) {
       )}
       {inviteDecisions.map((d, i) => (
         <p key={i} className="break-words">
-          Invited anyway{' '}
+          Payout goes on{' '}
           {d.causes.includes('rejected')
             ? 'although the claim is rejected'
             : 'although the client withdrew'}
@@ -1433,8 +1450,11 @@ function PayoutMethodLine({
             use the other methods. Allowing it sends the client one e-mail that
             they can continue.
           </p>
+          {r.readiness.decisionHold && (
+            <p className="text-xs font-medium">{r.readiness.decisionHold}</p>
+          )}
           <Button
-            disabled={busy}
+            disabled={busy || !!r.readiness.decisionHold}
             onClick={() => {
               if (
                 window.confirm(
@@ -1472,12 +1492,23 @@ function Readiness({
   claimId: string;
   r: EscrowRelease;
   busy: boolean;
-  onMatch: (note: string | null, evidenceDocumentId: string | null) => void;
+  onMatch: (
+    note: string | null,
+    evidenceDocumentId: string | null,
+    decisionId: string | null
+  ) => void;
   onInvite: (reason: string) => void;
 }) {
   const x = r.readiness;
   const [note, setNote] = useState('');
   const [evidence, setEvidence] = useState('');
+  const choices = x.decisionChoices ?? [];
+  const [picked, setPicked] = useState('');
+  const belongsTo =
+    (
+      choices.find((d) => d.decisionId === picked) ??
+      choices.find((d) => d.suggested)
+    )?.decisionId ?? null;
   const needsReason = !x.matchedAt && !!(x.gap || x.heldReason);
   const claim = useQuery({
     queryKey: ['admin-claim', claimId],
@@ -1499,6 +1530,9 @@ function Readiness({
           The payout is matched, but the client gets no invitation and no
           reminders. A manager can invite the client anyway.
         </p>
+        {x.decisionHold && (
+          <p className="text-xs font-medium">{x.decisionHold}</p>
+        )}
         <ManagerOnly capability="money.approve_difference">
           <Field
             label="Why should the client be invited?"
@@ -1514,7 +1548,7 @@ function Readiness({
           </Field>
           <Button
             variant="primary"
-            disabled={busy || !note.trim()}
+            disabled={busy || !note.trim() || !!x.decisionHold}
             onClick={() => onInvite(note.trim())}
           >
             Invite anyway
@@ -1529,15 +1563,25 @@ function Readiness({
         {x.matchedBy
           ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})`
           : ''}.{' '}
-        {waitsForInvoice(r)
-          ? 'The client can open the payout; the invitation goes out once the invoice is there.'
-          : 'The client can open the payout; the invitation goes out once.'}
+        {x.uncheckedSinceMatch
+          ? 'A newer decision arrived since and waits for its check. The invitation goes out once it is verified and published with the same amount; after a rejection, with the next daily check.'
+          : waitsForInvoice(r)
+            ? 'The client can open the payout; the invitation goes out once the invoice is there.'
+            : 'The client can open the payout; the invitation goes out once.'}
       </p>
     );
   const decision =
     x.decisionAmountEur !== null ? `€${x.decisionAmountEur.toFixed(2)}` : null;
-  const text =
-    x.gap === 'decision_paid'
+  const corrected = !!x.rematch?.startsWith('The amount of');
+  // Signed for the older decision: no gap of its own, only the hold.
+  const signed = r.status === 'signed';
+  const text = x.rematch
+    ? `${x.rematch} Compare ${corrected ? 'the decision' : 'both decisions'} with the payment. The payout goes on only when a manager matches it again.${
+        x.gap === 'award_unclear'
+          ? ' First record on the decision above whether it states the additional amount or the revised total.'
+          : ''
+      }`
+    : x.gap === 'decision_paid'
       ? 'The published decision was already paid out. Upload and publish the further decision for this credit. If the credit belongs to the earlier decision after all, match by hand with a reason.'
       : x.gap === 'award_unclear'
         ? 'Record on the decision above whether it states the additional amount or the revised total.'
@@ -1554,36 +1598,78 @@ function Readiness({
       variant="primary"
       disabled={busy || (needsReason && !note.trim())}
       onClick={() => {
-        if (needsReason) onMatch(note.trim(), evidence || null);
+        if (needsReason)
+          onMatch(
+            note.trim(),
+            evidence || null,
+            choices.length > 1 ? belongsTo : null
+          );
         else if (
           window.confirm(
             'Match the latest published decision to these funds? The client is invited once.'
           )
         )
-          onMatch(null, null);
+          onMatch(null, null, null);
       }}
     >
-      Match decision to these funds
+      {x.rematch ? 'Match again' : 'Match decision to these funds'}
     </Button>
   );
   return (
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
-      <p className="font-medium">Not open to the client yet</p>
+      <p className="font-medium">
+        {x.rematch
+          ? corrected
+            ? 'Decision corrected: match the payment again'
+            : 'Newer decision: match the payment again'
+          : 'Not open to the client yet'}
+      </p>
       <p className="text-xs">{text}</p>
-      {x.managerNote && <p className="text-xs">{x.managerNote}</p>}
+      {x.managerNote && !x.rematch && (
+        <p className="text-xs">{x.managerNote}</p>
+      )}
       {canMatch && !needsReason && match}
       {canMatch && needsReason && (
         <ManagerOnly
           capability="money.approve_difference"
           text="Only a manager can approve this match."
         >
+          {choices.length > 1 && (
+            <Field
+              label="Which decision does this payment belong to?"
+              htmlFor={`match-decision-${r.releaseId}`}
+            >
+              <select
+                id={`match-decision-${r.releaseId}`}
+                value={belongsTo ?? ''}
+                onChange={(e) => setPicked(e.target.value)}
+                className={inputClass}
+              >
+                {choices.map((d, i) => (
+                  <option key={d.decisionId} value={d.decisionId}>
+                    {d.decisionDate
+                      ? `Decision of ${formatDate(d.decisionDate)}`
+                      : 'Decision without a date'}
+                    {d.amountEur === null
+                      ? ', no amount'
+                      : `, €${d.amountEur.toFixed(2)}`}
+                    {i === 0 ? ' (latest)' : ''}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field
             label={
-              x.gap === 'decision_paid'
-                ? 'Why does this credit belong to the decision that was already paid out?'
-                : x.gap
-                  ? 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
-                  : `${x.heldReason} Why do you approve this match?`
+              x.rematch
+                ? signed
+                  ? 'Why may the signed payout go on with its amount?'
+                  : 'Why may the payout go on with this amount?'
+                : x.gap === 'decision_paid'
+                  ? 'Why does this credit belong to the decision that was already paid out?'
+                  : x.gap
+                    ? 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+                    : `${x.heldReason} Why do you approve this match?`
             }
             htmlFor={`match-note-${r.releaseId}`}
           >

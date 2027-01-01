@@ -30,7 +30,11 @@ import { forbiddenMessage, type Capability } from '../../utils/staff-roles';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
 import { documents, users } from '../../drizzle/schema/shared';
-import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import {
+  claimsTable,
+  contractWithdrawals,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
   payoutReleases,
@@ -38,6 +42,7 @@ import {
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
+import { clientIsPaid, isUnsent } from '../payout-queue/unsent';
 import {
   DEADLINE_TASK_KINDS,
   payoutEmailLog,
@@ -80,11 +85,14 @@ import { RefundConfirmationService } from '../payout-flow/refund-confirmation';
 import { PayoutSummaryService } from '../payout-flow/summary';
 import { isAdditionalRefund } from '../payout-flow/additional-award';
 import { PayoutCompletionService } from '../payout-flow/completion';
+import { rematchPending } from '../payout-flow/match-hold';
 import {
   executionStage,
   holdStep,
+  REPORTED_HOLD,
   openHolds,
 } from '../payout-flow/release-holds';
+import { clientDecision, latestPublished } from '../payout-flow/decision-order';
 import { freshReviewDate, refreshReviewDate } from '../payout-flow/review-date';
 import {
   renderPayoutEmailHtml,
@@ -108,13 +116,22 @@ import {
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { payoutLinkQuery } from '../service-scope';
-import { alertEndedPayout, endedCauses } from './ended-claim';
+import { stuckEmails, syncStuckBacklog } from './stuck';
+import {
+  alertEndedPayout,
+  endedCauses,
+  stoppedByWithdrawal,
+} from './ended-claim';
 import {
   REVIEW_TEMPLATE,
   ReviewInvitationService,
   reviewInvitationKey,
 } from './review-invitation';
 import { senderIdentity } from './signers';
+import {
+  arrivedAfterMatch,
+  newerUncheckedDecision,
+} from '../unchecked-decisions';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -193,6 +210,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   confirmation_pending: 'Publish the payment confirmation',
   summary_pending: 'Payment summary not saved',
   award_mismatch: 'Decision and payment do not match',
+  newer_unchecked: 'Newer decision to check: the invitation waits for it',
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
   transfer_over_limit: 'Transfer refused: over the law firm’s daily limit',
@@ -203,6 +221,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   return_to_sender: 'Paid twice by the sender: give the money back',
   fee_owed_back:
     'Fee was already transferred: correct the invoice / return the fee',
+  email_stuck: 'Payout e-mail may not have reached the client',
 };
 
 /**
@@ -223,6 +242,7 @@ export function taskCapability(
 
 /** Shown in the platform only; no staff e-mail when they open. */
 const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
+  'email_stuck',
   'invite_payout_customer',
   'confirmation_failed',
   'bank_change_hold',
@@ -241,6 +261,7 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   'confirmation_pending',
   'summary_pending',
   'bank_change_hold',
+  'newer_unchecked',
   // GPR only, see retireStateTasks.
   'no_signature',
   ...REFUND_TASK_KINDS,
@@ -317,14 +338,16 @@ export class PayoutEmailService {
     claimId: string,
     now: Date = new Date(),
     /** The daily check: review invitations go out together, after it. */
-    daily = false
+    daily = false,
+    /** Only the staff tasks: nothing is sent to the client now. */
+    tasksOnly = false
   ): Promise<PlannedAction[]> {
-    await PayoutCompletionService.sync(claimId, now);
+    if (!tasksOnly) await PayoutCompletionService.sync(claimId, now);
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
       // Every other run follows something a person did: not older any more.
-      if (!daily && snap.plan.older) {
+      if (!daily && !tasksOnly && snap.plan.older) {
         await noteAction(claimId);
         snap.plan.older = null;
       }
@@ -337,13 +360,14 @@ export class PayoutEmailService {
       if (
         !stopped &&
         !held &&
+        !tasksOnly &&
         snap.decision &&
         aboutToInvite(snap.plan) &&
         (await refreshReviewDate(snap.decision, snap.plan.today))
       )
         snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan).filter(
-        (a) => !(held && a.kind === 'email')
+        (a) => !((held || tasksOnly) && a.kind === 'email')
       );
       await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
@@ -404,7 +428,7 @@ export class PayoutEmailService {
           });
         }
       }
-      if (!daily) await ReviewInvitationService.run(claimId, now);
+      if (!daily && !tasksOnly) await ReviewInvitationService.run(claimId, now);
       // After the invitation, and after the alerts it depends on.
       for (const a of thanks)
         if (
@@ -412,7 +436,7 @@ export class PayoutEmailService {
           (await ReviewInvitationService.thankInstead(claimId, now))
         )
           await this.sendEmail(snap, a);
-      await RefundConfirmationService.sync(claimId, now);
+      if (!tasksOnly) await RefundConfirmationService.sync(claimId, now);
       // Alerts this run ended, escalated or described anew.
       await StaffTaskSources.payoutAlertsChanged(db, claimId);
       return actions;
@@ -488,6 +512,19 @@ export class PayoutEmailService {
       );
       return 0;
     });
+    try {
+      for (const { claim, ...stuck } of await stuckEmails(now))
+        if (
+          await this.openTask(
+            { claim, managerEmail: null },
+            { task: 'email_stuck', urgent: false, ...stuck }
+          )
+        )
+          tasks += 1;
+      await syncStuckBacklog(db, now);
+    } catch (error) {
+      logger.error('Payout e-mails: stuck check failed', toErrorMeta(error));
+    }
     return { cases: ids.length, emails, tasks };
   }
 
@@ -611,9 +648,20 @@ export class PayoutEmailService {
           notInArray(claimCase.status, ['draft', 'rejected', 'completed'])
         )
       );
+    // Our share can wait although the client confirmed the receipt.
+    const withdrawn = await db
+      .selectDistinct({ claimId: payoutLines.claimId })
+      .from(payoutLines)
+      .innerJoin(
+        contractWithdrawals,
+        eq(contractWithdrawals.claimId, payoutLines.claimId)
+      )
+      .where(eq(payoutLines.status, 'open'));
     return [
       ...new Set<string>(
-        [...fromDecisions, ...fromReleases, ...noted].map((r) => r.claimId)
+        [...fromDecisions, ...fromReleases, ...noted, ...withdrawn].map(
+          (r) => r.claimId
+        )
       ),
     ];
   }
@@ -652,7 +700,10 @@ export class PayoutEmailService {
       .from(payoutDecisions)
       .where(eq(payoutDecisions.claimId, claimId))
       .orderBy(desc(payoutDecisions.createdAt));
-    const published = decisions.find((d) => d.publishedAt) ?? null;
+    const gated = readinessGated(claim);
+    const latest = gated
+      ? latestPublished(decisions)
+      : (decisions.find((d) => d.publishedAt) ?? null);
     const pendingUpload = decisions.some(
       (d) => !d.publishedAt && d.source === 'client_upload'
     );
@@ -666,6 +717,7 @@ export class PayoutEmailService {
       .from(payoutReleases)
       .where(eq(payoutReleases.claimId, claimId))
       .orderBy(asc(payoutReleases.createdAt));
+    const published = gated ? clientDecision(decisions, releases) : latest;
     const lineRows = releases.length
       ? await db
           .select()
@@ -703,30 +755,53 @@ export class PayoutEmailService {
       if (problems.length) figures.set(r.id, problems);
     }
 
-    const gated = readinessGated(claim);
+    const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
+    // Opened when the decision came in; then it needs no second task.
+    const uploadTasks = new Set(
+      unchecked
+        ? (
+            await db
+              .select({ key: payoutTasks.dedupeKey })
+              .from(payoutTasks)
+              .where(
+                and(
+                  eq(payoutTasks.claimId, claimId),
+                  eq(payoutTasks.kind, 'decision_upload'),
+                  eq(payoutTasks.status, 'open')
+                )
+              )
+          ).map((t: { key: string }) => t.key)
+        : []
+    );
     const closures = await OpsSettingsService.closures();
     const days = await OpsSettingsService.refundDocuments();
-    const refundTasks =
-      gated && !['draft', 'rejected'].includes(claim.status ?? '')
-        ? refundItems(
-            refundCase({
-              claimId,
-              today,
-              closures,
-              days,
-              decision: published,
-              releases,
-              status: claim.status,
-              fundsReceivedAt: cc?.fundsReceivedAt ?? null,
-              decisionReceivedAt: cc?.decisionReceivedAt ?? null,
-            })
-          ).flatMap((item) => {
-            const task = refundTask(item, caseReference(claim), days);
-            return task
-              ? [{ key: item.key, releaseId: item.releaseId, ...task }]
-              : [];
+    const refundTasks = gated
+      ? refundItems(
+          refundCase({
+            claimId,
+            today,
+            closures,
+            days,
+            decision: latest,
+            releases,
+            status: claim.status,
+            fundsReceivedAt: cc?.fundsReceivedAt ?? null,
+            decisionReceivedAt: cc?.decisionReceivedAt ?? null,
+            uncheckedNewer: !!unchecked,
           })
-        : [];
+        ).flatMap((item) => {
+          // Of these only a payout that is held for a manager.
+          if (
+            ['draft', 'rejected'].includes(claim.status ?? '') &&
+            !item.rematch
+          )
+            return [];
+          const task = refundTask(item, caseReference(claim), days);
+          return task
+            ? [{ key: item.key, releaseId: item.releaseId, ...task }]
+            : [];
+        })
+      : [];
     const confirmations = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
     );
@@ -765,7 +840,14 @@ export class PayoutEmailService {
         // A reopened payout starts the reminders again.
         invitedOn: berlinDate(r.reopenedAt ?? r.invitedAt),
         signable: !!(claim.lawFirmRef && atlaesIban) && calculated(r),
-        matched: !!r.matchedAt,
+        matched: !!r.matchedAt && !rematchPending(r),
+        uncheckedSinceMatch: arrivedAfterMatch(unchecked, r.matchedAt),
+        uncheckedTask:
+          !!unchecked &&
+          !uploadTasks.has(`decision_upload:${unchecked.id}`) &&
+          arrivedAfterMatch(unchecked, r.matchedAt)
+            ? todayBerlin(unchecked.recordedAt)
+            : null,
         decisionId: r.decisionId,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),
@@ -808,6 +890,7 @@ export class PayoutEmailService {
                 )
               ),
               since: todayBerlin(hold.placedAt),
+              reported: hold.reason === REPORTED_HOLD,
             }
           : r.heldAt
             ? // A returned payment has its own task (returned-payments.ts).
@@ -830,6 +913,25 @@ export class PayoutEmailService {
           const causes = await endedCauses(claim, r.id);
           if (causes.length) portalStopped.push({ releaseId: r.id, causes });
         }
+
+    // The law firm's own payments (SEPA, SWIFT, funding of the conversion,
+    // and our share, also once the client is paid).
+    const linesOf = (id: string) =>
+      lineRows.filter((l) => l.payoutReleaseId === id);
+    const stopped = await stoppedByWithdrawal(
+      releases.filter(
+        (r) =>
+          r.status === 'signed' &&
+          !portalStopped.some((p) => p.releaseId === r.id) &&
+          isUnsent(r, linesOf(r.id))
+      )
+    );
+    const withdrawnSigned = releases
+      .filter((r) => stopped.has(r.id))
+      .map((r) => ({
+        releaseId: r.id,
+        clientPaid: clientIsPaid(r, linesOf(r.id)),
+      }));
 
     const contactPaused = isContactPaused(claim, today);
     const signingPaused = await OpsSettingsService.signingPaused();
@@ -879,6 +981,11 @@ export class PayoutEmailService {
         unchecked: internal
           ? { id: internal.id, formal: formalDeadline(internal, today) }
           : null,
+        // The open payout stays with an older one; this deadline runs too.
+        later:
+          latest && latest.id !== published?.id && !latest.reviewOutcome
+            ? { id: latest.id, formal: formalDeadline(latest, today) }
+            : null,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
         signingPaused: signingPaused || ended.length > 0,
@@ -892,6 +999,7 @@ export class PayoutEmailService {
         gated,
         dispatchByPortal,
         portalStopped,
+        withdrawnSigned,
         closed:
           claim.status === 'rejected' ||
           (claim.status === 'completed' &&

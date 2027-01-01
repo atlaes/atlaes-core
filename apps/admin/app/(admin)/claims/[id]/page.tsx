@@ -91,6 +91,7 @@ import { BavRecipientEditor, SubmissionHoldBanner, WithdrawalBanner } from '@/co
 import { ClosedCaseBanner } from '@/components/ClosedCaseBanner';
 import { ClosedCaseLock, ClosedCaseProvider } from '@/components/ClosedCaseLock';
 import { closedCaseBlock } from '@/lib/closed-case-controls';
+import { statusBlock } from '@/lib/claim-status-rules';
 import { useCan } from '@/contexts/AuthContext';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
 import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
@@ -255,7 +256,8 @@ function TimelineList({ items }: { items: TimelineItem[] }) {
 export default function ClaimDetailPage() {
   const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
-  const manager = useCan()('closed_cases.manage');
+  const can = useCan();
+  const manager = can('closed_cases.manage');
 
   const [pendingStatus, setPendingStatus] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState('');
@@ -377,6 +379,7 @@ export default function ClaimDetailPage() {
           review_file_from_set: meta.fileFrom ? `Earliest filing date set to ${formatDate(meta.fileFrom)}` : 'Earliest filing date removed',
           review_document_replaced: `Document replaced${meta.fileName ? `: ${meta.fileName}` : ''}`,
           review_file_from_confirm_sent: '“Anything changed?” e-mail sent before the filing date',
+          review_file_from_confirm_missed: `Client not told the filing date${meta.fileFrom ? ` ${formatDate(meta.fileFrom)}` : ''}: the claim was on hold until the day before`,
           firm_pack_reset: 'Firm pack discarded (rebuilt on the next download)',
         } as Record<string, string>)[meta.action] ?? meta.action.replace(/_/g, ' ');
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title, body: meta.note ?? null, actor: entry.triggeredBy };
@@ -481,7 +484,7 @@ export default function ClaimDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             {isDrv && <ViewAsCustomerButton claimId={claim.id} />}
             {nextStatuses.filter((s) => !(isDrv && s === 'rejected')).map((s) => (
-              <Button key={s} disabled={!!blockedStatus} title={blockedStatus ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
+              <Button key={s} disabled={!!(blockedStatus ?? statusBlock(claim.caseType, s, can('claims.decide')))} title={blockedStatus ?? statusBlock(claim.caseType, s, can('claims.decide')) ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
                 {s === 'processing' ? 'Move to processing' : s === 'completed' ? 'Mark completed' : 'Reject'}
               </Button>
             ))}
@@ -920,7 +923,7 @@ export default function ClaimDetailPage() {
             {isDrv && (
               <DeregistrationSurchargeCard
                 claimId={claim.id}
-                wrap={(body) => <Section title="Deregistration surcharge"><ClosedCaseLock control="surcharge" note>{body}</ClosedCaseLock></Section>}
+                wrap={(body) => <Section id="deregistration-surcharge" title="Deregistration surcharge"><ClosedCaseLock control="surcharge" note>{body}</ClosedCaseLock></Section>}
               />
             )}
 

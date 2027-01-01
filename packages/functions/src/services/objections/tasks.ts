@@ -1,7 +1,10 @@
 /**
  * Staff tasks of an objection. They follow the record and close with it:
  *
- *   objection_update:<objection>:<message>  a draft for the client waits
+ *   objection_update:<objection>:<message>  a draft for the client waits;
+ *                                           closed while an undecided
+ *                                           withdrawal holds the message,
+ *                                           see drv-rejections/held-message
  *   objection_review:<objection>            the one six-month review
  *                                           (type `senior_review`, as for
  *                                           every other claim)
@@ -21,11 +24,16 @@ import {
   drvRejections,
   type DrvRejectionRow,
 } from '../../drizzle/schema/drv-rejections';
-import { staffTasks } from '../../drizzle/schema/staff-tasks';
+import {
+  staffTasks,
+  type StaffTaskRow,
+} from '../../drizzle/schema/staff-tasks';
+import { db } from '../../utils/db';
 import { taskDueDate } from '../../utils/staff-tasks';
 import { reviewDay } from '../../utils/objections';
-import { claimCase } from '../client-updates/case-columns';
+import { claimCase, isClosedCase } from '../client-updates/case-columns';
 import { formatLongDate } from '../client-updates/schedule';
+import { updatesHeld } from '../client-updates/withdrawal-hold';
 import { clientServiceOwner } from '../office-calls/client-proposal';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -35,6 +43,7 @@ import {
   insertTask,
   lockTask,
   openForSource,
+  setReopened,
   updateFacts,
   type Executor,
 } from '../staff-tasks/store';
@@ -45,6 +54,8 @@ const SYSTEM: By = { actorId: null, reason: 'Checked again' };
 
 export const reviewKey = (id: string) => `objection_review:${id}`;
 export const decidedKey = (id: string) => `objection_decided:${id}`;
+const ON_HOLD = 'On hold: the client withdrew from the contract';
+const HOLD_OVER = 'The withdrawal no longer holds the message';
 const updatePrefix = (id: string) => `objection_update:${id}:`;
 
 /** Locked with its rejection, the rejection first. */
@@ -105,6 +116,16 @@ async function syncUpdateTask(
     await closeForSource(tx, { dedupeKeys: open.map((t) => t.key) }, by);
     return;
   }
+  // It cannot be sent now. The task of the withdrawal says what to do.
+  if (await updatesHeld(r.claimId!, tx)) {
+    await closeForSource(
+      tx,
+      { dedupeKeys: open.map((t) => t.key) },
+      { actorId: by.actorId, reason: ON_HOLD },
+      'cancelled'
+    );
+    return;
+  }
   // Written again before it was sent: the same piece of work.
   if (open.length) return;
   const [row] = await tx
@@ -116,6 +137,29 @@ async function syncUpdateTask(
   const today = todayBerlin();
   const first = draft.kind === 'objection_submitted';
   const due = !first && row.nextClientUpdateDue;
+  const dueDate =
+    due && due > today
+      ? due
+      : taskDueDate('customer_update', today, closures, 0);
+  const dedupeKey = `${updatePrefix(o.id)}${draft.id}`;
+  const [held]: StaffTaskRow[] = await tx
+    .select()
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.dedupeKey, dedupeKey),
+        eq(staffTasks.closeReason, ON_HOLD)
+      )
+    )
+    .for('update');
+  if (held) {
+    if (!isClosedCase(row))
+      await setReopened(tx, held, by.actorId, HOLD_OVER, {
+        dueDate,
+        receivedAt: new Date(),
+      });
+    return;
+  }
   await insertTask(tx, {
     claimId: r.claimId,
     type: 'customer_update',
@@ -125,12 +169,9 @@ async function syncUpdateTask(
     detail:
       'The draft is under “DRV rejection” on the claim. Nothing is sent until you send it.',
     ownerId: await clientServiceOwner(tx, row, by.actorId),
-    dueDate:
-      due && due > today
-        ? due
-        : taskDueDate('customer_update', today, closures, 0),
+    dueDate,
     source: { type: 'drv_objection', id: o.id },
-    dedupeKey: `${updatePrefix(o.id)}${draft.id}`,
+    dedupeKey,
     createdBy: by.actorId,
     rule: 'drv_objection',
   });
@@ -228,6 +269,37 @@ export async function syncObjectionTasks(
     if (task && task.claimId !== r.claimId)
       await updateFacts(tx, task, by.actorId, { claimId: r.claimId });
   }
+}
+
+/**
+ * A withdrawal arrived or its hold ended: "check and send" closes, or opens
+ * again. Nothing to do for an objection that is not pending.
+ */
+export async function syncHeldUpdateTasks(
+  claimId: string,
+  actorId: string | null
+): Promise<void> {
+  const held = await updatesHeld(claimId);
+  const concerned: { id: string | null }[] = await db
+    .selectDistinct({ id: staffTasks.sourceId })
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.claimId, claimId),
+        eq(staffTasks.sourceType, 'drv_objection'),
+        like(staffTasks.dedupeKey, 'objection_update:%'),
+        held
+          ? eq(staffTasks.status, 'open')
+          : eq(staffTasks.closeReason, ON_HOLD)
+      )
+    );
+  for (const { id } of concerned)
+    if (id)
+      await refreshObjection(
+        db,
+        { id },
+        { actorId, reason: held ? ON_HOLD : HOLD_OVER }
+      );
 }
 
 /** The daily check, and after a message to the client was written or sent. */

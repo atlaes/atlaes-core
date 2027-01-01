@@ -30,10 +30,13 @@ export const DELETION_REASONS: Record<string, string> = {
   period_changed: 'The period changed since the approval',
   records_kept: 'Records that are still kept would go with it',
   set_aside:
-    'A manager set it aside in this run, in one that is still open, or later',
+    'A manager set it aside in this run, in one that was open when this run was prepared, or later',
+  set_aside_before:
+    'A manager set it aside before this run, and it was not confirmed separately',
   reference_kept: 'Another record that is kept still refers to it',
   other_claim: 'A record of another claim would go with it',
   shared_kept: 'What another claim still uses was kept',
+  shared_gone: 'Something was kept at first and is deleted since',
   notice_missing: 'The client was not told about the deletion yet',
   notice_waiting: 'The date named to the client is not reached yet',
   notice_failed: 'The notice to the client did not arrive: a person decides',

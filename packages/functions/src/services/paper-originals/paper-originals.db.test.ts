@@ -30,7 +30,11 @@ import {
   users,
 } from '../../drizzle/schema/shared';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
-import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
+import {
+  claimDocuments,
+  claimsTable,
+  contractWithdrawals,
+} from '../../drizzle/schema/claims';
 import { identityCorrections } from '../../drizzle/schema/identity-corrections';
 import {
   paperOriginalEvents,
@@ -62,6 +66,7 @@ import correctionHolds from '../../routes/correction-holds-admin';
 import identityRoutes from '../../routes/identity-corrections-admin';
 import { ClientDetailsService } from '../client-details-admin';
 import { DrvPackDataService } from '../drv-pack-data-admin';
+import { CorrectionHoldsService } from '../correction-holds';
 import { runPaperOriginalsDaily } from './daily';
 import { openSignatureTasks } from './exits';
 import { openRequestTasks, resetStalePacks } from './index';
@@ -629,6 +634,30 @@ describe('postal receipt e-mail', () => {
     ).toHaveLength(1);
   });
 
+  it('waits while a contract withdrawal is undecided', async () => {
+    await switchOn({ receiptMailFrom: today });
+    const id = await makeClaim();
+    mailWorks = false;
+    await receipt(id);
+    mailWorks = true;
+    await db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId: (await claimOf(id)).userId!,
+      policyVersion: 'test',
+      declarationText: 'I withdraw from the contract.',
+      applicationAlreadySubmitted: false,
+    });
+    await sendDueReceiptMails();
+    expect(mails).toHaveLength(0);
+    expect((await rowOf(id)).receiptMailAttempts).toBe(1);
+    await db
+      .update(contractWithdrawals)
+      .set({ notEffectiveAt: new Date() })
+      .where(eq(contractWithdrawals.claimId, id));
+    await sendDueReceiptMails();
+    expect(mails).toHaveLength(1);
+  });
+
   it('a retry waits while a problem is open, then goes out once', async () => {
     await switchOn({ receiptMailFrom: today });
     const id = await makeClaim();
@@ -702,6 +731,19 @@ describe('each paper on its own', () => {
 
 const replacePack = (id: string) =>
   LawFirmService.resetSubmissionPack(id, manager.id, 'Details changed');
+/** The firm had the pack, so the case is held: answered and given back. */
+async function givenBack(id: string) {
+  const staff = { id: manager.id, role: 'manager' } as never;
+  const holdId = (await CorrectionHoldsService.state(id, staff)).open!.id;
+  await CorrectionHoldsService.answer(
+    id,
+    { holdId, answer: 'not_posted', copiesSetAside: true, note: 'By phone' },
+    staff
+  );
+  await passChecks(id, manager.id);
+  await ClaimReviewService.approve(id, manager.id);
+  await CorrectionHoldsService.resume(id, { holdId }, staff);
+}
 
 describe('a decision is for its office and details', () => {
   beforeEach(() => switchOn());
@@ -732,6 +774,7 @@ describe('a decision is for its office and details', () => {
     // The pack with the online signature can no longer go out.
     expect((await post(id)).status).toBe(400);
     await replacePack(id);
+    await givenBack(id);
     await download(id);
     expect((await claimOf(id)).submissionPackManifest).toMatchObject({
       paperOriginals: true,
@@ -773,6 +816,7 @@ describe('a decision is for its office and details', () => {
     if (now.office === office) expect(now.decision.lapsed).toEqual([]);
     expect(now.needed).toBe(true);
     await replacePack(id);
+    await givenBack(id);
     expect((await download(id)).status).toBe(200);
     expect((await claimOf(id)).submissionPackManifest).toMatchObject({
       paperOriginals: true,
@@ -806,6 +850,7 @@ describe('a decision is for its office and details', () => {
     expect((await post(id)).status).toBe(400);
     await decide(id, false);
     expect(await open()).toHaveLength(0);
+    await givenBack(id);
     expect((await download(id)).status).toBe(200);
     expect((await post(id)).status).toBe(200);
   });
@@ -961,6 +1006,7 @@ describe('a decision is for its office and details', () => {
     expect((await claimOf(id)).submissionPackS3Key).not.toBeNull();
     await day(null);
     await replacePack(id);
+    await givenBack(id);
     expect((await download(id)).status).toBe(200);
     expect((await claimOf(id)).submissionPackManifest).not.toHaveProperty(
       'paperOriginals'
@@ -1144,7 +1190,9 @@ describe('after a correction', () => {
       expect(task).toMatchObject({ status: 'open' });
       const refused = await download(c.id);
       expect(refused.status).toBe(400);
-      expect(refused.body.error).toMatch(/has to sign papers/);
+      expect(refused.body.error).toMatch(
+        when === 'after' ? /Versand gesperrt/ : /has to sign papers/
+      );
       expect((await claimOf(c.id)).submissionPackS3Key).toBeNull();
       expect((await post(c.id)).status).toBe(400);
       if (key)
@@ -1154,6 +1202,7 @@ describe('after a correction', () => {
       // The scans open it again.
       await scan(c.id);
       expect((await signatureTasks(c.id))[0].status).toBe('done');
+      if (when === 'after') await givenBack(c.id);
       expect((await download(c.id)).status).toBe(200);
       expect((await post(c.id)).status).toBe(200);
     }
@@ -1175,6 +1224,7 @@ describe('after a correction', () => {
     // The number is another one: staff replace the pack.
     expect((await download(c.id)).status).toBe(400);
     await replacePack(c.id);
+    await givenBack(c.id);
     expect((await download(c.id)).status).toBe(200);
   });
 
@@ -1220,6 +1270,7 @@ describe('after a correction', () => {
     expect((await download(c.id)).status).toBe(400);
     expect((await post(c.id)).status).toBe(400);
     await replacePack(c.id);
+    await givenBack(c.id);
     expect((await download(c.id)).status).toBe(200);
     expect((await post(c.id)).status).toBe(400);
     expect((await got(c.id, 'payment')).status).toBe(200);

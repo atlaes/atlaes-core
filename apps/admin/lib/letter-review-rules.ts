@@ -144,6 +144,14 @@ export function readingHints(
 
 // ------------------------------------------------------------------ states
 
+/** Not read so far, and the platform has a try left. */
+export const readAgainLater = (
+  review: Pick<LetterReview, 'translation' | 'pages'>
+): boolean =>
+  review.translation.status === 'waiting' &&
+  !!review.translation.error &&
+  !review.pages.length;
+
 /** The state of the translation and of the check, for the banner. */
 export function originalNotice(
   review: Pick<LetterReview, 'translation' | 'original' | 'pages'>
@@ -167,6 +175,15 @@ export function originalNotice(
       text: 'Part of the letter cannot be read. Ask the client for a legible copy.',
     };
   const unread = !review.pages.length;
+  if (readAgainLater(review))
+    return {
+      tone: 'wait',
+      text: `The platform could not read this letter yet and tries again by itself. ${
+        t.checkRequired
+          ? 'A German reader can check the original now; the letter cannot be closed before.'
+          : 'Read the original.'
+      }`,
+    };
   if (t.status === 'waiting' || t.status === 'running')
     return {
       tone: 'wait',
