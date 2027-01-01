@@ -7,8 +7,6 @@
  */
 
 import { Hono } from 'hono';
-import { zValidator } from '@hono/zod-validator';
-import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { requireCapability, requireRole } from '../middleware/roles';
 import { moveCheck, openOlderTasks } from '../services/move-check';
@@ -35,25 +33,23 @@ router.get('/', async (c) => {
   }
 });
 
-router.post(
-  '/tasks',
-  requireCapability('tasks.manage'),
-  zValidator('json', z.object({ confirm: z.literal(true) })),
-  async (c) => {
-    try {
-      const result = await openOlderTasks(c.get('user').id);
-      return c.json({ success: true, ...result });
-    } catch (error) {
-      logger.error('Tasks after the update not opened', toErrorMeta(error));
-      return c.json(
-        {
-          success: false,
-          error: 'Not all tasks could be opened. You can start it again.',
-        },
-        500
-      );
-    }
+router.post('/tasks', requireCapability('tasks.manage'), async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (body?.confirm !== true)
+    return c.json({ success: false, error: 'Confirm it first' }, 400);
+  try {
+    const result = await openOlderTasks(c.get('user').id);
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    logger.error('Tasks after the update not opened', toErrorMeta(error));
+    return c.json(
+      {
+        success: false,
+        error: 'Not all tasks could be opened. You can start it again.',
+      },
+      500
+    );
   }
-);
+});
 
 export default router;

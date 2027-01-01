@@ -1,0 +1,160 @@
+/**
+ * The texts and order of the page "After the update", apart from React.
+ * Tested in packages/functions/src/utils/move-check-rules.test.ts, so import
+ * types only.
+ */
+import type { MoveKind, MoveLine } from './move-check-api';
+
+export const MOVE_KINDS: Record<MoveKind, string> = {
+  updates: 'Client updates',
+  requests: 'Requests to clients and uploads',
+  intake: 'Unfinished applications',
+  law_firm: 'Law firm',
+  payouts: 'Payouts',
+  settings: 'Saved settings',
+  tasks: 'Staff tasks',
+};
+
+interface LineText {
+  label: string;
+  /** What to do, or what happens by itself. */
+  hint: string;
+}
+
+export const MOVE_LINES: Record<string, LineText> = {
+  update_drafts: {
+    label: 'Drafts waiting to be sent',
+    hint: 'They keep the text they had, also changes by staff. Send or dismiss them on the claim.',
+  },
+  update_drafts_incomplete: {
+    label: 'Drafts that cannot be sent as they are',
+    hint: 'Open the claim and complete or dismiss the draft.',
+  },
+  requests_open: {
+    label: 'Requests the client has not answered',
+    hint: 'The link in the old e-mail still works. Nothing to do.',
+  },
+  requests_unreadable: {
+    label: 'Requests taken over only in part',
+    hint: 'Something in the old request could not be read. Check its text and date on the claim.',
+  },
+  requests_lost: {
+    label: 'Requests not taken over',
+    hint: 'The client still has an old request that the platform does not show any more. Ask again on the claim.',
+  },
+  uploads_waiting: {
+    label: 'Uploads waiting for a check',
+    hint: 'Check them on the claim.',
+  },
+  checks_waiting: {
+    label: 'Claims waiting for the ATLAES check',
+    hint: 'Check them on the claim.',
+  },
+  intake_unfinished: {
+    label: 'Applications the client has not finished',
+    hint: 'They go on in the old order of steps, with everything saved. Nothing to do.',
+  },
+  with_firm: {
+    label: 'With the law firm and not posted',
+    hint: 'The firm can download and post them as before, unless a line below names the claim.',
+  },
+  a1002_date_missing: {
+    label: 'No certification date for the A1002',
+    hint: 'Read the date on the form and enter it in the ATLAES check. A claim cannot be released without it.',
+  },
+  application_by_hand: {
+    label: 'Turkish citizens in Türkiye: application by hand',
+    hint: 'They apply on another form than the V0901. Until it is recorded, the firm cannot download a new pack.',
+  },
+  payouts_invited: {
+    label: 'Clients invited to sign',
+    hint: 'The reminders keep their old dates. Nothing to do.',
+  },
+  payouts_signed: {
+    label: 'Signed, not paid by the law firm yet',
+    hint: 'The signed instruction stays valid. Compare the account on the payout with the payout accounts in the settings.',
+  },
+  payouts_without_invoice: {
+    label: 'Matched, but without an invoice',
+    hint: 'The platform does not create these invoices by itself, because the client would then be invited by e-mail. Create the invoice on the claim when the client may be invited.',
+  },
+  payouts_held: {
+    label: 'Funds held because of a difference',
+    hint: 'A manager decides on the claim whether they belong to the decision.',
+  },
+  decisions_unpublished: {
+    label: 'Decisions entered but not published',
+    hint: 'Check the objection deadline first, then publish the decision on the claim.',
+  },
+  money_unassigned: {
+    label: 'Money received without a claim',
+    hint: 'Assign it under Funds received. Check first whether it was recorded by hand.',
+  },
+  payout_accounts: {
+    label: 'Payout accounts to enter or confirm',
+    hint: 'Under Settings → Payout accounts. Without a confirmed account no transfer to it is prepared.',
+  },
+  settings_unused: {
+    label: 'Saved settings that are not used',
+    hint: 'Open the setting and save it again.',
+  },
+  tasks_missing: {
+    label: 'Open work without a staff task',
+    hint: 'The button at the top opens the tasks.',
+  },
+};
+
+export const lineText = (line: MoveLine): LineText =>
+  MOVE_LINES[line.key] ?? { label: line.key, hint: '' };
+
+/** Needs a person, and there is one. */
+export const needsPerson = (line: MoveLine): boolean =>
+  line.action && line.count > 0;
+
+/** The lines by kind, in the order of the page; kinds without lines left out. */
+export const byKind = (
+  lines: MoveLine[]
+): { kind: MoveKind; label: string; lines: MoveLine[] }[] =>
+  (Object.keys(MOVE_KINDS) as MoveKind[])
+    .map((kind) => ({
+      kind,
+      label: MOVE_KINDS[kind],
+      lines: lines.filter((l) => l.kind === kind),
+    }))
+    .filter((k) => k.lines.length > 0);
+
+export const moveSummary = (lines: MoveLine[]): string => {
+  const n = lines.filter(needsPerson).length;
+  return n === 0
+    ? 'Nothing needs a person.'
+    : n === 1
+      ? 'One line below needs a person.'
+      : `${n} lines below need a person.`;
+};
+
+/** A task is opened for each of these. */
+const WITH_TASKS = [
+  'tasks_missing',
+  'a1002_date_missing',
+  'application_by_hand',
+];
+export const CONFIRM_TASKS =
+  'Open staff tasks for all work from before the update? Your team sees them at once under My Work. No client and no law firm gets an e-mail.';
+export const canOpenTasks = (lines: MoveLine[]): boolean =>
+  lines.some((l) => WITH_TASKS.includes(l.key) && l.count > 0);
+
+export const tasksResult = (r: {
+  opened: number;
+  stillMissing: number;
+}): string =>
+  [
+    r.opened === 0
+      ? 'No new tasks: all of them are open already.'
+      : r.opened === 1
+        ? 'One task was opened.'
+        : `${r.opened} tasks were opened.`,
+    r.stillMissing > 0 &&
+      `${r.stillMissing} could not be opened. Tell the developers.`,
+  ]
+    .filter(Boolean)
+    .join(' ');

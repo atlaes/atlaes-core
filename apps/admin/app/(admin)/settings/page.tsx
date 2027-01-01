@@ -58,6 +58,7 @@ import { SurvivorPacksSettingsCard } from '@/components/SurvivorPacksSettingsCar
 import { ManualApplicationSettingsCard } from '@/components/ManualApplicationSettingsCard';
 import { RefilingSettingsCard } from '@/components/RefilingSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
+import { AfterUpdateCard } from '@/components/AfterUpdateCard';
 import { CustomerViewLog } from '@/components/CustomerView';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
@@ -122,6 +123,7 @@ function SettingsContent() {
         <OtherRefundsSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
+        <AfterUpdateCard />
         <CustomerViewLog />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">
           <h2 className="text-base font-semibold text-gray-900">
