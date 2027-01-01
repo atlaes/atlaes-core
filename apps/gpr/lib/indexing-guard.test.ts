@@ -18,11 +18,15 @@ const TEST_HOST = 'new.germanypensionrefund.com';
 let dir: string;
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), 'gpr-indexing-'));
-  // Answers by the last argument, the address.
+  // Answers by the last argument, the address. The first FAKE_BAD_TRIES
+  // tries get no answer, or the page without what the check looks for.
   writeFileSync(
     join(dir, 'curl'),
     `#!/usr/bin/env bash
-[ -n "$FAKE_DOWN" ] && exit 22
+if [ "$(wc -l < "$FAKE_SLEEPS")" -lt "\${FAKE_BAD_TRIES:-0}" ]; then
+  [ -n "$FAKE_STALE_HEADERS" ] || exit 22
+  FAKE_HEADERS=$FAKE_STALE_HEADERS
+fi
 case "\${@: -1}" in
   */robots.txt) printf '%s' "$FAKE_ROBOTS" ;;
   */sitemap.xml) printf '%s' "$FAKE_SITEMAP" ;;
@@ -31,15 +35,28 @@ esac
 `,
     { mode: 0o755 }
   );
+  // Notes the wait instead of waiting.
+  writeFileSync(
+    join(dir, 'sleep'),
+    '#!/usr/bin/env bash\necho "$1" >> "$FAKE_SLEEPS"\n',
+    { mode: 0o755 }
+  );
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function run(mode: string, env: Record<string, string>) {
+  const sleeps = join(dir, 'sleeps');
+  writeFileSync(sleeps, '');
   const r = spawnSync('bash', [join(root, 'scripts/gpr-indexing.sh'), mode], {
     encoding: 'utf8',
-    env: { PATH: `${dir}:${process.env.PATH}`, ...env } as NodeJS.ProcessEnv,
+    env: {
+      PATH: `${dir}:${process.env.PATH}`,
+      FAKE_SLEEPS: sleeps,
+      ...env,
+    } as NodeJS.ProcessEnv,
   });
-  return { ok: r.status === 0, out: r.stdout + r.stderr };
+  const waits = readFileSync(sleeps, 'utf8').split('\n').filter(Boolean);
+  return { ok: r.status === 0, out: r.stdout + r.stderr, waits };
 }
 
 describe('before the deploy', () => {
@@ -55,13 +72,13 @@ describe('before the deploy', () => {
   it('accepts the launch step: public host and indexing together', () => {
     expect(
       run('config', { GPR_HOST: PUBLIC_HOST, GPR_ALLOW_INDEXING: 'true' })
-    ).toEqual({ ok: true, out: '' });
+    ).toEqual({ ok: true, out: '', waits: [] });
   });
 
   it('accepts the test phase', () => {
     expect(
       run('config', { GPR_HOST: TEST_HOST, GPR_ALLOW_INDEXING: '' })
-    ).toEqual({ ok: true, out: '' });
+    ).toEqual({ ok: true, out: '', waits: [] });
   });
 
   it('only warns while the public host is still hidden', () => {
@@ -103,10 +120,38 @@ describe('after the deploy', () => {
     }
   );
 
-  it('fails when the site does not answer', () => {
-    expect(run('smoke', { ...launched, ...OPEN, FAKE_DOWN: '1' }).ok).toBe(
-      false
-    );
+  it('does not wait when the first answer is right', () => {
+    expect(run('smoke', { ...launched, ...OPEN }).waits).toEqual([]);
+  });
+
+  it.each([
+    ['no answer', {}],
+    ['a cached old answer', { FAKE_STALE_HEADERS: HIDDEN.FAKE_HEADERS }],
+  ])('%s: passes when the fifth try is right', (_name, stale) => {
+    const r = run('smoke', {
+      ...launched,
+      ...OPEN,
+      ...stale,
+      FAKE_BAD_TRIES: '4',
+    });
+    expect(r.ok).toBe(true);
+    expect(r.out).not.toContain('::error::');
+    expect(r.waits).toEqual(['15', '15', '15', '15']);
+  });
+
+  it.each([
+    ['no answer', {}],
+    ['a cached old answer', { FAKE_STALE_HEADERS: HIDDEN.FAKE_HEADERS }],
+  ])('%s: fails when the fifth try is still wrong', (_name, stale) => {
+    const r = run('smoke', {
+      ...launched,
+      ...OPEN,
+      ...stale,
+      FAKE_BAD_TRIES: '5',
+    });
+    expect(r.ok).toBe(false);
+    expect(r.out.match(/::error::/g)).toHaveLength(1);
+    expect(r.waits).toHaveLength(4);
   });
 });
 
