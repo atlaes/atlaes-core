@@ -34,6 +34,7 @@ import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurcharg
 import { PayoutCustomerPanel } from '@/components/payout-customers/PayoutCustomerPanel';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
+import { stoppedInPortal } from '@/lib/correction-hold-rules';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
 import { ManualApplicationCard } from '@/components/ManualApplicationCard';
 import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
@@ -445,7 +446,7 @@ export default function ClaimDetailPage() {
             ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
             : 'no, the claim ended before it was filed'
           : claim.lawFirmStoppedAt
-            ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
+            ? stoppedInPortal(!!claim.lawFirmDownloadedAt)
             : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
   // GPR: “Release to the law firm” is in the ATLAES check below.

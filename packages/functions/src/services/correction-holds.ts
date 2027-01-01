@@ -11,8 +11,8 @@
  *   settle  the application was posted: a manager records what was done
  *
  * The approval, the daily run and a cleared hold on filing never end it;
- * only `resume` does, or a change of the route after the firm confirmed that
- * it did not post. A case stopped for another reason after the download has
+ * only `resume` does, or a change of the route: after the firm confirmed that
+ * it did not post, or when it never downloaded a pack. A case stopped for another reason after the download has
  * the same hold (cause `stopped`, opened by firm-stop.ts), but the firm can
  * record a posting itself. It clears nothing but itself. A posted application
  * keeps its pack, its date and the DRV clock. Payouts and money are not

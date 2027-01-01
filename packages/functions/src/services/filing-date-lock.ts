@@ -11,18 +11,17 @@ import { whenTableExists } from '../utils/missing-table';
 import { eligibilityDecisions as decisions } from '../drizzle/schema/eligibility-decisions';
 
 export const FILING_DATE_DECIDED =
-  'A manager decided the earliest filing date (“Eligible later”), so only a manager can change it. Please ask a manager.';
+  'A manager decided “Eligible later”, so only a manager can set, change or clear the earliest filing date. Please ask a manager.';
 
 /**
- * The date on the claim comes from a manager's decision. Until a manager
- * finds the claim eligible or takes the date off; closing the claim and
- * opening it again changes nothing about the date.
+ * The filing date is a manager's: the last decision is "Eligible later".
+ * Also while the date is empty. Ends when a manager finds the claim eligible;
+ * closing the claim and opening it again does not end it.
  */
 export async function filingDateDecided(
-  claim: { id: string; fileFrom: string | null },
+  claim: { id: string },
   exec: any = db
 ): Promise<boolean> {
-  if (!claim.fileFrom) return false;
   return whenTableExists(
     () =>
       // A savepoint: a missing table must not end the caller's transaction.

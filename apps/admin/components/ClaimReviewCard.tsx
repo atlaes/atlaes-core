@@ -658,7 +658,8 @@ export function ClaimReviewCard({
           </Field>
           {dateLocked && (
             <p className="mt-1 text-xs text-gray-500">
-              A manager decided this date, so only a manager can change it.
+              A manager decided “Eligible later”, so only a manager can set,
+              change or clear this date.
             </p>
           )}
           <p className="mt-1 text-xs text-gray-500">

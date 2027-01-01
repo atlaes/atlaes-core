@@ -3218,8 +3218,10 @@ export class LawFirmService {
     if (!firm) return;
     const name = claimantName(claim) ?? claim.id.slice(0, 8);
     const paused = kind === 'paused';
-    const downloaded = claim.lawFirmDownloadedAt
-      ? `${firm.name} downloaded the earlier pack on ${claim.lawFirmDownloadedAt.toISOString().slice(0, 10)}.`
+    const stop = kind === 'stopped' ? await this.stopFacts(claim) : null;
+    const downloadedAt = stop ? stop.downloadedAt : claim.lawFirmDownloadedAt;
+    const downloaded = downloadedAt
+      ? `${firm.name} downloaded the earlier pack on ${downloadedAt.toISOString().slice(0, 10)}.`
       : `${firm.name} had not downloaded a pack.`;
     await sendOpsLawFirmActivityEmail({
       brand: mailBrandForClaim(claim),
@@ -3230,15 +3232,40 @@ export class LawFirmService {
           : `Submission pack reset: ${name}`,
       summary: paused
         ? `The case of ${name} was taken out of the portal of ${firm.name}.`
-        : kind === 'stopped'
-          ? `The case of ${name} stays in the portal of ${firm.name}, marked “Versand gesperrt”. The firm can still record a posting.`
+        : stop
+          ? `The case of ${name} stays in the portal of ${firm.name}, marked “Versand gesperrt”. ${
+              !stop.downloadedAt
+                ? 'The firm has nothing to post, and during the hold it can neither download a pack nor record a posting.'
+                : stop.postingRefused
+                  ? 'The firm cannot record a posting until staff record under “Hold for a correction” that it posted the pack.'
+                  : 'The firm can still record a posting.'
+            }`
           : `The submission pack of ${name} was reset; the next download builds a new one.`,
       detailLines: [
         downloaded,
-        `${firm.name} has not been e-mailed. If it must not send the earlier pack, an admin tells it.`,
+        `${firm.name} has not been e-mailed.${
+          stop && !stop.downloadedAt
+            ? ''
+            : ' If it must not send the earlier pack, an admin tells it.'
+        }`,
       ],
       claimUrl: adminClaimUrl(claim.id),
     }).catch(() => false);
+  }
+
+  /** What is true of a stopped case now; the caller's row is from before. */
+  private static async stopFacts(claim: ClaimRow) {
+    const [now] = await db
+      .select({ downloadedAt: claimsTable.lawFirmDownloadedAt })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claim.id));
+    return {
+      downloadedAt: now?.downloadedAt ?? null,
+      postingRefused: postingRefused(
+        await openCorrectionHold(claim.id),
+        !!(await this.endedStateOf(claim.id))
+      ),
+    };
   }
 
   /**

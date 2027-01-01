@@ -393,7 +393,7 @@ describe('decide', () => {
       for (const date of [other, null]) {
         const r = await save('case_manager', id, date);
         expect(r.status).toBe(403);
-        expect(r.body.error).toMatch(/only a manager can change it/);
+        expect(r.body.error).toMatch(/only a manager can set, change or clear/);
       }
       expect((await row(id)).fileFrom).toBe(later);
       // The same date again changes nothing.
@@ -408,16 +408,25 @@ describe('decide', () => {
       expect((await row(id)).fileFrom).toBe(other);
     });
 
-    it('free again once the claim is eligible or a manager took the date off', async () => {
+    it('a manager took the date off: still a manager only', async () => {
+      const id = await makeClaim();
+      await wait(id);
+      const off = await save('manager', id, null);
+      expect(off.body.review).toMatchObject({
+        fileFrom: null,
+        fileFromDecided: true,
+      });
+      expect((await save('case_manager', id, other)).status).toBe(403);
+      expect((await row(id)).fileFrom).toBeNull();
+      expect((await save('manager', id, other)).status).toBe(200);
+      expect((await save('case_manager', id, null)).status).toBe(403);
+    });
+
+    it('free again once the claim is eligible', async () => {
       const eligible = await makeClaim();
       await wait(eligible);
       await decide('manager', eligible, { outcome: 'eligible' });
       expect((await save('case_manager', eligible, null)).status).toBe(200);
-
-      const cleared = await makeClaim();
-      await wait(cleared);
-      await save('manager', cleared, null);
-      expect((await save('case_manager', cleared, other)).status).toBe(200);
     });
 
     it('closing and opening again does not free it', async () => {
