@@ -36,11 +36,13 @@ import {
 } from '../../../../apps/admin/lib/eligibility-decision-rules';
 import type { EligibilityState } from '../../../../apps/admin/lib/eligibility-decisions-api';
 import admin from './admin';
+import reviewAdmin from './claim-review-admin';
 import eligibilityAdmin from './eligibility-decisions-admin';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
 app.route('/api/admin/eligibility-decisions', eligibilityAdmin);
+app.route('/api/admin/review', reviewAdmin);
 app.route('/api/admin', admin);
 
 const WHO = {
@@ -367,6 +369,64 @@ describe('decide', () => {
       block: null,
     });
     expect((await row(id)).lawFirmReleasedAt).not.toBeNull();
+  });
+
+  describe('the filing date', () => {
+    const save = (who: Who, id: string, fileFrom: string | null) =>
+      call(who, 'PUT', `/review/claims/${id}/file-from`, { fileFrom });
+    const other = addDaysIso(today, 90);
+    const wait = (id: string) =>
+      decide('manager', id, {
+        outcome: 'eligible_later',
+        earliestFilingDate: later,
+      });
+
+    it('decided by a manager: changed by a manager only', async () => {
+      const id = await makeClaim();
+      expect((await save('case_manager', id, other)).body.review).toMatchObject(
+        {
+          fileFrom: other,
+          fileFromDecided: false,
+        }
+      );
+      await wait(id);
+      for (const date of [other, null]) {
+        const r = await save('case_manager', id, date);
+        expect(r.status).toBe(403);
+        expect(r.body.error).toMatch(/only a manager can change it/);
+      }
+      expect((await row(id)).fileFrom).toBe(later);
+      // The same date again changes nothing.
+      expect((await save('case_manager', id, later)).body.review).toMatchObject(
+        {
+          fileFromDecided: true,
+        }
+      );
+      expect((await save('manager', id, other)).status).toBe(200);
+      // The date a manager put in its place is a manager's, too.
+      expect((await save('case_manager', id, later)).status).toBe(403);
+      expect((await row(id)).fileFrom).toBe(other);
+    });
+
+    it('free again once the claim is eligible or a manager took the date off', async () => {
+      const eligible = await makeClaim();
+      await wait(eligible);
+      await decide('manager', eligible, { outcome: 'eligible' });
+      expect((await save('case_manager', eligible, null)).status).toBe(200);
+
+      const cleared = await makeClaim();
+      await wait(cleared);
+      await save('manager', cleared, null);
+      expect((await save('case_manager', cleared, other)).status).toBe(200);
+    });
+
+    it('closing and opening again does not free it', async () => {
+      const id = await makeClaim();
+      await wait(id);
+      await close(id);
+      await reopen('manager', id);
+      expect((await save('case_manager', id, null)).status).toBe(403);
+    });
   });
 
   it('eligible later: no direct pack goes out before the date', async () => {

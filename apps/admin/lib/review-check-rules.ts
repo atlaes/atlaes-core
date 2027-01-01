@@ -23,6 +23,26 @@ export function checksOpen(
   return null;
 }
 
+/** GPR: “Approve” is off while a correction is with the client. */
+export function correctionStop(
+  s: Pick<ReviewState, 'releasedByPerson'> & {
+    corrections: Pick<ReviewState['corrections'][number], 'receivedAt'>[];
+  }
+): string | null {
+  return s.releasedByPerson && s.corrections.some((c) => !c.receivedAt)
+    ? 'A correction is still with the client. Wait for the answer, or close the request first'
+    : null;
+}
+
+/** Said after a correction was asked of a case the firm could see. */
+export function takenBackText(
+  review: Pick<ReviewState, 'releasedByPerson' | 'release'>
+): string {
+  return review.releasedByPerson && review.release.stoppedAt
+    ? 'The case stays in the firm’s portal as “Versand gesperrt” and keeps its release date. Nobody has written to the firm.'
+    : 'The case was taken out of the firm’s portal. Nobody has written to the firm.';
+}
+
 /** What is said beside a point besides its answer. */
 export function checkHint(c: ReviewCheck): string | null {
   if (c.noDocument) return 'No certified A1002 yet';

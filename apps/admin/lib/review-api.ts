@@ -76,6 +76,8 @@ export interface ReviewState {
   releasedByPerson: boolean;
   note: string | null;
   fileFrom: string | null;
+  /** From a manager's decision: only a manager changes it. */
+  fileFromDecided: boolean;
   fileFromConfirmSentAt: string | null;
   /** The e-mail that still follows before that date. */
   fileFromMail: 'confirm' | 'invitation' | 'none';

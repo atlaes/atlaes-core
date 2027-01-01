@@ -920,15 +920,94 @@ describe('a correction asked from the client', () => {
     expect((await admin(id)).body.correctionHold.open).not.toBeNull();
   });
 
-  it('before the download: taken back as before', async () => {
+  const askBeforeDownload = async () => {
     const id = await makeClaim();
     vi.spyOn(mail, 'sendClaimCorrectionRequestEmail').mockResolvedValue(true);
-    await ClaimReviewService.requestCorrection(id, managerId, {
+    const asked = await ClaimReviewService.requestCorrection(id, managerId, {
       message: 'Please send the passport again.',
     });
-    expect((await claimOf(id)).lawFirmReleasedAt).toBeNull();
-    expect((await admin(id)).body.correctionHold.open).toBeNull();
+    expect(asked.withdrawn).toBe(true);
+    return id;
+  };
+  const openHold = async (id: string) =>
+    (await admin(id)).body.correctionHold.open;
+
+  it('before the download: held as well, and resumed with its first release date', async () => {
+    const id = await askBeforeDownload();
+    const { lawFirmReleasedAt } = await claimOf(id);
+    expect(lawFirmReleasedAt).toEqual(new Date('2026-08-20T10:00:00Z'));
+    const { open } = (await admin(id)).body.correctionHold;
+    expect(open).toMatchObject({
+      cause: 'correction',
+      filingState: 'released',
+      downloadedVersion: null,
+    });
+    expect((await firm(id)).body.claim).toMatchObject({ dataCheck: true });
+    expect((await firm(id, '/package')).status).toBe(400);
+    expect((await post(id)).status).toBe(400);
+    // The firm has no copy, so there is nothing to ask it.
+    expect(await openTasks(id)).not.toContain(
+      'Ask the law firm whether it posted the pack'
+    );
+
+    await ClaimReviewService.closeCorrection(id, managerId);
+    await approve(id);
+    const r = await admin(id, '/resume', { holdId: open.id });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await claimOf(id)).toMatchObject({
+      lawFirmReleasedAt,
+      lawFirmStoppedAt: null,
+    });
+    await download(id);
   });
+
+  it('asked twice: one hold', async () => {
+    const id = await askBeforeDownload();
+    const { id: first } = await openHold(id);
+    await ClaimReviewService.requestCorrection(id, managerId, {
+      message: 'The A1002 as well, please.',
+    });
+    expect((await openHold(id)).id).toBe(first);
+    expect((await admin(id)).body.correctionHold.history).toEqual([]);
+  });
+
+  it.each(['eligible later', 'closed and opened again'])(
+    'held before the download, then %s: still held, and it can be resumed',
+    async (what) => {
+      const id = await askBeforeDownload();
+      const actor = { id: managerId, role: 'manager' } as never;
+      if (what === 'eligible later') {
+        await EligibilityDecisionsService.decide(
+          id,
+          {
+            outcome: 'eligible_later',
+            reason: 'x',
+            earliestFilingDate: addDaysIso(todayBerlin(), 30),
+          },
+          actor
+        );
+        await patch(id, { fileFrom: null });
+      } else {
+        await EligibilityDecisionsService.decide(
+          id,
+          { outcome: 'closed_ineligible', reason: 'x', confirmed: true },
+          actor
+        );
+        await EligibilityDecisionsService.reopen(
+          id,
+          { reason: 'x', nextAction: 'Check again' },
+          actor
+        );
+      }
+      const open = await openHold(id);
+      expect(open).not.toBeNull();
+      expect((await claimOf(id)).lawFirmReleasedAt).not.toBeNull();
+      await ClaimReviewService.closeCorrection(id, managerId);
+      await approve(id);
+      const r = await admin(id, '/resume', { holdId: open.id });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    }
+  );
 });
 
 describe('stopped for another reason after the download', () => {
