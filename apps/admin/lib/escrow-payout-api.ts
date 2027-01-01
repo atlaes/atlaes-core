@@ -1,4 +1,5 @@
 import apiClient from './api';
+import { todayBerlin } from './portal/format';
 
 /** Escrow payout controls on a claim (backend escrow spec 30 Oct 2026). */
 export interface EscrowConfirmation {
@@ -768,7 +769,7 @@ export async function downloadTransferMateCsv(): Promise<void> {
   const url = URL.createObjectURL(data as Blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `TransferMate_transfers_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `TransferMate_transfers_${todayBerlin()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }

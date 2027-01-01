@@ -46,6 +46,7 @@ import {
 } from '../services/payout-queue';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import { PayoutFlowError } from '../services/payout-flow';
+import { todayBerlin } from '../services/payout-flow/deadlines';
 import { smallRefundsCsv } from '../services/small-refunds';
 import { downloadTransferMateSheet } from '../services/payout-flow/transfermate-sheet';
 
@@ -178,7 +179,7 @@ lawFirmPayouts.get('/export.csv', payouts, async (c) => {
   try {
     const { firm } = c.get('firm');
     const csv = await PayoutQueueService.exportCsv(firm.id);
-    const day = new Date().toISOString().slice(0, 10);
+    const day = todayBerlin();
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
@@ -652,7 +653,7 @@ adminPayouts.get('/transfermate.csv', async (c) => {
       { maskClosed: !can(await staffRoleOf(c), 'closed_cases.manage') },
       c.get('user').id
     );
-    const day = new Date().toISOString().slice(0, 10);
+    const day = todayBerlin();
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
