@@ -959,3 +959,123 @@ describe('first run on cases from before v1.5', () => {
     ).toEqual([]);
   });
 });
+
+describe('payouts from before the update (older.ts)', () => {
+  const older = (since: string | null, onHold = false) => ({ since, onHold });
+  const unsigned = (over: Partial<PlannerCase>) =>
+    planPayoutActions(
+      kase({
+        gated: true,
+        decision: { ...decision, reviewOutcome: 'confirmed' },
+        releases: [release({ invitedOn: '2026-11-06', decisionId: 'd1' })],
+        sent: new Set(['E1:r1', 'RI:d1']),
+        today: '2026-12-20',
+        ...over,
+      })
+    );
+  const signed = (over: Partial<PlannerRelease>, c: Partial<PlannerCase>) =>
+    emails(
+      planPayoutActions(
+        kase({
+          gated: true,
+          decision: { ...decision, reviewOutcome: 'confirmed' },
+          releases: [
+            release({
+              status: 'signed',
+              invitedOn: '2026-11-06',
+              signedOn: '2026-11-10',
+              ...over,
+            }),
+          ],
+          older: older('2026-11-12'),
+          ...c,
+        })
+      )
+    );
+
+  it('one reminder to sign stays due after the follow-up day', () => {
+    // Follow-up day 27 Nov; the update came before it.
+    const a = unsigned({ older: older('2026-11-12') });
+    expect(emails(a)).toEqual(['E2R']);
+    expect(tasks(a)).toContain('no_signature');
+    const mail = a.find((x) => x.kind === 'email');
+    expect(mail).toMatchObject({
+      key: 'E2:r1:14',
+      alsoKeys: expect.any(Array),
+    });
+    // Sent once, and never two.
+    expect(
+      emails(
+        unsigned({
+          older: older('2026-11-12'),
+          sent: new Set(['E1:r1', 'RI:d1', 'E2:r1:14']),
+        })
+      )
+    ).toEqual([]);
+  });
+
+  it('but not where the hold kept nothing back', () => {
+    expect(emails(unsigned({}))).toEqual([]);
+    expect(emails(unsigned({ older: older('2026-11-27') }))).toEqual([]);
+    expect(emails(unsigned({ older: older(null) }))).toEqual([]);
+  });
+
+  it('staff read in the task that the reminder is on hold', () => {
+    const detail = (over: Partial<PlannerCase>, kind: string) => {
+      const t = unsigned(over).find(
+        (x) => x.kind === 'task' && x.task === kind
+      );
+      return t?.kind === 'task' ? t.detail : null;
+    };
+    const held = { older: older('2026-11-12', true) };
+    expect(detail(held, 'no_signature')).toContain('are on hold');
+    expect(detail({}, 'no_signature')).not.toContain('on hold');
+    const open = { decision: { ...decision, reviewOutcome: null } };
+    expect(detail({ ...held, ...open }, 'review_overdue')).toContain(
+      'no reminder by e-mail'
+    );
+    expect(detail(open, 'review_overdue')).not.toContain('on hold');
+  });
+
+  it('no reminder to check the decision after its date', () => {
+    const a = unsigned({
+      older: older('2026-11-12'),
+      decision: { ...decision, reviewOutcome: null },
+      sent: new Set(['E1:r1', 'RI:d1', 'E2:r1:14']),
+    });
+    expect(emails(a)).toEqual([]);
+    expect(tasks(a)).toContain('review_overdue');
+  });
+
+  it('the request to check the decision never names a day that is over', () => {
+    const at = (today: string) =>
+      planPayoutActions(kase({ today, older: older('2026-11-12') })).find(
+        (x) => x.kind === 'email'
+      );
+    expect(at('2026-11-20')).toMatchObject({
+      template: 'E1B',
+      reviewOverdue: false,
+    });
+    expect(at('2026-12-20')).toMatchObject({
+      template: 'E1B',
+      reviewOverdue: true,
+    });
+  });
+
+  it('receipt, thank-you and delay update end; payment and question do not', () => {
+    const late = { today: '2026-12-20' };
+    expect(signed({}, { today: '2026-11-12' })).toEqual(['E3R']);
+    expect(signed({}, late)).toEqual([]);
+    expect(signed({ delayUpdateBy: '2026-11-20' }, late)).toEqual([]);
+    const paid = { clientLinePaidOn: '2026-11-13', summary: 'ready' } as const;
+    expect(signed(paid, late)).toEqual(['E4S']);
+    const told = { ...late, sent: new Set(['E4:r1']) };
+    expect(signed({ ...paid, expectedArrival: '2026-11-16' }, told)).toEqual([
+      'E5',
+    ]);
+    const thanks = (receiptStatusOn: string) =>
+      signed({ ...paid, receiptStatus: 'confirmed', receiptStatusOn }, told);
+    expect(thanks('2026-12-15')).toEqual(['E5']);
+    expect(thanks('2026-12-01')).toEqual([]);
+  });
+});

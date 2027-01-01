@@ -152,6 +152,22 @@ describe('admin ops settings', () => {
     expect(await OpsSettingsService.dispatchOperator()).toBeNull();
   });
 
+  it('the hold on older payout e-mails is not changed here', async () => {
+    for (const send of [true, false]) {
+      const res = await call(
+        'PUT',
+        '/ops-settings/older_payout_mails',
+        adminToken,
+        { send }
+      );
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain('After the update');
+    }
+    expect(await OpsSettingsService.olderPayoutMails()).toEqual({
+      send: false,
+    });
+  });
+
   it('validates, saves and audits a change', async () => {
     const bad = await call('PUT', '/ops-settings/postal_agent', adminToken, {
       name: 'Anna Kliem',

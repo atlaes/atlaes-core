@@ -4,7 +4,7 @@
  * once, after the deploy.
  *
  * Nor does the daily run write to clients about payouts from before it
- * (services/payout-emails, `heldSinceUpdate`): the check lists whom it would
+ * (services/payout-emails/older.ts): the check lists whom it would
  * write to, by the run's own plan, and `setOlderMails` lets it.
  *
  * `moveCheck` only reads. The daily jobs do not raise work from before the
@@ -56,7 +56,7 @@ export interface MoveLine {
 }
 
 export interface MoveCheck {
-  /** When the update arrived; null: not recorded. */
+  /** When the update arrived; null: not recorded, all payouts are held. */
   updatedAt: string | null;
   lines: MoveLine[];
   /** Payout e-mails to clients about payouts from before the update. */

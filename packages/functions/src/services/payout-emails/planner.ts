@@ -42,6 +42,7 @@ import type { HoldStep } from '../payout-flow/release-holds';
 import type { PayoutTimers } from '../ops-settings';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
 import type { FormalDeadline } from '../payout-flow/deadlines';
+import type { OlderPayout } from './older';
 import type { PayoutProduct, PayoutTemplate } from './templates';
 import {
   NO_CLOSURES,
@@ -214,6 +215,8 @@ export interface PlannerCase {
   reviewInvitationsFrom?: IsoDate | null;
   /** Closed days besides weekends. */
   closures?: Closures;
+  /** From before the update and untouched since (older.ts). */
+  older?: OlderPayout | null;
   /** Gated: staff tasks for a missing Bescheid or payment (part C). */
   refundTasks?: {
     key: string;
@@ -355,12 +358,7 @@ function planSignedPayout(
       else if (delay && delay >= c.today) email('ED', delayKey, r.id);
     } else if (delay && delay >= c.today) email('ED', delayKey, r.id);
 
-    if (
-      r.route === 'B' &&
-      r.clientLinePaidOn &&
-      !r.hold &&
-      !c.dispatchByPortal
-    )
+    if (r.route === 'B' && r.clientLinePaidOn && !r.hold && !c.dispatchByPortal)
       task(
         'transfer_record_incomplete',
         `onward:${r.id}`,
@@ -611,7 +609,11 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     if (reviewOpen && !reviewInvited && (fallbackDue || lateDue)) {
       // Gated: no review-only e-mail; the decision waits for the funds.
       if (!c.contactPaused && !c.gated)
-        email('E1B', `E1B:${d.id}`, null, { alsoKeys: [`RI:${d.id}`] });
+        email('E1B', `E1B:${d.id}`, null, {
+          alsoKeys: [`RI:${d.id}`],
+          // Never ask for a review by a day that is over.
+          reviewOverdue: reviewPassed,
+        });
       if (lateDue && reviewable)
         task(
           'review_late_document',
@@ -664,16 +666,29 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     !c.signingPaused &&
     !c.contactPaused &&
     (!c.gated || (!!open?.matched && open.signable));
+  //    Older payouts: the last one stays due after the follow-up day, if it
+  //    was still to come at the update. The hold kept it back (older.ts).
+  const since = c.older?.since ?? null;
+  const keptBack =
+    !!since &&
+    !!open?.invitedOn &&
+    addDays(open.invitedOn, signing.followUpDays) > since;
+  let reminderOnHold = false;
   if (open && open.invitedOn && canSign) {
     const elapsed = diffDays(open.invitedOn, c.today);
     const due = schedule.filter(
-      (n) => n > 0 && elapsed >= n && elapsed < signing.followUpDays
+      (n) =>
+        n > 0 &&
+        n < signing.followUpDays &&
+        elapsed >= n &&
+        (elapsed < signing.followUpDays || keptBack)
     );
     const latest = due[due.length - 1];
     if (latest !== undefined && !has(`E2:${instructionKey(open)}:${latest}`)) {
       const earlier = due
         .filter((n) => n !== latest)
         .map((n) => `E2:${instructionKey(open)}:${n}`);
+      reminderOnHold = !!c.older?.onHold;
       const reviewReminderDue =
         reviewOpen &&
         !reviewPassed &&
@@ -722,7 +737,11 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     task(
       'review_overdue',
       `review_overdue:${d.id}`,
-      `The client has not reviewed the decision; the review was due on ${d.reviewBy}. Silence is not acceptance.`,
+      `The client has not reviewed the decision; the review was due on ${d.reviewBy}. Silence is not acceptance.${
+        c.older?.onHold && since && d.reviewBy >= since && !has(`E2B:${d.id}`)
+          ? ' The client got no reminder by e-mail: e-mails about payouts from before the update are on hold.'
+          : ''
+      }`,
       null,
       true
     );
@@ -764,7 +783,11 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     task(
       'no_signature',
       `no_signature:${instructionKey(open)}`,
-      `The payment instruction is still unsigned ${diffDays(open.invitedOn, c.today)} days after the payout invitation. Contact the client personally and set the next contact date.`,
+      `The payment instruction is still unsigned ${diffDays(open.invitedOn, c.today)} days after the payout invitation. Contact the client personally and set the next contact date.${
+        reminderOnHold
+          ? ' The last reminder by e-mail did not go out: e-mails about payouts from before the update are on hold (Settings, After the update).'
+          : ''
+      }`,
       open.id
     );
 

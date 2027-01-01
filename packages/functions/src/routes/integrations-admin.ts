@@ -216,6 +216,15 @@ router.put('/ops-settings/:key', async (c) => {
   if (!(OPS_SETTING_KEYS as readonly string[]).includes(key)) {
     return c.json({ success: false, error: 'Unknown setting' }, 404);
   }
+  // Only with the list of clients it writes to (routes/move-check-admin.ts).
+  if (key === 'older_payout_mails')
+    return c.json(
+      {
+        success: false,
+        error: 'Change this under Settings, After the update',
+      },
+      400
+    );
   try {
     const setting = await OpsSettingsService.set(
       key as OpsSettingKey,

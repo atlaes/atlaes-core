@@ -1797,6 +1797,8 @@ export class PayoutFlowService {
       rows
         .filter(
           (r) =>
+            // Unknown moment: no invoice, since it would invite the client.
+            !!start &&
             sinceUpdate(start, r.matchedAt) &&
             invoiceAmount(
               {

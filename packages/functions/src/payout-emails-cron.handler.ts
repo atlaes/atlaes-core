@@ -8,6 +8,7 @@ import { OldProcessService } from './services/old-process';
 import { PayoutEmailService } from './services/payout-emails';
 import { PayoutFlowService } from './services/payout-flow';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
+import { updateStart } from './services/update-start';
 import { logger, toErrorMeta } from './utils/logger';
 
 interface LambdaContext {
@@ -21,6 +22,13 @@ async function run(problem: NoteProblem, context?: LambdaContext) {
     problem('Comparison with the old process', error);
     return null;
   });
+  if (!(await updateStart().catch(() => null)))
+    problem(
+      'Payouts from before the update',
+      new Error(
+        'the moment of the update is not recorded, so every payout counts as older: no automatic invoices, and no daily e-mails to clients unless a manager let them go under After the update'
+      )
+    );
   const emails = await PayoutEmailService.runDaily().catch((error: unknown) => {
     logger.error('Payout e-mails cron failed', toErrorMeta(error));
     problem('Payout e-mails', error);

@@ -9,6 +9,7 @@ import {
   confirmTasks,
   lineText,
   mailsState,
+  momentMissing,
   moveSummary,
   needsPerson,
   tasksResult,
@@ -77,6 +78,7 @@ describe('After the update', () => {
     ).toContain('Up to 7 new tasks.');
     const check = {
       lines: [line('payout_mails_held', 1), line('payout_mails_waiting', 2)],
+      updatedAt: '2027-01-05T09:00:00Z',
       mails: { sending: false, nextRun: '', seen: 'x' },
     };
     expect(confirmMails(check, '2 Jan 2027, 08:00')).toContain(
@@ -86,5 +88,9 @@ describe('After the update', () => {
     expect(
       mailsState({ ...check, mails: { ...check.mails, sending: true } })
     ).not.toContain('on hold');
+    expect(momentMissing(check)).toBeNull();
+    const unknown = { ...check, updatedAt: null };
+    expect(mailsState(unknown)).toContain('no payout e-mails to clients');
+    expect(momentMissing(unknown)).toContain('not recorded');
   });
 });

@@ -20,12 +20,15 @@ import {
   type MoveLine,
 } from '@/lib/move-check-api';
 import {
+  MAILS_DROPPED,
+  MAILS_KEPT,
   byKind,
   canOpenTasks,
   confirmMails,
   confirmTasks,
   lineText,
   mailsState,
+  momentMissing,
   moveSummary,
   needsPerson,
   tasksResult,
@@ -97,6 +100,11 @@ function AfterUpdate() {
         <ErrorText error={q.error} fallback="Could not load the check" />
       ) : (
         <>
+          {momentMissing(q.data) && (
+            <p role="alert" className="mb-4 text-sm text-red-700">
+              {momentMissing(q.data)}
+            </p>
+          )}
           <p className="mb-4 text-sm text-gray-800">
             {q.data.updatedAt &&
               `Updated on ${formatDate(q.data.updatedAt, true)}. `}
@@ -135,6 +143,12 @@ function OlderMails({ check }: { check: MoveCheck }) {
   return (
     <div className="mt-3 rounded-lg border border-gray-200 bg-white p-4">
       <p className="text-sm text-gray-800">{mailsState(check)}</p>
+      {!sending && (
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-gray-500">
+          <li>{MAILS_KEPT}</li>
+          <li>{MAILS_DROPPED}</li>
+        </ul>
+      )}
       <Button
         className="mt-3"
         disabled={change.isPending}
