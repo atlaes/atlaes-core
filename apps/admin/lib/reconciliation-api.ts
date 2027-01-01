@@ -46,8 +46,10 @@ export interface UnmatchedPayment {
   /** Booked once and back after a cancelled release: managers only. */
   bookedBefore?: boolean;
   similar: SimilarCredit[];
-  /** It may be the payment in `similar`: managers only, with evidence. */
+  /** It may be the payment in `similar`: staff decide, with evidence. */
   disputed: boolean;
+  /** Marked as disputed: only a manager can assign or dismiss it. */
+  dispute?: { at: string; reason: string } | null;
   importId: string;
   fileName: string;
   firm: { id: string; name: string } | null;
@@ -147,4 +149,12 @@ export async function dismissPayment(
     note,
     duplicateEvidence,
   });
+}
+
+/** A possible duplicate that a manager has to decide on. */
+export async function disputePayment(
+  lineId: string,
+  reason: string
+): Promise<void> {
+  await apiClient.post(`${BASE}/${lineId}/dispute`, { reason });
 }

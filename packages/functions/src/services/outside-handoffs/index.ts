@@ -151,11 +151,13 @@ async function markLine(
       409,
       'recorded_by_hand'
     );
-  // A possible duplicate leaves the queue by a manager only, as in dismiss().
+  // A possible duplicate is handed over by a manager only: unlike dismiss(),
+  // no evidence is asked for here.
   const similar = (await similarCredits([id], tx)).get(id) ?? [];
   if (
-    similar.length &&
-    !(await StatementImportService.onlyForCompanyPension(l, tx)) &&
+    (l.duplicateDisputedAt ||
+      (similar.length &&
+        !(await StatementImportService.onlyForCompanyPension(l, tx)))) &&
     !(await StaffRolesService.staffCan(actorId, 'money.approve_difference'))
   )
     throw new OutsideError(

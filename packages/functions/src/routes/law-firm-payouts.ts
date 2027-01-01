@@ -33,6 +33,7 @@ import {
   reliableCount,
   StatementImportService,
 } from '../services/statement-import';
+import { disputeDuplicate } from '../services/statement-import/dispute';
 import { readStatementUpload } from '../services/statement-import/upload';
 import { StatementUploadError } from '../services/statement-import/receive';
 import {
@@ -600,6 +601,29 @@ adminPayouts.post(
       return c.json({ success: true });
     } catch (error) {
       return fail(c, error, 'Failed to dismiss receipt');
+    }
+  }
+);
+
+// A possible duplicate the case manager cannot settle: a manager decides.
+adminPayouts.post(
+  '/reconciliation/:id/dispute',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const parsed = await body(
+        c,
+        z.object({ reason: z.string().trim().min(3).max(1000) })
+      );
+      if (!parsed.success) return invalid(c, parsed);
+      await disputeDuplicate({
+        lineId: c.req.param('id') as string,
+        adminId: c.get('user').id,
+        reason: parsed.data.reason,
+      });
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Failed to mark the payment as disputed');
     }
   }
 );

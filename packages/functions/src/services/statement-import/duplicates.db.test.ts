@@ -1,7 +1,7 @@
 /**
  * Possible duplicates (handover v1.2 ch. 07): the same amount or reference
- * within 14 days is never booked by itself and never thrown away; a manager
- * decides with evidence and a reason.
+ * within 14 days is never booked by itself and never thrown away; staff
+ * decide with evidence and a reason, a manager when it is disputed.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -13,11 +13,14 @@ import {
   fundsReceipts,
   statementLines,
 } from '../../drizzle/schema/payout-queue';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { setInvoiceProviderForTests } from '../invoicing';
+import { OutsideHandoffService } from '../outside-handoffs';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { StaffTasksService } from '../staff-tasks';
 import { confirmLayout, trustFiles } from './test-layout';
+import { disputeDuplicate } from './dispute';
 import { StatementImportService } from '.';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -107,7 +110,7 @@ beforeAll(async () => {
 afterAll(() => setInvoiceProviderForTests(null));
 
 describe('possible duplicates', () => {
-  it('an equal amount for another customer waits for a manager', async () => {
+  it('an equal amount for another customer waits for a decision', async () => {
     const [a, b] = [await newCase(), await newCase()];
     expect(statuses(await upload(a.row('1.234,56')))).toEqual(['matched']);
     const second = await upload(b.row('1.234,56', '04.01.27'));
@@ -135,18 +138,19 @@ describe('possible duplicates', () => {
         adminId,
         ...extra,
       });
-    // Not for a case manager, with or without evidence.
-    for (const extra of [{}, evidence])
-      await expect(assign(caseManager, extra)).rejects.toMatchObject({
-        status: 403,
+    // Nobody without evidence; a reason alone is a manager's word at most.
+    for (const id of [caseManager, manager])
+      await expect(assign(id)).rejects.toMatchObject({
+        code: 'possible_duplicate',
       });
-    await expect(assign(manager)).rejects.toMatchObject({
-      code: 'possible_duplicate',
-    });
+    await expect(
+      assign(caseManager, { separateReason: evidence.separateReason })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(await receipts(b.id)).toHaveLength(0);
     // Saved twice at once: one booking.
     const both = await Promise.allSettled([
-      assign(manager, evidence),
-      assign(manager, evidence),
+      assign(caseManager, evidence),
+      assign(caseManager, evidence),
     ]);
     expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(await receipts(a.id)).toHaveLength(1);
@@ -161,7 +165,7 @@ describe('possible duplicates', () => {
         )
       );
     expect(audit).toMatchObject({
-      userId: manager,
+      userId: caseManager,
       details: {
         separatePaymentReason: evidence.separateReason,
         evidence: evidence.duplicateEvidence,
@@ -203,10 +207,138 @@ describe('possible duplicates', () => {
         adminId: caseManager,
         note: 'Name in the bank letter',
       })
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ code: 'possible_duplicate' });
   });
 
-  it('a manager dismisses one with evidence only', async () => {
+  it('evidence lets a case manager past no other check', async () => {
+    const [a, b] = [await newCase(), await newCase()];
+    // No duplicate at all: the confirmation is not theirs to give.
+    const plain = (await upload(`21.12.26;FUENFTE ${tag};X;2.100,00`)).lines[0];
+    await expect(
+      StatementImportService.assign({
+        lineId: plain.id,
+        claimId: a.id,
+        adminId: caseManager,
+        ...evidence,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    // The same money again on the same case: a manager's decision as before.
+    await upload(b.row('2.200,00'));
+    await db
+      .update(payoutReleases)
+      .set({ status: 'signed' })
+      .where(eq(payoutReleases.claimId, b.id));
+    const again = (await upload(b.row('2.200,00', '22.12.26'))).lines[0];
+    const assign = (adminId: string) =>
+      StatementImportService.assign({
+        lineId: again.id,
+        claimId: b.id,
+        adminId,
+        ...evidence,
+      });
+    await expect(assign(caseManager)).rejects.toMatchObject({
+      code: 'funds_already_recorded',
+    });
+    expect(await receipts(b.id)).toHaveLength(1);
+    await assign(manager);
+    expect(await receipts(b.id)).toHaveLength(2);
+  });
+
+  it('a disputed one is for a manager only, with evidence and a reason', async () => {
+    const [a, b, c] = [await newCase(), await newCase(), await newCase()];
+    const first = (await upload(a.row('2.300,00'))).lines[0].id;
+    const mark = (lineId: string, reason = 'the payer does not answer') =>
+      disputeDuplicate({ lineId, adminId: caseManager, reason });
+    // Only a credit that waits and may be a duplicate.
+    await expect(mark(first)).rejects.toMatchObject({ status: 409 });
+    const alone = (await upload(`21.12.26;SECHSTE ${tag};X;2.301,00`)).lines[0];
+    await expect(mark(alone.id)).rejects.toMatchObject({ status: 409 });
+
+    const lineId = (await upload(b.row('2.300,00', '22.12.26'))).lines[0].id;
+    const other = (await upload(c.row('2.300,00', '23.12.26'))).lines[0].id;
+    const title = async () =>
+      (
+        await db
+          .select()
+          .from(staffTasks)
+          .where(eq(staffTasks.dedupeKey, `possible_duplicate:${b.id}`))
+      ).map((t) => [t.status, t.title]);
+    expect(await title()).toEqual([
+      ['open', 'Decide on a possible duplicate payment'],
+    ]);
+    // Twice: one mark, the first reason stays.
+    await Promise.all([mark(lineId), mark(lineId)]);
+    await mark(lineId, 'something else');
+    expect((await inQueue(lineId))!.dispute).toMatchObject({
+      reason: 'the payer does not answer',
+    });
+    expect((await inQueue(other))!.dispute).toBeNull();
+    const audits = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.action, 'statement_line_disputed'));
+    expect(
+      audits.filter((x) => (x.details as any).lineId === lineId)
+    ).toHaveLength(1);
+    expect(await title()).toEqual([
+      ['open', 'Decide on a disputed duplicate payment'],
+    ]);
+
+    const assign = (adminId: string, extra = {}) =>
+      StatementImportService.assign({
+        lineId,
+        claimId: b.id,
+        adminId,
+        ...extra,
+      });
+    const dismiss = (adminId: string, duplicateEvidence?: string) =>
+      StatementImportService.dismiss({
+        lineId,
+        adminId,
+        note: 'the same payment',
+        duplicateEvidence,
+      });
+    const refused = { status: 403, code: 'role_forbidden' };
+    // Also when the other credit is gone meanwhile.
+    const gone = (status: string) =>
+      db
+        .update(statementLines)
+        .set({ status })
+        .where(inArray(statementLines.id, [first, other]));
+    for (const status of ['dismissed', 'matched']) {
+      await gone(status);
+      await expect(assign(caseManager, evidence)).rejects.toMatchObject(
+        refused
+      );
+      await expect(dismiss(caseManager, 'seen')).rejects.toMatchObject(refused);
+      await expect(
+        OutsideHandoffService.handOver(
+          'statement_line',
+          lineId,
+          {
+            externalReference: 'X-1',
+            responsiblePerson: 'Somebody',
+            deadline: null,
+            noDeadlineReason: 'none',
+            handoffNote: 'not ours',
+          },
+          caseManager
+        )
+      ).rejects.toMatchObject({ status: 403 });
+      for (const act of [assign, dismiss])
+        await expect(act(manager)).rejects.toMatchObject({
+          code: 'possible_duplicate',
+        });
+    }
+    expect(await receipts(b.id)).toHaveLength(0);
+    await assign(manager, evidence);
+    expect(await receipts(b.id)).toHaveLength(1);
+    expect((await title())[0][0]).toBe('done');
+    // Decided: no mark any more.
+    await expect(mark(lineId)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('staff dismiss one with evidence only', async () => {
     const [a, b] = [await newCase(), await newCase()];
     await upload(a.row('1.500,00'));
     const lineId = (await upload(b.row('1.500,00'))).lines[0].id;
@@ -217,13 +349,11 @@ describe('possible duplicates', () => {
         note: 'the same payment',
         duplicateEvidence,
       });
-    await expect(dismiss(caseManager, 'seen')).rejects.toMatchObject({
-      status: 403,
-    });
-    await expect(dismiss(manager)).rejects.toMatchObject({
-      code: 'possible_duplicate',
-    });
-    await dismiss(manager, 'the bank confirmed one credit');
+    for (const id of [caseManager, manager])
+      await expect(dismiss(id)).rejects.toMatchObject({
+        code: 'possible_duplicate',
+      });
+    await dismiss(caseManager, 'the bank confirmed one credit');
     const [l] = await db
       .select()
       .from(statementLines)
