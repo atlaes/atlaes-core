@@ -82,8 +82,8 @@ export async function hitsOf(
   }));
 }
 
-/** Decisions in force that the sender paid a refund of this case twice. */
-export async function twiceInForce(
+/** The decisions in force about a case, one per entry of the list. */
+async function decisionsInForce(
   executor: any,
   claimId: string
 ): Promise<OldProcessDecisionRow[]> {
@@ -101,10 +101,26 @@ export async function twiceInForce(
       )
     )
     .orderBy(asc(oldProcessDecisions.seq));
-  return [...new Map(rows.map(({ d }) => [d.entryId, d])).values()].filter(
+  return [...new Map(rows.map(({ d }) => [d.entryId, d])).values()];
+}
+
+/** Decisions in force that the sender paid a refund of this case twice. */
+export const twiceInForce = async (
+  executor: any,
+  claimId: string
+): Promise<OldProcessDecisionRow[]> =>
+  (await decisionsInForce(executor, claimId)).filter(
     (d) => d.decision === 'twice'
   );
-}
+
+/** A manager decided that the old process paid the refund of this case. */
+export const paidByOldProcess = async (
+  executor: any,
+  claimId: string
+): Promise<boolean> =>
+  (await decisionsInForce(executor, claimId)).some(
+    (d) => d.decision === 'same' || d.decision === 'twice'
+  );
 
 /** This payout is the second one of a refund the sender paid twice. */
 export async function recordedTwice(

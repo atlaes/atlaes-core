@@ -15,12 +15,16 @@ import {
   contractWithdrawals,
 } from '../drizzle/schema/claims';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
-import { payoutReleases } from '../drizzle/schema/payout';
+import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
 import {
   payoutReleaseHolds,
   payoutReturns,
   payoutTransferReports,
 } from '../drizzle/schema/payout-holds';
+import {
+  oldProcessDecisions,
+  oldProcessPayments,
+} from '../drizzle/schema/money-corrections';
 import { payoutLines } from '../drizzle/schema/payout-queue';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { ClientUpdatesService } from '../services/client-updates';
@@ -238,14 +242,12 @@ describe('"Mark completed" on a GPR claim', () => {
 
   it('is refused on a withdrawn claim', async () => {
     const id = await makeClaim();
-    await db
-      .insert(contractWithdrawals)
-      .values({
-        claimId: id,
-        userId: ids.client,
-        policyVersion: 'test',
-        declarationText: 'x',
-      } as typeof contractWithdrawals.$inferInsert);
+    await db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId: ids.client,
+      policyVersion: 'test',
+      declarationText: 'x',
+    } as typeof contractWithdrawals.$inferInsert);
     expect(await setStatus('manager', id)).toMatchObject({
       status: 409,
       body: { code: 'not_open' },
@@ -329,6 +331,80 @@ describe('"Mark completed" on a GPR claim', () => {
       ids.manager
     );
     expect((await setStatus('manager', id)).status).toBe(200);
+  });
+
+  const decide = (
+    claimId: string,
+    over: Partial<typeof payoutDecisions.$inferInsert> = {}
+  ) =>
+    db.insert(payoutDecisions).values({
+      claimId,
+      receivedAt: today,
+      decisionDate: today,
+      clientReviewBy: today,
+      refundAmountEur: '5000.00',
+      publishedAt: new Date(),
+      ...over,
+    } as typeof payoutDecisions.$inferInsert);
+
+  it('is refused with a published decision and no completed payout', async () => {
+    const missing = await makeClaim();
+    await decide(missing);
+    await refused(missing, 'no payout is completed');
+    // One taken back is no payout; an amount nobody entered is not nothing.
+    const cancelled = await makeClaim();
+    await decide(cancelled, { refundAmountEur: null });
+    await payout(cancelled, { status: 'cancelled' }, null);
+    await refused(cancelled, 'no payout is completed');
+    await payout(cancelled);
+    expect((await setStatus('manager', cancelled)).status).toBe(200);
+  });
+
+  it('goes through where no payout can come', async () => {
+    const draft = await makeClaim();
+    await decide(draft, { publishedAt: null });
+    const nothing = await makeClaim();
+    await decide(nothing, { refundAmountEur: '0.00' });
+    // The DRV pays the client directly.
+    const direct = await makeClaim({ handlingRoute: 'direct' });
+    await decide(direct);
+    for (const id of [draft, nothing, direct])
+      expect((await setStatus('manager', id)).status).toBe(200);
+  });
+
+  it('goes through when a manager decided that it was paid outside', async () => {
+    const id = await makeClaim();
+    await decide(id);
+    const [entry] = await db
+      .insert(oldProcessPayments)
+      .values({
+        firstName: 'Mei',
+        lastName: 'Specimen',
+        source: 'manual',
+        dedupeHash: crypto.randomUUID(),
+      } as typeof oldProcessPayments.$inferInsert)
+      .returning();
+    try {
+      const say = (decision: 'same' | 'separate') =>
+        db.insert(oldProcessDecisions).values({
+          entryId: entry.id,
+          claimId: id,
+          decision,
+          reason: 'Checked',
+          decidedBy: ids.manager,
+        });
+      await refused(id, 'no payout is completed');
+      await say('same');
+      // The last decision counts.
+      await say('separate');
+      await refused(id, 'no payout is completed');
+      await say('same');
+      expect((await setStatus('manager', id)).status).toBe(200);
+    } finally {
+      await db
+        .delete(oldProcessPayments)
+        .where(eq(oldProcessPayments.id, entry.id));
+    }
   });
 
   it('goes through once paid; a cancelled payout does not count', async () => {
