@@ -31,6 +31,7 @@ import { endedState, type EndedState } from './claim-ended';
 import { addCalendarMonths, todayIso } from './client-updates/schedule';
 import { sinceUpdate, updateStart } from './update-start';
 import { formStateOf, held } from './manual-application/state';
+import { releaseOriginalsBlock } from './paper-originals/state';
 import { OWN_FORM_WARNING } from './drv-pack/pack';
 import { OpsSettingsService } from './ops-settings';
 import { todayBerlin } from './payout-flow/deadlines';
@@ -222,7 +223,8 @@ async function settle(
     !byHandFirst &&
     (await readyToRelease(tx, claim.id, now));
   // Between the daily runs only a task that is there is brought up to date.
-  if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id))))
+  if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id)))) {
+    const originals = await releaseOriginalsBlock(claim, tx);
     await openReleaseTask(
       tx,
       claim.id,
@@ -231,11 +233,13 @@ async function settle(
         claim.lawFirmStoppedAt &&
           'The case is stopped at the firm: it goes back with “Resume submission” under “Hold for a correction”.',
         finding && `${finding.title}. ${finding.detail}`,
+        originals && `Not yet: ${originals}.`,
         (await formStateOf(claim, tx)).kind === 'by_hand' && OWN_FORM_WARNING,
       ]
         .filter(Boolean)
         .join(' ') || null
     );
+  }
   const own =
     ready || (finding && opts.history && (await fromBefore(tx, claim, finding)))
       ? null

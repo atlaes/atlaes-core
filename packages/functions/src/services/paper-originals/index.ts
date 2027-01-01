@@ -822,7 +822,13 @@ export async function askClient(
     await db.transaction(async (tx: any) => {
       await tx
         .update(paperOriginals)
-        .set({ askedAt: now })
+        .set({
+          askedAt: now,
+          // A new request: its receipt is confirmed to the client again.
+          // One that stopped while sending stays with staff.
+          receiptMailStatus: sql`nullif(${paperOriginals.receiptMailStatus}, 'sent')`,
+          receiptMailAttempts: sql`case when ${paperOriginals.receiptMailStatus} = 'sent' then 0 else ${paperOriginals.receiptMailAttempts} end`,
+        })
         .where(eq(paperOriginals.claimId, claimId));
       await clientHas(tx, claimId, prints, papers);
       await addEvent(tx, { claimId, event: 'asked', actorId: staffId, papers });

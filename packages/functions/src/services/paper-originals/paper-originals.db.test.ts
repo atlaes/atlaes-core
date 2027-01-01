@@ -57,6 +57,7 @@ import { signaturesMissing } from '../identity-correction-state';
 import { SIGN_AGAIN_TASK } from '../identity-signature-task';
 import * as signing from '../document-signing';
 import { recordOrderSignature } from '../document-signing/store';
+import { syncReleaseTask } from '../a1002-watch';
 import { releaseByPerson } from '../firm-release';
 import { ClaimReviewService } from '../claim-review';
 import { LawFirmService } from '../law-firm';
@@ -634,6 +635,66 @@ describe('postal receipt e-mail', () => {
     ).toHaveLength(1);
   });
 
+  it('goes out once more after a new request, not after a mere replacement', async () => {
+    await switchOn({ receiptMailFrom: today });
+    const id = await makeClaim();
+    const receipts = () =>
+      mails.filter((m) => m.subject.startsWith('We’ve received')).length;
+    const broken = () =>
+      firm(id, 'problem', { papers: ['poa'], receivedOn: today });
+    await receipt(id);
+    expect(receipts()).toBe(1);
+    const first = await rowOf(id);
+    await broken();
+    // The request did not go out: nothing was asked for.
+    mailWorks = false;
+    expect((await admin(id, '/ask', {})).body.sent).toBe(false);
+    mailWorks = true;
+    await got(id, 'poa');
+    await sendDueReceiptMails();
+    expect(receipts()).toBe(1);
+
+    await broken();
+    expect((await admin(id, '/ask', {})).body.sent).toBe(true);
+    await sendDueReceiptMails();
+    expect(receipts()).toBe(1);
+    await got(id, 'poa');
+    await got(id, 'poa');
+    await sendDueReceiptMails();
+    expect(receipts()).toBe(2);
+    // The first receipt of both keeps its date.
+    expect(await rowOf(id)).toMatchObject({
+      receiptMailStatus: 'sent',
+      receiptMailAttempts: 1,
+      completedAt: first.completedAt,
+    });
+  });
+
+  it('a request from after the start date counts, the receipt before it does not', async () => {
+    await switchOn();
+    const id = await makeClaim();
+    await receipt(id);
+    await set({
+      firmAddress: ADDRESS,
+      startsOn: today,
+      receiptMailFrom: today,
+    });
+    await db
+      .update(paperOriginals)
+      .set({ completedAt: daysAgo(3) })
+      .where(eq(paperOriginals.claimId, id));
+    await firm(id, 'problem', { papers: ['payment'], receivedOn: today });
+    await admin(id, '/ask', {});
+    mails = [];
+    mailWorks = false;
+    await got(id, 'payment');
+    expect((await rowOf(id)).receiptMailStatus).toBe('failed');
+    // Also by the daily run.
+    mailWorks = true;
+    await sendDueReceiptMails();
+    expect(mails).toHaveLength(1);
+  });
+
   it('waits while a contract withdrawal is undecided', async () => {
     await switchOn({ receiptMailFrom: today });
     const id = await makeClaim();
@@ -1129,6 +1190,77 @@ describe('after a correction', () => {
     // The posting still waits for the originals.
     await download(c.id);
     expect((await post(c.id)).status).toBe(400);
+  });
+
+  it('Oldenburg-Bremen: no first release with online signatures, whatever the settings', async () => {
+    const release = (id: string) => releaseByPerson(id, manager.id);
+    const blocked = { released: false, block: 'originals_missing' };
+    const c = await signed({
+      lawFirmReleasedAt: null,
+      reviewStatus: 'pending',
+      submittedAt: daysAgo(5),
+    });
+    await approve(c.id);
+    // Flow off.
+    await switchOff();
+    const off = await release(c.id);
+    expect(off).toMatchObject(blocked);
+    expect(off.message).toMatch(/Oldenburg-Bremen only accepts/);
+    expect(mails).toHaveLength(0);
+    expect((await claimOf(c.id)).lawFirmReleasedAt).toBeNull();
+    await db.transaction((tx: any) => syncReleaseTask(tx, c.id));
+    const [task] = (await tasksOf(c.id)).filter(
+      (t) => t.type === 'firm_release'
+    );
+    expect(task.detail).toMatch(/^Not yet: DRV Oldenburg-Bremen/);
+    // Flow on, but the order is older than its start day.
+    await switchOn();
+    expect(await release(c.id)).toMatchObject(blocked);
+    // "Not needed" by staff does not count for this office.
+    await decide(c.id, false);
+    expect(await release(c.id)).toMatchObject(blocked);
+    // On the paper route it goes on; the posting waits for the originals.
+    expect((await decide(c.id, true)).status).toBe(200);
+    expect(await release(c.id)).toMatchObject({ released: true });
+    await download(c.id);
+    expect((await post(c.id)).status).toBe(400);
+  });
+
+  it('both originals confirmed: released, also when the flow goes off', async () => {
+    const c = await signed({
+      lawFirmReleasedAt: null,
+      reviewStatus: 'pending',
+    });
+    await approve(c.id);
+    await byReference(originalsReference(c.id));
+    await switchOff();
+    await db
+      .update(paperOriginals)
+      .set({ needed: false, source: 'staff' })
+      .where(eq(paperOriginals.claimId, c.id));
+    expect(await releaseByPerson(c.id, manager.id)).toMatchObject({
+      released: true,
+    });
+  });
+
+  it('another office, and a case the firm had before, are not held', async () => {
+    await switchOff();
+    const c = await signed({
+      lawFirmReleasedAt: null,
+      reviewStatus: 'pending',
+      ...elsewhere,
+    });
+    await approve(c.id);
+    expect(await releaseByPerson(c.id, manager.id)).toMatchObject({
+      released: true,
+    });
+    const before = await makeClaim();
+    expect(await releaseByPerson(before, manager.id)).toMatchObject({
+      released: true,
+      alreadyReleased: true,
+    });
+    const { releaseOriginalsBlock } = await import('./state');
+    expect(await releaseOriginalsBlock(await claimOf(before))).toBeNull();
   });
 
   /** Corrected and released while the two papers come by post. */
