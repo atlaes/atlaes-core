@@ -104,6 +104,7 @@ describe(`records under way at migration ${OLD_END}`, () => {
     updated = await copyOf(old);
     process.env.DATABASE_URL = old.url;
     process.env.OPS_ALERT_EMAIL ||= 'ops@example.com';
+    process.env.OPS_NOTIFICATION_EMAIL = 'ops@example.com';
     vi.resetModules();
   }, 120_000);
 
@@ -162,14 +163,24 @@ describe(`records under way at migration ${OLD_END}`, () => {
     mails.length = 0;
     await runAll();
     expect((await tasks()).map((t) => t.join(': ')).sort()).toEqual([
-      'Objection deadline not verified: decisionUnpublished',
+      'Objection deadline not verified: decisionUnpublished1',
+      'Objection deadline not verified: decisionUnpublished2',
+      'Objection deadline not verified: payoutReviewDue',
+      'Payout on a rejected/withdrawn claim: decide whether it goes on: payoutRejected',
       ...IN_RELEASE_TASK.map((name) => `Release to the law firm: ${name}`),
     ]);
     const outside = new Set([...s.clients, ...s.firmEmails]);
     expect(
       mails.filter((m) => m.to.some((to) => outside.has(to.toLowerCase())))
     ).toEqual([]);
-    expect(mails.map((m) => m.to)).toEqual([['owner@example.com']]);
+    // One per objection deadline, and the daily one about the payout on a
+    // rejected claim.
+    expect(mails.map((m) => m.to[0]).sort()).toEqual([
+      'ops@example.com',
+      'owner@example.com',
+      'owner@example.com',
+      'owner@example.com',
+    ]);
   }, 120_000);
 
   it('no case, payout, draft or request was changed by them', async () => {
@@ -266,10 +277,103 @@ describe(`records under way at migration ${OLD_END}`, () => {
     }
   }, 60_000);
 
+  it('the payout run writes to exactly the clients the check names, after a manager let it', async () => {
+    const { moveCheck, nextMailRun, setOlderMails } = await import('.');
+    const { PayoutEmailService } = await import('../payout-emails');
+    const now = new Date();
+    const next = nextMailRun(now);
+    const list = async () => {
+      const check = await moveCheck(now);
+      const names = (key: string) =>
+        check.lines
+          .find((l) => l.key === key)!
+          .items.map((i) => `${nameOf(i.claimId)}: ${i.detail}`)
+          .sort();
+      return {
+        seen: check.mails.seen,
+        held: names('payout_mails_held'),
+        waiting: names('payout_mails_waiting'),
+        due: names('payout_mails_due'),
+      };
+    };
+    const runMails = async () => {
+      const from = mails.length;
+      await PayoutEmailService.runDaily(next);
+      return mails
+        .slice(from)
+        .map((m) => m.to[0])
+        .filter((to) => s.clients.includes(to));
+    };
+    const keys = () =>
+      old.sql<{ key: string }[]>`select event_key as key
+        from claims.payout_email_log where template <> 'mark'`.then((rows) =>
+        rows.map((r) => r.key)
+      );
+
+    const first = await list();
+    expect(first.held).toEqual([
+      'payoutReviewDue: Reminder to check the decision',
+      'payoutThanksDue: Question whether the money arrived, or thank-you',
+    ]);
+    expect(first.waiting).toEqual([
+      'payoutNeverInvited: Invitation to check and sign; waits: the ATLAES account is missing',
+      'payoutReminderDue: Reminder to sign; waits: the ATLAES account is missing',
+    ]);
+    expect(first.due).toEqual([]);
+
+    // Entering the account writes to nobody on the next day.
+    await old.sql`insert into shared.payout_accounts (key, holder, iban)
+      values ('atlaes', 'Sample Holder', 'DE00 0000 0000 0000 0000 00')`;
+    (await import('../payout-accounts')).clearPayoutAccountCache();
+    expect(await runMails()).toEqual([]);
+    const ready = await list();
+    expect(ready.waiting).toEqual([]);
+    expect(ready.held).toHaveLength(4);
+    expect(ready.due).toEqual([]);
+
+    // Not on a list that is no longer the one on the screen.
+    const manager = { id: s.ids.staff };
+    expect(await setOlderMails(true, first.seen, manager, now)).toBe(false);
+    expect(await runMails()).toEqual([]);
+
+    expect(await setOlderMails(true, ready.seen, manager, now)).toBe(true);
+    const letGo = await list();
+    expect(letGo.held).toEqual([]);
+    expect(letGo.due).toEqual(ready.held);
+
+    // With signing paused only what asks for no signature is left.
+    const { OpsSettingsService } = await import('../ops-settings');
+    await OpsSettingsService.set('payout_signing', { paused: true }, manager);
+    const paused = await list();
+    expect(paused.due).toEqual(first.held);
+    expect(paused.waiting).toHaveLength(2);
+    await OpsSettingsService.set('payout_signing', { paused: false }, manager);
+
+    const preview = await PayoutEmailService.previewDaily(next);
+    const before = await keys();
+    const sent = await runMails();
+    const added = (await keys()).filter((k) => !before.includes(k));
+    expect(added.sort()).toEqual(preview.due.map((m) => m.key).sort());
+    const emails = await old.sql<{ id: string; email: string }[]>`
+      select c.id, u.email from claims.claims c
+      join shared.users u on u.id = c.user_id`;
+    expect(sent.sort()).toEqual(
+      preview.due
+        .map((m) => emails.find((e) => e.id === m.claimId)!.email)
+        .sort()
+    );
+    expect(sent).toHaveLength(4);
+    expect(await runMails()).toEqual([]);
+    expect((await list()).due).toEqual([]);
+  }, 60_000);
+
   it('a manager opens the older tasks; again opens none', async () => {
     const { moveCheck, openOlderTasks } = await import('.');
     const sent = mails.length;
     const copy = await copyOf(old);
+    const [{ n: presses }] = await old.sql`select count(*)::int as n
+      from shared.audit_logs where action = 'older_tasks_opened'`;
+    expect(presses).toBe(0);
     const first = await openOlderTasks(s.ids.staff);
     expect(first.stillMissing).toBe(0);
     const titles = (await tasks()).map(([title]) => title);
@@ -287,6 +391,13 @@ describe(`records under way at migration ${OLD_END}`, () => {
     expect(
       (await moveCheck()).lines.find((l) => l.key === 'tasks_missing')!.count
     ).toBe(0);
+    expect(
+      await old.sql`select user_id, details from shared.audit_logs
+        where action = 'older_tasks_opened' order by created_at`
+    ).toEqual([
+      { user_id: s.ids.staff, details: first },
+      { user_id: s.ids.staff, details: { opened: 0, stillMissing: 0 } },
+    ]);
     // The daily run leaves them open.
     await runAll();
     expect((await tasks()).length).toBe(titles.length);
@@ -296,6 +407,35 @@ describe(`records under way at migration ${OLD_END}`, () => {
         c.startsWith('claims.claims')
       )
     ).toEqual([]);
+  }, 120_000);
+});
+
+describe('the new code on the database before its migrations', () => {
+  it('no daily job does anything', async () => {
+    const database = process.env.DATABASE_URL!;
+    const old = await oldShapeDatabase(database);
+    try {
+      await seedInFlight(old.sql);
+      const before = await copyOf(old);
+      process.env.DATABASE_URL = old.url;
+      vi.resetModules();
+      mails.length = 0;
+      for (const job of JOBS) {
+        const { handler } = await import(`../../${job}-cron.handler.ts`);
+        const res = await handler({});
+        expect([job, res.statusCode]).toEqual([job, 503]);
+      }
+      expect(mails).toEqual([]);
+      const after = await copyOf(old);
+      expect(changes(before, after)).toEqual({});
+      expect(sizes(after)).toEqual(sizes(before));
+    } finally {
+      const { closeDatabaseConnection } = await import('../../utils/db');
+      await closeDatabaseConnection();
+      process.env.DATABASE_URL = database;
+      vi.resetModules();
+      await old.drop();
+    }
   }, 120_000);
 });
 
@@ -335,9 +475,13 @@ const EXPECTED_CASES: Record<string, string[]> = {
     'turkiyeWaiting1',
     'turkiyeWaiting2',
   ],
-  payouts_invited: ['payoutInvited'],
+  payouts_invited: ['payoutInvited', 'payoutReminderDue', 'payoutReviewDue'],
   payouts_signed: ['payoutSigned'],
   payouts_without_invoice: ['payoutNoInvoice1', 'payoutNoInvoice2'],
   payouts_held: [],
-  decisions_unpublished: ['decisionUnpublished'],
+  decisions_unpublished: ['decisionUnpublished1', 'decisionUnpublished2'],
+  payout_mails_held: ['payoutReviewDue', 'payoutThanksDue'],
+  payout_mails_waiting: ['payoutNeverInvited', 'payoutReminderDue'],
+  payout_mails_due: [],
+  payouts_ended: ['payoutRejected'],
 };

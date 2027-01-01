@@ -85,12 +85,13 @@ import {
   holdStep,
   openHolds,
 } from '../payout-flow/release-holds';
-import { refreshReviewDate } from '../payout-flow/review-date';
+import { freshReviewDate, refreshReviewDate } from '../payout-flow/review-date';
 import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
 } from '../gpr-payout/email-templates/layout';
 import {
+  endedText,
   planPayoutActions,
   type PlannedAction,
   type PlannerCase,
@@ -106,8 +107,13 @@ import {
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { payoutLinkQuery } from '../service-scope';
+import { sinceUpdate, updateStart } from '../update-start';
 import { alertEndedPayout, endedCauses } from './ended-claim';
-import { ReviewInvitationService } from './review-invitation';
+import {
+  REVIEW_TEMPLATE,
+  ReviewInvitationService,
+  reviewInvitationKey,
+} from './review-invitation';
 import { senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
@@ -254,6 +260,62 @@ interface Snapshot {
   plan: PlannerCase;
   /** Open releases whose figures are held for staff, with the reasons. */
   figureProblems: Map<string, string[]>;
+  /** The plan once signing is on and what is missing for it is entered. */
+  later: {
+    plan: Pick<PlannerCase, 'signingPaused' | 'releases'>;
+    waitsFor: string[];
+  };
+}
+
+type PlannedEmail = Extract<PlannedAction, { kind: 'email' }>;
+
+/** An e-mail to the client that a daily run sends. */
+export interface DueMail {
+  claimId: string;
+  template: string;
+  key: string;
+}
+
+/** What the daily run does about the clients; `previewDaily`. */
+export interface DailyPreview {
+  /** Sent by the run. */
+  due: DueMail[];
+  /** Due, but on hold: from before the update (`heldSinceUpdate`). */
+  held: DueMail[];
+  /** Due as soon as what it waits for is there; on hold or not. */
+  waiting: (DueMail & { waitsFor: string[]; held: boolean })[];
+  /** Payouts on ended claims: a daily e-mail to staff until decided. */
+  ended: { claimId: string; detail: string }[];
+}
+
+/** Its client is invited as soon as nothing else is in the way (GPR). */
+const aboutToInvite = (plan: PlannerCase): boolean =>
+  plan.gated &&
+  plan.releases.some((r) => r.status === 'open' && r.matched && !r.invitedOn);
+
+/**
+ * The daily run writes to nobody because of a payout on which nothing has
+ * happened since the update, until a manager lets these e-mails go under
+ * "After the update" (services/move-check). Whatever staff or the client do
+ * on the payout sends its e-mails as always.
+ */
+async function heldSinceUpdate(snap: Snapshot): Promise<boolean> {
+  if ((await OpsSettingsService.olderPayoutMails()).send) return false;
+  const d = snap.decision;
+  return !sinceUpdate(
+    await updateStart(),
+    ...(d ? [d.createdAt, d.publishedAt, d.reviewedAt] : []),
+    ...snap.releases
+      .filter((r) => r.status !== 'cancelled')
+      .flatMap((r) => [
+        r.createdAt,
+        r.matchedAt,
+        r.invitedAt,
+        r.reopenedAt,
+        r.signedAt,
+        r.receiptStatusAt,
+      ])
+  );
 }
 
 const isStopped = (r: Pick<ReleaseRow, 'status' | 'assignmentStoppedAt'>) =>
@@ -286,22 +348,23 @@ export class PayoutEmailService {
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
+      const held = daily && (await heldSinceUpdate(snap));
       // The payment may belong to somebody else: the client hears nothing
       // and only the deadlines of the decision go on.
       const stopped =
         snap.plan.gated && snap.releases.some((r) => isStopped(r));
       // About to be invited (GPR): give the client a current review date.
       if (
-        snap.plan.gated &&
         !stopped &&
+        !held &&
         snap.decision &&
-        snap.plan.releases.some(
-          (r) => r.status === 'open' && r.matched && !r.invitedOn
-        ) &&
+        aboutToInvite(snap.plan) &&
         (await refreshReviewDate(snap.decision, snap.plan.today))
       )
         snap = (await this.snapshot(claimId, now)) ?? snap;
-      const actions = planPayoutActions(snap.plan);
+      const actions = planPayoutActions(snap.plan).filter(
+        (a) => !(held && a.kind === 'email')
+      );
       await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
       const thanks: PlannedAction[] = [];
@@ -424,6 +487,127 @@ export class PayoutEmailService {
     emails: number;
     tasks: number;
   }> {
+    const ids = await this.dailyCases();
+    // Steps of a returned payment that a crash left open.
+    const { ReturnedPaymentService } =
+      await import('../payout-flow/returned-payments');
+    await ReturnedPaymentService.settleAll().catch((error) =>
+      logger.error('Returned payments: daily check failed', toErrorMeta(error))
+    );
+    let emails = 0;
+    let tasks = 0;
+    for (const id of ids) {
+      const done = await this.run(id, now, true);
+      emails += done.filter((a) => a.kind === 'email').length;
+      tasks += done.filter((a) => a.kind === 'task').length;
+    }
+    emails += await ReviewInvitationService.runDue(now).catch((error) => {
+      logger.error(
+        'Review invitations: daily check failed',
+        toErrorMeta(error)
+      );
+      return 0;
+    });
+    return { cases: ids.length, emails, tasks };
+  }
+
+  /**
+   * What `runDaily` would do about clients at this moment, by the same plan
+   * and the same checks. Writes nothing and sends nothing. Not in it: what
+   * the run finds out only on the way (a failed send, an invoice made later
+   * in the same job).
+   */
+  static async previewDaily(now: Date): Promise<DailyPreview> {
+    const all: DailyPreview = { due: [], held: [], waiting: [], ended: [] };
+    for (const id of await this.dailyCases()) {
+      const one = await this.preview(id, now);
+      all.due.push(...one.due);
+      all.held.push(...one.held);
+      all.waiting.push(...one.waiting);
+      all.ended.push(...one.ended);
+    }
+    for (const claimId of await ReviewInvitationService.due(now))
+      all.due.push({
+        claimId,
+        template: REVIEW_TEMPLATE,
+        key: reviewInvitationKey(claimId),
+      });
+    return all;
+  }
+
+  private static async preview(
+    claimId: string,
+    now: Date
+  ): Promise<DailyPreview> {
+    const none: DailyPreview = { due: [], held: [], waiting: [], ended: [] };
+    const snap = await this.snapshot(claimId, now);
+    if (!snap) return none;
+    if (snap.plan.gated && snap.releases.some((r) => isStopped(r))) return none;
+    // As `run` leaves them before it plans.
+    const completing = new Map(
+      (await PayoutCompletionService.due(claimId, now)).map((c) => [
+        c.release.id,
+        !!c.completion,
+      ])
+    );
+    const plan: PlannerCase = {
+      ...snap.plan,
+      decision:
+        snap.plan.decision && snap.decision && aboutToInvite(snap.plan)
+          ? {
+              ...snap.plan.decision,
+              reviewBy: freshReviewDate(snap.decision, snap.plan.today),
+            }
+          : snap.plan.decision,
+    };
+    const mails = async (over: Partial<PlannerCase>) => {
+      const found: DueMail[] = [];
+      const settled = new Set<string>();
+      const c = { ...plan, ...over };
+      for (const a of planPayoutActions({
+        ...c,
+        releases: c.releases.map((r) => ({
+          ...r,
+          completed: completing.get(r.id) ?? r.completed,
+        })),
+      })) {
+        if (a.kind !== 'email' || !snap.email || settled.has(a.key)) continue;
+        if (
+          a.unlessInvited &&
+          !(await ReviewInvitationService.thankInstead(claimId, now))
+        )
+          continue;
+        if ((await this.prepare(snap, a)).missing.length) continue;
+        for (const key of [a.key, ...a.alsoKeys]) settled.add(key);
+        found.push({ claimId, template: a.template, key: a.key });
+      }
+      return found;
+    };
+    const due = await mails({});
+    const later = snap.later.waitsFor.length
+      ? (await mails(snap.later.plan)).filter(
+          (m) => !due.some((d) => d.key === m.key)
+        )
+      : [];
+    const held = due.length + later.length > 0 && (await heldSinceUpdate(snap));
+    return {
+      due: held ? [] : due,
+      held: held ? due : [],
+      waiting: later.map((m) => ({
+        ...m,
+        waitsFor: snap.later.waitsFor,
+        held,
+      })),
+      ended: planPayoutActions(plan).flatMap((a) =>
+        a.kind === 'task' && a.task === 'ended_claim_payout' && !a.inAppOnly
+          ? [{ claimId, detail: endedText(plan.endedCauses ?? []) }]
+          : []
+      ),
+    };
+  }
+
+  /** The cases the daily run looks at. */
+  private static async dailyCases(): Promise<string[]> {
     const fromDecisions = await db
       .selectDistinct({ claimId: payoutDecisions.claimId })
       .from(payoutDecisions);
@@ -447,32 +631,11 @@ export class PayoutEmailService {
           notInArray(claimCase.status, ['draft', 'rejected', 'completed'])
         )
       );
-    const ids = [
-      ...new Set(
+    return [
+      ...new Set<string>(
         [...fromDecisions, ...fromReleases, ...noted].map((r) => r.claimId)
       ),
     ];
-    // Steps of a returned payment that a crash left open.
-    const { ReturnedPaymentService } =
-      await import('../payout-flow/returned-payments');
-    await ReturnedPaymentService.settleAll().catch((error) =>
-      logger.error('Returned payments: daily check failed', toErrorMeta(error))
-    );
-    let emails = 0;
-    let tasks = 0;
-    for (const id of ids) {
-      const done = await this.run(id, now, true);
-      emails += done.filter((a) => a.kind === 'email').length;
-      tasks += done.filter((a) => a.kind === 'task').length;
-    }
-    emails += await ReviewInvitationService.runDue(now).catch((error) => {
-      logger.error(
-        'Review invitations: daily check failed',
-        toErrorMeta(error)
-      );
-      return 0;
-    });
-    return { cases: ids.length, emails, tasks };
   }
 
   // ---------------- snapshot ----------------
@@ -610,6 +773,9 @@ export class PayoutEmailService {
       releases.filter((r) => r.heldAt).map((r) => r.id),
       'bank_change'
     );
+    /** The payout's own part of `signable`. */
+    const calculated = (r: ReleaseRow) =>
+      (!!r.invoiceNumber || !needsInvoice(r)) && !figures.has(r.id);
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
       const hold = holds.get(r.id);
       return {
@@ -618,10 +784,7 @@ export class PayoutEmailService {
         fundsRecordedOn: berlinDate(r.fundsRecordedAt) ?? r.valueDate,
         // A reopened payout starts the reminders again.
         invitedOn: berlinDate(r.reopenedAt ?? r.invitedAt),
-        signable:
-          !!(claim.lawFirmRef && atlaesIban) &&
-          (!!r.invoiceNumber || !needsInvoice(r)) &&
-          !figures.has(r.id),
+        signable: !!(claim.lawFirmRef && atlaesIban) && calculated(r),
         matched: !!r.matchedAt,
         decisionId: r.decisionId,
         route: (r.route as PlannerRelease['route']) ?? null,
@@ -689,6 +852,7 @@ export class PayoutEmailService {
         }
 
     const contactPaused = isContactPaused(claim, today);
+    const signingPaused = await OpsSettingsService.signingPaused();
 
     return {
       claim,
@@ -700,6 +864,20 @@ export class PayoutEmailService {
       releases,
       transfers,
       figureProblems: figures,
+      later: {
+        plan: {
+          signingPaused: ended.length > 0,
+          releases: plannerReleases.map((r, i) => ({
+            ...r,
+            signable: calculated(releases[i]),
+          })),
+        },
+        waitsFor: [
+          ...(signingPaused ? ['signing is paused'] : []),
+          ...(atlaesIban ? [] : ['the ATLAES account is missing']),
+          ...(claim.lawFirmRef ? [] : ['the firm’s file number is missing']),
+        ],
+      },
       plan: {
         claimId,
         product,
@@ -723,8 +901,7 @@ export class PayoutEmailService {
           : null,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
-        signingPaused:
-          (await OpsSettingsService.signingPaused()) || ended.length > 0,
+        signingPaused: signingPaused || ended.length > 0,
         endedCauses: ended,
         // A further award gets the usual invitation.
         invitedByHand: claim.payoutOnly && !openRelease?.previousReleaseId,
@@ -937,12 +1114,9 @@ export class PayoutEmailService {
 
   // ---------------- e-mails ----------------
 
-  private static async sendEmail(
-    snap: Snapshot,
-    a: Extract<PlannedAction, { kind: 'email' }>
-  ): Promise<boolean> {
+  /** What the e-mail says, and what is missing for it. Reads only. */
+  private static async prepare(snap: Snapshot, a: PlannedEmail) {
     const { claim } = snap;
-    if (!snap.email) return false;
     const product = snap.plan.product;
     const release = a.releaseId
       ? (snap.releases.find((r) => r.id === a.releaseId) ?? null)
@@ -970,7 +1144,25 @@ export class PayoutEmailService {
       reviewLinks: reviews?.links ?? [],
       trustpilotInvite: inviteReview && !!reviews?.trustpilotBcc,
     });
-    const missing = missingFields(a.template, vars);
+    return {
+      release,
+      sender,
+      reviews,
+      inviteReview,
+      vars,
+      missing: missingFields(a.template, vars),
+    };
+  }
+
+  private static async sendEmail(
+    snap: Snapshot,
+    a: PlannedEmail
+  ): Promise<boolean> {
+    const { claim } = snap;
+    if (!snap.email) return false;
+    const product = snap.plan.product;
+    const { release, sender, reviews, inviteReview, vars, missing } =
+      await this.prepare(snap, a);
     let attachments: RawMailAttachment[] = [];
     if (a.template === 'E4B' && release?.onwardReceiptDocumentId) {
       const file = await this.receiptAttachment(

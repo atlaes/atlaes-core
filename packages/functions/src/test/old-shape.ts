@@ -434,10 +434,11 @@ export async function seedInFlight(sql: OldSql) {
     name: string,
     row: Row = {},
     claimRow: Row = {},
-    invoiced = true
+    invoiced = true,
+    decisionRow: Row = {}
   ) {
     const claimId = await claim(name, refund(claimRow));
-    const decisionId = await decision(claimId);
+    const decisionId = await decision(claimId, decisionRow);
     const releaseId = await insert(sql, 'claims.payout_releases', {
       claim_id: claimId,
       decision_id: decisionId,
@@ -485,7 +486,7 @@ export async function seedInFlight(sql: OldSql) {
         created_at: at(-19),
       });
     ids[`${name}:release`] = releaseId;
-    return { claimId, releaseId, receiptId };
+    return { claimId, releaseId, receiptId, decisionId };
   }
   const mailed = async (
     { claimId, releaseId }: { claimId: string; releaseId: string },
@@ -570,6 +571,57 @@ export async function seedInFlight(sql: OldSql) {
   // The invoice failed at the time; nobody has made it since.
   for (const i of [1, 2]) await payout(`payoutNoInvoice${i}`, {}, {}, false);
 
+  // Ready, but signing was paused or an account was missing at the time.
+  await payout('payoutNeverInvited');
+  const reminder = await payout('payoutReminderDue', {
+    invited_at: at(-8),
+    notified_kind: 'E1R',
+    notified_at: at(-8),
+  });
+  await mailed(reminder, 'E1R', `E1:${reminder.releaseId}`, 8);
+  const review = await payout(
+    'payoutReviewDue',
+    { invited_at: at(-5), notified_kind: 'E1R', notified_at: at(-5) },
+    {},
+    true,
+    { client_review_by: day(2), review_outcome: null, reviewed_at: null }
+  );
+  await mailed(review, 'E1R', `E1:${review.releaseId}`, 5);
+  await mailed(review, 'mark', `RI:${review.decisionId}`, 5);
+  await payout('payoutRejected', {}, { status: 'rejected' });
+  const thanks = await payout('payoutThanksDue', {
+    status: 'signed',
+    invited_at: at(-20),
+    notified_kind: 'E1R',
+    notified_at: at(-20),
+    signed_at: at(-18),
+    account,
+    route: 'B',
+    onward_amount: '290000.00',
+    onward_currency: 'PHP',
+    onward_transfer_date: day(-6),
+    onward_recorded_at: at(-6),
+    receipt_status: 'confirmed',
+    receipt_status_at: at(-1),
+  });
+  await transfers(thanks, {
+    status: 'paid',
+    paid_on: day(-8),
+    paid_by: ids.firmUser,
+    paid_at: at(-8),
+  });
+  for (const [template, days] of [
+    ['E1', 20],
+    ['E3', 18],
+    ['E4', 6],
+  ] as const)
+    await mailed(
+      thanks,
+      `${template}R`,
+      `${template}:${thanks.releaseId}`,
+      days
+    );
+
   // Shown as matched, but the money was never booked (migration 0063).
   const statement = await insert(sql, 'claims.statement_imports', {
     law_firm_id: ids.firm,
@@ -599,25 +651,28 @@ export async function seedInFlight(sql: OldSql) {
       pension_type: type === 'bav_cashout' ? 'private' : 'public',
     });
 
-  const noDecision = await claim(
-    'decisionUnpublished',
-    refund({
-      funds_received_at: null,
-      client_update_stopped_at: null,
-      client_update_stop_reason: null,
-      next_client_update_due: day(10),
-    })
-  );
-  await decision(noDecision, {
-    review_outcome: null,
-    reviewed_at: null,
-    published_at: null,
-    published_by: null,
-    notified_kind: null,
-    notified_at: null,
-    created_at: at(-12),
-    received_at: day(-12),
-  });
+  for (const i of [1, 2])
+    await decision(
+      await claim(
+        `decisionUnpublished${i}`,
+        refund({
+          funds_received_at: null,
+          client_update_stopped_at: null,
+          client_update_stop_reason: null,
+          next_client_update_due: day(10),
+        })
+      ),
+      {
+        review_outcome: null,
+        reviewed_at: null,
+        published_at: null,
+        published_by: null,
+        notified_kind: null,
+        notified_at: null,
+        created_at: at(-12),
+        received_at: day(-12),
+      }
+    );
   const paid = await payout(
     'payoutArrived',
     {

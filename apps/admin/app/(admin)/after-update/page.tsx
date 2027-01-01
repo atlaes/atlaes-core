@@ -15,13 +15,17 @@ import {
   MOVE_CHECK_KEY,
   getMoveCheck,
   openOlderTasks,
+  setOlderMails,
+  type MoveCheck,
   type MoveLine,
 } from '@/lib/move-check-api';
 import {
-  CONFIRM_TASKS,
   byKind,
   canOpenTasks,
+  confirmMails,
+  confirmTasks,
   lineText,
+  mailsState,
   moveSummary,
   needsPerson,
   tasksResult,
@@ -64,7 +68,9 @@ function AfterUpdate() {
               <Button
                 variant="primary"
                 disabled={open.isPending}
-                onClick={() => window.confirm(CONFIRM_TASKS) && open.mutate()}
+                onClick={() =>
+                  window.confirm(confirmTasks(lines)) && open.mutate()
+                }
               >
                 Open staff tasks for older work
               </Button>
@@ -107,10 +113,44 @@ function AfterUpdate() {
                     <Line key={line.key} line={line} />
                   ))}
                 </ul>
+                {k.kind === 'payouts' && <OlderMails check={q.data} />}
               </section>
             ))}
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+/** Lets the daily run write to clients about older payouts, or stops it. */
+function OlderMails({ check }: { check: MoveCheck }) {
+  const queryClient = useQueryClient();
+  const { sending, seen, nextRun } = check.mails;
+  const change = useMutation({
+    mutationFn: setOlderMails,
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: MOVE_CHECK_KEY }),
+  });
+  return (
+    <div className="mt-3 rounded-lg border border-gray-200 bg-white p-4">
+      <p className="text-sm text-gray-800">{mailsState(check)}</p>
+      <Button
+        className="mt-3"
+        disabled={change.isPending}
+        onClick={() =>
+          sending
+            ? change.mutate({ send: false })
+            : window.confirm(confirmMails(check, formatDate(nextRun, true))) &&
+              change.mutate({ send: true, seen })
+        }
+      >
+        {sending ? 'Put them on hold again' : 'Let them go out'}
+      </Button>
+      {change.isError && (
+        <div className="mt-2">
+          <ErrorText error={change.error} fallback="Could not save it" />
+        </div>
       )}
     </div>
   );

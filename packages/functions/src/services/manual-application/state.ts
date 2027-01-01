@@ -496,11 +496,11 @@ export async function syncManualTasks({ older = false } = {}): Promise<number> {
   );
   const found = (await onOtherForm()).filter(
     (r) =>
-      // The filing date can come after the update.
+      // The filing date can come after the update, or on its day.
       sinceUpdate(
         start,
         r.submittedAt,
-        r.fileFrom ? new Date(r.fileFrom) : null
+        r.fileFrom ? new Date(`${r.fileFrom}T23:59:59Z`) : null
       ) || known.has(r.id)
   );
   for (const { id } of found)

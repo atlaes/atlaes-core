@@ -338,8 +338,16 @@ export class ReviewInvitationService {
    * before last, so that it cannot keep others waiting.
    */
   static async runDue(now: Date = new Date()): Promise<number> {
+    let sent = 0;
+    for (const claimId of await this.due(now))
+      if (await this.run(claimId, now)) sent++;
+    return sent;
+  }
+
+  /** The clients of one daily check, in its order. Reads only. */
+  static async due(now: Date): Promise<string[]> {
     const start = (await OpsSettingsService.reviewInvitation()).startsOn;
-    if (!start) return 0;
+    if (!start) return [];
     // A day of margin for the time zone; the rules decide.
     const since = new Date(`${addDaysIso(start, -1)}T00:00:00Z`);
     const rows = await db
@@ -382,10 +390,7 @@ export class ReviewInvitationService {
         a.on.localeCompare(b.on) ||
         a.claimId.localeCompare(b.claimId)
     );
-    let sent = 0;
-    for (const { claimId } of due.slice(0, REVIEW_INVITATIONS_PER_RUN))
-      if (await this.run(claimId, now)) sent++;
-    return sent;
+    return due.slice(0, REVIEW_INVITATIONS_PER_RUN).map((d) => d.claimId);
   }
 
   /** The client gets the plain thank-you: no invitation goes out or will. */

@@ -3,7 +3,7 @@
  * Tested in packages/functions/src/utils/move-check-rules.test.ts, so import
  * types only.
  */
-import type { MoveKind, MoveLine } from './move-check-api';
+import type { MoveCheck, MoveKind, MoveLine } from './move-check-api';
 
 export const MOVE_KINDS: Record<MoveKind, string> = {
   updates: 'Client updates',
@@ -24,7 +24,7 @@ interface LineText {
 export const MOVE_LINES: Record<string, LineText> = {
   update_drafts: {
     label: 'Drafts waiting to be sent',
-    hint: 'They keep the text they had, also changes by staff. Send or dismiss them on the claim.',
+    hint: 'They keep the text they had, also changes by staff. A draft whose facts have changed since is written anew or asks for a check before it can be sent. Send or dismiss them on the claim.',
   },
   update_drafts_incomplete: {
     label: 'Drafts that cannot be sent as they are',
@@ -68,7 +68,7 @@ export const MOVE_LINES: Record<string, LineText> = {
   },
   payouts_invited: {
     label: 'Clients invited to sign',
-    hint: 'The reminders keep their old dates. Nothing to do.',
+    hint: 'The reminders keep their old dates. Those for older payouts are on hold until you let the payout e-mails go out.',
   },
   payouts_signed: {
     label: 'Signed, not paid by the law firm yet',
@@ -76,7 +76,23 @@ export const MOVE_LINES: Record<string, LineText> = {
   },
   payouts_without_invoice: {
     label: 'Matched, but without an invoice',
-    hint: 'The platform does not create these invoices by itself, because the client would then be invited by e-mail. Create the invoice on the claim when the client may be invited.',
+    hint: 'No invoice number is recorded, and the platform does not create these invoices by itself. Create the invoice on the claim when the client may be invited: the invitation goes out right after it, unless signing is paused.',
+  },
+  payout_mails_held: {
+    label: 'Clients who get a payout e-mail once you let it go out',
+    hint: 'Due at the next daily run, but on hold since the update. Look at each payout, then decide below the list.',
+  },
+  payout_mails_waiting: {
+    label: 'Clients who get a payout e-mail as soon as something else is done',
+    hint: 'Signing is paused, or an account or file number is missing. Once that is done, the next daily run writes to them, if older payouts are not on hold.',
+  },
+  payout_mails_due: {
+    label: 'Clients who get a payout e-mail at the next daily run',
+    hint: 'To stop one, place the payout on hold on the claim. To stop invitations and reminders to sign, pause signing in the settings.',
+  },
+  payouts_ended: {
+    label: 'Payouts on a rejected or withdrawn claim',
+    hint: 'The client is not invited. The staff mailbox gets an e-mail about each of them every day until someone decides on the claim or closes the alert.',
   },
   payouts_held: {
     label: 'Funds held because of a difference',
@@ -138,10 +154,16 @@ const WITH_TASKS = [
   'a1002_date_missing',
   'application_by_hand',
 ];
-export const CONFIRM_TASKS =
-  'Open staff tasks for all work from before the update? Your team sees them at once under My Work. No client and no law firm gets an e-mail.';
-export const canOpenTasks = (lines: MoveLine[]): boolean =>
-  lines.some((l) => WITH_TASKS.includes(l.key) && l.count > 0);
+/** Work that gets a task; some of it may have one already. */
+const tasksFor = (lines: MoveLine[]): number =>
+  lines
+    .filter((l) => WITH_TASKS.includes(l.key))
+    .reduce((n, l) => n + l.count, 0);
+export const confirmTasks = (lines: MoveLine[]): string => {
+  const n = tasksFor(lines);
+  return `Open staff tasks for all work from before the update? Up to ${n} new ${n === 1 ? 'task' : 'tasks'}. Your team sees them at once under My Work. No client and no law firm gets an e-mail.`;
+};
+export const canOpenTasks = (lines: MoveLine[]): boolean => tasksFor(lines) > 0;
 
 export const tasksResult = (r: {
   opened: number;
@@ -158,3 +180,22 @@ export const tasksResult = (r: {
   ]
     .filter(Boolean)
     .join(' ');
+
+const countOf = (check: Pick<MoveCheck, 'lines'>, key: string): number =>
+  check.lines.find((l) => l.key === key)?.count ?? 0;
+const emails = (n: number): string => `${n} ${n === 1 ? 'e-mail' : 'e-mails'}`;
+
+/** The state of the payout e-mails about payouts from before the update. */
+export const mailsState = (
+  check: Pick<MoveCheck, 'lines' | 'mails'>
+): string =>
+  check.mails.sending
+    ? 'The daily run also writes to clients about payouts from before the update.'
+    : 'Payout e-mails about payouts from before the update are on hold: the daily run does not send them. What staff or the client do on a payout still sends its e-mails.';
+
+export const confirmMails = (
+  check: Pick<MoveCheck, 'lines' | 'mails'>,
+  /** The next run, as shown on the page. */
+  nextRun: string
+): string =>
+  `Let the payout e-mails about older payouts go out? ${emails(countOf(check, 'payout_mails_held'))} at the next daily run (${nextRun}), ${emails(countOf(check, 'payout_mails_waiting'))} as soon as what they wait for is done, and later reminders. Check the names in the list first.`;

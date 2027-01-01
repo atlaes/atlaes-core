@@ -3,16 +3,28 @@
  * per kind of record, with the cases a person has to look at. For a manager,
  * once, after the deploy.
  *
+ * Nor does the daily run write to clients about payouts from before it
+ * (services/payout-emails, `heldSinceUpdate`): the check lists whom it would
+ * write to, by the run's own plan, and `setOlderMails` lets it.
+ *
  * `moveCheck` only reads. The daily jobs do not raise work from before the
  * update by themselves (services/update-start.ts); `openOlderTasks` does it
  * when a manager asks. It opens staff tasks and writes to nobody.
  */
+import { createHash } from 'crypto';
 import { sql, type SQL } from 'drizzle-orm';
+import { auditLogs } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
+import { SCHEDULED_JOBS } from '../../utils/scheduled-jobs';
 import { withoutA1002Date, watchReleases } from '../a1002-watch';
 import { formsToPrepare, syncManualTasks } from '../manual-application/state';
-import { unusedSettings } from '../ops-settings';
+import {
+  OpsSettingsService,
+  unusedSettings,
+  type Actor,
+} from '../ops-settings';
 import { PayoutAccountsService } from '../payout-accounts';
+import { PayoutEmailService, type DailyPreview } from '../payout-emails';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { testClaimIds } from '../test-claims';
 import { updateStart } from '../update-start';
@@ -47,15 +59,52 @@ export interface MoveCheck {
   /** When the update arrived; null: not recorded. */
   updatedAt: string | null;
   lines: MoveLine[];
+  /** Payout e-mails to clients about payouts from before the update. */
+  mails: {
+    /** A manager let them go. */
+    sending: boolean;
+    /** The run that `payout_mails_due` is about. */
+    nextRun: string;
+    /** Stands for the list as it is now (`setOlderMails`). */
+    seen: string;
+  };
 }
 
 export const MAX_ITEMS = 200;
+
+/** The payout e-mails to clients (payout-emails/templates.ts). */
+const MAIL_NAMES: Record<string, string> = {
+  E1R: 'Invitation to check and sign',
+  E1A: 'Invitation to check and sign',
+  E1C: 'Invitation to sign',
+  E1B: 'Request to check the decision',
+  E2G: 'Reminder to sign',
+  E2R: 'Reminder to sign',
+  E2A: 'Reminder to check and sign',
+  E2C: 'Reminder to sign',
+  E2B: 'Reminder to check the decision',
+  EM: 'Request for the decision',
+  E3: 'Signature received',
+  E3R: 'Signature received',
+  ED: 'Update on a delay',
+  E4A: 'Payment sent',
+  E4B: 'Payment sent',
+  E4R: 'Payment sent',
+  E4S: 'Payment sent',
+  EP: 'Proof of payment',
+  E5: 'Question whether the money arrived, or thank-you',
+  E5R: 'Request for a review',
+};
 
 type Row = { claim_id: string | null; name: string; detail: string | null };
 
 const claimant = sql.raw(
   `coalesce(nullif(concat_ws(' ', c.first_name, c.last_name), ''), 'Claim ' || left(c.id::text, 8))`
 );
+const stopped = sql.raw(`(c.status = 'rejected'
+  or exists (select 1 from claims.contract_withdrawals w
+    where w.claim_id = c.id and (w.not_effective_at is null
+      or c.submission_hold = 'withdrawal_received')))`);
 const ended = sql.raw(`(c.status in ('rejected', 'completed')
   or exists (select 1 from claims.contract_withdrawals w
     where w.claim_id = c.id and (w.not_effective_at is null
@@ -63,6 +112,9 @@ const ended = sql.raw(`(c.status in ('rejected', 'completed')
 const gpr = sql.raw(`(c.case_type = 'drv_refund' or (c.case_type is null
   and c.application_id is not null and c.pension_type is distinct from 'private'))`);
 const day = (column: string) => sql.raw(`to_char(${column}, 'DD Mon YYYY')`);
+
+const alsoEnded = sql`case when ${stopped}
+  then ', but the claim is rejected or withdrawn' else '' end`;
 
 /** `from` names claims.claims as c. */
 const cases = (detail: SQL, from: SQL, order: SQL): SQL => sql`
@@ -183,7 +235,7 @@ const QUERIES: [string, MoveKind, boolean, SQL][] = [
     'payouts',
     false,
     cases(
-      sql`'Invited ' || ${day('p.invited_at')}`,
+      sql`'Invited ' || ${day('p.invited_at')} || ${alsoEnded}`,
       sql`from claims.payout_releases p join claims.claims c on c.id = p.claim_id
         where p.status = 'open' and p.invited_at is not null`,
       sql`p.invited_at`
@@ -194,7 +246,7 @@ const QUERIES: [string, MoveKind, boolean, SQL][] = [
     'payouts',
     false,
     cases(
-      sql`'Signed ' || ${day('p.signed_at')}`,
+      sql`'Signed ' || ${day('p.signed_at')} || ${alsoEnded}`,
       sql`from claims.payout_releases p join claims.claims c on c.id = p.claim_id
         where p.status = 'signed' and exists (select 1 from claims.payout_lines l
           where l.payout_release_id = p.id and l.paid_on is null)`,
@@ -211,6 +263,7 @@ const QUERIES: [string, MoveKind, boolean, SQL][] = [
         join claims.funds_receipts f on f.payout_release_id = p.id
         where p.status = 'open' and p.matched_at is not null
           and p.assignment_stopped_at is null and f.atlaes_share > 0
+          and p.invoice_number is null
           and not exists (select 1 from claims.invoices i
             where i.funds_receipt_id = f.id and i.kind = 'invoice'
               and i.status not in ('cancelled', 'pending'))`,
@@ -266,8 +319,50 @@ async function named(ids: string[], detail: string | null): Promise<Row[]> {
   )) as unknown as Row[];
 }
 
+/** The next daily run of the payout e-mails. */
+export function nextMailRun(now: Date): Date {
+  const [h, m] = SCHEDULED_JOBS.payout_emails.dailyAtUtc.split(':').map(Number);
+  const run = new Date(now);
+  run.setUTCHours(h, m, 0, 0);
+  if (run <= now) run.setUTCDate(run.getUTCDate() + 1);
+  return run;
+}
+
+const listed = (p: DailyPreview): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        p.held.map((m) => m.key).sort(),
+        p.waiting
+          .filter((m) => m.held)
+          .map((m) => m.key)
+          .sort(),
+      ])
+    )
+    .digest('hex');
+
+/** By e-mail, with the client's name. */
+async function toClients(
+  mails: { claimId: string; template: string; waitsFor?: string[] }[]
+): Promise<Row[]> {
+  const names = new Map(
+    (await named([...new Set(mails.map((m) => m.claimId))], null)).map((r) => [
+      r.claim_id,
+      r.name,
+    ])
+  );
+  return mails.map((m) => ({
+    claim_id: m.claimId,
+    name: names.get(m.claimId) ?? m.claimId,
+    detail: [
+      MAIL_NAMES[m.template] ?? m.template,
+      ...(m.waitsFor?.length ? [`waits: ${m.waitsFor.join(', ')}`] : []),
+    ].join('; '),
+  }));
+}
+
 /** Changes nothing. */
-export async function moveCheck(): Promise<MoveCheck> {
+export async function moveCheck(now: Date = new Date()): Promise<MoveCheck> {
   const tests = await testClaimIds();
   const lines: MoveLine[] = [];
   const add = (
@@ -275,9 +370,13 @@ export async function moveCheck(): Promise<MoveCheck> {
     kind: MoveKind,
     action: boolean,
     rows: Row[],
-    count?: number
+    count?: number,
+    /** The run writes to test clients as well. */
+    withTests = false
   ) => {
-    const real = rows.filter((r) => !r.claim_id || !tests.has(r.claim_id));
+    const real = rows.filter(
+      (r) => withTests || !r.claim_id || !tests.has(r.claim_id)
+    );
     lines.push({
       key,
       kind,
@@ -304,6 +403,47 @@ export async function moveCheck(): Promise<MoveCheck> {
     'law_firm',
     true,
     await named(await formsToPrepare(), null)
+  );
+  const nextRun = nextMailRun(now);
+  const preview = await PayoutEmailService.previewDaily(nextRun);
+  add(
+    'payout_mails_held',
+    'payouts',
+    true,
+    await toClients(preview.held),
+    undefined,
+    true
+  );
+  add(
+    'payout_mails_waiting',
+    'payouts',
+    true,
+    await toClients(preview.waiting),
+    undefined,
+    true
+  );
+  add(
+    'payout_mails_due',
+    'payouts',
+    false,
+    await toClients(preview.due),
+    undefined,
+    true
+  );
+  add(
+    'payouts_ended',
+    'payouts',
+    true,
+    (
+      await named(
+        preview.ended.map((e) => e.claimId),
+        null
+      )
+    ).map((r) => ({
+      ...r,
+      detail:
+        preview.ended.find((e) => e.claimId === r.claim_id)?.detail ?? null,
+    }))
   );
   const accounts = await PayoutAccountsService.list();
   add(
@@ -338,7 +478,32 @@ export async function moveCheck(): Promise<MoveCheck> {
   return {
     updatedAt: (await updateStart())?.toISOString() ?? null,
     lines,
+    mails: {
+      sending: (await OpsSettingsService.olderPayoutMails()).send,
+      nextRun: nextRun.toISOString(),
+      seen: listed(preview),
+    },
   };
+}
+
+/**
+ * Lets the daily run write to clients about payouts from before the update,
+ * or stops it again. Sends nothing itself. False: the list is no longer the
+ * one the manager saw.
+ */
+export async function setOlderMails(
+  send: boolean,
+  seen: string | null,
+  actor: Actor,
+  now: Date = new Date()
+): Promise<boolean> {
+  if (
+    send &&
+    seen !== listed(await PayoutEmailService.previewDaily(nextMailRun(now)))
+  )
+    return false;
+  await OpsSettingsService.set('older_payout_mails', { send }, actor);
+  return true;
 }
 
 /**
@@ -358,8 +523,15 @@ export async function openOlderTasks(
   const { stillMissing } = await StaffTaskSources.backfill(false, actorId);
   await syncManualTasks({ older: true });
   await watchReleases(new Date(), { older: true });
-  return {
+  const result = {
     opened: Math.max(0, (await open()) - before),
     stillMissing: Object.values(stillMissing).reduce((a, b) => a + b, 0),
   };
+  await db.insert(auditLogs).values({
+    userId: actorId,
+    action: 'older_tasks_opened',
+    resource: 'staff_task',
+    details: result,
+  });
+  return result;
 }

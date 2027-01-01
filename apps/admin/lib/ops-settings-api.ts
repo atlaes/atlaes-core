@@ -37,6 +37,7 @@ export type OpsSettingKey =
   | 'friend_referrals'
   | 'inactive_orders'
   | 'survivor_packs'
+  | 'older_payout_mails'
   | 'manual_application';
 
 /** The referral card in the client's account; off by default. */

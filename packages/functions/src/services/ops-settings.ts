@@ -980,6 +980,20 @@ export type ManualApplicationSetting = z.output<
 export const DEFAULT_MANUAL_APPLICATION: ManualApplicationSetting =
   manualApplicationSettingSchema.parse({});
 
+/**
+ * Off: the daily run writes to no client because of a payout on which nothing
+ * has happened since the update (services/payout-emails). A manager looks at
+ * the list under "After the update" first, and switches it on there.
+ */
+export const olderPayoutMailsSettingSchema = z.object({
+  send: z.boolean().default(false),
+});
+export type OlderPayoutMailsSetting = z.output<
+  typeof olderPayoutMailsSettingSchema
+>;
+export const DEFAULT_OLDER_PAYOUT_MAILS: OlderPayoutMailsSetting =
+  olderPayoutMailsSettingSchema.parse({});
+
 const SETTINGS = {
   postal_agent: {
     label: 'Postal authority (direct route)',
@@ -1160,6 +1174,11 @@ const SETTINGS = {
     label: 'DRV packs for surviving spouses (GPR)',
     schema: survivorPacksSettingSchema,
     fallback: DEFAULT_SURVIVOR_PACKS as unknown,
+  },
+  older_payout_mails: {
+    label: 'Payout e-mails for payouts from before the update',
+    schema: olderPayoutMailsSettingSchema,
+    fallback: DEFAULT_OLDER_PAYOUT_MAILS as unknown,
   },
   manual_application: {
     label: 'Turkish citizens in Türkiye: application by hand (GPR)',
@@ -1424,6 +1443,16 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return true;
     }
+  }
+
+  /** Never from the cache; off when it cannot be read. */
+  static async olderPayoutMails(): Promise<OlderPayoutMailsSetting> {
+    const [row] = await db
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'older_payout_mails'));
+    const parsed = olderPayoutMailsSettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data : DEFAULT_OLDER_PAYOUT_MAILS;
   }
 
   static async payoutSigner(): Promise<PayoutSignerSetting> {

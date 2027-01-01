@@ -137,6 +137,7 @@ describe('admin ops settings', () => {
       'friend_referrals',
       'inactive_orders',
       'survivor_packs',
+      'older_payout_mails',
       'manual_application',
     ]);
     expect(body.settings[0]).toMatchObject({

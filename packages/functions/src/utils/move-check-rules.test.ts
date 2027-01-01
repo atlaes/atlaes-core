@@ -5,7 +5,10 @@ import {
   MOVE_LINES,
   byKind,
   canOpenTasks,
+  confirmMails,
+  confirmTasks,
   lineText,
+  mailsState,
   moveSummary,
   needsPerson,
   tasksResult,
@@ -62,5 +65,26 @@ describe('After the update', () => {
     expect(tasksResult({ opened: 4, stillMissing: 1 })).toBe(
       '4 tasks were opened. 1 could not be opened. Tell the developers.'
     );
+  });
+
+  it('says before the confirmation how much will happen', () => {
+    expect(
+      confirmTasks([
+        line('tasks_missing', 4),
+        line('a1002_date_missing', 3),
+        line('payouts_held', 9),
+      ])
+    ).toContain('Up to 7 new tasks.');
+    const check = {
+      lines: [line('payout_mails_held', 1), line('payout_mails_waiting', 2)],
+      mails: { sending: false, nextRun: '', seen: 'x' },
+    };
+    expect(confirmMails(check, '2 Jan 2027, 08:00')).toContain(
+      '1 e-mail at the next daily run (2 Jan 2027, 08:00), 2 e-mails as soon as'
+    );
+    expect(mailsState(check)).toContain('are on hold');
+    expect(
+      mailsState({ ...check, mails: { ...check.mails, sending: true } })
+    ).not.toContain('on hold');
   });
 });

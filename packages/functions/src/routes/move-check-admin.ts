@@ -4,12 +4,18 @@
  *
  *   GET  /        what was under way, per kind; changes nothing
  *   POST /tasks   { confirm: true }: staff tasks for that work
+ *   POST /mails   { send: true, seen } or { send: false }: may the daily run
+ *                 write to clients about payouts from before the update
  */
 
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
 import { requireCapability, requireRole } from '../middleware/roles';
-import { moveCheck, openOlderTasks } from '../services/move-check';
+import {
+  moveCheck,
+  openOlderTasks,
+  setOlderMails,
+} from '../services/move-check';
 import { logger, toErrorMeta } from '../utils/logger';
 
 const router = new Hono();
@@ -49,6 +55,32 @@ router.post('/tasks', requireCapability('tasks.manage'), async (c) => {
       },
       500
     );
+  }
+});
+
+router.post('/mails', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (
+    typeof body?.send !== 'boolean' ||
+    (body.send && typeof body.seen !== 'string')
+  )
+    return c.json({ success: false, error: 'Confirm the list first' }, 400);
+  try {
+    const done = await setOlderMails(body.send, body.seen ?? null, {
+      id: c.get('user').id,
+    });
+    return done
+      ? c.json({ success: true })
+      : c.json(
+          {
+            success: false,
+            error: 'The list has changed. Read it again, then confirm.',
+          },
+          409
+        );
+  } catch (error) {
+    logger.error('Older payout e-mails not switched', toErrorMeta(error));
+    return c.json({ success: false, error: 'Could not save it' }, 500);
   }
 });
 

@@ -31,6 +31,14 @@ export interface MoveLine {
 export interface MoveCheck {
   updatedAt: string | null;
   lines: MoveLine[];
+  /** Payout e-mails to clients about payouts from before the update. */
+  mails: {
+    /** A manager let them go. */
+    sending: boolean;
+    nextRun: string;
+    /** Stands for the list on the screen; sent back with the confirmation. */
+    seen: string;
+  };
 }
 
 export const MOVE_CHECK_KEY = ['move-check'];
@@ -38,6 +46,12 @@ export const MOVE_CHECK_KEY = ['move-check'];
 export async function getMoveCheck(): Promise<MoveCheck> {
   const { data } = await apiClient.get('/admin/move-check');
   return data.check;
+}
+
+export async function setOlderMails(
+  input: { send: true; seen: string } | { send: false }
+): Promise<void> {
+  await apiClient.post('/admin/move-check/mails', input);
 }
 
 export async function openOlderTasks(): Promise<{

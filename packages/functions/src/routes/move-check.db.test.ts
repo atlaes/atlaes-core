@@ -2,10 +2,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'crypto';
 import { Hono } from 'hono';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
-import { users } from '../drizzle/schema/shared';
+import { auditLogs, users } from '../drizzle/schema/shared';
+import { opsSettings } from '../drizzle/schema/ops-settings';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import moveCheckAdmin from './move-check-admin';
 
@@ -50,7 +51,11 @@ beforeAll(async () => {
   await person('firm', 'law_firm');
   await person('client', 'user');
 });
-afterAll(() => db.delete(users).where(inArray(users.id, ids)));
+afterAll(async () => {
+  await db.delete(opsSettings).where(eq(opsSettings.key, 'older_payout_mails'));
+  await db.delete(auditLogs).where(inArray(auditLogs.userId, ids));
+  await db.delete(users).where(inArray(users.id, ids));
+});
 
 describe('/api/admin/move-check', () => {
   it('only for managers', async () => {
@@ -75,5 +80,27 @@ describe('/api/admin/move-check', () => {
   it('opens tasks only with the confirmation', async () => {
     for (const body of [{}, { confirm: false }, { confirm: 'yes' }])
       expect((await call('manager', '/tasks', body)).status).toBe(400);
+  });
+
+  it('the payout e-mails go only with the list the manager saw', async () => {
+    const { mails } = ((await (await call('manager')).json()) as any).check;
+    expect(mails.sending).toBe(false);
+    for (const body of [{}, { send: 'yes' }, { send: true }])
+      expect((await call('manager', '/mails', body)).status).toBe(400);
+    for (const who of ['caseManager', 'caller', 'firm', 'client'])
+      expect([
+        who,
+        (await call(who, '/mails', { send: true, seen: mails.seen })).status,
+      ]).toEqual([who, 403]);
+    const old = await call('manager', '/mails', { send: true, seen: 'older' });
+    expect(old.status).toBe(409);
+    const sending = async () =>
+      ((await (await call('manager')).json()) as any).check.mails.sending;
+    expect(await sending()).toBe(false);
+    const go = { send: true, seen: mails.seen };
+    expect((await call('manager', '/mails', go)).status).toBe(200);
+    expect(await sending()).toBe(true);
+    expect((await call('manager', '/mails', { send: false })).status).toBe(200);
+    expect(await sending()).toBe(false);
   });
 });
