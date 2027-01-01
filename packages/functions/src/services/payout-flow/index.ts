@@ -55,6 +55,7 @@ import {
   noNewerUnchecked,
   UNCHECKED_NOTE,
 } from '../unchecked-decisions';
+import { paymentPosition, syncMissingRest } from '../partial-payment';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import {
   claimDocuments,
@@ -448,9 +449,11 @@ interface VerifiedDatesInput {
 
 /** The verified dates to store, or null when none were entered. */
 function verifiedDates(
-  claim: Pick<ClaimRow, 'caseType'>,
+  claim: Pick<ClaimRow, 'caseType' | 'pensionType' | 'applicationId'>,
   input: VerifiedDatesInput,
-  actor: Actor
+  actor: Actor,
+  /** GPR: nobody is notified before the decision is made. */
+  decisionDate: IsoDate | null = null
 ) {
   const notificationDate = input.notificationDate || null;
   const objectionDeadline = input.objectionDeadline || null;
@@ -462,7 +465,8 @@ function verifiedDates(
   const problem = verifiedDatesProblem(
     notificationDate,
     objectionDeadline,
-    todayBerlin()
+    todayBerlin(),
+    resolveCaseType(claim) === 'drv_refund' ? decisionDate : null
   );
   if (problem) throw new PayoutFlowError(problem, 400, 'deadline_invalid');
   return {
@@ -2034,9 +2038,11 @@ export class PayoutFlowService {
       note,
       evidenceDocumentId,
       matchedBy: 'staff',
+      ...paymentPosition(decision, releases, row),
       ...(isMatchHeld(r) ? { heldFor: r.matchHeldReason } : {}),
       ...(unchecked ? { uncheckedDecisionId: unchecked.id } : {}),
     });
+    await syncMissingRest(db, r.claimId, actor.id, releaseId);
     await this.invoiceMatched(releaseId, actor);
     await PayoutEmailService.run(r.claimId);
   }
@@ -2193,7 +2199,7 @@ export class PayoutFlowService {
         : false;
     if (internal) await refuseSecondWaiting(claimId);
     checkUpload(input.file, input.maxBytes);
-    const verified = verifiedDates(claim, input, actor);
+    const verified = verifiedDates(claim, input, actor, input.decisionDate);
     const bytes = Buffer.from(await input.file.arrayBuffer());
     let pageCount: number | null = null;
     if (input.file.type === 'application/pdf') {
@@ -2488,8 +2494,11 @@ export class PayoutFlowService {
     const deadlineTouched =
       patch.notificationDate !== undefined ||
       patch.objectionDeadline !== undefined;
+    const decisionDate = patch.decisionDate ?? d.decisionDate;
+    if (!deadlineTouched && patch.decisionDate && d.deadlineVerifiedAt)
+      verifiedDates(claim, d, actor, decisionDate);
     if (deadlineTouched) {
-      const verified = verifiedDates(claim, patch, actor);
+      const verified = verifiedDates(claim, patch, actor, decisionDate);
       if (verified) {
         Object.assign(set, verified);
         if (!d.reviewDueVerifiedAt && !d.reviewOutcome)
@@ -2593,6 +2602,7 @@ export class PayoutFlowService {
       patch,
     });
     if (awardTouched || patch.refundAmountEur !== undefined) {
+      await syncMissingRest(db, claimId, actor.id);
       await this.checkAmountMismatch(claimId).catch(() => undefined);
       // A corrected amount can be what the match waited for.
       if (row.publishedAt)
@@ -2760,7 +2770,7 @@ export class PayoutFlowService {
         set.objectionDeadline = dates.objectionDeadline;
       set.clientReviewBy = dates.clientReviewBy;
     }
-    const verified = verifiedDates(claim, input, actor);
+    const verified = verifiedDates(claim, input, actor, d.decisionDate);
     if (verified) {
       Object.assign(set, verified);
       set.clientReviewBy = capReviewDate(
@@ -3436,6 +3446,7 @@ export class PayoutFlowService {
         claimUrl: adminCaseUrl(r.claimId),
       }).catch(() => false);
     }
+    await syncMissingRest(db, r.claimId, actor.id);
     // With this credit gone the decision can agree with what still waits,
     // or differ from it.
     await this.matchReleases(r.claimId, actor).catch((error) =>

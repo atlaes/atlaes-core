@@ -38,6 +38,14 @@ describe('formal objection deadline', () => {
       /after/
     );
   });
+
+  it('nobody is notified before the decision is made', () => {
+    const of = (decisionDate: string | null) =>
+      verifiedDatesProblem('2026-12-10', '2027-01-10', today, decisionDate);
+    expect(of('2026-12-11')).toMatch(/before the date of the decision/);
+    expect(of('2026-12-10')).toBeNull();
+    expect(of(null)).toBeNull();
+  });
 });
 
 describe('requested review date', () => {

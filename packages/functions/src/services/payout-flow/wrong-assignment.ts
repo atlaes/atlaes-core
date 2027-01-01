@@ -65,6 +65,7 @@ import { PAYOUT_TASK_LABELS, PayoutEmailService } from '../payout-emails';
 import { lockSettlements } from '../small-refunds';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { closeClientTold, openClientTold } from '../wrong-payment-told';
+import { syncMissingRest } from '../partial-payment';
 import { lockRelease } from './bank-change';
 import { todayBerlin } from './deadlines';
 import { isStoppedByAssignment, readinessGated } from './readiness';
@@ -1035,6 +1036,7 @@ export class WrongAssignmentService {
         .set({ status: 'cancelled', updatedAt: now })
         .where(eq(payoutReleases.id, releaseId));
       await this.resetClaim(tx, claim, releaseId);
+      await syncMissingRest(tx, claimId, actor.id);
       const reopened: string[] = [];
       for (const { id, statementLineId } of receipts) {
         if (!statementLineId) continue;
