@@ -37,14 +37,17 @@ export const OTHER_COUNTRIES: RulesPageData = {
   meta: 'Country not listed? Citizens of other countries face no contribution-month limit on a German pension refund. Conditions, dual citizenship, office, payout.',
   crumbs: [
     { label: 'Home', href: '/' },
-    { label: 'Rules by country', href: '/other-countries' },
+    { label: 'Rules by Country', href: '/rules-by-country' },
     { label: 'Other countries', href: '/other-countries' },
   ],
   eyebrow: 'Country guide',
-  h1: '🌍 German Pension Refund Rules for Citizens of Other Countries',
+  h1: 'German Pension Refunds Without a 60-Month Limit',
   hero: [
+    p('Looking for your country? View all country guides (A–Z)', [
+      { k: 'a', x: 'View all country guides (A–Z)', href: '/rules-by-country' },
+    ]),
     p(
-      'If none of our country-specific nationality rules applies to you, there is no contribution-month limit on your German pension refund: 60, 100 or 200 German months remain refundable once the general conditions hold. This includes citizens of China, Mexico, Vietnam, Pakistan, Indonesia, Thailand, Egypt, Argentina, South Africa, New Zealand, Singapore, the United Arab Emirates, Russia, Ukraine — and of every other country outside the EU, the EEA, Switzerland and the United Kingdom whose citizens have no right to voluntary German pension insurance. The nationality rule is often simpler for this group. The claim itself still depends on getting the citizenship and residence analysis, filing date, insurance record, responsible office, certified documents and international payment route right — and that is the work we take on.',
+      'If no special citizenship rule applies to you and you meet the general conditions for residence and waiting periods, you may still qualify for a refund after 60 months or more of German pension contributions. This includes citizens of China, Mexico, Vietnam, Pakistan, Indonesia, Thailand, Egypt, Argentina, South Africa, New Zealand, Singapore, the United Arab Emirates, Russia, Ukraine — and of every other country outside the EU, the EEA, Switzerland and the United Kingdom whose citizens have no right to voluntary German pension insurance. The nationality rule is often simpler for this group. The claim itself still depends on getting the citizenship and residence analysis, filing date, insurance record, responsible office, certified documents and international payment route right — and that is the work we take on.',
       [
         { k: 'a', x: 'China', href: '/china' },
         { k: 'a', x: 'Mexico', href: '/mexico' },
@@ -242,7 +245,7 @@ export const OTHER_COUNTRIES: RulesPageData = {
       h2: 'Applying yourself, official basis, and who we are',
       blocks: [
         p(
-          'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From outside Germany the official route is paper: form V0901 goes by post, because ordinary email is not accepted for identity reasons and fax is no longer available. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body. In a managed claim, the analog step is a single page we prepare for you. Our V0901 guide walks through the form section by section; the pension-office guide tells you where to send it.',
+          'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From outside Germany the official route is paper: form V0901 goes by post, because ordinary email is not accepted for identity reasons and fax is no longer available. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body. In a managed claim, the analog step is a single page we prepare for you. In the managed route, we prepare your application, our German partner law firm reviews and submits it, and our fee is due only after a successful refund. Our V0901 guide walks through the form section by section; the pension-office guide tells you where to send it.',
           [
             { k: 'a', x: 'V0901 guide', href: V0901 },
             { k: 'a', x: 'pension-office guide', href: OFFICE },

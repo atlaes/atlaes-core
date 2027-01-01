@@ -11,6 +11,8 @@ const NO_FRAME_PATHS = ['/account', '/claims', '/dashboard', '/staff-view'];
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  // Year of the build, for the footer's copyright line (content/site.ts).
+  env: { BUILD_YEAR: String(new Date().getFullYear()) },
   experimental: {
     esmExternals: 'loose',
   },
@@ -88,6 +90,8 @@ const nextConfig = {
         destination: '/former-yugoslavia#serbia',
         permanent: true,
       },
+      // The public site's misspelled Indonesia address (Johannes, 30 Dec 2026).
+      { source: '/indinesia', destination: '/indonesia', permanent: true },
       // The old Wix site's redirects (legacy-redirects.js). Partner entry
       // routes (/Simple_Germany, /vg …) are served by middleware.ts.
       ...WIX_REDIRECTS.map(({ source, destination }) => ({

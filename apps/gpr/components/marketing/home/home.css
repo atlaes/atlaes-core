@@ -131,6 +131,12 @@
   text-underline-offset: 2px;
 }
 
+/* inline links are underlined with or without the motion layer */
+.mk .mk-home a.mk-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* stat tiles: 1px #c6c6c6 rule on the left of tiles 2 and 3 */
 .mk-stats {
   display: flex;
@@ -172,6 +178,9 @@
   .mk-stat-grid {
     grid-template-columns: 200px minmax(0, 1fr) 200px;
     gap: 28px;
+  }
+  .mk-stat-grid-single {
+    grid-template-columns: minmax(0, 420px);
   }
   .mk-stat + .mk-stat {
     border-left: 1px solid var(--mk-stroke);

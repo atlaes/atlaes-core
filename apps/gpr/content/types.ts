@@ -17,6 +17,8 @@ export interface Span {
   x: string;
   /** Absolute or site-relative href; only for `k: 'a'`. */
   href?: string;
+  /** Text right before the span, when `x` also occurs earlier ("Indian"). */
+  after?: string;
 }
 
 export interface RichText {

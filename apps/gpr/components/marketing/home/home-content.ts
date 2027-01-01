@@ -1,13 +1,16 @@
 /**
  * Homepage copy — verbatim from the Homepage Build Sheet (8 Sep 2026),
  * in sheet order. Quarterly figures are token references resolved at
- * render (`content/tokens.ts`); the FAQ carries the visible blocks and the
- * schema text separately so the FAQPage answers mirror the sheet's graph.
+ * render (`content/tokens.ts`). Revised to the homepage handover of
+ * 30 December 2026: every figure comes from `content/tokens.json`, and the
+ * FAQPage answers are generated from the visible FAQ blocks.
  */
 import type { Block, FaqItem, RichText } from '@/content/types';
 import { EXTERNAL, FUNNEL_ENTRY } from '@/content/registries/links';
+import { ORG } from '@/content/site';
 import { resolveTokens, t } from '@/content/tokens';
 
+const WAITING_PERIOD = '/post/german-pension-refund-waiting-period';
 const PROCESSING_TIME = '/german-pension-refund-processing-time';
 const CALCULATOR = '/refund-calculator';
 const GUIDE = '/post/how-to-get-a-german-pension-refund';
@@ -51,7 +54,24 @@ export interface StatTile {
   caption: RichText;
 }
 
-/** A figure never renders without its caption (design rule 2). */
+const RATING_TILE: StatTile = {
+  figure: '{{M-15.ratingExact}}',
+  caption: {
+    x: '{{M-16.countPlus}} reviews on ProvenExpert, including reviews from three other sources, checked {{M-15.checkedOn}}',
+    sp: [{ k: 'a', x: 'ProvenExpert', href: EXTERNAL.provenExpert }],
+  },
+};
+
+/**
+ * Homepage hero: the rating only. The refund and timing statistics sit in
+ * sections 08 and 11 (homepage handover, 30 December 2026).
+ */
+export const HERO_TILES: StatTile[] = [RATING_TILE];
+
+/**
+ * The three tiles on /refund-calculator. A figure never renders without
+ * its caption (design rule 2).
+ */
 export const STAT_TILES: StatTile[] = [
   {
     figure: '{{M-04.meanShort}}',
@@ -65,13 +85,7 @@ export const STAT_TILES: StatTile[] = [
       x: '{{M-12.count}} of our {{M-12.total}} most recent completed refunds reached the client escrow account within {{M-12.days}} days of complete submission',
     },
   },
-  {
-    figure: '{{M-15.ratingExact}}',
-    caption: {
-      x: 'More than {{M-16.countFloor}} reviews on ProvenExpert, checked {{M-15.checkedOn}}',
-      sp: [{ k: 'a', x: 'ProvenExpert', href: EXTERNAL.provenExpert }],
-    },
-  },
+  RATING_TILE,
 ];
 
 /** Mandatory whenever the timing tile renders. */
@@ -86,8 +100,8 @@ export const STAT_MICROCOPY: RichText = {
 
 export const INTRO = {
   h1: 'German Pension Refund',
-  tagline:
-    'Fast, fully managed German pension refunds — with no upfront service fee.',
+  answer:
+    'A German pension refund lets eligible former employees reclaim the pension contributions deducted from their pay. Whether you qualify depends on your citizenship, where you live and your pension insurance record.',
   blocks: [
     {
       t: 'p',
@@ -98,17 +112,6 @@ export const INTRO = {
       x: "We handle the paperwork, coordinate your claim with our German partner law firm and keep you informed in English. You get professional support from your first questions through to your payout. Your service fee is deducted only after your refund reaches the law firm's escrow account. No refund, no service fee.",
       sp: [{ k: 'b', x: 'No refund, no service fee.' }],
     },
-    {
-      t: 'p',
-      x: "Our clients' average refund in the latest quarterly calculation ({{M-04.calculatedOn}}) was {{M-04.meanShort}}, and our retained records include completed refunds from {{M-17.range}}. {{TM-01.sentence.hero}} — see the full data and methodology.",
-      sp: [
-        {
-          k: 'a',
-          x: 'see the full data and methodology',
-          href: PROCESSING_TIME,
-        },
-      ],
-    },
   ] as Block[],
 };
 
@@ -117,10 +120,6 @@ export const INTRO = {
 export const ELIGIBILITY = {
   h2: 'Who is eligible for a refund?',
   blocks: [
-    {
-      t: 'p',
-      x: 'Worked in Germany and now live abroad? You may be able to reclaim your employee pension contributions. Start with three main eligibility checks:',
-    },
     {
       t: 'ul',
       items: [
@@ -133,22 +132,39 @@ export const ELIGIBILITY = {
           sp: [{ k: 'b', x: '#2:' }],
         },
         {
-          x: '#3: At least 24 months have passed since your last mandatory pension contribution in Germany, the EU, the UK, Türkiye or an ex-Yugoslav country',
+          x: '#3: At least 24 full calendar months have passed since your last mandatory pension contribution in Germany, the EU, the UK, Türkiye or an ex-Yugoslav country',
           sp: [{ k: 'b', x: '#3:' }],
+        },
+      ],
+    },
+    { t: 'h3', x: 'When can I apply?' },
+    {
+      t: 'p',
+      x: 'For most refunds before retirement age, you need to wait 24 full calendar months after your last relevant compulsory pension insurance ends. Depending on your citizenship, you may also need fewer than 60 months of German pension contributions.',
+      sp: [
+        { k: 'a', x: '24 full calendar months', href: WAITING_PERIOD },
+        {
+          k: 'a',
+          x: 'fewer than 60 months of German pension contributions',
+          href: '#do-i-qualify',
         },
       ],
     },
     {
       t: 'p',
-      x: 'Citizens of some agreement countries — like the USA, India, Canada or Australia — must also have fewer than 60 contribution months. Additional nationality and residence rules can apply. Our eligibility checker guides you through the relevant questions and gives you an initial indication.',
-      sp: [{ k: 'a', x: 'eligibility checker', href: CALCULATOR }],
+      x: 'For example, if December 2024 was your last month of compulsory pension insurance in Germany and no later insurance restarted the waiting period, you can apply from 1 January 2027 if you meet the other conditions.',
     },
     {
       t: 'p',
-      x: 'Find out whether you could claim, then estimate your refund. For more detail, see our FAQ and complete 2026 guide.',
+      x: 'Check your eligibility and estimate your refund or explore our complete refund guide and frequently asked questions.',
       sp: [
-        { k: 'a', x: 'FAQ', href: '/faqs' },
-        { k: 'a', x: 'complete 2026 guide', href: GUIDE },
+        {
+          k: 'a',
+          x: 'Check your eligibility and estimate your refund',
+          href: CALCULATOR,
+        },
+        { k: 'a', x: 'complete refund guide', href: GUIDE },
+        { k: 'a', x: 'frequently asked questions', href: '/faqs' },
       ],
     },
   ] as Block[],
@@ -157,7 +173,7 @@ export const ELIGIBILITY = {
 // --- we handle the bureaucracy ---------------------------------------------
 
 export const MANAGED = {
-  h2: 'We handle the bureaucracy — you get your refund.',
+  h2: 'How we handle your claim',
   blocks: [
     {
       t: 'p',
@@ -292,11 +308,14 @@ export const QUALIFY = {
     {
       t: 'ul',
       items: [
-        { x: 'You are a non-EU citizen.' },
-        { x: 'You no longer live in the EU or the UK.' },
+        { x: 'You do not hold German, EU/EEA, Swiss or UK citizenship.' },
+        { x: 'You currently live outside the EU and the UK.' },
         {
-          x: 'At least 24 months have passed since your last period of mandatory pension insurance ended—whether in Germany, another EU country, the UK, Türkiye, or a successor state of former Yugoslavia.',
-          sp: [{ k: 'a', x: 'Türkiye', href: '/turkey' }],
+          x: 'At least 24 full calendar months have passed since your last period of compulsory pension insurance ended in Germany, another EU country, the UK, Türkiye or a successor state of former Yugoslavia.',
+          sp: [
+            { k: 'a', x: '24 full calendar months', href: WAITING_PERIOD },
+            { k: 'a', x: 'Türkiye', href: '/turkey' },
+          ],
         },
       ],
     },
@@ -336,6 +355,7 @@ export const QUALIFY = {
     {
       t: 'p',
       x: 'Japanese citizens currently living in Japan can generally only claim a refund if they have fewer than 60 months of German pension contributions.',
+      sp: [{ k: 'a', x: 'Japanese citizens', href: '/japan' }],
     },
     {
       t: 'p',
@@ -355,11 +375,13 @@ export const QUALIFY = {
     {
       t: 'p',
       x: 'Citizens of certain former Yugoslav states can generally only claim a refund before retirement age if they live outside the EU, the UK and the former Yugoslav region.',
+      sp: [{ k: 'a', x: 'former Yugoslav states', href: '/former-yugoslavia' }],
     },
     { t: 'h3', x: 'Israeli Citizens' },
     {
       t: 'p',
       x: 'Israeli citizens can generally only claim a refund before retirement age if they currently live outside Israel and meet the other eligibility requirements.',
+      sp: [{ k: 'a', x: 'Israeli citizens', href: '/israel' }],
     },
     { t: 'h3', x: 'Other Nationalities' },
     {
@@ -368,18 +390,23 @@ export const QUALIFY = {
     },
     {
       t: 'p',
+      x: 'View all country guides (A–Z)',
+      sp: [
+        {
+          k: 'a',
+          x: 'View all country guides (A–Z)',
+          href: '/rules-by-country',
+        },
+      ],
+    },
+    {
+      t: 'p',
       x: 'Not sure whether you qualify? Start with our free eligibility check. If you proceed with us, we prepare the documents and coordinate your claim with our German partner law firm. No upfront service fee — you pay only after your refund reaches escrow.',
     },
     {
       t: 'p',
-      x: 'Full details: who can claim a German pension refund — the complete 2026 guide',
-      sp: [
-        {
-          k: 'a',
-          x: 'who can claim a German pension refund — the complete 2026 guide',
-          href: GUIDE,
-        },
-      ],
+      x: 'For full details on who can claim, see our complete refund guide.',
+      sp: [{ k: 'a', x: 'complete refund guide', href: GUIDE }],
     },
   ] as Block[],
 };
@@ -395,16 +422,13 @@ export const HOW_MUCH = {
     },
     {
       t: 'p',
-      x: 'If you are a non-European citizen, you can claim your pension insurance contributions back after moving out of Germany, provided you are entitled to do so.',
-    },
-    {
-      t: 'p',
       x: 'Use our free refund calculator to estimate your possible refund.',
       sp: [{ k: 'a', x: 'free refund calculator', href: CALCULATOR }],
     },
+    { t: 'p', x: '{{M-04.sentence.home}}' },
     {
       t: 'p',
-      x: 'In our latest quarterly calculation ({{M-04.calculatedOn}}), the average pension refund was {{M-04.meanShort}} — and you do not need a German bank account to receive your funds.',
+      x: 'You do not need a German bank account to receive your refund.',
     },
     {
       t: 'p',
@@ -477,10 +501,11 @@ export const REVIEWS_SECTION = {
       ratingParts[0] +
       ' out of ' +
       ratingParts[1] +
-      ' on ProvenExpert, based on more than {{M-16.countFloor}} reviews, including reviews aggregated from three other sources (checked {{M-15.checkedOn}}). Read them directly on Google and ProvenExpert.',
+      ' on ProvenExpert, based on {{M-16.countPlus}} reviews, including reviews aggregated from three other sources (checked {{M-15.checkedOn}}). Read them directly on Google, ProvenExpert, and Trustpilot.',
     sp: [
       { k: 'a', x: 'Google', href: EXTERNAL.googleKg },
-      { k: 'a', x: 'ProvenExpert.', href: EXTERNAL.provenExpert },
+      { k: 'a', x: 'ProvenExpert', href: EXTERNAL.provenExpert },
+      { k: 'a', x: 'Trustpilot', href: EXTERNAL.trustpilot },
     ],
   } as RichText,
   footer: {
@@ -489,17 +514,20 @@ export const REVIEWS_SECTION = {
   } as RichText,
 };
 
-// --- FAQ (visible blocks + schema text) ------------------------------------
+// --- FAQ -------------------------------------------------------------------
 
 export interface HomeFaq {
   q: string;
   blocks: Block[];
-  /** Answer text for the FAQPage schema — links and formatting stripped. */
-  schema: string;
 }
 
 export const FAQ_H2 = 'Frequently Asked Questions';
 
+/**
+ * Answers follow the live homepage of 30 December 2026. The documents
+ * answer keeps the platform wording because it describes this site's
+ * upload step, and the fee answer keeps the platform's note on extra costs.
+ */
 export const FAQ: HomeFaq[] = [
   {
     q: 'Who can get a refund?',
@@ -507,88 +535,59 @@ export const FAQ: HomeFaq[] = [
       {
         t: 'p',
         x: 'You must meet all three conditions: (1) you do not hold German, EU/EEA, Swiss or UK citizenship; (2) you live outside the EU and the UK — living in Norway, Iceland, Liechtenstein or Switzerland is fine; (3) at least 24 full calendar months have passed since your last mandatory pension insurance in Germany, the EU, the UK, Türkiye, Bosnia and Herzegovina, Kosovo, Montenegro, North Macedonia or Serbia — new mandatory insurance in any of these countries restarts the 24 months. Our waiting-period calculator finds the exact date your waiting period ends, and our country pages cover citizenship-specific details.',
+        sp: [{ k: 'a', x: '24 full calendar months', href: WAITING_PERIOD }],
       },
     ],
-    schema:
-      'You must meet all three conditions: (1) you do not hold German, EU/EEA, Swiss or UK citizenship; (2) you live outside the EU and the UK — living in Norway, Iceland, Liechtenstein or Switzerland is fine; (3) at least 24 full calendar months have passed since your last mandatory pension insurance in Germany, the EU, the UK, Türkiye, Bosnia and Herzegovina, Kosovo, Montenegro, North Macedonia or Serbia — new mandatory insurance in any of these countries restarts the 24 months.',
   },
   {
     q: 'How much is the service fee?',
     blocks: [
       {
         t: 'p',
-        x: "Our service fee is 9.75% of your refund, capped at €2,500 including VAT, with no minimum fee and no upfront service payment. It covers application preparation, our German partner law firm's review and submission, routine correspondence and follow-up, English explanations and escrow processing. The fee is deducted only after your refund reaches escrow. If your claim produces no refund, there is no service fee.",
+        x: "Our service is success-based with no upfront payment and no minimum fee. The fee is 9.75% of your refund, capped at €2,500 including VAT — even for very large refunds. It covers the agreed managed administrative scope, including our partner law firm's support within that scope, escrow processing, and English explanations of ordinary German correspondence and the refund decision. Certified translations and separate objection, appeal or court representation are not included automatically. You only pay after your refund has been successfully received.",
         sp: [
           { k: 'b', x: '9.75% of your refund, capped at €2,500 including VAT' },
         ],
       },
       {
         t: 'p',
-        x: 'Optional deregistration assistance costs €50 including VAT. Client-to-us postage, local certification or notary fees and exceptional courier costs are separate unless we agree otherwise. Certified translations and separate legal representation for an objection, appeal or court proceeding require their own scope and cost agreement.',
+        x: 'Optional deregistration assistance costs €50 including VAT. Client-to-us postage, local certification or notary fees and exceptional courier costs are separate unless we agree otherwise.',
       },
     ],
-    schema:
-      "Our service fee is 9.75% of your refund, capped at €2,500 including VAT, with no minimum fee and no upfront service payment. It covers application preparation, our German partner law firm's review and submission, routine correspondence and follow-up, English explanations and escrow processing. The fee is deducted only after your refund reaches escrow. If your claim produces no refund, there is no service fee. Optional deregistration assistance costs €50 including VAT. Client-to-us postage, local certification or notary fees and exceptional courier costs are separate unless we agree otherwise. Certified translations and separate legal representation for an objection, appeal or court proceeding require their own scope and cost agreement.",
   },
   {
     q: 'Can I apply for my pension refund myself, for free?',
     blocks: [
       {
         t: 'p',
-        x: 'Yes. Applying directly to Deutsche Rentenversicherung is free. Our service brings application preparation, German law firm review and submission, German correspondence, follow-up and escrow payout together for you. You get support in English throughout, with the service fee due only after your refund reaches escrow.',
-      },
-      {
-        t: 'p',
-        x: 'If you prefer to manage the application yourself, our guide explains the process.',
-        sp: [{ k: 'a', x: 'our guide', href: GUIDE }],
+        x: "Yes. Applying to Deutsche Rentenversicherung is free, and you can do it yourself at any time — we say so openly. What clients pay us for is everything around the application: preparing the legal forms and certified documents, receiving and answering Deutsche Rentenversicherung's letters — which come by post, in German — following up from abroad, and a secure payout through our partner law firm's escrow account, with a fee that is only due after your refund has arrived. If you'd rather apply yourself, our complete refund guide walks through the full process.",
+        sp: [{ k: 'a', x: 'complete refund guide', href: GUIDE }],
       },
     ],
-    schema:
-      'Yes. Applying directly to Deutsche Rentenversicherung is free. Our service brings application preparation, German law firm review and submission, German correspondence, follow-up and escrow payout together for you. You get support in English throughout, with the service fee due only after your refund reaches escrow. If you prefer to manage the application yourself, our guide explains the process.',
-  },
-  {
-    q: 'I already applied — myself or through another agent. Can you take over?',
-    blocks: [
-      {
-        t: 'p',
-        x: 'Yes. We can take over a running claim, find out where your application stands and coordinate the next steps towards a decision.',
-      },
-      {
-        t: 'p',
-        x: 'If you are switching from another provider, your new power of attorney names our German partner law firm and includes a clause revoking your previous authorization when you sign. Any existing service contract has its own cancellation terms, which you should check separately. More on switching in our FAQ →',
-        sp: [{ k: 'a', x: 'More on switching in our FAQ →', href: '/faqs' }],
-      },
-    ],
-    schema:
-      'Yes. We can take over a running claim, find out where your application stands and coordinate the next steps towards a decision. If you are switching from another provider, your new power of attorney names our German partner law firm and includes a clause revoking your previous authorization when you sign. Any existing service contract has its own cancellation terms, which you should check separately.',
   },
   {
     q: 'Will my refund arrive faster with your service?',
     blocks: [
       {
         t: 'p',
-        x: 'Our process is designed to avoid preventable delays. We check your eligibility and documents, identify the responsible pension office and coordinate the application with our German partner law firm, which reviews and submits it. We then manage the follow-up and keep you informed.',
+        x: 'Deutsche Rentenversicherung determines how long your application takes. We check your documents before submission, identify the responsible pension office and follow up on your behalf to help avoid preventable delays.',
       },
       {
         t: 'p',
-        x: 'In our latest processing-time review, {{M-12.count}} of our {{M-12.total}} most recent completed refunds ({{M-12.pct}}) reached the client escrow account within {{M-12.days}} days of complete submission. Individual processing times vary; the pension office determines the decision date. See the full data and methodology →',
+        x: 'In our {{M-12.reviewMonth}} review of {{M-12.total}} completed refunds, {{M-12.count}} ({{M-12.pct}}) reached our partner law firm’s escrow account within {{M-12.days}} days of complete submission. The median was {{M-19.medianDays}} days.',
+      },
+      {
+        t: 'p',
+        x: 'The transfer from escrow to your bank account follows afterwards. Individual processing times vary. See the full processing-time data and methodology →',
         sp: [
           {
-            k: 'b',
-            x: resolveTokens(
-              '{{M-12.count}} of our {{M-12.total}} most recent completed refunds ({{M-12.pct}}) reached the client escrow account within {{M-12.days}} days of complete submission'
-            ),
-          },
-          {
             k: 'a',
-            x: 'See the full data and methodology →',
+            x: 'See the full processing-time data and methodology →',
             href: PROCESSING_TIME,
           },
         ],
       },
     ],
-    schema:
-      'Our process is designed to avoid preventable delays. We check your eligibility and documents, identify the responsible pension office and coordinate the application with our German partner law firm, which reviews and submits it. We then manage the follow-up and keep you informed. In our latest processing-time review, {{M-12.count}} of our {{M-12.total}} most recent completed refunds ({{M-12.pct}}) reached the client escrow account within {{M-12.days}} days of complete submission. Individual processing times vary; the pension office determines the decision date.',
   },
   {
     q: 'Is the refund taxable?',
@@ -598,8 +597,6 @@ export const FAQ: HomeFaq[] = [
         x: "In Germany, no — the refund is paid out without German tax deduction; German law exempts pension contribution refunds. Treatment in your country of residence can differ, and we don't provide tax advice — check with a local adviser if in doubt.",
       },
     ],
-    schema:
-      "In Germany, no — the refund is paid out without German tax deduction; German law exempts pension contribution refunds. Treatment in your country of residence can differ, and we don't provide tax advice — check with a local adviser if in doubt.",
   },
   {
     q: 'What documents do I need?',
@@ -613,8 +610,6 @@ export const FAQ: HomeFaq[] = [
         x: 'Missing your German pension number? We help recover it. Not deregistered yet? We offer deregistration assistance for €50 including VAT. If your claim needs additional documents or signed originals by post, we explain exactly what to provide.',
       },
     ],
-    schema:
-      'To get started, upload a copy of your passport, a payslip from your time in Germany and your deregistration confirmation (Abmeldebestätigung). Your account guides you through the questions and documents. Missing your German pension number? We help recover it. Not deregistered yet? We offer deregistration assistance for €50 including VAT. If your claim needs additional documents or signed originals by post, we explain exactly what to provide.',
   },
   {
     q: 'How is the refund paid?',
@@ -624,15 +619,14 @@ export const FAQ: HomeFaq[] = [
         x: 'Into the escrow account operated by our German partner law firm. After the agreed fee is deducted, the remaining balance is transferred to the bank account you nominate. Account-holder checks, international sanctions and banking restrictions can limit where — and in which currency — the money can be sent.',
       },
     ],
-    schema:
-      'Into the escrow account operated by our German partner law firm. After the agreed fee is deducted, the remaining balance is transferred to the bank account you nominate. Account-holder checks, international sanctions and banking restrictions can limit where — and in which currency — the money can be sent.',
   },
   {
     q: 'What is the average German refund amount?',
     blocks: [
+      { t: 'p', x: '{{M-04.sentence.home}}' },
       {
         t: 'p',
-        x: 'In our latest quarterly calculation, dated {{M-04.calculatedOn}}, the average refund was {{M-04.mean}}, with a median of {{M-04.median}}. Our retained records include completed refunds from {{M-17.range}}; the largest recorded refund in the 2026 calculation was {{M-17.max2026}}. You do not need a German bank account to receive your funds — but the exact amount depends entirely on how much was deducted from your salary during your time working in Germany.',
+        x: '{{M-17.sentence.home}} Your own refund depends on your individual contribution record.',
       },
       {
         t: 'p',
@@ -644,7 +638,7 @@ export const FAQ: HomeFaq[] = [
           { x: 'Your gross income for each year worked in Germany' },
           { x: 'The official pension contribution rate for each year' },
           {
-            x: 'The annual contribution cap ("Beitragsbemessungsgrenze") applied during your contribution periods',
+            x: 'The annual contribution cap (“Beitragsbemessungsgrenze”) applied during your contribution periods',
           },
         ],
       },
@@ -654,15 +648,36 @@ export const FAQ: HomeFaq[] = [
       },
       {
         t: 'p',
-        x: 'The pension office calculates your refund from your official contribution record. Eligible employee contributions are refunded in full, and the refund covers all eligible contribution periods together; you cannot select individual periods for a partial refund.',
+        x: '⚖️ Important: By law, only a full refund of all eligible contribution periods is possible. Partial refunds are not allowed, and no agency — including us — can increase or manipulate the refund amount.',
       },
       {
         t: 'p',
-        x: "You'll receive a full official refund statement from the German pension authority before any money is transferred or any fees apply.",
+        x: "This isn’t like a tax refund: there are no deductions, tricks, or adjustments. If you're eligible, the employee contributions withheld from your salary are refunded in full — directly based on your official records.",
+      },
+      {
+        t: 'p',
+        x: 'You’ll receive a full official refund statement from the German pension authority before any money is transferred or any fees apply.',
       },
     ],
-    schema:
-      "In our latest quarterly calculation, dated {{M-04.calculatedOn}}, the average refund was {{M-04.mean}}, with a median of {{M-04.median}}. Our retained records include completed refunds from {{M-17.range}}; the largest recorded refund in the 2026 calculation was {{M-17.max2026}}. You do not need a German bank account to receive your funds — but the exact amount depends entirely on how much was deducted from your salary during your time working in Germany. The pension office calculates your refund from your official contribution record. Eligible employee contributions are refunded in full, and the refund covers all eligible contribution periods together; you cannot select individual periods for a partial refund. You'll receive a full official refund statement from the German pension authority before any money is transferred or any fees apply.",
+  },
+  {
+    q: 'I already applied — myself or through another agent. Can you take over?',
+    blocks: [
+      {
+        t: 'p',
+        x: "Yes. If you filed yourself and hit silence, we can take over the running claim: with the power of attorney on file, we find out where your file stands and push it toward a decision. And if you signed with another provider, switching is deliberately simple: your new power of attorney includes a clause revoking the previous one at signing — you don't have to contact them to withdraw the authorization. (A service contract elsewhere has its own cancellation terms — check those separately.) More on switching in our FAQ →",
+        sp: [{ k: 'a', x: 'More on switching in our FAQ →', href: '/faqs' }],
+      },
+    ],
+  },
+  {
+    q: 'I was rejected before. Can I apply again?',
+    blocks: [
+      {
+        t: 'p',
+        x: "Yes. A rejection only reflects your circumstances on the day you applied. If something has changed since, for example you moved outside the EU or your 24-month waiting period has now passed, you can submit a new application, which is assessed fresh. If the rejection was due to a formal error rather than ineligibility, you don't need to wait at all: correct it and resubmit.",
+      },
+    ],
   },
 ];
 
@@ -671,10 +686,24 @@ export const FAQ_FOOTER: RichText = {
   sp: [{ k: 'a', x: 'Visit our FAQ Section →', href: '/faqs' }],
 };
 
-/** The nine questions for the FAQPage node (schema text, tokens resolve in the builder). */
+/** The visible text of an answer, formatting and links stripped. */
+export function faqAnswerText(blocks: Block[]): string {
+  return blocks
+    .flatMap((b) => {
+      if (b.t === 'p' || b.t === 'h3' || b.t === 'note') return [b.x];
+      if (b.t === 'ul' || b.t === 'ol') return b.items.map((it) => it.x);
+      throw new Error(`FAQ answers cannot carry a "${b.t}" block`);
+    })
+    .join('\n');
+}
+
+/**
+ * FAQPage input, generated from the visible answers above so the markup
+ * cannot drift from the page (tokens resolve in the builder).
+ */
 export const FAQ_SCHEMA: FaqItem[] = FAQ.map((f) => ({
   q: f.q,
-  a: f.schema,
+  a: faqAnswerText(f.blocks),
 }));
 
 // --- latest articles -------------------------------------------------------
@@ -724,7 +753,9 @@ export const ARTICLES_FOOTER: RichText = {
 export const HOME_SCHEMA = {
   serviceName: 'German Pension Refund Service',
   serviceDescription:
-    'Fast, fully managed, success-based handling of German state pension contribution refunds for non-EU/non-UK citizens who have left Germany. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, and covers the agreed managed administrative scope, including partner law-firm support within that scope. ' +
+    'Fast, fully managed, success-based handling of German state pension contribution refunds for non-EU/non-UK citizens who have left Germany, offered since ' +
+    ORG.serviceSince +
+    '. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, and covers the agreed managed administrative scope, including partner law-firm support within that scope. ' +
     cap(t('TM-01.share')) +
     " of Germany Pension Refund's {{TM-01.population}} reached the client escrow account {{TM-01.window}}.",
 };

@@ -178,3 +178,60 @@ describe('estimateRefund — rules around the table', () => {
     expect(PERIODS[PERIODS.length - 1].slice(2, 4)).toEqual([2026, 12]);
   });
 });
+
+// Months after the last year of the table were left out without a word.
+describe('estimateRefund — months after the last year of the table', () => {
+  const lastRow = PERIODS[PERIODS.length - 1];
+  const lastYear = lastRow[2];
+  const next = lastYear + 1;
+  const run = (
+    first: ReturnType<typeof ym>,
+    last: ReturnType<typeof ym>,
+    region: 'west' | 'east' = 'west'
+  ) =>
+    estimateRefund({
+      first,
+      last,
+      months: monthSpan(first, last),
+      region,
+      salary: 99_999,
+    });
+  const lateNotes = (e: ReturnType<typeof run>) =>
+    estimateNotes(e).filter((n) => n.includes(`${lastYear} values`));
+
+  it('counts them with the values of the last year, and says so', () => {
+    const e = run(ym(next, 1), ym(next, 1));
+    expect(e.total).toBeCloseTo(lastRow[4] * lastRow[5], 6);
+    expect(e.shownMonths).toBe(1);
+    expect(lateNotes(e)).toEqual([
+      `This calculator does not have the contribution figures for ${next} yet. Months in ${next} are estimated with the ${lastYear} values.`,
+    ]);
+  });
+
+  it('does so in the East as well', () => {
+    expect(run(ym(next, 1), ym(next, 1), 'east').total).toBeCloseTo(
+      lastRow[4] * (lastRow[6] ?? lastRow[5]),
+      6
+    );
+  });
+
+  it('counts every month of a period that crosses into the new year', () => {
+    const e = run(ym(lastYear, 11), ym(next, 2));
+    expect(e.total).toBeCloseTo(4 * lastRow[4] * lastRow[5], 6);
+    expect(e.shownMonths).toBe(4);
+    expect(e.estimatedYears).toEqual([next]);
+  });
+
+  it('names every missing year', () => {
+    const e = run(ym(next, 12), ym(next + 1, 1));
+    expect(lateNotes(e)).toEqual([
+      `This calculator does not have the contribution figures for ${next} and ${next + 1} yet. Months in ${next} and ${next + 1} are estimated with the ${lastYear} values.`,
+    ]);
+  });
+
+  it('says nothing while the table covers the whole period', () => {
+    const e = run(ym(lastYear, 1), ym(lastYear, 12));
+    expect(e.estimatedYears).toEqual([]);
+    expect(lateNotes(e)).toEqual([]);
+  });
+});
