@@ -44,11 +44,11 @@ export async function discardPack(
 ): Promise<DiscardedPack> {
   // Loaded on use: both import files that use this one.
   const { CorrectionHoldsService } = await import('./correction-holds');
-  await PackVersionsService.lockCurrent(tx, claimId);
   const [claim]: ClaimRow[] = await tx
     .select()
     .from(claimsTable)
-    .where(eq(claimsTable.id, claimId));
+    .where(eq(claimsTable.id, claimId))
+    .for('update');
   if (!claim) throw new Error('Claim not found');
   if (claim.lawFirmSubmittedAt)
     throw new Error(
@@ -57,6 +57,7 @@ export async function discardPack(
   if (await CorrectionHoldsService.holdForNewPack(tx, claimId, reason, actorId))
     return { kind: 'held', claim };
   if (!claim.submissionPackS3Key) return { kind: 'none' };
+  await PackVersionsService.lockCurrent(tx, claimId);
   await tx
     .update(claimsTable)
     .set({ ...PACK_RESET_FIELDS, updatedAt: new Date() })

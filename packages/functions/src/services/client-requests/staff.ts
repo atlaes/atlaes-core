@@ -749,7 +749,7 @@ export class StaffRequests {
             actorId: actor.id,
             reason: 'A file of a request was accepted',
           });
-          if (pack.kind === 'reset' && resolveCaseType(claim) === 'drv_refund')
+          if (pack.kind !== 'none' && resolveCaseType(claim) === 'drv_refund')
             await syncSignatureTask(tx, claim.id, actor.id);
         }
       }
@@ -845,7 +845,7 @@ export class StaffRequests {
           actorId: actor.id,
           reason: input.reason,
         });
-        if (pack.kind === 'reset' && resolveCaseType(claim) === 'drv_refund')
+        if (pack.kind !== 'none' && resolveCaseType(claim) === 'drv_refund')
           await syncSignatureTask(tx, r.claimId, actor.id);
       }
       await tx

@@ -225,11 +225,11 @@ describe('portal errors', () => {
       say('Invalid event: the submission date cannot be in the future')
     ).toBe('Das Versanddatum darf nicht in der Zukunft liegen.');
     expect(() =>
-      refusePostingBefore('2026-11-30', [new Date('2026-12-01T10:00:00Z')])
+      refusePostingBefore('2026-11-30', new Date('2026-12-01T10:00:00Z'))
     ).toThrow(/released on 2026-12-01/);
     expect(
       say(
-        'Invalid event: the submission date is not a valid date: the case was released on 2026-12-01'
+        'Invalid event: the submission date is not a valid date: the pack was released on 2026-12-01'
       )
     ).toBe('Bitte geben Sie ein gültiges Versanddatum ein.');
     expect(say(new PayoutOnHoldError().message)).toMatch(

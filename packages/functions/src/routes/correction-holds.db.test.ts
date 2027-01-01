@@ -174,12 +174,12 @@ const saveAz = (id: string, lawFirmRef: string) =>
     method: 'PUT',
     body: JSON.stringify({ lawFirmRef }),
   });
-const post = (id: string, packVersion?: number) =>
+const post = (id: string, packVersion?: number, date = '2026-09-10') =>
   firm(id, '/events', {
     method: 'POST',
     body: JSON.stringify({
       event: 'submitted',
-      date: '2026-09-10',
+      date,
       packVersion,
     }),
   });
@@ -481,7 +481,8 @@ describe('resume', () => {
     expect((await firm(id)).body.claim.dataCorrected).toBe(false);
     expect((await rowsOf(id)).map((v) => v.version)).toEqual([1, 2]);
     expect((await post(id, 1)).status).toBe(400);
-    expect((await post(id, 2)).status).toBe(200);
+    expect((await post(id, 2)).status).toBe(400);
+    expect((await post(id, 2, todayBerlin())).status).toBe(200);
     const handoffs = await db
       .select()
       .from(auditLogs)

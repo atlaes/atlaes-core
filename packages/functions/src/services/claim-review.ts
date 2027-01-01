@@ -1154,7 +1154,7 @@ export class ClaimReviewService {
         actorId: adminUserId,
         reason: `${roleLabel(role)} replaced by ATLAES`,
       });
-      if (pack.kind === 'reset' && resolveCaseType(row) === 'drv_refund')
+      if (pack.kind !== 'none' && resolveCaseType(row) === 'drv_refund')
         await syncSignatureTask(tx, claimId, adminUserId);
       return { documentId: doc.id as string, pack };
     });

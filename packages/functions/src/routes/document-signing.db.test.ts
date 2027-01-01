@@ -1439,6 +1439,22 @@ describe('a signature only stands on what the client signed', () => {
       expect((await tasks()).map((t) => t.status)).toEqual(['open']);
       await LawFirmService.resetSubmissionPack(id, who.manager.id, 'x');
       expect((await tasks()).map((t) => t.status)).toEqual(['done']);
+      // The firm had the pack: held until it answered and ATLAES approved.
+      const staff = { id: who.manager.id, role: 'manager' } as never;
+      const holdId = (await CorrectionHoldsService.state(id, staff)).open!.id;
+      await CorrectionHoldsService.answer(
+        id,
+        {
+          holdId,
+          answer: 'not_posted',
+          copiesSetAside: true,
+          note: 'By phone',
+        },
+        staff
+      );
+      await passChecks(id, who.manager.id);
+      await ClaimReviewService.approve(id, who.manager.id);
+      await CorrectionHoldsService.resume(id, { holdId }, staff);
       expect((await download(id))!.downloadUrl).toBeTruthy();
       expect((await posted(id)).caseState).toBe('submitted');
     });

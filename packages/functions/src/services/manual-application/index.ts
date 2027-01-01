@@ -387,7 +387,7 @@ async function takeBack(
       actorId
     );
     await write(tx);
-    if (pack.kind === 'reset') await syncSignatureTask(tx, claimId, actorId);
+    if (pack.kind !== 'none') await syncSignatureTask(tx, claimId, actorId);
     return pack;
   });
   await tellOpsOfDiscard(pack);

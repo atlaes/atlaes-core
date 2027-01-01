@@ -3149,7 +3149,7 @@ export class LawFirmService {
   ): Promise<{ reset: boolean; held: boolean }> {
     const pack = await db.transaction(async (tx: any) => {
       const pack = await discardPack(tx, claimId, reason, actorId);
-      if (pack.kind === 'reset' && resolveCaseType(pack.claim) === 'drv_refund')
+      if (pack.kind !== 'none' && resolveCaseType(pack.claim) === 'drv_refund')
         await syncSignatureTask(tx, claimId, actorId);
       return pack;
     });
