@@ -379,6 +379,20 @@ it('a new reviewer replaces the slot or the person before, nothing else', () => 
     )
   ).toBe('so Rita Example, our managing director, has');
   expect(
+    putReviewer(
+      '[reviewer name], our [senior case manager / managing director], has',
+      next,
+      { name: null, role: null }
+    )
+  ).toBe('Rita Example, our managing director, has');
+  // Saved before the role was renamed.
+  expect(
+    putReviewer('Sam Sample, our head of customer service, has', next, {
+      name: 'Sam Sample',
+      role: 'head of customer service',
+    })
+  ).toBe('Rita Example, our managing director, has');
+  expect(
     putReviewer('Sam Sample, our managing director, and Sam Sample', next, {
       name: 'Sam Sample',
       role: 'managing director',

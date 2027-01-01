@@ -1,6 +1,8 @@
 /**
  * "We've received your original documents" (launch handover ch. 04): once
- * per claim, after the firm's first receipt of both originals. Off until a
+ * per request for originals, after the firm's first receipt of both that
+ * follows it. A replacement nobody asked the client for brings no second
+ * one; a new request that was really sent does (`askClient`). Off until a
  * manager sets a start date; receipts recorded before that day are never
  * mailed, and none goes out while an original is reported or out of date.
  * Taken in the database before it goes out; a failed one is tried
@@ -33,6 +35,12 @@ const untaken = or(
   isNull(paperOriginals.receiptMailStatus),
   eq(paperOriginals.receiptMailStatus, 'failed')
 );
+
+/**
+ * When both were here for the latest request. `completedAt` stays the first
+ * time ever; after a later request the newest receipt counts.
+ */
+const completedForRequest = sql`case when ${paperOriginals.askedAt} > ${paperOriginals.completedAt} then greatest(${paperOriginals.poaRecordedAt}, ${paperOriginals.paymentRecordedAt}) else ${paperOriginals.completedAt} end`;
 
 const STUCK_AFTER_MS = 60 * 60 * 1000;
 
@@ -78,7 +86,7 @@ export async function sendReceiptMail(
     if (!receiptMailFrom || todayBerlin(now) < receiptMailFrom) return null;
     const [row] = await db
       .select({
-        completedAt: paperOriginals.completedAt,
+        completedAt: completedForRequest.mapWith(paperOriginals.completedAt),
         claim: claimsTable,
         email: users.email,
         deletedAt: users.deletedAt,
@@ -188,7 +196,7 @@ export async function sendDueReceiptMails(
             isNull(claimsTable.lawFirmSubmittedAt),
             inArray(claimsTable.status, ['submitted', 'processing']),
             // A day of margin for the time zone; the check above decides.
-            sql`${paperOriginals.completedAt} >= ${receiptMailFrom}::date - 1`
+            sql`${completedForRequest} >= ${receiptMailFrom}::date - 1`
           )
         )
         // New ones first, so that a failing one keeps nobody waiting.

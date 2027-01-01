@@ -15,11 +15,11 @@ import {
   LINK_FRESH_MS,
   openItems,
   originalNotice,
-  readAgainLater,
   pdfPage,
   suggestedSteps,
   togglePane,
   type Pane,
+  wantsPersonToRead,
 } from '@/lib/letter-review-rules';
 import {
   askForTranslation,
@@ -514,15 +514,11 @@ function OriginalCheck({
     onSuccess: done,
   });
   const n = originalNotice(review);
-  // Not read at all: a person can say that they read it, rule or not.
-  const unread =
-    readAgainLater(review) ||
-    (review.translation.status === 'failed' && !review.pages.length);
   const needed =
     open &&
     (!!l.reading?.original ||
       !!l.reading?.blankPages.length ||
-      (unread && !review.original));
+      wantsPersonToRead(review, !!l.case));
   const ready = note.trim().length >= 3 && !check.isPending;
   return (
     <section

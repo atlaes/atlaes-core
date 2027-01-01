@@ -102,7 +102,11 @@ import { syncDuplicateTasks } from './duplicate-tasks';
 import { todayBerlin } from '../payout-flow/deadlines';
 import {
   describeSimilar,
+  disputedText,
+  duplicateMark,
+  markOf,
   similarCredits,
+  type DuplicateMark,
   type SimilarCredit,
 } from './duplicates';
 
@@ -224,7 +228,11 @@ const listHand = (records: HandRecord[]) =>
 const unbookedNote = (hand: HandRecord[]) =>
   `No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.${hand.length ? ` Recorded by hand: ${listHand(hand)}.` : ''}`;
 
-/** Handover ch. 07: a disputed duplicate, or money that moves, is a manager's. */
+/**
+ * Handover ch. 07: a duplicate marked as disputed, or money that moves, is
+ * a manager's. A possible duplicate nobody disputes is settled by a case
+ * manager too, with evidence and a reason.
+ */
 type MoneyRight = 'cases.work' | 'money.approve_difference' | 'money.reassign';
 
 const notAllowed = (capability: MoneyRight, found?: string) =>
@@ -1220,6 +1228,7 @@ export class StatementImportService {
           eq(statementLines.status, 'unmatched'),
           isNull(statementLines.claimId),
           isNull(statementLines.resolutionNote),
+          isNull(statementLines.duplicateDisputedAt),
           isNotNull(statementLines.amount),
           isNotNull(statementLines.valueDate),
           eq(statementImports.state, 'done'),
@@ -1272,7 +1281,8 @@ export class StatementImportService {
             eq(statementLines.id, line.id),
             eq(statementLines.status, 'unmatched'),
             isNull(statementLines.claimId),
-            isNull(statementLines.resolutionNote)
+            isNull(statementLines.resolutionNote),
+            isNull(statementLines.duplicateDisputedAt)
           )
         )
         .returning();
@@ -1406,9 +1416,11 @@ export class StatementImportService {
       suggestions: ReconciliationCase[];
       /** Only a manager may assign or dismiss it. */
       bookedBefore: boolean;
-      /** Credits it may repeat; then a manager decides (`disputed`). */
+      /** Credits it may repeat; then staff need evidence (`disputed`). */
       similar: SimilarCredit[];
       disputed: boolean;
+      /** Marked as disputed: only a manager may assign or dismiss it. */
+      dispute: DuplicateMark | null;
     })[]
   > {
     const rows = await db
@@ -1462,7 +1474,10 @@ export class StatementImportService {
         firm: { id: r.line.lawFirmId, name: r.firmName ?? 'Unknown firm' },
         bookedBefore: booked.includes(v.id),
         similar: same,
-        disputed: same.length > 0 && !onlyCompanyPension(suggested),
+        disputed:
+          !!r.line.duplicateDisputedAt ||
+          (same.length > 0 && !onlyCompanyPension(suggested)),
+        dispute: markOf(r.line),
         suggestions: suggested.map(reconciliationCase),
       };
     });
@@ -1523,10 +1538,11 @@ export class StatementImportService {
    *  - `funds_already_recorded`: recorded on this case → `separateReason`,
    *    why this is a second, separate payment;
    *  - `possible_duplicate`: a credit with the same amount or reference
-   *    came within 14 days → `separateReason` and `duplicateEvidence`;
+   *    came within 14 days → `separateReason` and `duplicateEvidence`.
+   *    Open to case managers, unless it is marked as disputed;
    *  - `second_payment_waits`: the first payout is not signed yet, so a
    *    second payment has to wait.
-   * All confirmations are a manager's; anyone else is refused.
+   * All other confirmations are a manager's; anyone else is refused.
    */
   static async assign(input: {
     lineId: string;
@@ -1566,7 +1582,12 @@ export class StatementImportService {
       );
     }
     const why = input.note?.trim() || separate || reason;
-    if (separate) await assertMay(input.adminId, 'money.approve_difference');
+    // With evidence it is about a possible duplicate (checked below).
+    if (separate)
+      await assertMay(
+        input.adminId,
+        evidence ? 'cases.work' : 'money.approve_difference'
+      );
     if (input.confirmOtherCase)
       await assertMay(input.adminId, 'money.reassign');
     const mayReassign = await StaffRolesService.staffCan(
@@ -1585,6 +1606,9 @@ export class StatementImportService {
     let holder: CreditHolder | null = null;
     const bookedBefore = await this.wasBookedBefore(line.id);
     const check = async (tx: any) => {
+      const marked = await duplicateMark(tx, line.id, true);
+      if (marked && !mayDecide)
+        throw notAllowed('money.approve_difference', disputedText(marked));
       const hand = await this.handRecorded(line, null, tx);
       // An open release is refused below, with what to do about it.
       const same = hand.filter(
@@ -1595,6 +1619,12 @@ export class StatementImportService {
           `These funds may already be recorded for this case: ${listHand(same)}. If it is the same money, dismiss this line; if not, confirm a second, separate payment`,
           409,
           'funds_already_recorded'
+        );
+      // A second payment on the same case stays a manager's decision.
+      if (same.length && !mayDecide)
+        throw notAllowed(
+          'money.approve_difference',
+          `These funds may already be recorded for this case: ${listHand(same)}.`
         );
       other = hand.filter((r) => r.claimId !== claim.id);
       const moved = await this.movedCredit(tx, line, claim.id);
@@ -1638,9 +1668,13 @@ export class StatementImportService {
           );
       }
       similar = await this.disputed(tx, line.id, claim.id);
-      if (similar.length && !(separate && evidence)) {
-        const found = `Possible duplicate: ${describeSimilar(similar)}.`;
-        if (!mayDecide) throw notAllowed('money.approve_difference', found);
+      // Evidence for a duplicate that is none opens nothing.
+      if (separate && !similar.length && !mayDecide)
+        throw notAllowed('money.approve_difference');
+      if ((similar.length || marked) && !(separate && evidence)) {
+        const found = similar.length
+          ? `Possible duplicate: ${describeSimilar(similar)}.`
+          : disputedText(marked!);
         throw new PayoutFlowError(
           `${found} If these are two payments, confirm it with the evidence and a reason; if not, dismiss this line`,
           409,
@@ -1679,7 +1713,8 @@ export class StatementImportService {
                 .join(' ') || null,
           },
         },
-        confirmSeparatePayment: !!separate,
+        // Passes the check for money already on this case: managers only.
+        confirmSeparatePayment: !!separate && mayDecide,
         statementReference: line.reference,
         actorId: input.adminId,
         terms: input.terms?.booking,
@@ -1769,8 +1804,8 @@ export class StatementImportService {
 
   /**
    * ATLAES: not a refund receipt (e.g. fee refund, wrong booking), or a row
-   * that could not be read and holds no credit. A possible duplicate is
-   * dismissed by a manager, with evidence.
+   * that could not be read and holds no credit. A possible duplicate needs
+   * evidence, and a manager once it is marked as disputed.
    */
   static async dismiss(input: {
     lineId: string;
@@ -1781,16 +1816,23 @@ export class StatementImportService {
     const evidence = input.duplicateEvidence?.trim() || null;
     const similar =
       (await similarCredits([input.lineId])).get(input.lineId) ?? [];
-    if (similar.length) {
+    const marked = await duplicateMark(db, input.lineId);
+    const mayDecide = await StaffRolesService.staffCan(
+      input.adminId,
+      'money.approve_difference'
+    );
+    if (marked && !mayDecide)
+      throw notAllowed('money.approve_difference', disputedText(marked));
+    if (similar.length || marked) {
       const [found] = await db
         .select()
         .from(statementLines)
         .where(eq(statementLines.id, input.lineId));
-      if (!found || !(await this.onlyForCompanyPension(found))) {
-        await assertMay(input.adminId, 'money.approve_difference');
+      if (!found || marked || !(await this.onlyForCompanyPension(found))) {
+        await assertMay(input.adminId, 'cases.work');
         if (!evidence)
           throw new PayoutFlowError(
-            `Possible duplicate: ${describeSimilar(similar)}. Record what shows that it is the same payment`,
+            `${similar.length ? `Possible duplicate: ${describeSimilar(similar)}.` : disputedText(marked!)} Record what shows that it is the same payment`,
             409,
             'possible_duplicate'
           );
@@ -1811,7 +1853,9 @@ export class StatementImportService {
         .where(
           and(
             eq(statementLines.id, input.lineId),
-            inArray(statementLines.status, ['unmatched', 'invalid'])
+            inArray(statementLines.status, ['unmatched', 'invalid']),
+            // Marked by somebody at this moment: a manager's now.
+            mayDecide ? undefined : isNull(statementLines.duplicateDisputedAt)
           )
         )
         .returning();

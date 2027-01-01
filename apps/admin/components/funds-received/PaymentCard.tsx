@@ -23,6 +23,7 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ManagerOnly } from '@/components/ManagerOnly';
+import { DisputeDuplicate } from '@/components/funds-received/DisputeDuplicate';
 import { OutsideForm } from '@/components/OutsideHandoff';
 import { PayoutCustomerButton } from '@/components/payout-customers/PayoutCustomerForm';
 import { ConfirmEarlierCase } from '@/components/payout-customers/EarlierCustomer';
@@ -226,10 +227,24 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         </div>
       )}
 
+      {l.dispute && (
+        <p className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <span className="font-medium">Marked as disputed:</span>{' '}
+          {l.dispute.reason}
+        </p>
+      )}
+
       {l.bookedBefore && !can('money.reassign') ? (
         <ManagerOnly
           capability="money.reassign"
           text="This credit was booked before and came back when its release was cancelled. Only a manager can assign or dismiss it."
+        >
+          {null}
+        </ManagerOnly>
+      ) : l.dispute && !can('money.approve_difference') ? (
+        <ManagerOnly
+          capability="money.approve_difference"
+          text="This possible duplicate is disputed. Only a manager can assign or dismiss it."
         >
           {null}
         </ManagerOnly>
@@ -383,51 +398,46 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
                 </ManagerOnly>
               )}
               {question === 'possible_duplicate' && (
-                <ManagerOnly
-                  capability="money.approve_difference"
-                  text="Only a manager can decide on a possible duplicate."
-                >
-                  <div className="space-y-2">
-                    <Field
-                      label="What shows that these are two payments?"
-                      htmlFor={`evidence-${l.id}`}
-                    >
-                      <input
-                        id={`evidence-${l.id}`}
-                        value={evidence}
-                        onChange={(e) => setEvidence(e.target.value)}
-                        placeholder="e.g. two decisions with different insurance numbers"
-                        className={inputClass}
-                      />
-                    </Field>
-                    <Field label="Reason" htmlFor={`keep-${l.id}`}>
-                      <input
-                        id={`keep-${l.id}`}
-                        value={reason}
-                        onChange={(e) => setReason(e.target.value)}
-                        placeholder="e.g. two customers received the same amount"
-                        className={inputClass}
-                      />
-                    </Field>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      disabled={
-                        reason.trim().length < 3 ||
-                        evidence.trim().length < 3 ||
-                        assign.isPending
-                      }
-                      onClick={() =>
-                        confirm({
-                          separateReason: reason.trim(),
-                          duplicateEvidence: evidence.trim(),
-                        })
-                      }
-                    >
-                      Keep both payments
-                    </Button>
-                  </div>
-                </ManagerOnly>
+                <div className="space-y-2">
+                  <Field
+                    label="What shows that these are two payments?"
+                    htmlFor={`evidence-${l.id}`}
+                  >
+                    <input
+                      id={`evidence-${l.id}`}
+                      value={evidence}
+                      onChange={(e) => setEvidence(e.target.value)}
+                      placeholder="e.g. two decisions with different insurance numbers"
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field label="Reason" htmlFor={`keep-${l.id}`}>
+                    <input
+                      id={`keep-${l.id}`}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder="e.g. two customers received the same amount"
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={
+                      reason.trim().length < 3 ||
+                      evidence.trim().length < 3 ||
+                      assign.isPending
+                    }
+                    onClick={() =>
+                      confirm({
+                        separateReason: reason.trim(),
+                        duplicateEvidence: evidence.trim(),
+                      })
+                    }
+                  >
+                    Keep both payments
+                  </Button>
+                </div>
               )}
               {!termsFor && (
                 <PayoutCustomerButton
@@ -452,72 +462,71 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
             </section>
           )}
 
-          {l.disputed && !can('money.approve_difference') ? (
-            <ManagerOnly
-              capability="money.approve_difference"
-              text="Only a manager can dismiss a possible duplicate."
+          <section className="space-y-2 border-t border-gray-100 pt-3">
+            <Field
+              label={
+                l.status === 'invalid'
+                  ? 'No incoming payment in this row? Dismiss it with a note'
+                  : 'Not a refund? Dismiss with a note'
+              }
+              htmlFor={`dismiss-${l.id}`}
             >
-              {null}
-            </ManagerOnly>
-          ) : (
-            <section className="space-y-2 border-t border-gray-100 pt-3">
+              <input
+                id={`dismiss-${l.id}`}
+                value={dismissNote}
+                onChange={(e) => setDismissNote(e.target.value)}
+                placeholder="e.g. bank fee refund, wrong booking"
+                className={inputClass}
+              />
+            </Field>
+            {l.disputed && (
               <Field
-                label={
-                  l.status === 'invalid'
-                    ? 'No incoming payment in this row? Dismiss it with a note'
-                    : 'Not a refund? Dismiss with a note'
-                }
-                htmlFor={`dismiss-${l.id}`}
+                label="What shows that it is the same payment?"
+                htmlFor={`same-${l.id}`}
               >
                 <input
-                  id={`dismiss-${l.id}`}
-                  value={dismissNote}
-                  onChange={(e) => setDismissNote(e.target.value)}
-                  placeholder="e.g. bank fee refund, wrong booking"
+                  id={`same-${l.id}`}
+                  value={sameEvidence}
+                  onChange={(e) => setSameEvidence(e.target.value)}
+                  placeholder="e.g. the bank confirmed only one credit"
                   className={inputClass}
                 />
               </Field>
-              {l.disputed && (
-                <Field
-                  label="What shows that it is the same payment?"
-                  htmlFor={`same-${l.id}`}
-                >
-                  <input
-                    id={`same-${l.id}`}
-                    value={sameEvidence}
-                    onChange={(e) => setSameEvidence(e.target.value)}
-                    placeholder="e.g. the bank confirmed only one credit"
-                    className={inputClass}
-                  />
-                </Field>
-              )}
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={
-                  !dismissNote.trim() ||
-                  (l.disputed && sameEvidence.trim().length < 3) ||
-                  dismiss.isPending
-                }
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      'Dismiss this payment for good? It cannot be assigned to a case afterwards, and uploading the statement again only marks it as a duplicate. If it was a refund after all, a manager has to record the funds by hand on the case, as an additional payment if the case has one already.'
-                    )
+            )}
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={
+                !dismissNote.trim() ||
+                (l.disputed && sameEvidence.trim().length < 3) ||
+                dismiss.isPending
+              }
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Dismiss this payment for good? It cannot be assigned to a case afterwards, and uploading the statement again only marks it as a duplicate. If it was a refund after all, a manager has to record the funds by hand on the case, as an additional payment if the case has one already.'
                   )
-                    dismiss.mutate();
-                }}
-              >
-                Dismiss
-              </Button>
-              {dismiss.isError && (
-                <ErrorText error={dismiss.error} fallback="Could not dismiss" />
-              )}
-            </section>
+                )
+                  dismiss.mutate();
+              }}
+            >
+              Dismiss
+            </Button>
+            {dismiss.isError && (
+              <ErrorText error={dismiss.error} fallback="Could not dismiss" />
+            )}
+          </section>
+          {l.disputed && !l.dispute && (
+            <DisputeDuplicate id={l.id} onChanged={refresh} />
           )}
           {l.status === 'unmatched' &&
             (!l.disputed || can('money.approve_difference')) && (
-              <OutsideForm item="payment" id={l.id} onChanged={refresh} />
+              <OutsideForm
+                item="payment"
+                id={l.id}
+                onChanged={refresh}
+                possibleDuplicate={l.disputed}
+              />
             )}
         </>
       )}

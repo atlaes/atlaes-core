@@ -56,7 +56,7 @@ export interface SurvivorPacksSetting {
   enabled: boolean;
 }
 
-/** Turkish citizens in Türkiye: no pack with the V0901; on by default. */
+/** Turkish citizens abroad: no pack with the V0901; on by default. */
 export interface ManualApplicationSetting {
   enabled: boolean;
 }

@@ -39,6 +39,7 @@ import {
 } from '../drizzle/schema/payout-queue';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { PayoutFlowService } from '../services/payout-flow';
+import { todayBerlin } from '../services/payout-flow/deadlines';
 import * as extraction from '../services/drv-refund-decision-extraction';
 import { deps as letterDeps } from '../services/law-firm-letters';
 import { StaffRolesService } from '../services/staff-roles';
@@ -466,7 +467,7 @@ describe('case manager', () => {
       'case_manager',
       'POST',
       `/admin/payout/claims/${c}/decision/${decision.id}/publish`,
-      { confirmRefundDecision: true }
+      { confirmRefundDecision: true, decisionDate: todayBerlin() }
     );
     expect(published.status).toBe(200);
     expect((await json(published)).note).toMatch(/manager has to match/);
@@ -975,7 +976,7 @@ describe('a known difference stays with a manager', () => {
       who,
       'POST',
       `/admin/payout/claims/${w.claim}/decision/${draft.id}/publish`,
-      { confirmRefundDecision: true }
+      { confirmRefundDecision: true, decisionDate: todayBerlin() }
     );
   };
 
@@ -1037,7 +1038,7 @@ describe('a known difference stays with a manager', () => {
       who,
       'POST',
       `/admin/payout/claims/${w.claim}/decision/${waits.id}/publish`,
-      { confirmRefundDecision: true }
+      { confirmRefundDecision: true, decisionDate: todayBerlin() }
     );
   };
 
@@ -1396,7 +1397,7 @@ describe('a known difference stays with a manager', () => {
       'case_manager',
       'POST',
       `/admin/payout/claims/${claim}/decision/${draft.id}/publish`,
-      { confirmRefundDecision: true }
+      { confirmRefundDecision: true, decisionDate: todayBerlin() }
     );
     expect(res.status).toBe(200);
     expect((await json(res)).note).toMatch(/manager has to match/);

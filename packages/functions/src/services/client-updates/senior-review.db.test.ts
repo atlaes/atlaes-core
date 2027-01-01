@@ -384,14 +384,14 @@ describe('six-month review', () => {
       {
         reviewer: {
           reviewerId: manager.id,
-          reviewerRole: 'head of customer service',
+          reviewerRole: 'senior case manager',
         },
       },
       manager
     );
     const after = (await ClientUpdatesService.getTask(taskId!))!;
     expect(after.draftBody).toContain(
-      'Rita Example, our head of customer service, will review'
+      'Rita Example, our senior case manager, will review'
     );
     expect(after.draftBody).toContain('PS: all the best');
   });

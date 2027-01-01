@@ -36,14 +36,28 @@ interface Item {
 }
 
 /** "Handled outside platform": for a case that is not on the platform. */
-export function OutsideForm({ item, id, onChanged }: Item) {
+export function OutsideForm({
+  item,
+  id,
+  onChanged,
+  possibleDuplicate = false,
+}: Item & {
+  /** A payment that may be one we have: evidence is needed. */
+  possibleDuplicate?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [recordedReason, setRecordedReason] = useState('');
-  const input = outsideInput(form);
+  const [evidence, setEvidence] = useState('');
+  const input =
+    possibleDuplicate && evidence.trim().length < 3 ? null : outsideInput(form);
   const save = useMutation({
     mutationFn: (recordedReason?: string) =>
-      handOver(outsidePath(item, id), { ...input!, recordedReason }),
+      handOver(outsidePath(item, id), {
+        ...input!,
+        recordedReason,
+        ...(possibleDuplicate ? { duplicateEvidence: evidence.trim() } : {}),
+      }),
     onSuccess: onChanged,
   });
   const field = (
@@ -94,6 +108,20 @@ export function OutsideForm({ item, id, onChanged }: Item) {
             'handoffNote',
             'What was handed over, and how',
             'e.g. scan sent by e-mail'
+          )}
+          {possibleDuplicate && (
+            <Field
+              label="What shows that this is a payment of its own?"
+              htmlFor={`outside-evidence-${id}`}
+            >
+              <input
+                id={`outside-evidence-${id}`}
+                value={evidence}
+                onChange={(e) => setEvidence(e.target.value)}
+                placeholder="e.g. two credits on the bank statement"
+                className={inputClass}
+              />
+            </Field>
           )}
           <div className="flex gap-2">
             <Button

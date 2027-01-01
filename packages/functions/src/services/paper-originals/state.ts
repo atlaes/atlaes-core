@@ -14,6 +14,7 @@ import {
   originalsState,
   papersToPost,
   printedText,
+  releaseWaitsForOriginals,
   sameText,
   type DecisionFacts,
   type OriginalsNeed,
@@ -370,6 +371,26 @@ export async function postedPapersOf(
         ]),
       ])
   );
+}
+
+export const RELEASE_NEEDS_ORIGINALS =
+  'DRV Oldenburg-Bremen only accepts the power of attorney and the payment declaration as signed paper originals, and neither the paper route nor a receipt of both is recorded for this claim. A signature made online is not enough. Tell a manager: the settings “Paper originals” have to be complete; then decide “needed” under “Paper originals” on the claim page';
+
+/**
+ * Why a case cannot go to the firm yet; null: it can. Asked for the first
+ * release and for resuming a stopped case, whose office may have become
+ * another one. A case that is with the firm is not touched.
+ */
+export async function releaseOriginalsBlock(
+  claim: ClaimRow,
+  exec: any = db
+): Promise<string | null> {
+  const stopped = !!claim.lawFirmStoppedAt && !claim.lawFirmSubmittedAt;
+  if (claim.lawFirmReleasedAt && !stopped) return null;
+  const view = (await originalsOf([claim], exec)).get(claim.id);
+  return view && releaseWaitsForOriginals(view)
+    ? RELEASE_NEEDS_ORIGINALS
+    : null;
 }
 
 /** What the firm sees; null: this claim has no paper originals. */

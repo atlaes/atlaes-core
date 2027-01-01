@@ -7,7 +7,8 @@
  *   r1              day 7; left out when r2 comes first or less than three
  *                   days later
  *   r2              two days before the client's date
- *   moved date      one reminder more, two days before the new date
+ *   moved date      r2 goes two days before the new date, unless two e-mails
+ *                   named the request already: no third one, whatever the date
  *   staff           the day after the client's date; at once when the client
  *                   has fewer than five days, or fewer than five working
  *                   days are left until the office's deadline
@@ -49,8 +50,11 @@ export interface RequestDates {
  */
 export const OFFICE_WORKING_DAYS = 5;
 
-/** A request is named in at most this many e-mails per date of the client. */
-export const MAX_PER_DATE = 2;
+/**
+ * A request is named in at most this many e-mails, also when staff move the
+ * client's date: the new date counts for the personal follow-up.
+ */
+export const MAX_PER_REQUEST = 2;
 
 const daysBetween = (from: IsoDate, to: IsoDate) =>
   Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -166,7 +170,8 @@ export function dueDatePlan(
     !(r.movedOn && r.remindedBeforeMove)
   )
     steps.push({ key: 'r1', on: first });
-  // A step of its own per date, so a moved date is reminded of once more.
+  // A step of its own per date, so that a moved date is not taken as
+  // reminded of already.
   if (last > from)
     steps.push({ key: r.movedOn ? `r2:${date}` : 'r2', on: last });
   return { steps, followUpOn };

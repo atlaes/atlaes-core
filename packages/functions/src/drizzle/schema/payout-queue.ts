@@ -199,6 +199,16 @@ export const statementLines = claims.table(
     // The automatic booking on `claimId` was started and has not finished:
     // only such a line may be booked by a repeated upload (0063).
     bookingStartedAt: timestamp('booking_started_at', { withTimezone: true }),
+    // A possible duplicate passed on to a manager (0167): from then on only a
+    // manager assigns or dismisses it. Stays when it is decided.
+    duplicateDisputedAt: timestamp('duplicate_disputed_at', {
+      withTimezone: true,
+    }),
+    duplicateDisputedBy: uuid('duplicate_disputed_by').references(
+      () => users.id,
+      { onDelete: 'set null' }
+    ),
+    duplicateDisputeReason: text('duplicate_dispute_reason'),
     // sha256(firm|value date|amount|reference|payer). The same booking in
     // two overlapping statements is imported once; identical lines within
     // one statement are separate payments (counted, not dropped).

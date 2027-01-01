@@ -105,3 +105,16 @@ describe('normalizeAccountCase: documents', () => {
     expect(documents.find((d) => d.id === 'b')?.group).toBe('provided');
   });
 });
+
+it('a correction of a document is a replacement; nothing else is', () => {
+  const replacement = (over: object) =>
+    normalizeAccountCase({ anythingToDo: { task: { ...task, ...over } } })
+      .openTasks[0].replacement;
+  const asked = { source: 'review', documentRole: 'passport' };
+  expect(replacement(asked)).toBe(true);
+  expect(replacement({ ...asked, accepts: 'both' })).toBe(true);
+  expect(replacement({ ...asked, accepts: 'text' })).toBe(false);
+  expect(replacement({ ...asked, documentRole: null })).toBe(false);
+  expect(replacement({ documentRole: 'passport' })).toBe(false);
+  expect(replacement({})).toBe(false);
+});

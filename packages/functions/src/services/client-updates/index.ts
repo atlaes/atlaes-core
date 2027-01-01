@@ -229,6 +229,7 @@ import {
   type NewsAnswer,
   type NewsQuestion,
 } from './told';
+import { inCurrentWording } from './emails/former-wording';
 import { PAST_SIX_MONTHS, UPDATE_TEXTS } from './emails/update-texts';
 import {
   needsNextStep,
@@ -478,9 +479,7 @@ function warningInput(
       : isoFromDate(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
     submissionDate: row.submissionDate,
     nextClientUpdateDue:
-      off || heldAtFirm(row) || heldByWithdrawal(row)
-        ? null
-        : row.nextClientUpdateDue,
+      off || heldByWithdrawal(row) ? null : row.nextClientUpdateDue,
     lastClientUpdateSent: row.lastClientUpdateSent,
     openPromise: openPromiseOf(row),
     nextOfficeAction: visibleOfficeAction(row),
@@ -517,6 +516,8 @@ export function preparingNoteFor(
     review?: boolean;
     /** Ordered under the waiting rules: no two-month mail follows. */
     noConfirmMail?: boolean;
+    /** The account heads the open request "Action required" (Q11). */
+    replacement?: boolean;
   } = {}
 ): string | null {
   if (row.reviewStatus !== 'changes_requested') {
@@ -528,7 +529,7 @@ export function preparingNoteFor(
     case 'pending':
       return "We're checking your documents. Once everything is in order, your application goes to our partner law firm, who files it with the pension office.";
     case 'changes_requested':
-      return 'We need a correction from you before we can continue. Please see "Anything for you to do".';
+      return `We need a correction from you before we can continue. Please see "${identity.replacement ? 'Action required' : 'Anything for you to do'}".`;
     case 'approved':
       // A released claim only has a later date while it is stopped.
       if (row.lawFirmReleasedAt && !(row.fileFrom && row.fileFrom > today))
@@ -1940,7 +1941,8 @@ export class ClientUpdatesService {
     actor: Pick<Actor, 'id'>
   ): Promise<void> {
     const row = await this.requireCase(claimId);
-    // Stopped at the firm: the case goes on from there (next-update-task.ts).
+    // Stopped at the firm and not posted: no schedule runs yet. What the
+    // client was promised stays due by itself.
     if (updatesOff(row) || heldAtFirm(row)) return;
     const today = todayIso();
     if (row.submissionDate && !row.clientUpdateStoppedAt)
@@ -4179,7 +4181,7 @@ export class ClientUpdatesService {
         const rendered = renderStoredDraft(draft, todo);
         if (
           rendered.subject === task.draftSubject &&
-          rendered.body === task.draftBody
+          rendered.body === inCurrentWording(task)
         )
           return draft;
       }
@@ -5377,12 +5379,9 @@ export class ClientUpdatesService {
         reviewerRole: row.reviewerRole,
         caseManagerSignature: row.caseManagerSignature,
         nextClientUpdateDue:
-          updatesOff(row) || heldAtFirm(row) || heldByWithdrawal(row)
+          updatesOff(row) || heldByWithdrawal(row)
             ? null
             : row.nextClientUpdateDue,
-        /** The next update follows when the case resumes. */
-        heldAtFirm:
-          !updatesOff(row) && !row.clientUpdateStoppedAt && heldAtFirm(row),
         /** On hold until the contract withdrawal is decided. */
         withdrawalHeld: heldByWithdrawal(row),
         /** Came during the withdrawal; the draft follows once it is decided. */
@@ -5894,8 +5893,7 @@ export class ClientUpdatesService {
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it. Nor a date that is
     // only planned: no e-mail with it has gone out, unless the client saw it
-    // already before this rule came. Nor while the case is held at the law
-    // firm: a new date follows when that ends (next-update-task.ts).
+    // already before this rule came. A hold at the law firm changes nothing.
     // What a recorded rejection changes shows once the client was told.
     const internal =
       row.clientUpdateStopReason === OFFICE_REJECTION_STOP &&
@@ -5903,7 +5901,6 @@ export class ClientUpdatesService {
     const nextUpdateDate =
       (row.clientUpdateStoppedAt && !internal) ||
       updatesOff(row) ||
-      heldAtFirm(row) ||
       heldByWithdrawal(row) ||
       (row.nextClientUpdateDue ?? '') < todayBerlin() ||
       !(
@@ -5932,6 +5929,14 @@ export class ClientUpdatesService {
               noConfirmMail:
                 row.reviewStatus === 'approved' &&
                 (await hasIdentityWindow(row.id)),
+              // As `replacement` in apps/gpr/lib/account-api.ts.
+              replacement: tasks.some(
+                (t) =>
+                  t.source === 'review' &&
+                  !!t.documentRole &&
+                  (t.accepts === 'files' || t.accepts === 'both') &&
+                  !t.documentsReceivedAt
+              ),
             })
           : null,
       ...identity,
@@ -6020,9 +6025,7 @@ export class ClientUpdatesService {
             paragraphs: told.paragraphs,
             // A day that passed is staff's to settle, as above.
             promisedDate:
-              heldAtFirm(row) ||
-              heldByWithdrawal(row) ||
-              (told.promisedDate ?? '') < todayBerlin()
+              heldByWithdrawal(row) || (told.promisedDate ?? '') < todayBerlin()
                 ? null
                 : told.promisedDate,
             documentUrl:

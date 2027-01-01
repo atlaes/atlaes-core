@@ -502,7 +502,7 @@ it('a later date with an open task: closed, then the rest follows', async () => 
   // The same task again, not a second one.
   expect(await followUps(c)).toHaveLength(1);
 
-  // Both sent already: one more for the new date, then the task.
+  // Both sent already: no third e-mail, the task on the new date.
   today('2027-01-28');
   await StaffRequests.setDates(
     id,
@@ -510,10 +510,7 @@ it('a later date with an open task: closed, then the rest follows', async () => 
     by
   );
   expect(await openFollowUps(c)).toEqual([]);
-  expect(await play(c, '2027-01-28', 20)).toEqual([
-    `2027-02-08 ${r2('10 February 2027')}`,
-    '2027-02-11 task',
-  ]);
+  expect(await play(c, '2027-01-28', 20)).toEqual(['2027-02-11 task']);
 });
 
 it('an earlier date: the next step moves, or staff have it at once', async () => {
@@ -1086,7 +1083,7 @@ it('a date put in the draft is the date of the request', async () => {
   expect(await dates()).toEqual(['2027-02-05', '2027-02-15']);
 });
 
-it('two e-mails name one request, one more only for a moved date', async () => {
+it('two e-mails name one request, also when its date is moved', async () => {
   const by = await g.newUser('admin');
   const c = await filed();
   const id = await ask(c, { title: 'The first', dueDate: '2027-01-25' });
@@ -1099,12 +1096,8 @@ it('two e-mails name one request, one more only for a moved date', async () => {
     today('2027-02-09');
   }
   await play(c, '2027-02-25', 16);
-  expect(sent.map((m) => m.subject)).toEqual([
-    R1,
-    r2('25 January 2027'),
-    r2('10 February 2027'),
-  ]);
-  // The date after that is staff's.
+  expect(sent.map((m) => m.subject)).toEqual([R1, r2('25 January 2027')]);
+  // The new dates are staff's.
   expect(await openFollowUps(c)).toHaveLength(1);
 });
 

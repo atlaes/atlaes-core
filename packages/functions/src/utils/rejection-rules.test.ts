@@ -172,7 +172,15 @@ describe('client texts', () => {
       const closing = MESSAGE_TEXTS[kind].status === 'closed';
       expect(NO_FEE_KINDS.includes(kind)).toBe(closing);
       expect(m.body.includes('no refund service fee')).toBe(closing);
-      expect(m.accountBody.includes('will not be charged')).toBe(closing);
+      const before = kind === 'previous_refund';
+      expect(m.accountBody.includes('have not received a refund')).toBe(
+        closing && !before
+      );
+      expect(
+        m.accountBody.includes(
+          'There is no refund service fee to pay for this application.'
+        )
+      ).toBe(before);
     }
   });
 

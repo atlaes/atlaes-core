@@ -30,11 +30,13 @@ function fakePage(search: string) {
     get state() {
       return entries[entries.length - 1];
     },
-    replaceState(s: unknown) {
+    replaceState(s: unknown, _: string, url?: string) {
       entries[entries.length - 1] = s;
+      goTo(url);
     },
-    pushState(s: unknown) {
+    pushState(s: unknown, _: string, url?: string) {
       entries.push(s);
+      goTo(url);
     },
     go(n: number) {
       entries.splice(n);
@@ -43,10 +45,14 @@ function fakePage(search: string) {
   };
   const location = {
     search,
+    hash: '',
     pathname: '/check/3-step',
     hostname: 'gpr.test',
     host: 'gpr.test',
     origin: 'https://gpr.test',
+  };
+  const goTo = (url?: string) => {
+    if (url) location.search = new URL(url, location.origin).search;
   };
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', {
@@ -146,4 +152,60 @@ it('a changed answer clears the result', () => {
   expect(check.step).toBe('countries');
   act(() => check.updateFormData({ citizenship: 'AR' }));
   expect(check.decision).toBeNull();
+});
+
+describe('US citizen in India: a second citizenship is asked for first', () => {
+  const typed = () => {
+    open('');
+    act(() => check.updateFormData({ citizenship: 'US', residence: 'IN' }));
+  };
+  const named = { secondCitizenship: 'IN', showSecondCitizenship: true };
+  beforeEach(() => {
+    list.now = true;
+  });
+
+  it('typed or from a link: the same screen, no refusal yet', () => {
+    open('?citizenship=US&residence=IN');
+    expect(check.step).toBe('countries');
+    expect(check.decision).toBeNull();
+  });
+
+  it('Indian as well: goes on, as with a link that names it', () => {
+    typed();
+    act(() => check.updateFormData(named));
+    act(() => check.goToNextStep());
+    expect(check.step).toBe('work');
+    const answers = check.answers;
+    act(() => root.unmount());
+    open('?citizenship=US&residence=IN&second_citizenship=IN');
+    expect(check.step).toBe('work');
+    expect(check.answers).toEqual(answers);
+  });
+
+  it('none named, or another one: refused as before', () => {
+    typed();
+    act(() => check.goToNextStep());
+    expect(check.decision?.blockReason).toBe('residence-india');
+    act(() => check.goToPreviousStep());
+    act(() => check.updateFormData({ ...named, secondCitizenship: 'PH' }));
+    act(() => check.goToNextStep());
+    expect(check.decision?.blockReason).toBe('residence-india');
+  });
+});
+
+it('the answers leave the address once read; the campaign and mode stay', () => {
+  list.now = true;
+  open(
+    '?mode=calc&citizenship=US&residence=US&second_citizenship=none' +
+      '&last_month=2020-04&german_months=38&income=4000&utm_source=a%20b'
+  );
+  expect(window.location.search).toBe('?mode=calc&utm_source=a%20b');
+  expect(check.step).toBe('work');
+  expect(check.formData).toMatchObject({
+    citizenship: 'US',
+    lastContributionYear: '2020',
+    salary: '4000',
+  });
+  act(() => check.goToPreviousStep());
+  expect(window.location.search).toBe('?mode=calc&utm_source=a%20b');
 });

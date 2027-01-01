@@ -11,7 +11,6 @@ export interface ReviewInvitationView {
     | 'opted_out'
     | 'privacy'
     | 'ended'
-    | 'dispute'
     | 'payment_problem'
     | 'contact_paused'
     | 'not_due'

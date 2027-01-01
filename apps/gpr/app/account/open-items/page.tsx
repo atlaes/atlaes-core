@@ -11,7 +11,7 @@ import {
   PageTitle,
 } from '@/components/account/primitives';
 import { useAccountView } from '@/components/account/useAccountView';
-import { dueSentence, owedTasks } from '@/lib/account-requests';
+import { dueSentence, owedTasks, requestTitle } from '@/lib/account-requests';
 
 /** Ours, to be confirmed. */
 const COPY = {
@@ -41,9 +41,10 @@ export default function OpenItemsPage() {
       )}
       {tasks.map((task) => {
         const button = taskButton(task);
+        const title = requestTitle(task);
         return (
           <Card key={task.id}>
-            {task.title ? <p className="acc-tl-title">{task.title}</p> : null}
+            {title ? <p className="acc-tl-title">{title}</p> : null}
             <p>{task.reopenReason ?? task.text}</p>
             {task.dueDate ? (
               <p className="acc-card-muted">

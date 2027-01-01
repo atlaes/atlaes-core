@@ -18,6 +18,7 @@ import {
   STATE_LABELS,
   suggestedSteps,
   togglePane,
+  wantsPersonToRead,
 } from '../../../../apps/admin/lib/letter-review-rules';
 import { taskTarget } from '../../../../apps/admin/lib/staff-home-rules';
 import {
@@ -265,5 +266,51 @@ describe('pages', () => {
     expect(togglePane('both', 'original')).toBe('original');
     expect(togglePane('original', 'translation')).toBe('translation');
     expect(togglePane('translation', 'translation')).toBe('both');
+  });
+});
+
+describe('wantsPersonToRead: a letter without any text', () => {
+  const page = {
+    text: [true, false],
+    blank: [false, true],
+    picture: [false, false],
+  };
+  const wants = (
+    status: string | null,
+    pages: (keyof typeof page)[],
+    outcome?: string,
+    hasCase = false
+  ) =>
+    wantsPersonToRead(
+      {
+        translation: { status, error: null },
+        original: outcome ? { outcome } : null,
+        pages: pages.map((p) => ({
+          readable: page[p][0],
+          blank: page[p][1],
+        })),
+      } as any,
+      hasCase
+    );
+
+  it('asks for a person when nothing was read, blank pages and pictures included', () => {
+    expect(wants('failed', [])).toBe(true);
+    expect(wants('off', ['blank'])).toBe(true);
+    expect(wants('off', ['picture'])).toBe(true);
+    expect(wants('done', ['blank', 'picture'])).toBe(true);
+    expect(wants('failed', [], 'legible_copy')).toBe(true);
+  });
+
+  it('also for a letter from before translations, while it has no case', () => {
+    expect(wants(null, [])).toBe(true);
+    expect(wants(null, ['picture'])).toBe(true);
+    expect(wants(null, ['text'])).toBe(false);
+    expect(wants(null, [], undefined, true)).toBe(false);
+  });
+
+  it('not when text was read, while it is read, or once it was checked', () => {
+    expect(wants('off', ['text', 'blank'])).toBe(false);
+    expect(wants('waiting', [])).toBe(false);
+    expect(wants('failed', [], 'checked')).toBe(false);
   });
 });

@@ -34,7 +34,11 @@ import { A1002_DECISIONS } from '../services/claim-check-rules';
 import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
 import { ClientUpdatesService } from '../services/client-updates';
-import { IDENTITY_CHANGE_UNCHECKED } from '../services/claim-review-rules';
+import {
+  CORRECTION_WITH_CLIENT,
+  IDENTITY_CHANGE_UNCHECKED,
+  reviewChecklistFor,
+} from '../services/claim-review-rules';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
   addCalendarMonths,
@@ -294,6 +298,68 @@ describe('an unchecked change the client reported', () => {
     expect((await row(id)).lawFirmReleasedAt).toBeNull();
     await settle(id);
     expect((await release(id)).body.released).toBe(true);
+  });
+});
+
+// ------------------------------------------- a correction with the client
+
+describe('a correction is still with the client', () => {
+  const ask = (id: string, documentRole: string) =>
+    call('case_manager', 'POST', `/review/claims/${id}/request-correction`, {
+      message: 'Please send it again.',
+      documentRole,
+    });
+
+  it('refuses the approval; closing the request on purpose allows it', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    expect((await ask(id, 'passport')).status).toBe(200);
+    const refused = await approve(id);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toBe(
+      `Invalid review: ${CORRECTION_WITH_CLIENT}`
+    );
+    expect((await row(id)).reviewStatus).toBe('changes_requested');
+    expect((await corrections(id)).map((c) => c.state)).toEqual(['open']);
+
+    await call('case_manager', 'POST', `/review/claims/${id}/close-correction`);
+    expect((await approve(id)).status).toBe(200);
+    expect((await corrections(id)).map((c) => c.state)).toEqual(['closed']);
+  });
+
+  it('an answer that came back is accepted with the approval, one of two is not enough', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    await ask(id, 'passport');
+    await ask(id, 'certified_id_form');
+    const answer = (documentRole: string) =>
+      db
+        .update(clientRequests)
+        .set({ state: 'received', receivedAt: new Date() })
+        .where(
+          and(
+            eq(clientRequests.claimId, id),
+            eq(clientRequests.documentRole, documentRole)
+          )
+        );
+    await answer('passport');
+    expect((await approve(id)).body.error).toMatch(/still with the client/);
+    await answer('certified_id_form');
+    expect((await approve(id)).status).toBe(200);
+    expect((await corrections(id)).map((c) => c.state)).toEqual([
+      'accepted',
+      'accepted',
+    ]);
+  });
+
+  it('a claim of another service is approved as before', async () => {
+    const id = await makeClaim({ caseType: 'bav_cashout' });
+    await ask(id, 'passport');
+    const checklist = allTicks(
+      reviewChecklistFor('bav_cashout').map((i) => i.key)
+    );
+    expect((await approve(id, { checklist })).status).toBe(200);
+    expect((await corrections(id)).map((c) => c.state)).toEqual(['closed']);
   });
 });
 

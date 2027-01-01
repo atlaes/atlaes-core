@@ -737,19 +737,77 @@ describe('what stays as it was', () => {
     expect((await complete(l.id)).status).toBe(200);
   });
 
-  it('dismissing closes the task and needs no check', async () => {
+  const dismiss = (id: string, note = 'Advertising') =>
+    call('case_manager', 'POST', `/admin/letters/${id}/dismiss`, { note });
+
+  it('a letter that was read is dismissed as unrelated, without a check', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, 'Ohne Bezug, nur Werbung für Sie.');
+    expect(l.status).toBe('needs_review');
+    expect((await dismiss(l.id)).status).toBe(200);
+  });
+
+  it.each([
+    ['could not be read', null],
+    ['has only pages without text', ['', ' - 2 - ']],
+    ['is only a picture', ['![img-0.jpeg](img-0.jpeg)', '']],
+  ])(
+    'a letter that %s is dismissed only once a person read it',
+    async (_what, pages) => {
+      // No translation and no German reader: the rule itself is off.
+      const c = await newCase();
+      const l = await clientLetter(c, pages);
+      expect(l.claimId).toBeNull();
+      const refused = await dismiss(l.id);
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: 'original_unchecked' });
+      // "Not readable" is no reading either.
+      expect((await check('manager', l.id, 'legible_copy')).status).toBe(200);
+      expect((await dismiss(l.id)).status).toBe(409);
+      expect((await check('manager', l.id, 'checked')).status).toBe(200);
+      expect((await dismiss(l.id)).status).toBe(200);
+    }
+  );
+
+  it('an unread letter from before texts were kept needs the check too, without a task', async () => {
+    const c = await newCase();
+    const old = async (pages: string[] | null) => {
+      const l = await clientLetter(c, pages);
+      await db.delete(letterTexts).where(eq(letterTexts.letterId, l.id));
+      await db
+        .delete(staffTasks)
+        .where(eq(staffTasks.dedupeKey, `letter_original:${l.id}`));
+      return l;
+    };
+    const l = await old(null);
+    expect((await dismiss(l.id)).status).toBe(409);
+    expect(await textRow(l.id)).toBeUndefined();
+    expect((await check('manager', l.id, 'legible_copy')).status).toBe(200);
+    expect((await dismiss(l.id)).status).toBe(409);
+    expect((await check('manager', l.id)).status).toBe(200);
+    await sweepLetterReading();
+    expect(await original(l.id)).toBeUndefined();
+    expect((await dismiss(l.id)).status).toBe(200);
+    // One that was read is dismissed as before.
+    const read = await old(['Ohne Bezug, nur Werbung für Sie.']);
+    expect((await dismiss(read.id)).status).toBe(200);
+  });
+
+  it('under the rule, dismissing waits for the translation or the check', async () => {
     await readers();
     const c = await newCase();
     const l = await clientLetter(c, 'Ohne Bezug, nur Werbung für Sie.');
     expect(l.status).toBe('needs_review');
-    const res = await call(
-      'case_manager',
-      'POST',
-      `/admin/letters/${l.id}/dismiss`,
-      { note: 'Advertising' }
-    );
-    expect(res.status).toBe(200);
-    expect((await original(l.id)).status).toBe('cancelled');
+    const refused = await dismiss(l.id);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain('no complete translation');
+    expect((await original(l.id)).status).toBe('open');
+    await db
+      .update(letterTexts)
+      .set({ translationStatus: 'done' })
+      .where(eq(letterTexts.letterId, l.id));
+    expect((await dismiss(l.id)).status).toBe(200);
+    expect((await original(l.id)).status).toBe('done');
   });
 });
 

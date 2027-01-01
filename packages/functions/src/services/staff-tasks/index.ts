@@ -43,6 +43,7 @@ import {
   type StaffTaskRow,
 } from '../../drizzle/schema/staff-tasks';
 import { logger, toErrorMeta } from '../../utils/logger';
+import { restKey, syncMissingRest } from '../partial-payment';
 import { can } from '../../utils/staff-roles';
 import {
   MANAGER_POOL_TYPES,
@@ -198,6 +199,10 @@ export interface StaffTaskFilters {
   /** A further condition, from this folder only; never from a request. */
   where?: SQL;
 }
+
+/** Its text names the rest that closing it settles. */
+const isRestTask = (t: Pick<StaffTaskRow, 'dedupeKey'>) =>
+  !!t.dedupeKey?.startsWith(restKey(''));
 
 const invalid = (message: string) => new StaffTaskError(message, 400);
 const text = (v: string | null | undefined) => v?.trim() || null;
@@ -740,7 +745,7 @@ export class StaffTasksService {
           403,
           'role_forbidden'
         );
-      if (task.sourceType)
+      if (task.sourceType || isRestTask(task))
         throw new StaffTaskError(
           'The text of this task follows the work itself.',
           409,
@@ -871,6 +876,9 @@ export class StaffTasksService {
           'closes_with_source'
         );
       await setReopened(tx, task, actor.id, reason);
+      // The rest may have changed while the task was closed.
+      if (task.claimId && isRestTask(task))
+        await syncMissingRest(tx, task.claimId, actor.id);
     });
     return this.after(taskId, actor);
   }
@@ -998,7 +1006,8 @@ export class StaffTasksService {
           close: open && change && !r.sourceType,
           raise: open && r.priority === 'normal' && mayRaise(viewer),
           lower: open && r.priority === 'urgent' && mayEdit(viewer, seen),
-          edit: open && !r.sourceType && mayEdit(viewer, seen),
+          edit:
+            open && !r.sourceType && !isRestTask(r) && mayEdit(viewer, seen),
           reopen:
             !open && change && !r.sourceType && can(viewer.role, 'cases.work'),
         },

@@ -61,12 +61,28 @@ import {
 } from '../staff-tasks/store';
 import { isSurvivorClaim, withInsuredPerson } from '../survivor-claim';
 import { sinceUpdate, updateStart } from '../update-start';
-import { needsOtherForm, PREPARED_BY_HAND } from './rules';
+import { needsOtherForm, PREPARED_BY_HAND, type FormFacts } from './rules';
 
 export type ClaimRow = typeof claimsTable.$inferSelect;
 
 export const routeOf = (claim: ClaimRow) =>
   claim.handlingRoute ?? defaultHandlingRoute(resolveCaseType(claim));
+
+/** The update start the daily job goes by. None before its migration. */
+const startOfUpdate = (exec: Executor): Promise<Date | null> =>
+  whenTableExists<Date | null>(
+    () => exec.transaction((tx: any) => updateStart(tx)),
+    null
+  );
+
+/** The rule in ./rules.ts for one claim, with the update start. */
+export const otherFormNeeded = async (
+  claim: FormFacts,
+  exec: Executor = db
+): Promise<boolean> =>
+  // No whatever the start is, as for most claims: it is not read.
+  needsOtherForm(claim, new Date(0)) &&
+  needsOtherForm(claim, await startOfUpdate(exec));
 
 /** The newest record. None between a deploy and its migration. */
 export async function latestRecord(
@@ -127,7 +143,10 @@ export async function formStateOf(
   claim: ClaimRow,
   exec: Executor = db
 ): Promise<FormState> {
-  if (resolveCaseType(claim) !== 'drv_refund' || !needsOtherForm(claim))
+  if (
+    resolveCaseType(claim) !== 'drv_refund' ||
+    !(await otherFormNeeded(claim, exec))
+  )
     return { kind: 'ordinary' };
   const record = await latestRecord(claim.id, exec);
   const fits = !!record && (await stillFits(record, claim));
@@ -424,8 +443,8 @@ export function syncManualTask(
       claimId,
       detail: `${
         isSurvivorClaim(claim)
-          ? 'The client lives in Türkiye, and the client or the late spouse is a Turkish citizen: they apply'
-          : 'The client is a Turkish citizen who lives in Türkiye and applies'
+          ? 'The client lives outside Germany, and the client or the late spouse is a Turkish citizen: they apply'
+          : 'The client is a Turkish citizen who lives outside Germany and applies'
       } on another form than the V0901. Prepare that form; a manager then records it on the claim. ${
         CHECK_THE_FORM[claim.handlingRoute === 'direct' ? 'direct' : 'law_firm']
       }`,
@@ -466,7 +485,8 @@ const onOtherForm = async (): Promise<FormRow[]> => {
         or(eq(claimsTable.caseType, 'drv_refund'), isNull(claimsTable.caseType))
       )
     );
-  return rows.filter((r) => needsOtherForm(r));
+  const start = await startOfUpdate(db);
+  return rows.filter((r) => needsOtherForm(r, start));
 };
 
 /** The ids of claims whose form is to be prepared now; changes nothing. */

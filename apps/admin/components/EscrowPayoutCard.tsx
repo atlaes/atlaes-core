@@ -33,8 +33,16 @@ import {
   type WaitingDecision,
 } from '@/lib/escrow-payout-api';
 import { DecisionFromFile } from '@/components/DecisionFromFile';
-import { findingsMissing } from '@/lib/decision-check-rules';
-import { isNotADecision, needsDecisionConfirmation } from '@/lib/letters-api';
+import {
+  findingsMissing,
+  NO_DATE,
+  openFindings,
+} from '@/lib/decision-check-rules';
+import {
+  isNotADecision,
+  needsConflictReason,
+  needsDecisionConfirmation,
+} from '@/lib/letters-api';
 import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
@@ -334,6 +342,44 @@ export function EscrowPayoutCard({
               onDone={refresh}
             />
           )}
+          {(s.zeroedAwards ?? []).map((z) => (
+            <p key={z.decisionId} className="text-sm text-amber-700">
+              The amount of the decision{' '}
+              {z.decisionDate
+                ? `of ${formatDate(z.decisionDate)}`
+                : 'without a date'}{' '}
+              was set from{' '}
+              {z.formerEur === null
+                ? 'no amount'
+                : `€${z.formerEur.toFixed(2)}`}{' '}
+              to 0.00 by {z.by ?? 'an unknown person'}
+              {z.at ? ` on ${formatDate(z.at)}` : ''}. No money is awaited for
+              it. Check this before you mark the claim completed.
+            </p>
+          ))}
+          {(s.openAwards ?? []).map((d) => (
+            <div key={`${d.decisionId}:${d.refundAmountEur}`}>
+              <p className="mb-2 text-sm text-gray-700">
+                Earlier decision{' '}
+                {d.decisionDate
+                  ? `of ${formatDate(d.decisionDate)}`
+                  : 'without a date'}
+                :{' '}
+                {d.missingEur === null
+                  ? 'its amount is not clear, and no payout covers it.'
+                  : `€${d.missingEur.toFixed(2)} are not paid out.`}{' '}
+                The claim cannot be completed before this is settled. If another
+                decision replaced it, or it is the same letter recorded twice, a
+                manager corrects the amount to 0.00.
+              </p>
+              <DecisionAmount
+                claimId={claimId}
+                decision={d}
+                waiting={null}
+                onDone={refresh}
+              />
+            </div>
+          ))}
           {s.decision && (
             <DecisionPeriods
               key={`${s.decision.decisionId}:${JSON.stringify(s.decision.periods)}`}
@@ -715,6 +761,7 @@ function PublishUpload({
   );
   const [deadline, setDeadline] = useState(upload.objectionDeadline ?? '');
   const [conflictReason, setConflictReason] = useState('');
+  const [decisionDate, setDecisionDate] = useState('');
   const mayOverride = useCan()('decision.override_type');
   const [confirmed, setConfirmed] = useState(false);
   const [override, setOverride] = useState(false);
@@ -724,6 +771,7 @@ function PublishUpload({
     mutationFn: () =>
       publishDecision(claimId, upload.decisionId, {
         receivedAt: receivedAt || null,
+        decisionDate: decisionDate || null,
         atlaesReceivedAt: atlaesReceivedAt || null,
         reviewBy: reviewBy || null,
         recipient,
@@ -740,7 +788,9 @@ function PublishUpload({
       rejectDecisionUpload(claimId, upload.decisionId, rejectReason!.trim()),
     onSuccess: onDone,
   });
-  const held = findingsMissing(upload.findings, conflictReason, mayOverride);
+  const noDate = upload.findings.some((f) => f.code === NO_DATE);
+  const findings = openFindings(upload.findings, decisionDate);
+  const held = findingsMissing(findings, conflictReason, mayOverride);
   const mustConfirm = needsDecisionConfirmation(publish.error);
   const blocked = isNotADecision(publish.error);
   const overridden =
@@ -780,16 +830,33 @@ function PublishUpload({
           ? 'no amount'
           : `€${upload.refundAmountEur.toFixed(2)}`}
       </p>
-      {upload.findings.length > 0 && (
+      {findings.length > 0 && (
         <ul className="list-disc space-y-1 pl-5">
-          {upload.findings.map((f) => (
+          {findings.map((f) => (
             <li key={f.code} className={f.blocking ? 'text-red-700' : ''}>
               {f.text}
             </li>
           ))}
         </ul>
       )}
-      {upload.findings.some((f) => f.blocking) && (
+      {noDate && (
+        <Field
+          label="Decision date (required)"
+          htmlFor={`decision-date-${upload.decisionId}`}
+          hint="As printed on the letter"
+        >
+          <input
+            id={`decision-date-${upload.decisionId}`}
+            type="date"
+            max={today}
+            value={decisionDate}
+            onChange={(e) => setDecisionDate(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+      )}
+      {(findings.some((f) => f.blocking && f.code !== NO_DATE) ||
+        needsConflictReason(publish.error)) && (
         <Field
           label="Why is the file right for this case?"
           htmlFor={`conflict-${upload.decisionId}`}

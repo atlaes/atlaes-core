@@ -17,7 +17,6 @@ import type { TaskViewer } from '../../utils/staff-tasks';
 import { db } from '../../utils/db';
 import {
   claimCase,
-  heldAtFirm,
   heldByWithdrawal,
   openWithdrawalOf,
   OFFICE_REJECTION_STOP,
@@ -204,7 +203,6 @@ export async function callItems(
         // What was promised stays due while a rejection is worked on.
         (c.clientUpdateStoppedAt &&
           c.clientUpdateStopReason !== OFFICE_REJECTION_STOP) ||
-        heldAtFirm(c) ||
         heldByWithdrawal(c)
           ? null
           : c.nextClientUpdateDue,

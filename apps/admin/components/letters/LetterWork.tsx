@@ -330,7 +330,7 @@ export function CaseSection({ letter: l }: { letter: AdminLetter }) {
               id={`dismiss-${l.id}`}
               value={dismissNote}
               onChange={(e) => setDismissNote(e.target.value)}
-              placeholder="e.g. general notice, blank scan"
+              placeholder="e.g. general notice, advertising"
               className={inputClass}
             />
           </Field>

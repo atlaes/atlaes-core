@@ -13,6 +13,8 @@ export interface OriginalsAdminState {
   need: 'required' | 'check' | 'normal';
   office: string | null;
   needed: boolean;
+  /** The release, or resuming a stopped case, is refused for want of them. */
+  holdsRelease: boolean;
   decision: {
     source: 'rule' | 'staff';
     /** What was decided; `needed` above is what counts now. */

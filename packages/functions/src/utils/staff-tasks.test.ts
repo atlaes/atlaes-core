@@ -60,16 +60,12 @@ describe('due dates of automatic tasks', () => {
     expect(taskDueDate('drv_letter', '2030-12-31', none)).toBe('2031-01-02');
   });
 
-  it('agrees with the calendar in Settings but for 8 March', () => {
-    expect(berlinHolidays(2027).filter((d) => d !== '2027-03-08')).toEqual(
+  it('agrees with the starting calendar in Settings', () => {
+    expect(berlinHolidays(2027)).toEqual(
       DEFAULT_WORKING_CALENDAR.closures
         .map((c) => c.date)
         .filter((d) => d.startsWith('2027'))
     );
-    // Payouts count with that calendar: nothing regional in it.
-    expect(
-      DEFAULT_WORKING_CALENDAR.closures.some((c) => c.date.endsWith('-03-08'))
-    ).toBe(false);
   });
 
   it('uses the target from Settings', () => {

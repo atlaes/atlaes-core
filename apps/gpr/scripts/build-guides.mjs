@@ -64,6 +64,8 @@ const LABELS = {
 const PATH_ALIASES = {
   '/v0100-account-clarification': '/v0100-form',
   '/v0900-beitragserstattung': '/v0900-formular',
+  // No survivor check yet: the ordinary check asks a widow about her own work.
+  '/get-your-refund?case=survivor': '/contact-us',
 };
 const FORM_CODE =
   /\b(V0901|V0900|V0910|V0100|V0110|V0800|V0810|V0811|V0805|V0820|A1310(?:en|fr|sp|po|gre)?|A1311|R0985|E5816|E5817)\b/;
@@ -1177,7 +1179,7 @@ const PAGES = [
     cta: [
       {
         label: 'Start the survivor check →',
-        href: '/get-your-refund?case=survivor',
+        href: '/contact-us',
       },
       { label: 'Check your eligibility — free →', href: '/refund-calculator' },
     ],

@@ -58,6 +58,12 @@ export function holdStatus(state: CorrectionHoldState): {
   };
 }
 
+/** A stopped case in the portal, on the claim page. */
+export const stoppedInPortal = (firmHasPack: boolean): string =>
+  firmHasPack
+    ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
+    : 'yes, marked “Versand gesperrt” (the firm never downloaded a pack, so it has nothing to post)';
+
 const ENDED = {
   resumed: 'Resumed',
   settled: 'Outcome recorded',

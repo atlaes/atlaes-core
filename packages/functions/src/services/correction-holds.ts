@@ -11,8 +11,8 @@
  *   settle  the application was posted: a manager records what was done
  *
  * The approval, the daily run and a cleared hold on filing never end it;
- * only `resume` does, or a change of the route after the firm confirmed that
- * it did not post. A case stopped for another reason after the download has
+ * only `resume` does, or a change of the route: after the firm confirmed that
+ * it did not post, or when it never downloaded a pack. A case stopped for another reason after the download has
  * the same hold (cause `stopped`, opened by firm-stop.ts), but the firm can
  * record a posting itself. It clears nothing but itself. A posted application
  * keeps its pack, its date and the DRV clock. Payouts and money are not
@@ -55,6 +55,7 @@ import { reviewAfterCorrections } from './client-requests/store';
 import { isPosted, postedByDate } from './document-signing/pack-current';
 import { gprGateOf } from './firm-release';
 import { LawFirmService } from './law-firm';
+import { keepOriginalsWithRelease } from './paper-originals';
 import { PackVersionsService } from './pack-versions';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
 import { StaffTaskSources } from './staff-tasks/sources';
@@ -213,6 +214,10 @@ function answerBlock(hold: CorrectionHoldRow): string | null {
     : 'The law firm has to set its copies of the old pack aside first.';
 }
 
+/** Taken out of the portal during the hold (firm-stop.ts): see `endWithRelease`. */
+const TAKEN_BACK =
+  'The case was taken back from the law firm. Release it again in the ATLAES check; that ends the hold.';
+
 /** The same checks as before the first release (firm-release.ts). */
 async function gateBlock(
   claim: ClaimRow,
@@ -334,7 +339,9 @@ export class CorrectionHoldsService {
     const settle = can(viewer.role, 'correction_holds.settle');
     const waits = current && !posted ? answerBlock(current) : null;
     const gate = current && !posted && !waits ? await gateBlock(claim) : null;
-    const resumeBlock = waits ?? gate?.message ?? null;
+    const takenBack = !!current && !posted && !claim.lawFirmReleasedAt;
+    const resumeBlock =
+      waits ?? gate?.message ?? (takenBack ? TAKEN_BACK : null);
     return {
       claimId,
       open: views.find((v) => !v.endedAt) ?? null,
@@ -357,6 +364,7 @@ export class CorrectionHoldsService {
           !!current &&
           manage &&
           !posted &&
+          !takenBack &&
           (!resumeBlock || gate?.block === 'files_changed'),
         settle: !!current && settle && posted,
       },
@@ -445,9 +453,10 @@ export class CorrectionHoldsService {
   }
 
   /**
-   * Staff ask the client for a correction of a case whose pack the firm
-   * has: held, instead of vanishing from its portal. False when there is no
-   * such pack; the case is then taken back as before.
+   * Staff ask the client for a correction of a released case, downloaded or
+   * not: held in the firm's portal with its release date, instead of
+   * vanishing from it. False when there is nothing to hold: another service,
+   * not released, or held already.
    */
   static async holdForClientCorrection(
     claimId: string,
@@ -464,8 +473,6 @@ export class CorrectionHoldsService {
         resolveCaseType(claim) !== 'drv_refund' ||
         !holdable(claim) ||
         claim.lawFirmSubmittedAt ||
-        (!claim.lawFirmDownloadedAt &&
-          !(await PackVersionsService.lastDownloaded(tx, claimId))) ||
         (await openCorrectionHold(claimId, tx))
       )
         return null;
@@ -664,6 +671,7 @@ export class CorrectionHoldsService {
         );
       const waits = answerBlock(hold);
       if (waits) throw conflict(waits, 'not_ready');
+      if (!claim.lawFirmReleasedAt) throw conflict(TAKEN_BACK, 'not_ready');
       const gate = await gateBlock(claim, tx);
       if (gate) {
         // As at the first release: kept, so it is not thrown in here.
@@ -690,6 +698,7 @@ export class CorrectionHoldsService {
           'The case changed at the same moment. Reload the page.',
           'changed'
         );
+      await keepOriginalsWithRelease(tx, claim);
       await record(tx, claim, actor.id, 'correction_hold_resumed', {
         holdId: hold.id,
       });
@@ -701,6 +710,24 @@ export class CorrectionHoldsService {
     });
     if (refused) throw conflict(refused, 'not_ready');
     return this.state(claimId, actor);
+  }
+
+  /**
+   * A person released a case that was taken back during its hold: the firm
+   * may file now, so the hold ends with it. In the release's transaction.
+   */
+  static async endWithRelease(
+    tx: any,
+    claim: ClaimRow,
+    actorId: string
+  ): Promise<void> {
+    const hold = await openCorrectionHold(claim.id, tx);
+    if (!hold) return;
+    await this.end(tx, hold, 'resumed', null, actorId);
+    await record(tx, claim, actorId, 'correction_hold_resumed', {
+      holdId: hold.id,
+      releasedAgain: true,
+    });
   }
 
   /** The application was posted: a manager ends the hold with the outcome. */

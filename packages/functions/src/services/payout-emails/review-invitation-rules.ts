@@ -40,8 +40,6 @@ export interface ReviewCase {
   /** Rejected, or the client withdrew. */
   ended: boolean;
   payoutHold: boolean;
-  /** A report on the decision nobody has answered yet. */
-  disputeOpen: boolean;
   /** An open alert that the payment itself is in question. */
   paymentProblem: boolean;
 }
@@ -52,7 +50,6 @@ export type ReviewBlock =
   | 'opted_out'
   | 'privacy'
   | 'ended'
-  | 'dispute'
   | 'payment_problem'
   | 'contact_paused'
   | 'not_due'
@@ -79,7 +76,6 @@ export function reviewInvitationDue(c: ReviewCase): ReviewDecision {
   if (c.optedOut) return no('opted_out');
   if (c.privacy) return no('privacy');
   if (c.ended) return no('ended');
-  if (c.disputeOpen) return no('dispute');
   if (
     c.payoutHold ||
     c.paymentProblem ||

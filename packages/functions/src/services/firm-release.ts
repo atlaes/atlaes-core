@@ -7,7 +7,8 @@
  * Checked again here, under a lock on the claim: the ordinary gate (hold,
  * ATLAES check, open corrections, papers, filing date, withdrawal), that no
  * file changed since the approval, the pension office and its address, the
- * data of the pack, and the age of the certified A1002. A case the firm has
+ * data of the pack, the age of the certified A1002, and that an office which
+ * takes paper originals only is not sent a pack signed online. A case the firm has
  * is not handed over a second time; one it was stopped with goes back with
  * "Resume submission" (correction-holds.ts), through the same gate.
  *
@@ -32,6 +33,8 @@ import { endStop, isStopped } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, officeOf, releaseBlockOf } from './law-firm';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { keepOriginalsWithRelease } from './paper-originals';
+import { releaseOriginalsBlock } from './paper-originals/state';
 import { enclosuresNotOnFile } from './survivor-enclosures';
 import { compactNumber } from './survivor-claim';
 import { withSurvivorPack } from './survivor-pack';
@@ -144,6 +147,8 @@ export async function gprGateOf(
     );
   if (checks.a1002.tooOld)
     return no('a1002_too_old', tooOldText(checks.a1002, checks.a1002.months));
+  const originals = await releaseOriginalsBlock(row, opts.tx ?? db);
+  if (originals) return no('originals_missing', originals);
   return { block: null, message: null, checks };
 }
 
@@ -281,7 +286,10 @@ export async function releaseByPerson(
             updatedAt: now,
           })
           .where(eq(claimsTable.id, claimId));
+        const { CorrectionHoldsService } = await import('./correction-holds');
+        await CorrectionHoldsService.endWithRelease(tx, row, staffId);
       }
+      await keepOriginalsWithRelease(tx, row);
       const details = {
         firmId: row.lawFirmId,
         resumed,

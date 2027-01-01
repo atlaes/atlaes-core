@@ -47,6 +47,7 @@ export type ReleaseBlock =
   | 'pack_data_missing'
   | 'enclosures_missing'
   | 'office_unknown'
+  | 'originals_missing'
   | 'a1002_date_unknown'
   | 'a1002_too_old';
 
@@ -64,6 +65,10 @@ export interface ReleaseGateInput {
 /** Staff read this at the approval, the release and the direct dispatch. */
 export const IDENTITY_CHANGE_UNCHECKED =
   'The client reported a change. Check it before the case goes on.';
+
+/** Staff read this at the approval of a GPR claim. */
+export const CORRECTION_WITH_CLIENT =
+  'a correction is still with the client. Wait for the answer, or close the request first';
 
 /** Why the claim cannot go to the firm now, or null when it can. */
 export function releaseBlock(input: ReleaseGateInput): OrdinaryBlock | null {
@@ -115,6 +120,7 @@ export type OrdinaryBlock = Exclude<
   | 'pack_data_missing'
   | 'enclosures_missing'
   | 'office_unknown'
+  | 'originals_missing'
   | 'a1002_date_unknown'
   | 'a1002_too_old'
 >;

@@ -14,6 +14,7 @@ import { claimsTable } from '../drizzle/schema/claims';
 import lawFirmLetters, { adminLetters } from './law-firm-letters';
 import { AuthService } from '../utils/auth';
 import { deps, LawFirmLettersService } from '../services/law-firm-letters';
+import { recordOriginalCheck } from '../services/drv-letters/original-check';
 import { ClientUpdatesService } from '../services/client-updates';
 import {
   SPECIMEN_LETTERS,
@@ -508,7 +509,7 @@ describe('Return channel', () => {
       expect(note).toHaveLength(1);
     });
 
-    it('dismisses an unreadable letter with a note', async () => {
+    it('dismisses an unreadable letter with a note, once somebody read it', async () => {
       expect(
         (
           await request(
@@ -519,12 +520,24 @@ describe('Return channel', () => {
           )
         ).status
       ).toBe(400);
-      const res = await request(
-        'POST',
-        `/api/admin/letters/${unreadableId}/dismiss`,
-        adminUser.token,
-        { note: 'Blank page' }
-      );
+      const dismiss = () =>
+        request(
+          'POST',
+          `/api/admin/letters/${unreadableId}/dismiss`,
+          adminUser.token,
+          { note: 'Blank page' }
+        );
+      const refused = await dismiss();
+      expect(refused.status).toBe(409);
+      expect((await refused.json()).error).toContain('No text could be read');
+      expect(
+        await recordOriginalCheck(
+          unreadableId,
+          { outcome: 'checked', note: 'Looked at the paper: blank' },
+          adminUser.user.id
+        )
+      ).toBe('saved');
+      const res = await dismiss();
       expect((await res.json()).letter.status).toBe('dismissed');
     });
 

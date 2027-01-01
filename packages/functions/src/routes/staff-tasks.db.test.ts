@@ -3,6 +3,7 @@
  * roles, the history, and the automatic tasks with the events that open and
  * close them.
  */
+import { recordOriginalCheck } from '../services/drv-letters/original-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
@@ -727,6 +728,11 @@ describe('automatic: DRV letters', () => {
 
   it('closes when the letter is dismissed', async () => {
     const id = await uploadLetter();
+    await recordOriginalCheck(
+      id,
+      { outcome: 'checked', note: 'Read on paper' },
+      ids.manager
+    );
     await LawFirmLettersService.dismiss(id, actor(), 'General notice');
     expect((await letterTask(id)).status).toBe('done');
   });
@@ -1060,6 +1066,11 @@ describe('work from before the tasks', () => {
     const handled = await uploadLetter();
     const actor = { id: ids.manager, email: 'm@example.com' };
     await LawFirmLettersService.assign(matched, check, actor, null);
+    await recordOriginalCheck(
+      handled,
+      { outcome: 'checked', note: 'Read on paper' },
+      ids.manager
+    );
     await LawFirmLettersService.dismiss(handled, actor, 'General notice');
     await db
       .update(lawFirmLetters)

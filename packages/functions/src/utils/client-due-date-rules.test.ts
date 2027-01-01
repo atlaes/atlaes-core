@@ -131,7 +131,7 @@ describe('the reminders', () => {
     ]);
   });
 
-  it('a moved date: one more, or a person at once when it is near', () => {
+  it('a moved date: one step for it, or a person at once when it is near', () => {
     const moved = { movedOn: '2027-01-19', remindedBeforeMove: true };
     expect(plan({ ...moved, dueDate: '2027-02-10' })).toEqual([
       'r2:2027-02-10 2027-02-08',

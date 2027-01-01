@@ -275,6 +275,11 @@ export interface WithdrawalView {
   /** Days from the contract to the withdrawal. */
   days: number | null;
   withinWindow: boolean | null;
+  /**
+   * Client from before the platform: the day the case was created here says
+   * nothing about the contract, so no days are counted.
+   */
+  oldMandate: boolean;
   notEffective: { at: string; by: string | null; reason: string } | null;
 }
 
@@ -503,7 +508,10 @@ export class ContractWithdrawalService {
       brand,
       claimId: resolved.claim.id,
       name: details.fullName || null,
-      contractDate: contractDateOf(resolved.claim),
+      contractDate: resolved.claim.payoutOnly
+        ? null
+        : contractDateOf(resolved.claim),
+      oldMandate: resolved.claim.payoutOnly,
       paymentDate: resolved.claim.paidAt ?? null,
       applicationAlreadySubmitted,
       receivedAt: now,
@@ -519,17 +527,24 @@ export class ContractWithdrawalService {
 
   static async view(claimId: string): Promise<WithdrawalView | null> {
     const [row] = await db
-      .select({ w: contractWithdrawals, by: users.email })
+      .select({
+        w: contractWithdrawals,
+        by: users.email,
+        oldMandate: claimsTable.payoutOnly,
+      })
       .from(contractWithdrawals)
+      .innerJoin(claimsTable, eq(claimsTable.id, contractWithdrawals.claimId))
       .leftJoin(users, eq(users.id, contractWithdrawals.notEffectiveBy))
       .where(eq(contractWithdrawals.claimId, claimId))
       .limit(1);
     if (!row) return null;
-    const { w, by } = row;
+    const { w, by, oldMandate } = row;
+    const contractDate = oldMandate ? null : w.contractDate;
     return {
       receivedAt: w.receivedAt.toISOString(),
-      contractDate: w.contractDate?.toISOString() ?? null,
-      ...withdrawalWindow(w.contractDate, w.receivedAt),
+      contractDate: contractDate?.toISOString() ?? null,
+      ...withdrawalWindow(contractDate, w.receivedAt),
+      oldMandate,
       notEffective: w.notEffectiveAt
         ? {
             at: w.notEffectiveAt.toISOString(),
@@ -669,6 +684,8 @@ async function notifyOpsOfWithdrawal(input: {
   claimId: string;
   name: string | null;
   contractDate: Date | null;
+  /** Client from before the platform: the old mandate is the contract. */
+  oldMandate: boolean;
   paymentDate: Date | null;
   applicationAlreadySubmitted: boolean;
   receivedAt: Date;
@@ -679,7 +696,9 @@ async function notifyOpsOfWithdrawal(input: {
   const lines = [
     `Contract date ${day(input.contractDate)}, payment ${day(input.paymentDate)}, withdrawal received ${day(input.receivedAt)}.`,
     window.days === null
-      ? 'The contract date is unknown; check the 14-day window by hand.'
+      ? input.oldMandate
+        ? `The client came with a mandate from before the platform. Check its date and the ${WITHDRAWAL_WINDOW_DAYS}-day window by hand.`
+        : 'The contract date is unknown; check the 14-day window by hand.'
       : window.withinWindow
         ? `Within the ${WITHDRAWAL_WINDOW_DAYS}-day window (${window.days} days).`
         : `Outside the ${WITHDRAWAL_WINDOW_DAYS}-day window (${window.days} days); check whether the right to withdraw still applied.`,

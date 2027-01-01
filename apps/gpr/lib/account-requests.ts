@@ -1,6 +1,21 @@
 /** Rules of the page for one request (/account/tasks/[id]). Pure. */
 import type { AccountOpenTask, AccountTaskAccepts } from './account-api';
 
+/** A request for a clearer or corrected document (handover v1.2 ch. 03). */
+export const REPLACEMENT_COPY = {
+  heading: 'Action required',
+  title: 'Replacement requested',
+  button: 'Upload replacement',
+} as const;
+
+/** "Passport copy — Replacement requested"; other requests keep their title. */
+export const requestTitle = (
+  task: Pick<AccountOpenTask, 'title' | 'replacement'>
+): string | null =>
+  task.replacement
+    ? [task.title, REPLACEMENT_COPY.title].filter(Boolean).join(' — ')
+    : task.title;
+
 /** Why the form cannot be sent yet; null when it can. */
 export function answerProblem(
   accepts: AccountTaskAccepts,

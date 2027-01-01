@@ -64,6 +64,11 @@ export function originalsSummary(s: OriginalsAdminState): {
   text: string;
   tone: 'neutral' | 'wait' | 'good' | 'bad';
 } {
+  if (s.holdsRelease)
+    return {
+      text: 'DRV Oldenburg-Bremen needs paper originals, and they are not recorded as needed yet: the case cannot go to the law firm',
+      tone: 'bad',
+    };
   if (!s.needed)
     return s.need === 'check' && !staffDecided(s)
       ? {
@@ -91,9 +96,20 @@ export function originalsSummary(s: OriginalsAdminState): {
 export const mayAsk = (s: OriginalsAdminState): boolean =>
   s.flow.active && s.needed && !s.posted && s.state !== 'received';
 
+/**
+ * What staff can still decide; null: nothing. An office that always needs
+ * them leaves only "needed", to confirm it after a change.
+ */
+export function nextDecision(s: OriginalsAdminState): boolean | null {
+  if (s.posted) return null;
+  if (s.need === 'required')
+    return s.flow.active && !(s.needed && staffDecided(s)) ? true : null;
+  return s.needed || s.flow.active ? !s.needed : null;
+}
+
 /** Nothing to show: the flow is off and nothing was ever recorded. */
 export const hiddenCard = (s: OriginalsAdminState): boolean =>
-  !s.flow.active && !s.decision && !s.history.length;
+  !s.holdsRelease && !s.flow.active && !s.decision && !s.history.length;
 
 /** One line each; blank lines are dropped. */
 export const addressLines = (text: string): string[] =>

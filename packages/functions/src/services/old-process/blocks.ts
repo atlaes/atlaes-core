@@ -82,29 +82,60 @@ export async function hitsOf(
   }));
 }
 
-/** Decisions in force that the sender paid a refund of this case twice. */
-export async function twiceInForce(
+/** The decisions in force about a case, one per entry of the list. */
+async function decisionsInForce(
   executor: any,
   claimId: string
-): Promise<OldProcessDecisionRow[]> {
-  const rows: { d: OldProcessDecisionRow }[] = await executor
-    .select({ d: oldProcessDecisions })
-    .from(oldProcessDecisions)
-    .innerJoin(
-      oldProcessPayments,
-      eq(oldProcessPayments.id, oldProcessDecisions.entryId)
-    )
-    .where(
-      and(
-        eq(oldProcessDecisions.claimId, claimId),
-        isNull(oldProcessPayments.removedAt)
+): Promise<(OldProcessDecisionRow & { amount: string | null })[]> {
+  const rows: { d: OldProcessDecisionRow; amount: string | null }[] =
+    await executor
+      .select({ d: oldProcessDecisions, amount: oldProcessPayments.amount })
+      .from(oldProcessDecisions)
+      .innerJoin(
+        oldProcessPayments,
+        eq(oldProcessPayments.id, oldProcessDecisions.entryId)
       )
-    )
-    .orderBy(asc(oldProcessDecisions.seq));
-  return [...new Map(rows.map(({ d }) => [d.entryId, d])).values()].filter(
+      .where(
+        and(
+          eq(oldProcessDecisions.claimId, claimId),
+          isNull(oldProcessPayments.removedAt)
+        )
+      )
+      .orderBy(asc(oldProcessDecisions.seq));
+  return [
+    ...new Map(
+      rows.map(({ d, amount }) => [d.entryId, { ...d, amount }])
+    ).values(),
+  ];
+}
+
+/** Decisions in force that the sender paid a refund of this case twice. */
+export const twiceInForce = async (
+  executor: any,
+  claimId: string
+): Promise<OldProcessDecisionRow[]> =>
+  (await decisionsInForce(executor, claimId)).filter(
     (d) => d.decision === 'twice'
   );
+
+/** A refund of this case that, as a manager decided, the old process paid. */
+export interface OldProcessRefund extends Pick<
+  OldProcessDecisionRow,
+  'releaseId' | 'decidedAt'
+> {
+  decision: 'same' | 'twice';
+  /** As on the list; null: not on record. */
+  amount: string | null;
 }
+
+/** In the order they were decided. */
+export const oldProcessRefunds = async (
+  executor: any,
+  claimId: string
+): Promise<OldProcessRefund[]> =>
+  (await decisionsInForce(executor, claimId))
+    .filter((d) => d.decision !== 'separate')
+    .sort((a, b) => a.seq - b.seq) as OldProcessRefund[];
 
 /** This payout is the second one of a refund the sender paid twice. */
 export async function recordedTwice(

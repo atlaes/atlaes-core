@@ -25,12 +25,13 @@ import { withdrawOutdated } from '../document-signing/outdated';
 import { isPosted } from '../document-signing/pack-current';
 import { OWN_FORM_WARNING } from '../drv-pack/pack';
 import { syncSignatureTask } from '../identity-signature-task';
-import { formNameProblem, needsOtherForm, type ManualOutcome } from './rules';
+import { formNameProblem, type ManualOutcome } from './rules';
 import {
   formContent,
   formStateOf,
   held,
   latestRecord,
+  otherFormNeeded,
   routeOf,
   stillFits,
   syncManualTask,
@@ -124,7 +125,7 @@ export async function getManualApplication(
 ): Promise<ManualApplicationView> {
   const claim = await claimRow(claimId);
   const needed =
-    resolveCaseType(claim) === 'drv_refund' && needsOtherForm(claim);
+    resolveCaseType(claim) === 'drv_refund' && (await otherFormNeeded(claim));
   const record = needed ? await latestRecord(claimId) : null;
   const counts = !!record && (await stillFits(record, claim));
   const form = await formStateOf(claim);
@@ -395,7 +396,10 @@ async function takeBack(
 }
 
 async function mayRecord(claim: ClaimRow, exec: any = db): Promise<void> {
-  if (resolveCaseType(claim) !== 'drv_refund' || !needsOtherForm(claim))
+  if (
+    resolveCaseType(claim) !== 'drv_refund' ||
+    !(await otherFormNeeded(claim, exec))
+  )
     throw new ManualApplicationError(
       'This claim uses the V0901. Nothing has to be prepared by hand.',
       409
