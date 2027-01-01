@@ -259,8 +259,12 @@ export async function resetStalePacks(): Promise<number> {
     if ((await packStillFits(claim)) || (await packOutOfDate(claim.id)))
       continue;
     const { LawFirmService } = await import('../law-firm');
-    await LawFirmService.resetSubmissionPack(claim.id, null, PACK_CHANGED);
-    reset++;
+    const done = await LawFirmService.resetSubmissionPack(
+      claim.id,
+      null,
+      PACK_CHANGED
+    );
+    if (done.reset) reset++;
   }
   return reset;
 }

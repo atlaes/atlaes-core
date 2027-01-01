@@ -128,7 +128,7 @@ async function makeClaim(
       lawFirmRef: 'AZ-1',
       reviewStatus: 'approved',
       lawFirmAssignedAt: new Date(),
-      lawFirmReleasedAt: new Date(),
+      lawFirmReleasedAt: new Date('2026-08-20T10:00:00Z'),
       submittedAt: new Date(),
       ...extra,
     })
@@ -174,12 +174,12 @@ const saveAz = (id: string, lawFirmRef: string) =>
     method: 'PUT',
     body: JSON.stringify({ lawFirmRef }),
   });
-const post = (id: string, packVersion?: number) =>
+const post = (id: string, packVersion?: number, date = '2026-09-10') =>
   firm(id, '/events', {
     method: 'POST',
     body: JSON.stringify({
       event: 'submitted',
-      date: '2026-09-10',
+      date,
       packVersion,
     }),
   });
@@ -345,6 +345,7 @@ describe('versions', () => {
     expect(stale.body.error).toMatch(/download the submission package before/);
     expect((await claimOf(id)).lawFirmSubmittedAt).toBeNull();
 
+    // Only the Aktenzeichen differs: a date before version 2 is possible.
     expect((await post(id, 2)).status).toBe(200);
     const rows = await rowsOf(id);
     expect(
@@ -363,6 +364,20 @@ describe('versions', () => {
     expect(log.details).toMatchObject({ packVersion: 2, s3Key: rows[1].s3Key });
   });
 
+  /** Held, as the firm had the pack: answered, approved and resumed. */
+  async function givenBack(id: string) {
+    const manager = { id: managerId, role: 'manager' } as never;
+    const holdId = (await CorrectionHoldsService.state(id, manager)).open!.id;
+    await CorrectionHoldsService.answer(
+      id,
+      { holdId, answer: 'not_posted', copiesSetAside: true, note: 'By phone' },
+      manager
+    );
+    await passChecks(id, managerId);
+    await ClaimReviewService.approve(id, managerId);
+    await CorrectionHoldsService.resume(id, { holdId }, manager);
+  }
+
   it('every way to take a pack back is on record, a posted one stays', async () => {
     const id = await makeClaim();
     await download(id);
@@ -371,25 +386,27 @@ describe('versions', () => {
       managerId,
       'passport replaced'
     );
+    await givenBack(id);
     await download(id);
     await LawFirmService.withdrawRelease(id, managerId, 'correction asked');
-    await patch(id, { lawFirmReleasedAt: new Date() });
+    await givenBack(id);
     await download(id);
     await ClaimsApplicationService.setHandlingRoute(id, managerId, {
       handlingRoute: 'law_firm',
       lawFirmRef: 'AZ-9',
     });
     expect((await claimOf(id)).submissionPackS3Key).toBeNull();
+    await givenBack(id);
     await download(id);
     expect(
       (await rowsOf(id)).map((r) => [r.supersededReason, r.supersededNote])
     ).toEqual([
-      ['pack_reset', 'passport replaced'],
+      ['release_withdrawn', 'passport replaced'],
       ['release_withdrawn', 'correction asked'],
-      ['reference_changed', null],
+      ['release_withdrawn', 'The Aktenzeichen was changed by ATLAES'],
       [null, null],
     ]);
-    expect((await post(id, 4)).status).toBe(200);
+    expect((await post(id, 4, todayBerlin())).status).toBe(200);
     await expect(
       LawFirmService.resetSubmissionPack(id, managerId, 'late')
     ).rejects.toThrow(/already sent/);
@@ -544,7 +561,8 @@ describe('stopped after the download', () => {
     });
     expect((await post(id)).status).toBe(400);
     await download(id);
-    expect((await post(id, 2)).status).toBe(200);
+    expect((await post(id, 2)).status).toBe(400);
+    expect((await post(id, 2, todayBerlin())).status).toBe(200);
   });
 
   it('a correction asked while stopped does not hide the case', async () => {

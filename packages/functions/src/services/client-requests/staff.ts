@@ -87,6 +87,8 @@ import {
   patchRequest,
   reopenRequest,
 } from './store';
+import { syncSignatureTask } from '../identity-signature-task';
+import type { DiscardedPack } from '../pack-discard';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 export interface StaffActor {
@@ -96,6 +98,7 @@ export interface StaffActor {
 
 const FORM_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
 const FORM_MAX_BYTES = 10 * 1024 * 1024;
+const TAKEN_OUT = 'A file of the client was taken out by ATLAES';
 
 export interface RequestView {
   id: string;
@@ -694,7 +697,10 @@ export class StaffRequests {
           'filed'
         );
     }
-    const replaced = await db.transaction(async (tx: any) => {
+    const { discardPack, packTaken, tellOpsOfDiscard } =
+      await import('../pack-discard');
+    const { replaced, pack } = await db.transaction(async (tx: any) => {
+      let pack: DiscardedPack = { kind: 'none' };
       const r = await acceptRequest(
         tx,
         id,
@@ -715,6 +721,14 @@ export class StaffRequests {
           )
           .orderBy(asc(clientTaskDocuments.createdAt));
         const all = files.map((f) => f.id);
+        // The firm must not post the pack it has with the old file.
+        if (all.length)
+          pack = await discardPack(
+            tx,
+            claim.id,
+            `${DOCUMENT_ROLE_LABELS[role as keyof typeof DOCUMENT_ROLE_LABELS]} replaced by ATLAES`,
+            actor.id
+          );
         for (const documentId of all)
           await putCurrentDocument(tx, {
             claimId: r.claimId,
@@ -736,6 +750,8 @@ export class StaffRequests {
             actorId: actor.id,
             reason: 'A file of a request was accepted',
           });
+          if (packTaken(pack) && resolveCaseType(claim) === 'drv_refund')
+            await syncSignatureTask(tx, claim.id, actor.id);
         }
       }
       await audit(tx, actor, 'client_request_accepted', r, { replaced });
@@ -746,15 +762,10 @@ export class StaffRequests {
         'review_correction_accepted',
         r.closeReason
       );
-      return replaced;
+      return { replaced, pack };
     });
     if (replaced) {
-      const { LawFirmService } = await import('../law-firm');
-      await LawFirmService.resetSubmissionPack(
-        claim.id,
-        actor.id,
-        `${DOCUMENT_ROLE_LABELS[role as keyof typeof DOCUMENT_ROLE_LABELS]} replaced by ATLAES`
-      );
+      await tellOpsOfDiscard(pack);
       await startCheckIfComplete(claim.id, 'admin', actor.id);
     }
   }
@@ -771,7 +782,10 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<void> {
     const claim = await claimOf((await requestOf(id)).claimId);
-    const wasCurrent = await db.transaction(async (tx: any) => {
+    const { discardPack, packTaken, tellOpsOfDiscard } =
+      await import('../pack-discard');
+    const { wasCurrent, pack } = await db.transaction(async (tx: any) => {
+      let pack: DiscardedPack = { kind: 'none' };
       const r = await lockRequest(tx, id);
       const files: { documentId: string; fileName: string }[] = await tx
         .select({
@@ -817,6 +831,7 @@ export class StaffRequests {
             409,
             'filed'
           );
+        pack = await discardPack(tx, r.claimId, TAKEN_OUT, actor.id);
         await makeEarlier(tx, {
           claimId: r.claimId,
           documentId,
@@ -832,6 +847,8 @@ export class StaffRequests {
           actorId: actor.id,
           reason: input.reason,
         });
+        if (packTaken(pack) && resolveCaseType(claim) === 'drv_refund')
+          await syncSignatureTask(tx, r.claimId, actor.id);
       }
       await tx
         .update(clientTaskDocuments)
@@ -855,16 +872,9 @@ export class StaffRequests {
         reason: input.reason,
         wasCurrent: !!current,
       });
-      return !!current;
+      return { wasCurrent: !!current, pack };
     });
-    if (wasCurrent) {
-      const { LawFirmService } = await import('../law-firm');
-      await LawFirmService.resetSubmissionPack(
-        claim.id,
-        actor.id,
-        'A file of the client was taken out by ATLAES'
-      );
-    }
+    if (wasCurrent) await tellOpsOfDiscard(pack);
   }
 
   static async close(

@@ -99,6 +99,7 @@ export function ClientRequestsCard({
     setNotice(message);
     for (const queryKey of [
       ['client-requests', claimId],
+      ['admin-claim', claimId],
       ['admin-claim-review', claimId],
       ['staff-tasks'],
       remindersKey,
@@ -528,7 +529,8 @@ function RequestRow({
             {form.kind === 'remove' && (
               <p className="text-xs text-gray-500">
                 It also leaves the claim’s documents if it is there. It is kept
-                as an earlier version.
+                as an earlier version. If the law firm has downloaded the pack,
+                the case is then put on hold until its answer is recorded.
               </p>
             )}
             {form.kind === 'accept' && mayMakeCurrent(r) && (
@@ -546,7 +548,9 @@ function RequestRow({
                   {r.documentLabel ?? 'document'}
                   <span className="block text-xs text-gray-500">
                     The whole document is replaced, not only a page. The one
-                    there now is kept as an earlier version.
+                    there now is kept as an earlier version. If the law firm has
+                    downloaded the pack, the case is put on hold until its
+                    answer is recorded.
                   </span>
                 </span>
               </label>

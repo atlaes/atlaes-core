@@ -102,6 +102,7 @@ import {
   syncUploadTask,
   UNCHECKED_REASON_LABELS,
 } from './unchecked-uploads';
+import { syncSignatureTask } from './identity-signature-task';
 
 const roleLabel = (role: string): string =>
   DOCUMENT_ROLE_LABELS[role as ReplaceableDocumentRole] ?? role;
@@ -1104,7 +1105,7 @@ export class ClaimReviewService {
     adminUserId: string,
     file: File,
     role: string
-  ): Promise<{ documentId: string; packReset: boolean }> {
+  ): Promise<{ documentId: string; packReset: boolean; held: boolean }> {
     const row = await this.row(claimId);
     if (!isReplaceableRole(role, isSurvivorClaim(row))) {
       throw new Error('Invalid document: unknown document type');
@@ -1124,7 +1125,15 @@ export class ClaimReviewService {
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await uploadFile(s3Key, buffer, file.type);
-    const documentId = await db.transaction(async (tx: any) => {
+    const { discardPack, packTaken, tellOpsOfDiscard } =
+      await import('./pack-discard');
+    const { documentId, pack } = await db.transaction(async (tx: any) => {
+      const pack = await discardPack(
+        tx,
+        claimId,
+        `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`,
+        adminUserId
+      );
       const [doc] = await tx
         .insert(documents)
         .values({
@@ -1164,7 +1173,9 @@ export class ClaimReviewService {
         actorId: adminUserId,
         reason: `${roleLabel(role)} replaced by ATLAES`,
       });
-      return doc.id as string;
+      if (packTaken(pack) && resolveCaseType(row) === 'drv_refund')
+        await syncSignatureTask(tx, claimId, adminUserId);
+      return { documentId: doc.id as string, pack };
     });
     if (role === 'passport')
       void readReplacedPassport(claimId, documentId, {
@@ -1190,28 +1201,37 @@ export class ClaimReviewService {
         });
       }
     }
-    const { LawFirmService } = await import('./law-firm');
-    const { reset } = await LawFirmService.resetSubmissionPack(
-      claimId,
-      adminUserId,
-      `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`
-    );
-    return { documentId, packReset: reset };
+    await tellOpsOfDiscard(pack);
+    return {
+      documentId,
+      packReset: packTaken(pack),
+      held: pack.kind === 'held',
+    };
   }
 
-  /** Ops discard the firm's pack by hand (it is rebuilt on download). */
+  /**
+   * Ops discard the firm's pack by hand (it is rebuilt on download). One the
+   * firm has already: the case is held until its answer is recorded. Refused
+   * for a pack that stays on file (pack-discard.ts).
+   */
   static async resetPack(
     claimId: string,
     adminUserId: string,
     reason: string
-  ): Promise<{ reset: boolean }> {
+  ): Promise<{ reset: boolean; held: boolean }> {
     const row = await this.row(claimId);
     const { LawFirmService } = await import('./law-firm');
-    const result = await LawFirmService.resetSubmissionPack(
+    const { kept, ...result } = await LawFirmService.resetSubmissionPack(
       claimId,
       adminUserId,
       reason.trim() || 'reset by ATLAES'
     );
+    if (kept)
+      throw new Error(
+        kept === 'posted'
+          ? 'Invalid change: the application was already posted, so its pack stays on file'
+          : 'Invalid change: the case has ended and the law firm has the pack, so the pack stays on file'
+      );
     if (result.reset) {
       await db.insert(claimWorkflowStates).values({
         claimId,
