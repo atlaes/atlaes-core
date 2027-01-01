@@ -138,6 +138,7 @@ describe('admin ops settings', () => {
       'friend_referrals',
       'inactive_orders',
       'survivor_packs',
+      'older_payout_mails',
       'manual_application',
     ]);
     expect(body.settings[0]).toMatchObject({
@@ -150,6 +151,22 @@ describe('admin ops settings', () => {
       '10317 Berlin',
     ]);
     expect(await OpsSettingsService.dispatchOperator()).toBeNull();
+  });
+
+  it('the hold on older payout e-mails is not changed here', async () => {
+    for (const send of [true, false]) {
+      const res = await call(
+        'PUT',
+        '/ops-settings/older_payout_mails',
+        adminToken,
+        { send }
+      );
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain('After the update');
+    }
+    expect(await OpsSettingsService.olderPayoutMails()).toEqual({
+      send: false,
+    });
   });
 
   it('validates, saves and audits a change', async () => {

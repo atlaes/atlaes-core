@@ -661,7 +661,8 @@ export class WrongAssignmentService {
     );
     if (!task) return { stopped: false };
     await showTask(task);
-    await PayoutEmailService.run(claimId);
+    // The daily check is nobody's action (payout-emails/older.ts).
+    await PayoutEmailService.run(claimId, new Date(), !actor);
     return { stopped: true };
   }
 

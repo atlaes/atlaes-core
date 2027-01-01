@@ -6,15 +6,14 @@ process.env.JWT_SECRET =
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { Hono } from 'hono';
-import postgres from 'postgres';
 import path from 'path';
 import fs from 'fs';
-import migrations from './migrations';
-import { env } from '../utils/env';
-
-const TEST_DATABASE_URL =
-  process.env.DATABASE_URL ||
-  'postgresql://vbl_user:vbl_password@localhost:5432/vbl_development';
+import {
+  ownDatabase,
+  useDatabase,
+  type OwnDatabase,
+} from '../test/own-database';
+import type { env as Env } from '../utils/env';
 
 // Matches the (test/dev) migrationsFolder resolution in migrations.ts, so
 // the expected tag always reflects whatever migrations are actually on disk.
@@ -62,7 +61,8 @@ describe('migration journal', () => {
 });
 
 let app: Hono;
-let sql: ReturnType<typeof postgres>;
+let env: typeof Env;
+let sql: OwnDatabase['sql'];
 
 async function postRun(headers: Record<string, string> = {}) {
   return app.fetch(
@@ -74,14 +74,22 @@ async function postRun(headers: Record<string, string> = {}) {
 }
 
 describe('POST /api/migrations/run', () => {
+  // These tests drop schemas and change the list of applied migrations.
+  let own: OwnDatabase;
+  let back: () => Promise<void>;
+
   beforeAll(async () => {
+    own = await ownDatabase('migrations');
+    sql = own.sql;
+    back = useDatabase(own.url);
+    ({ env } = await import('../utils/env'));
     app = new Hono();
-    app.route('/api/migrations', migrations);
-    sql = postgres(TEST_DATABASE_URL, { max: 2 });
+    app.route('/api/migrations', (await import('./migrations')).default);
   });
 
   afterAll(async () => {
-    await sql.end();
+    await back?.();
+    await own?.drop();
   });
 
   describe('auth gate', () => {
@@ -171,8 +179,7 @@ describe('POST /api/migrations/run', () => {
   });
 
   // The scenarios below reconstruct real DB states this endpoint must survive.
-  // They drop and rebuild application schemas, which is destructive to local
-  // data — acceptable on the disposable Docker test DB (`pnpm reset` rebuilds).
+  // They drop and rebuild application schemas, in a database of this file.
 
   const APP_SCHEMAS = ['drizzle', 'shared', 'vbl', 'gpr', 'claims'];
 
