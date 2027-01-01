@@ -26,6 +26,7 @@ import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
 import { invoices } from '../drizzle/schema/payout-queue';
 import { privacyRequests } from '../drizzle/schema/privacy';
+import { serviceChecks } from '../drizzle/schema/service-checks';
 import { documents } from '../drizzle/schema/shared';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import {
@@ -57,6 +58,7 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
   [/^\/api\/admin\/privacy\/requests\/([^/]+)/, privacyRequests],
   [/^\/api\/admin\/client-requests\/([^/]+)/, clientRequests],
+  [/^\/api\/admin\/service-checks\/([^/]+)/, serviceChecks],
 ];
 
 /** Ids in lower case, as the database returns them. */
@@ -142,6 +144,8 @@ const FOLLOW_UP: RegExp[] = [
   `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
+  // SummitFX waits for the answer; the payment itself is not changed.
+  `POST /api/admin/summitfx/claims/${ID}/questions/${ID}/answer`,
   `POST /api/admin/letters/${ID}/(assign|dismiss|complete|read|duplicate|outside)`,
   `POST /api/admin/letters/${ID}/outside/(acknowledge|reverse)`,
   // What a late letter says, and that somebody read the German original.
@@ -166,9 +170,17 @@ const FOLLOW_UP: RegExp[] = [
   `POST /api/admin/internal-reviews/${ID}/(answer|corrections)`,
   // The explanation of a rejection; deciding on one takes a manager.
   `(POST|PUT) /api/admin/rejections/${ID}/message(/send|/delivery)?`,
+  // A check of another pension goes on after the refund is closed.
+  `POST /api/admin/service-checks/claims/${ID}`,
+  `POST /api/admin/service-checks/${ID}/(files|findings|steps|notes|link|close)`,
   // A privacy request is recorded beside the claim, whatever its state.
   `POST /api/admin/privacy/requests`,
   `POST /api/admin/privacy/requests/${ID}/notes`,
+  // A conflict about who introduced the client; it holds the friend's reward
+  // only, which first appears when the claim is complete.
+  `POST /api/admin/friend-referrals/claims/${ID}/conflict`,
+  // The same for a partner. Deciding on it is another route, for managers.
+  `POST /api/admin/partners/claims/${ID}/conflict`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** Follow-up on a letter, but this one records a decision on the claim. */

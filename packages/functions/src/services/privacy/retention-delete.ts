@@ -1,0 +1,589 @@
+/**
+ * Retention rules, part (b): deletes the approved items of a trial run,
+ * rows and files together, and writes a log without personal data
+ * (handover v1.2 ch. 03).
+ *
+ * Only a manager starts it; no job does. Every item has a transaction of
+ * its own, in which everything is read again right before the deletion:
+ * the switch, the approval, the period, the holds, open requests
+ * and payments, and what would go with it. What does not pass is skipped
+ * with a reason. An item is deleted once at most.
+ */
+
+import { and, asc, count, desc, eq, gte, or, sql } from 'drizzle-orm';
+import { db } from '../../utils/db';
+import {
+  retentionBatchItems,
+  retentionBatches,
+  type RetentionBatchItemRow,
+  type RetentionBatchRow,
+} from '../../drizzle/schema/privacy';
+import {
+  retentionDeletions,
+  retentionFiles,
+  type DeletionKind,
+  type DeletionResult,
+  type NoticeProof,
+  type RetentionDeletionRow,
+} from '../../drizzle/schema/retention-deletion';
+import { auditLogs } from '../../drizzle/schema/shared';
+import { logger } from '../../utils/logger';
+import type { RetentionClass } from '../../utils/privacy-periods';
+import {
+  DELETE_ORDER,
+  DELETE_PHRASE,
+  deletionProblems,
+  keysOf,
+  strictItems,
+  takesKeptRecords,
+} from '../../utils/retention-delete-rules';
+import type { Item, Records } from '../../utils/retention-rules';
+import type { TaskViewer } from '../../utils/staff-tasks';
+import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
+import { deletionIsOff, deletionOn } from './deletion-settings';
+import {
+  UNUSED,
+  countsOf,
+  erase,
+  moneyTables,
+  planErase,
+  type Tx,
+} from './erase';
+import { errorName, eraseWaitingFiles, filesWaiting } from './erase-files';
+import { noticeProblem, noticeProof } from './notice-gate';
+import { openMatters } from './open-matters';
+import { PrivacyPeriodsService } from './periods';
+import { loadCandidates } from './retention-candidates';
+
+/** Each item reads all rules again; more would take too long for one call. */
+export const ITEMS_PER_REQUEST = 10;
+
+const idsIn = (records: Records[], table: string) =>
+  records.find((r) => r.table === table)?.ids ?? [];
+const uuids = (ids: string[]) =>
+  sql.join(
+    ids.map((id) => sql`${id}::uuid`),
+    sql`, `
+  );
+
+/**
+ * First step of setting an item aside: a deletion that is running ends
+ * first, and the next one starts after this is saved and sees it.
+ */
+export async function waitForDeletion(tx: Tx): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext('shared.retention_deletions'))`
+  );
+}
+
+/** One deletion at a time, and nobody adds a hold or a request meanwhile. */
+export async function lockRules(tx: Tx): Promise<void> {
+  await tx.execute(sql`set local lock_timeout = '15s'`);
+  await waitForDeletion(tx);
+  await tx.execute(
+    sql`lock table shared.retention_holds, shared.privacy_requests, shared.retention_closures, shared.retention_given_up, shared.privacy_periods in share mode`
+  );
+}
+
+/** New rows that refer to these have to wait: a hold, a claim, an upload. */
+async function lockSubject(tx: Tx, item: RetentionBatchItemRow): Promise<void> {
+  const claims = [
+    ...(item.subjectType === 'claim' ? [item.subjectId] : []),
+    ...idsIn(item.records, 'claims.claims'),
+  ];
+  const users = [
+    ...(item.subjectType === 'user' ? [item.subjectId] : []),
+    ...idsIn(item.records, 'shared.users'),
+  ];
+  const leads = [
+    ...(item.subjectType === 'lead' ? [item.subjectId] : []),
+    ...idsIn(item.records, 'gpr.leads'),
+  ];
+  if (claims.length)
+    for (const c of (await tx.execute(
+      sql`select user_id::text as u from claims.claims where id in (${uuids(claims)}) for update`
+    )) as { u: string }[])
+      users.push(c.u);
+  if (users.length) {
+    await tx.execute(
+      sql`select 1 from shared.users where id in (${uuids(users)}) order by id for update`
+    );
+    await tx.execute(
+      sql`select 1 from shared.account_sign_ins where user_id in (${uuids(users)}) for update`
+    );
+  }
+  if (leads.length)
+    await tx.execute(
+      sql`select 1 from gpr.leads where id in (${uuids(leads)}) order by id for update`
+    );
+}
+
+/** Calculations somebody saved under the e-mail address that goes. */
+async function savedCalculations(tx: Tx, records: Records[]) {
+  const users = idsIn(records, 'shared.users');
+  const leads = idsIn(records, 'gpr.leads');
+  if (!users.length && !leads.length) return [];
+  const none = sql`null::uuid`;
+  const found = (await tx.execute(sql`
+    select id::text as id from gpr.pending_sessions where lower(email) in (
+      select lower(email) from shared.users where id in (${users.length ? uuids(users) : none})
+      union select lower(email) from gpr.leads where id in (${leads.length ? uuids(leads) : none}))`)) as {
+    id: string;
+  }[];
+  return found.map((f) => f.id);
+}
+
+/** The claims an item is about: the one, or all of the account. */
+async function claimsOf(tx: Tx, item: RetentionBatchItemRow) {
+  if (item.subjectType === 'claim') return [item.subjectId];
+  if (item.subjectType !== 'user') return [];
+  const rows = (await tx.execute(
+    sql`select id::text as id from claims.claims where user_id = ${item.subjectId}::uuid`
+  )) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+/**
+ * What a manager set aside, as `table:id`: in this run, in any run that is
+ * still open, in a later run, or anywhere after this run was approved. It is
+ * never deleted. Read after lockRules: a manager who sets something aside
+ * takes the same lock (waitForDeletion).
+ */
+async function setAsideSince(
+  tx: Tx,
+  batch: RetentionBatchRow
+): Promise<Set<string>> {
+  const rows: { records: Records[] }[] = await tx
+    .select({ records: retentionBatchItems.records })
+    .from(retentionBatchItems)
+    .innerJoin(
+      retentionBatches,
+      eq(retentionBatches.id, retentionBatchItems.batchId)
+    )
+    .where(
+      and(
+        eq(retentionBatchItems.state, 'set_aside'),
+        or(
+          eq(retentionBatches.id, batch.id),
+          eq(retentionBatches.status, 'prepared'),
+          gte(retentionBatches.preparedAt, batch.preparedAt),
+          batch.decidedAt
+            ? gte(retentionBatchItems.setAsideAt, batch.decidedAt)
+            : undefined
+        )
+      )
+    );
+  return new Set(rows.flatMap((r) => keysOf(r.records)));
+}
+
+/**
+ * What an earlier item left behind only because this claim still used it.
+ * It goes with the approved item only when the rules list it under exactly
+ * this item now (same class, same claim): what belongs to another class
+ * waits for the approval of that one.
+ */
+async function leftBehind(
+  tx: Tx,
+  item: RetentionBatchItemRow,
+  now: Item | undefined,
+  setAside: Set<string>
+): Promise<Records[]> {
+  if (item.subjectType !== 'claim' || now?.state !== 'eligible') return [];
+  const own = new Set(keysOf(item.records));
+  const due = now.records
+    .filter((r) => UNUSED.includes(r.table))
+    .map((r) => ({
+      table: r.table,
+      ids: r.ids.filter((id) => {
+        const key = `${r.table}:${id}`;
+        return !own.has(key) && !setAside.has(key);
+      }),
+    }))
+    .filter((r) => r.ids.length);
+  if (!due.length) return [];
+  const left: { records: Records[] }[] = await tx
+    .select({ records: retentionBatchItems.records })
+    .from(retentionBatchItems)
+    .innerJoin(
+      retentionDeletions,
+      eq(retentionDeletions.itemId, retentionBatchItems.id)
+    )
+    .where(
+      and(
+        eq(retentionDeletions.result, 'deleted'),
+        sql`${retentionDeletions.reasons} ? 'shared_kept'`
+      )
+    );
+  return due
+    .map((r) => ({
+      table: r.table,
+      ids: r.ids.filter((id) =>
+        left.some((d) => idsIn(d.records, r.table).includes(id))
+      ),
+    }))
+    .filter((r) => r.ids.length);
+}
+
+type Outcome =
+  | { state: 'off' | 'not_approved' | 'already' }
+  | { state: DeletionResult; logId: string };
+
+async function writeLog(
+  tx: Tx,
+  item: RetentionBatchItemRow,
+  actor: TaskViewer,
+  entry: {
+    result: DeletionResult;
+    reasons?: string[];
+    counts?: Record<string, number>;
+    files?: number;
+    notice?: NoticeProof | null;
+  }
+): Promise<string> {
+  const now = new Date();
+  const set = {
+    result: entry.result,
+    reasons: entry.reasons ?? [],
+    counts: entry.counts ?? {},
+    files: entry.files ?? 0,
+    notice: entry.notice ?? null,
+    actorId: actor.id,
+    attemptedAt: now,
+    deletedAt: entry.result === 'deleted' ? now : null,
+  };
+  const [row] = await tx
+    .insert(retentionDeletions)
+    .values({
+      kind: 'retention',
+      batchId: item.batchId,
+      itemId: item.id,
+      class: item.class,
+      ...set,
+    })
+    .onConflictDoUpdate({
+      target: retentionDeletions.itemId,
+      set: { ...set, attempts: sql`${retentionDeletions.attempts} + 1` },
+      // What is deleted stays deleted in the log.
+      setWhere: sql`${retentionDeletions.result} <> 'deleted'`,
+    })
+    .returning({ id: retentionDeletions.id });
+  return row?.id;
+}
+
+export async function deleteItem(
+  itemId: string,
+  actor: TaskViewer,
+  asOf: IsoDate = todayBerlin()
+): Promise<Outcome> {
+  let item: RetentionBatchItemRow | undefined;
+  try {
+    return await db.transaction(async (tx: Tx): Promise<Outcome> => {
+      if (!(await deletionOn(tx, 'retention'))) return { state: 'off' };
+      await lockRules(tx);
+      [item] = await tx
+        .select()
+        .from(retentionBatchItems)
+        .where(eq(retentionBatchItems.id, itemId))
+        .for('update');
+      if (!item) return { state: 'not_approved' };
+      const [batch]: RetentionBatchRow[] = await tx
+        .select()
+        .from(retentionBatches)
+        .where(eq(retentionBatches.id, item.batchId))
+        .for('share');
+      if (batch?.status !== 'approved' || item.state !== 'approved')
+        return { state: 'not_approved' };
+      const [done] = await tx
+        .select({ id: retentionDeletions.id })
+        .from(retentionDeletions)
+        .where(
+          and(
+            eq(retentionDeletions.itemId, itemId),
+            eq(retentionDeletions.result, 'deleted')
+          )
+        );
+      if (done) return { state: 'already' };
+
+      await lockSubject(tx, item);
+      const cls = item.class as RetentionClass;
+      const candidates = await loadCandidates(tx);
+      const periods = await PrivacyPeriodsService.retention(tx);
+      const reasons = deletionProblems(
+        { key: item.itemKey, class: cls, records: item.records },
+        batch.rules[cls],
+        periods,
+        candidates,
+        asOf
+      );
+      if (!reasons.length && cls === 'account_data') {
+        const problem = await noticeProblem(tx, item, asOf);
+        if (problem) reasons.push(problem);
+      }
+      const skip = async (why: string[]): Promise<Outcome> => ({
+        state: 'skipped',
+        logId: await writeLog(tx, item!, actor, {
+          result: 'skipped',
+          reasons: why,
+        }),
+      });
+      if (reasons.length) return skip([...new Set(reasons)]);
+
+      const claims = await claimsOf(tx, item);
+      const setAside = await setAsideSince(tx, batch);
+      const records = [
+        ...item.records,
+        ...(await leftBehind(
+          tx,
+          item,
+          strictItems(candidates, periods, asOf).get(item.itemKey),
+          setAside
+        )),
+      ];
+      const plan = await planErase(
+        tx,
+        [
+          ...records,
+          {
+            table: 'gpr.pending_sessions',
+            ids: await savedCalculations(tx, item.records),
+          },
+        ],
+        { lock: true, claims }
+      );
+      if (
+        takesKeptRecords(
+          plan.rows,
+          records,
+          candidates,
+          moneyTables(plan.catalog)
+        )
+      )
+        return skip(['records_kept']);
+      if (
+        [...plan.rows].some(([table, ids]) =>
+          [...ids].some((id) => setAside.has(`${table}:${id}`))
+        )
+      )
+        return skip(['set_aside']);
+      if (plan.refusals.some((r) => r.startsWith('other_claim:')))
+        return skip(['other_claim']);
+      if (plan.refusals.length) {
+        logger.error('Retention item not deleted', {
+          itemId,
+          refusals: plan.refusals,
+        });
+        return skip(['reference_kept']);
+      }
+      // Everything is locked now: did something open while it was read?
+      const matters = await openMatters(tx);
+      const opened = [item.subjectId, ...claims].flatMap(
+        (id) => matters.get(id) ?? []
+      );
+      if (opened.length) return skip([...new Set(opened)]);
+      // Read before it goes with the account.
+      const notice =
+        cls === 'account_data' ? await noticeProof(tx, item.id) : null;
+      const files = await erase(tx, plan);
+      const logId = await writeLog(tx, item, actor, {
+        result: 'deleted',
+        reasons: plan.shared.length ? ['shared_kept'] : [],
+        counts: countsOf(plan),
+        files: files.length,
+        notice,
+      });
+      if (files.length)
+        await tx
+          .insert(retentionFiles)
+          .values(files.map((objectKey) => ({ deletionId: logId, objectKey })));
+      return { state: 'deleted', logId };
+    });
+  } catch (error) {
+    // The transaction was undone: nothing of the item is gone.
+    logger.error('Retention item failed', { itemId, error: errorName(error) });
+    if (!item) throw error;
+    return {
+      state: 'failed',
+      logId: await writeLog(db, item, actor, {
+        result: 'failed',
+        reasons: ['error'],
+      }),
+    };
+  }
+}
+
+export interface DeletionView {
+  /** Approved items, and what became of them. */
+  approved: number;
+  deleted: number;
+  skipped: number;
+  failed: number;
+  open: number;
+  filesWaiting: number;
+  log: {
+    itemId: string | null;
+    class: string | null;
+    result: DeletionResult;
+    reasons: string[];
+    counts: Record<string, number>;
+    files: number;
+    /** Accounts: when and how the client was told. */
+    notice: NoticeProof | null;
+    attempts: number;
+    at: string;
+    by: TaskPerson | null;
+  }[];
+}
+
+export class RetentionDeleteService {
+  static async view(batchId: string): Promise<DeletionView> {
+    const [batch] = await db
+      .select({ id: retentionBatches.id })
+      .from(retentionBatches)
+      .where(eq(retentionBatches.id, batchId));
+    if (!batch) throw new StaffTaskError('Trial run not found', 404);
+    const [{ approved }] = await db
+      .select({ approved: count() })
+      .from(retentionBatchItems)
+      .where(
+        and(
+          eq(retentionBatchItems.batchId, batchId),
+          eq(retentionBatchItems.state, 'approved')
+        )
+      );
+    const rows: RetentionDeletionRow[] = await db
+      .select()
+      .from(retentionDeletions)
+      .where(eq(retentionDeletions.batchId, batchId))
+      .orderBy(
+        desc(retentionDeletions.attemptedAt),
+        asc(retentionDeletions.id)
+      );
+    const who = await people(rows.map((r) => r.actorId));
+    const n = (result: DeletionResult) =>
+      rows.filter((r) => r.result === result).length;
+    return {
+      approved,
+      deleted: n('deleted'),
+      skipped: n('skipped'),
+      failed: n('failed'),
+      open: approved - rows.length,
+      filesWaiting: await filesWaiting(
+        'retention',
+        rows.map((r) => r.id)
+      ),
+      log: rows.slice(0, 200).map((r) => ({
+        itemId: r.itemId,
+        class: r.class,
+        result: r.result,
+        reasons: r.reasons,
+        counts: r.counts,
+        files: r.files,
+        notice: r.notice,
+        attempts: r.attempts,
+        at: r.attemptedAt.toISOString(),
+        by: (r.actorId && who.get(r.actorId)) || null,
+      })),
+    };
+  }
+
+  /**
+   * The next items of an approved run. `since`: start of this pass, from
+   * the first answer; every item is tried once per pass.
+   */
+  static async run(
+    batchId: string,
+    input: { confirm: string; since?: string | null },
+    actor: TaskViewer,
+    asOf: IsoDate = todayBerlin()
+  ): Promise<{ since: string; left: number; deletion: DeletionView }> {
+    if (input.confirm.trim() !== DELETE_PHRASE)
+      throw new StaffTaskError(`Type ${DELETE_PHRASE} to confirm`, 400);
+    const on = await db.transaction((tx: Tx) => deletionOn(tx, 'retention'));
+    if (!on) throw deletionIsOff('retention');
+    const [batch] = await db
+      .select()
+      .from(retentionBatches)
+      .where(eq(retentionBatches.id, batchId));
+    if (!batch) throw new StaffTaskError('Trial run not found', 404);
+    if (batch.status !== 'approved')
+      throw new StaffTaskError(
+        'Only an approved run can be deleted.',
+        409,
+        'state'
+      );
+    const since = input.since ? new Date(input.since) : new Date();
+    const next = sql`${retentionBatchItems.batchId} = ${batchId}
+      and ${retentionBatchItems.state} = 'approved'
+      and not exists (select 1 from shared.retention_deletions d
+        where d.item_id = ${retentionBatchItems.id}
+          and (d.result = 'deleted' or d.attempted_at >= ${since.toISOString()}::timestamptz))`;
+    const items: { id: string }[] = await db
+      .select({ id: retentionBatchItems.id })
+      .from(retentionBatchItems)
+      .where(next)
+      .orderBy(
+        sql`array_position(array[${sql.join(
+          DELETE_ORDER.map((c) => sql`${c}`),
+          sql`, `
+        )}]::text[], ${retentionBatchItems.class}::text)`,
+        // The one with the claim itself after the claim's other letters.
+        sql`${retentionBatchItems.records}::text like '%"claims.claims"%'`,
+        asc(retentionBatchItems.itemKey)
+      )
+      .limit(ITEMS_PER_REQUEST);
+    const gone: string[] = [];
+    const tally = { deleted: 0, skipped: 0, failed: 0 };
+    let off = false;
+    for (const { id } of items) {
+      const outcome = await deleteItem(id, actor, asOf);
+      if (outcome.state === 'off') {
+        off = true;
+        break;
+      }
+      if ('logId' in outcome) {
+        tally[outcome.state] += 1;
+        if (outcome.state === 'deleted') gone.push(outcome.logId);
+      }
+    }
+    const files = await eraseWaitingFiles('retention', gone);
+    if (tally.deleted || tally.skipped || tally.failed)
+      await db.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'retention_items_deleted',
+        resource: 'retention_batch',
+        resourceId: batchId,
+        details: { ...tally, files: files.deleted, filesFailed: files.failed },
+      });
+    if (off || files.off) throw deletionIsOff('retention');
+    const [{ left }] = await db
+      .select({ left: count() })
+      .from(retentionBatchItems)
+      .where(next);
+    return {
+      since: since.toISOString(),
+      left,
+      deletion: await this.view(batchId),
+    };
+  }
+
+  /** Tries the files again that could not be deleted, of one kind. */
+  static async retryFiles(
+    kind: DeletionKind,
+    confirm: string,
+    actor: TaskViewer
+  ): Promise<{ deleted: number; failed: number; filesWaiting: number }> {
+    if (confirm.trim() !== DELETE_PHRASE)
+      throw new StaffTaskError(`Type ${DELETE_PHRASE} to confirm`, 400);
+    const { off, ...files } = await eraseWaitingFiles(kind);
+    if (off) throw deletionIsOff(kind);
+    if (files.deleted || files.failed)
+      await db.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'retention_files_retried',
+        resource: 'retention_files',
+        details: { kind, ...files },
+      });
+    return { ...files, filesWaiting: await filesWaiting(kind) };
+  }
+}

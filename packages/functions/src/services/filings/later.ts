@@ -400,6 +400,7 @@ export async function saveLaterFiling(
     action: 'claim_filed_again',
     resource: 'claim',
     resourceId: claimId,
+    createdAt: new Date(),
     details: {
       ...details,
       answeredRejections: saved.answeredRejections,
@@ -579,6 +580,7 @@ export async function correctLaterFiling(
       action: 'claim_filing_date_corrected',
       resource: 'claim',
       resourceId: claimId,
+      createdAt: new Date(),
       details: {
         filing: last.number,
         previousDate: last.filedOn,

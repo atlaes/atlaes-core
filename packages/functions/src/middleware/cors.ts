@@ -51,6 +51,8 @@ export const corsMiddleware = cors({
   },
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  // Read by the pack preview of the claim page.
+  exposeHeaders: ['X-Pack-Warnings'],
   credentials: true,
   maxAge: 86400, // 24 hours
 });

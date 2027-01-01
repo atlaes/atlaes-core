@@ -6,7 +6,9 @@ import {
   usedLinkTokens,
   users,
 } from '../drizzle/schema/shared';
+import { summitfxOperators } from '../drizzle/schema/summitfx';
 import { AuthService } from './auth';
+import { whenTableExists } from './missing-table';
 
 export const LINK_ALREADY_USED = 'This link has already been used';
 
@@ -22,7 +24,11 @@ export async function consumeMagicLinkToken(
   token: string
 ): Promise<{ email: string }> {
   const { email, jti, iat, exp } = AuthService.verifyMagicLinkToken(token);
-  if (!jti || (await membershipChangedSince(email, iat)))
+  if (
+    !jti ||
+    (await membershipChangedSince(email, iat)) ||
+    (await operatorChangedSince(email, iat))
+  )
     throw new Error('Invalid or expired magic link');
   const taken = await db
     .insert(usedLinkTokens)
@@ -77,5 +83,32 @@ async function membershipChangedSince(
   // the invitation was recorded in.
   return (
     invited >= (iat + 1) * 1000 || (removed > invited && removed >= iat * 1000)
+  );
+}
+
+/** The same for the payment provider's operator (services/summitfx-portal). */
+async function operatorChangedSince(
+  email: string,
+  iat: number
+): Promise<boolean> {
+  const [row] = await whenTableExists<
+    { invitedAt: Date; removedAt: Date | null }[]
+  >(
+    () =>
+      db
+        .select({
+          invitedAt: summitfxOperators.invitedAt,
+          removedAt: summitfxOperators.removedAt,
+        })
+        .from(summitfxOperators)
+        .innerJoin(users, eq(users.id, summitfxOperators.userId))
+        .where(eq(users.email, email.trim().toLowerCase()))
+        .limit(1),
+    []
+  );
+  if (!row) return false;
+  return (
+    row.invitedAt.getTime() >= (iat + 1) * 1000 ||
+    (!!row.removedAt && row.removedAt.getTime() >= iat * 1000)
   );
 }

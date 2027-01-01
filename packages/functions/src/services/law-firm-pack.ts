@@ -10,6 +10,8 @@ import { appendImageAsA4Page } from './claim-pdf/normalize-a4';
 import { splitStreetHouseNumber } from './claim-pdf/format';
 import { COUNTRY_NAME_DE } from './drv-pack/register';
 import type { PackClient } from './drv-pack/pack';
+import { survivorPackMapping } from './drv-pack/survivor';
+import type { LateSpouseDetails } from './survivor-claim';
 import type { Sex } from './drv-pack/v0901-form';
 import { sanitizeV0901Overrides } from './drv-pack/v0901-answers';
 import { routingLabelFor } from './payout-flow/intake-profiles';
@@ -21,8 +23,13 @@ import {
 
 /** Minimal claim shape the mapper needs (subset of claims.$inferSelect). */
 export interface DrvClaimFields {
-  /** 'surviving_spouse' claims have no automated pack yet (see below). */
+  /** 'surviving_spouse': built only with `survivorPack` (see below). */
   claimType?: string | null;
+  /** Set by withSurvivorPack (survivor-pack.ts) while the setting is on. */
+  survivorPack?: boolean;
+  lateSpouse?: LateSpouseDetails | null;
+  /** The client's own number as typed; the late spouse's is in lateSpouse. */
+  svNummer?: string | null;
   firstName: string | null;
   lastName: string | null;
   dateOfBirth: string | null;
@@ -554,6 +561,8 @@ export interface DrvPackMapping {
 
 /** Builds the DRV pack client from a claim row, or lists what is missing. */
 export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
+  if (c.claimType === 'surviving_spouse' && c.survivorPack)
+    return survivorPackMapping(c);
   const missing: string[] = [];
   const need = (label: string, v: string | number | null | undefined) => {
     if (v === null || v === undefined || String(v).trim() === '')
@@ -582,8 +591,8 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
   // Surviving spouse: the late spouse is the insured person (V0901 1.2,
   // sections 3 and 9), the applicant fills the A1002, and the pack has no
   // Rückantwort or Willenserklärung (Johannes, 17 Dec 2026). The pack
-  // builder only knows refunds to the insured person, so it must never
-  // run for these claims; ops prepare the survivor pack by hand.
+  // builds it only while the setting "survivor packs" is on (above);
+  // otherwise ops prepare the survivor pack by hand.
   if (c.claimType === 'surviving_spouse')
     missing.push(
       'survivor pack (V0901 1.2 with the late spouse as insured person) is not automated yet'

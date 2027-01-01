@@ -27,7 +27,7 @@ export const MAX_SUGGESTIONS = 8;
 const UMLAUTS: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue' };
 
 /** Lower case, no accents, punctuation as spaces: "Bühler & Co." → "buhler co". */
-function fold(text: string): string {
+export function fold(text: string): string {
   return text
     .toLowerCase()
     .replace(/ß/g, 'ss')

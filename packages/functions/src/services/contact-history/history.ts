@@ -47,6 +47,7 @@ import {
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { mailBrandForClaim } from '../mail-brand';
+import { checkContacts } from '../service-checks';
 import { optionalContactStop, optionalEmailsOf } from './optional-emails';
 import { optionalPermission, REVIEW_TAKEN_BACK } from './permission';
 import { RECORDED_MAILS } from './sent-mail';
@@ -385,6 +386,24 @@ async function claimEntries(claims: ClaimOf[]): Promise<ContactEntry[]> {
   ];
 }
 
+/** "Other refunds from Germany": asked there, and results shown there. */
+async function checkEntries(claimIds: string[]): Promise<ContactEntry[]> {
+  if (!claimIds.length) return [];
+  const rows = await whenTableExists(() => checkContacts(claimIds), []);
+  return rows.map((r) =>
+    entry({
+      id: `service-check:${r.id}`,
+      time: r.at,
+      direction: r.byClient ? 'in' : 'out',
+      channel: 'portal',
+      kind: r.byClient ? 'answer' : 'message',
+      code: `check_${r.action}`,
+      text: r.action === 'files_added' ? null : r.note,
+      claimId: r.claimId,
+    })
+  );
+}
+
 async function personEntries(
   userId: string,
   email: string
@@ -531,6 +550,7 @@ export async function contactHistoryOf(userId: string, now = new Date()) {
     .orderBy(desc(claimsTable.createdAt));
   const entries = [
     ...(await claimEntries(claims)),
+    ...(await checkEntries(claims.map((c: { id: string }) => c.id))),
     ...(await personEntries(userId, person.email)),
   ].sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
   const permission = await optionalPermission(userId);

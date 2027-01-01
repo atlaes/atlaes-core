@@ -109,7 +109,13 @@ const TYPE_FILTERS: TypeFilter[] = [
       'eligibility_review',
       'identity_change_review',
       'firm_release',
+      'application_by_hand',
     ],
+  },
+  {
+    key: 'additional_services',
+    label: 'Additional services',
+    types: ['additional_service_check'],
   },
   {
     key: 'drv_letters',
@@ -124,7 +130,12 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'payments',
     label: 'Payments',
-    types: ['payout_alert', 'possible_duplicate', 'outside_payment'],
+    types: [
+      'payout_alert',
+      'provider_details',
+      'possible_duplicate',
+      'outside_payment',
+    ],
   },
   {
     key: 'internal_reviews',

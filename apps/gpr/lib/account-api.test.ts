@@ -43,6 +43,7 @@ describe('normalizeAccountCase: open customer task', () => {
             answers: [{ text: 'Berlin', at: '2026-12-20T08:00:00Z' }],
           },
           { id: 'c', text: 'Sign', accepts: 'signature', button: 'Upload' },
+          { id: 'd', text: 'Record', accepts: 'questions', button: 'Answer' },
           { text: 'no id' },
         ],
       },
@@ -58,6 +59,7 @@ describe('normalizeAccountCase: open customer task', () => {
         answers: ['Berlin'],
       },
       { id: 'c', button: 'sign', accepts: 'signature' },
+      { id: 'd', button: 'questions', accepts: 'questions' },
     ]);
     expect(c.openCustomerTask?.id).toBe(task.id);
     expect(normalizeAccountCase({}).openTasks).toEqual([]);

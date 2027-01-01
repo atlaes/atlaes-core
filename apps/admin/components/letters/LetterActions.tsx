@@ -34,6 +34,7 @@ import {
   type LinkRole,
 } from '@/lib/letter-actions-api';
 import { getClientRequests } from '@/lib/client-requests-api';
+import { childRaisingLink } from '@/lib/child-raising-rules';
 import { getLetterReview, reviewKey } from '@/lib/letter-review-api';
 import { PERSON_LABELS } from '@/lib/letter-review-rules';
 import type { AdminLetter } from '@/lib/letters-api';
@@ -925,7 +926,7 @@ function ActionRow({
         <p className="text-gray-600">
           Asked of the client.{' '}
           <Link
-            href={`/claims/${l.case.claimId}#client-requests`}
+            href={`/claims/${l.case.claimId}#${a.kind === 'start_child_periods' ? 'child-raising' : 'client-requests'}`}
             className="underline"
           >
             Accept or close the request on the claim
@@ -940,6 +941,19 @@ function ActionRow({
           , then settle this action here.
         </p>
       )}
+      {a.kind === 'start_child_periods' &&
+        a.status === 'open' &&
+        !settledElsewhere(a) &&
+        l.case && (
+          <p className="text-gray-600">
+            <Link
+              href={childRaisingLink(l.case.claimId, l.id)}
+              className="underline"
+            >
+              Ask the client the questions on the claim
+            </Link>
+          </p>
+        )}
       {!doing && (
         <div className="flex flex-wrap gap-2">
           {open && a.status === 'open' && !settledElsewhere(a) && (

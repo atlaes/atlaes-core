@@ -219,6 +219,26 @@ describe('widget clicks', () => {
     });
   });
 
+  it('lets a later link or tag take the place of a website alone', () => {
+    const site = { referrer: 'expatica.com', landingPage: '/' };
+    const later = resolveAttribution([site, { utmSource: 'creet' }]);
+    expect(later).toMatchObject({
+      partner: 'creet',
+      matchedBy: 'utm_source',
+      touchIndex: 1,
+    });
+    expect(later.review).toContain(
+      'Also came through expatica; credited creet (link or tag before a website alone)'
+    );
+    // Not the other way round, and one website does not replace another.
+    expect(resolveAttribution([{ utmSource: 'creet' }, site]).partner).toBe(
+      'creet'
+    );
+    expect(
+      resolveAttribution([site, { referrer: 'www.iamexpat.de' }]).partner
+    ).toBe('expatica');
+  });
+
   it('falls back to the embedding host for a placement it does not know', () => {
     const r = resolveAttribution([
       {

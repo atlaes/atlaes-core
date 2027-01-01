@@ -506,6 +506,24 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
     expect(emails(at({ releases: [release()], gated: false }))).toEqual([]);
   });
 
+  it('signed, but gone from the SummitFX portal: a task without mail', () => {
+    const plan = planPayoutActions(
+      gpr({
+        releases: [release({ status: 'signed', route: 'B' })],
+        dispatchByPortal: true,
+        portalStopped: [{ releaseId: 'r1', causes: ['withdrawn'] }],
+      })
+    );
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        task: 'ended_claim_payout',
+        releaseId: 'r1',
+        inAppOnly: true,
+        detail: expect.stringMatching(/withdrew.*must not send it/),
+      })
+    );
+  });
+
   it('ended case: one staff task, invited or not, instead of silence', () => {
     const at = (over: Partial<PlannerCase>) =>
       planPayoutActions(

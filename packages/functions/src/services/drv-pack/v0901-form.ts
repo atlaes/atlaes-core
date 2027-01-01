@@ -13,8 +13,8 @@
  * The defaults stay fixed, but ops can override 5.1 / 6.1 / 6.3 / 8.1 per
  * case (owner, 20 Oct 2026; v0901-answers.ts, claims.v0901_answers).
  *
- * Claim type is always 1.1 (refund to the insured person). Survivor claims
- * (1.2, sections 3 and 9) are out of scope for the automated pack.
+ * Claim type is 1.1 (refund to the insured person). A surviving spouse
+ * (1.2, sections 3 and 9): v0901-survivor.ts.
  */
 
 import { PDFDocument, PDFFont, PDFName, StandardFonts } from 'pdf-lib';
@@ -31,6 +31,7 @@ import {
   setTextField,
 } from './acroform';
 import { V0901_SECTION11_FIELDS, type V0901Section11Field } from './v0901-bank';
+import { fillV0901Survivor, type SurvivorInsured } from './v0901-survivor';
 
 export type Sex = 'male' | 'female' | 'none' | 'diverse';
 
@@ -115,6 +116,8 @@ export interface V0901Data {
   signatureDate?: Date;
   /** Direct route: the client's online signature (PNG). */
   clientSignaturePng?: Uint8Array | null;
+  /** Surviving spouse: the insured person; the rest is the client's. */
+  survivor?: SurvivorInsured | null;
 }
 
 /** Section 4 ("Antragstellung durch Dritte") text fields, incl. continuation. */
@@ -226,9 +229,17 @@ export function fillV0901Fields(doc: PDFDocument, data: V0901Data): void {
   setTextField(
     form,
     'VERS_AUSREISEDAT_1',
-    formatDateCompactDe(data.dateLeftGermany)
+    data.dateLeftGermany ? formatDateCompactDe(data.dateLeftGermany) : ''
   );
   setTextField(form, 'VERS_LASTADR_1', data.lastGermanAddress);
+
+  if (data.survivor)
+    fillV0901Survivor(
+      form,
+      data,
+      data.survivor,
+      doc.embedStandardFont(StandardFonts.Helvetica)
+    );
 
   if (data.route === 'direct') {
     fillDirectSections(doc, data);

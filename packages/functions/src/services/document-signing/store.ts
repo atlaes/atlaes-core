@@ -14,6 +14,7 @@ import {
   type DocumentAuthorisationRow,
 } from '../../drizzle/schema/document-authorisations';
 import { DEFAULT_POSTAL_AGENT, OpsSettingsService } from '../ops-settings';
+import { withSurvivorPack, type SurvivorPackFlag } from '../survivor-pack';
 import {
   detailsOf,
   isSignable,
@@ -23,11 +24,21 @@ import {
   type SignablePaper,
 } from './rules';
 
-/** The claim with what its forms print from the settings. */
-export const contentOf = async <T extends { handlingRoute?: string | null }>(
-  claim: T
-): Promise<T & Pick<PaperDetails, 'postalAgent'>> => ({
-  ...claim,
+/**
+ * The claim with what its forms print from the settings, and on a
+ * surviving-spouse claim with the late spouse as the insured person.
+ */
+export const contentOf = async <
+  T extends {
+    handlingRoute?: string | null;
+    claimType?: string | null;
+    survivorPack?: boolean;
+  },
+>(
+  claim: T,
+  exec: any = db
+): Promise<T & SurvivorPackFlag & Pick<PaperDetails, 'postalAgent'>> => ({
+  ...(claim.survivorPack ? claim : await withSurvivorPack<T>(claim, exec)),
   postalAgent:
     claim.handlingRoute === 'direct'
       ? await OpsSettingsService.postalAgent()
@@ -162,11 +173,12 @@ export async function recordOrderSignature(
     userId: string | null;
     signatureId: string | null;
     handlingRoute?: string | null;
+    claimType?: string | null;
   },
   at: Date
 ): Promise<void> {
   if (!claim.signatureId) return;
-  const details = await contentOf(claim);
+  const details = await contentOf(claim, tx);
   const papers: SignablePaper[] =
     claim.handlingRoute === 'direct'
       ? ['direct_forms']

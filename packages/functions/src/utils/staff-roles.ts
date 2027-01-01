@@ -58,6 +58,8 @@ export const CAPABILITIES = {
   'closed_cases.manage': 'open restricted files of a closed case or change it',
   /** GPR: the release is always a person's (services/firm-release.ts). */
   'claims.release': 'release a case to the law firm',
+  /** GPR: another form than the V0901 (services/manual-application). */
+  'applications.by_hand': 'record that an application was prepared by hand',
   /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
   'claims.decide':
     'decide whether a claim is eligible, close it or open it again',
@@ -73,6 +75,10 @@ export const CAPABILITIES = {
     'record a rejection by the pension office or decide on its objection deadline',
   /** GPR: complaints about the delay (services/complaints). */
   'complaints.decide': 'decide on a complaint to the pension office',
+  /** Rewards, corrections, bank details (services/friend-referrals). */
+  'friend_rewards.decide': 'decide on friend referrals and their rewards',
+  /** GPR: orders without an answer for 24 months (services/inactive-orders). */
+  'inactive_orders.decide': 'decide on an order the client left unanswered',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */

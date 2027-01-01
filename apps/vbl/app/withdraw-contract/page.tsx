@@ -43,6 +43,23 @@ function CardShell({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** The server's text, with a web address in it as a link. */
+function LinkedText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(https?:\/\/[^\s]+)/).map((part, i) =>
+        /^https?:\/\//.test(part) ? (
+          <a key={i} href={part} className="underline">
+            {part}
+          </a>
+        ) : (
+          part
+        )
+      )}
+    </>
+  );
+}
+
 function DetailRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex justify-between gap-4 border-b border-gray-100 py-2 text-sm last:border-b-0">
@@ -97,8 +114,9 @@ function WithdrawContractInner() {
 
         let claimId = queryClaimId;
         if (!claimId) {
-          const { claims } = await getUserClaims();
+          const { claims, otherSite } = await getUserClaims();
           claimId = claims[0]?.id || '';
+          if (!claimId && otherSite && active) setError(otherSite.withdrawal);
         }
         if (!claimId) {
           if (active) setPhase('identify');
@@ -222,7 +240,7 @@ function WithdrawContractInner() {
 
         {error && (
           <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-            {error}
+            <LinkedText text={error} />
           </div>
         )}
 
@@ -343,7 +361,7 @@ function WithdrawContractInner() {
 
         {error && (
           <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-            {error}
+            <LinkedText text={error} />
           </div>
         )}
 

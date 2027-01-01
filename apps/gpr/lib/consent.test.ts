@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   consentGranted,
   parseConsentCookie,
@@ -200,6 +200,64 @@ describe('attribution and consent', () => {
     expect(b.jar.has(ATTRIBUTION_KEY)).toBe(false);
     expect(captureVisit()).toBeNull();
     expect(b.store.size).toBe(0);
+  });
+
+  describe('after 90 days', () => {
+    const start = Date.parse('2026-01-01T10:00:00Z');
+    const day = 24 * 60 * 60 * 1000;
+    afterEach(() => vi.useRealTimers());
+    const visited = () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(start);
+      const b = fakeBrowser(
+        'https://new.germanypensionrefund.com/?utm_source=creet'
+      );
+      b.consent('accept', ['targeting']);
+      captureVisit();
+      return b;
+    };
+
+    it('the record is deleted when it is read, not sent', () => {
+      const b = visited();
+      vi.setSystemTime(start + 90 * day - 1000);
+      expect(getAttribution()?.utmSource).toBe('creet');
+      vi.setSystemTime(start + 90 * day);
+      expect(getAttribution()).toBeNull();
+      expect(b.store.has(ATTRIBUTION_KEY)).toBe(false);
+      expect(b.jar.has(ATTRIBUTION_KEY)).toBe(false);
+    });
+
+    it('looking at pages does not keep it longer, a new arrival does', () => {
+      const b = visited();
+      window.location.search = '';
+      vi.setSystemTime(start + 80 * day);
+      captureVisit();
+      vi.setSystemTime(start + 91 * day);
+      expect(getAttribution()).toBeNull();
+
+      window.location.search = '?utm_source=google';
+      captureVisit();
+      vi.setSystemTime(start + 180 * day);
+      expect(getAttribution()).toMatchObject({ utmSource: 'google' });
+      expect(getAttribution()?.touches).toHaveLength(1);
+      expect(b.store.size).toBe(1);
+    });
+
+    it('a record without a usable date is deleted too', () => {
+      const b = visited();
+      b.jar.delete(ATTRIBUTION_KEY);
+      for (const capturedAt of ['x', '2030-01-01T00:00:00Z']) {
+        b.store.set(ATTRIBUTION_KEY, JSON.stringify({ capturedAt }));
+        expect(getAttribution()).toBeNull();
+        expect(b.store.size).toBe(0);
+      }
+    });
+
+    it('is not even read without consent', () => {
+      const b = visited();
+      b.consent('reject', []);
+      expect(getAttribution()).toBeNull();
+    });
   });
 
   it('reads the partner entry route from the URL', () => {

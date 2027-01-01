@@ -53,6 +53,7 @@ import {
   IDENTITY_FIELDS,
   nameChanged,
   paperLabel,
+  survivorPaperLabel,
   type IdentityField,
 } from './identity-correction-rules';
 import { catchUp, isNewerThanChange } from './document-signing/contents';
@@ -70,6 +71,7 @@ import { PackVersionsService } from './pack-versions';
 import { todayBerlin } from './payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
 import { isSurvivorClaim } from './survivor-claim';
+import { withSurvivorPack } from './survivor-pack';
 import { officeFactsChanged } from './paper-originals/exits';
 import { signedByPost } from './paper-originals/state';
 
@@ -187,6 +189,11 @@ const current = (
   (person === 'applicant'
     ? (c[field] as string | null)
     : (c.lateSpouse as Values | null)?.[field]) || null;
+
+const labelFor = async (claim: ClaimRow) =>
+  (await withSurvivorPack(claim)).survivorPack
+    ? survivorPaperLabel
+    : paperLabel;
 
 /** What really changes; refused when the page showed something older. */
 function changesOf(claim: ClaimRow, input: CorrectionInput): IdentityChange[] {
@@ -343,6 +350,7 @@ export class IdentityCorrectionsService {
       : ['applicant'];
     const blocked = blockedReason(claim);
     const stage = await stageOf(claim);
+    const label = await labelFor(claim);
     // What is missing now, on the route of today, under its correction.
     const missing = packStays(stage) ? [] : await papersMissing(claimId);
     return {
@@ -375,7 +383,7 @@ export class IdentityCorrectionsService {
             ? { documentId: c.evidenceDocumentId, fileName }
             : null,
         stage: c.stage,
-        affected: c.affectedDocuments.map(paperLabel),
+        affected: c.affectedDocuments.map(label),
         signed: [
           ...c.signedDocuments.filter((d) => d.settledAt),
           ...missing
@@ -407,13 +415,14 @@ export class IdentityCorrectionsService {
     const stage = await stageOf(claim);
     const papers = papersOf(claim, stage, input.person, changes, files);
     const signed: string[] = papers.signed;
+    const label = await labelFor(claim);
     const ownVsnr = input.person === 'applicant' && !isSurvivorClaim(claim);
     return {
       stage,
       changes: changes.map((c) => ({ ...c, label: labelOf(c.field) })),
       rebuilt: packStays(stage)
         ? []
-        : papers.all.filter((k) => !signed.includes(k)).map(paperLabel),
+        : papers.all.filter((k) => !signed.includes(k)).map(label),
       signed: signed.map(paperLabel),
       nextStep: NEXT[stage],
       warnings: correctionWarnings(changes, {

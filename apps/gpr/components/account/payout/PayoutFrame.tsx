@@ -7,6 +7,7 @@ import { apiErrorMessage } from '@/lib/account-api';
 import type { PayoutState } from '@/lib/payout-api';
 import { CaseChoice } from './CaseChoice';
 import { CASES_COPY } from './copy';
+import { OtherPayoutNotice } from './OtherPayoutNotice';
 import type { PayoutView } from './usePayout';
 
 const HELP_HREF = '/contact-us';
@@ -66,7 +67,10 @@ export function PayoutFrame({
             ))}
           </ol>
         ) : null}
-        <div className="pay-col">{children}</div>
+        <div className="pay-col">
+          <OtherPayoutNotice />
+          {children}
+        </div>
       </div>
     </div>
   );

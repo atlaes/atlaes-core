@@ -150,6 +150,13 @@ export interface PayoutState {
   cases?: PayoutCaseChoice[];
   /** Nobody said which of them is meant: the client chooses first. */
   choose?: boolean;
+  /** Another claim of the account with a payout; the open one first. */
+  otherPayout?: {
+    claimId: string;
+    service: 'gpr' | 'company_pension';
+    /** The client still has to authorise it. */
+    open: boolean;
+  } | null;
 }
 
 export interface PayoutCaseChoice {

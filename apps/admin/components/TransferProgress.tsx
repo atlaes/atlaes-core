@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { useCan } from '@/contexts/AuthContext';
 import {
   addConfirmation,
   createPaymentSummary,
@@ -19,6 +20,8 @@ import {
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
+import { SummitFxProgress } from '@/components/SummitFxProgress';
+import { correctionBlocked } from '@/lib/summitfx-portal-rules';
 import {
   Button,
   ErrorText,
@@ -99,22 +102,35 @@ export function TransferProgress({
       )}
       <ClosedCaseLock control="payoutTransfer">
         {managed ? (
-          <OnwardForm
-            key={`${t.onwardTransferDate}-${t.expectedArrivalDate}`}
-            t={t}
-            today={today}
-            busy={act.isPending}
-            onSave={(input) =>
-              act.mutate(() =>
-                recordOnwardTransfer(claimId, t.releaseId, input)
+          <SummitFxProgress
+            claimId={claimId}
+            releaseId={t.releaseId}
+            dispatched={!!t.onwardTransferDate}
+          >
+            {(confirmed) =>
+              t.withdrawalOpen ? (
+                <WithdrawalStop />
+              ) : (
+                <OnwardForm
+                  key={`${t.onwardAmount}-${t.onwardTransferDate}-${t.expectedArrivalDate}`}
+                  t={t}
+                  today={today}
+                  busy={act.isPending}
+                  confirmed={confirmed}
+                  onSave={(input) =>
+                    act.mutate(() =>
+                      recordOnwardTransfer(claimId, t.releaseId, input)
+                    )
+                  }
+                  onReturned={(reason) =>
+                    act.mutate(() =>
+                      reportOnwardReturned(claimId, t.releaseId, reason)
+                    )
+                  }
+                />
               )
             }
-            onReturned={(reason) =>
-              act.mutate(() =>
-                reportOnwardReturned(claimId, t.releaseId, reason)
-              )
-            }
-          />
+          </SummitFxProgress>
         ) : (
           sent && (
             <ArrivalForm
@@ -165,6 +181,17 @@ export function TransferProgress({
         </ClosedCaseLock>
       ) : null}
     </div>
+  );
+}
+
+/** In place of the dispatch form, for every role. */
+export function WithdrawalStop() {
+  return (
+    <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">
+      <strong>Held: the client has withdrawn from the contract.</strong> Nothing
+      may be sent, and the payout is not on the TransferMate list. It comes back
+      once the withdrawal is settled.
+    </p>
   );
 }
 
@@ -529,12 +556,15 @@ function OnwardForm({
   t,
   today,
   busy,
+  confirmed,
   onSave,
   onReturned,
 }: {
   t: EscrowTransfer;
   today: string;
   busy: boolean;
+  /** By SummitFX in its portal: a manager corrects it, with a reason. */
+  confirmed: boolean;
   onSave: (input: Parameters<typeof recordOnwardTransfer>[2]) => void;
   onReturned: (reason: string) => void;
 }) {
@@ -544,17 +574,25 @@ function OnwardForm({
   const [currency, setCurrency] = useState(t.onwardCurrency ?? '');
   const [transferDate, setTransferDate] = useState(t.onwardTransferDate ?? '');
   const [expectedArrival, setArrival] = useState(t.expectedArrivalDate ?? '');
+  const manager = useCan()('payout_hold.release');
+  const [why, setWhy] = useState('');
+  const locked = confirmed && !manager;
+  const blocked = correctionBlocked(confirmed, manager, why);
   const id = t.releaseId;
   return (
     <div className="space-y-2">
       <p className="text-xs text-gray-600">
-        Record the payment once SummitFX confirms it left for the client’s bank.
-        Saving it tells the client that the transfer is on its way.
+        {locked
+          ? blocked
+          : confirmed
+            ? 'SummitFX confirmed this payment. A correction needs a reason; what SummitFX entered stays on record.'
+            : 'Record the payment once SummitFX confirms it left for the client’s bank. Saving it tells the client that the transfer is on its way.'}
       </p>
       <div className="grid gap-2 sm:grid-cols-4">
         <Field label="Amount sent" htmlFor={`amt-${id}`}>
           <input
             id={`amt-${id}`}
+            disabled={locked}
             inputMode="decimal"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
@@ -564,6 +602,7 @@ function OnwardForm({
         <Field label="Currency" htmlFor={`cur-${id}`}>
           <input
             id={`cur-${id}`}
+            disabled={locked}
             maxLength={3}
             value={currency}
             onChange={(e) => setCurrency(e.target.value.toUpperCase())}
@@ -573,6 +612,7 @@ function OnwardForm({
         <Field label="Transfer date" htmlFor={`td-${id}`}>
           <input
             id={`td-${id}`}
+            disabled={locked}
             type="date"
             max={today}
             value={transferDate}
@@ -587,6 +627,7 @@ function OnwardForm({
         >
           <input
             id={`ea-${id}`}
+            disabled={locked}
             type="date"
             value={expectedArrival}
             onChange={(e) => setArrival(e.target.value)}
@@ -594,10 +635,21 @@ function OnwardForm({
           />
         </Field>
       </div>
+      {confirmed && !locked && (
+        <Field label="Reason for the correction" htmlFor={`why-${id}`}>
+          <input
+            id={`why-${id}`}
+            maxLength={1000}
+            value={why}
+            onChange={(e) => setWhy(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
-          disabled={busy || !amount || !currency || !transferDate}
+          disabled={busy || !amount || !currency || !transferDate || !!blocked}
           onClick={() =>
             onSave({
               amount,
@@ -605,6 +657,7 @@ function OnwardForm({
               transferDate,
               expectedArrival,
               receipt: null,
+              ...(confirmed ? { reason: why.trim() } : {}),
             })
           }
         >

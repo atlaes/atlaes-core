@@ -49,10 +49,50 @@ export const lateSpouseSchema = z
     deathFromAccident: z.boolean().nullable().optional(),
     /** The late spouse's German pension insurance number (optional). */
     svNummer: z.string().trim().max(50).optional(),
+    // The intake does not ask for the rest: staff enter it under "DRV pack
+    // data" for the pack of the insured person.
+    /** The day the late spouse left Germany. */
+    moveOutDate: isoDate.nullable().optional(),
+    /** Never left, or nobody knows the day: the field stays empty. */
+    leftGermanyUnknown: z.boolean().optional(),
+    germanStreet: z.string().trim().max(255).nullable().optional(),
+    germanPostalCode: z.string().trim().max(20).nullable().optional(),
+    germanCity: z.string().trim().max(100).nullable().optional(),
+    germanContributionMonths: z
+      .number()
+      .int()
+      .min(1)
+      .max(600)
+      .nullable()
+      .optional(),
   })
   .strict();
 
 export type LateSpouseDetails = z.infer<typeof lateSpouseSchema>;
+
+export const compactNumber = (v: string | null | undefined): string =>
+  (v ?? '').replace(/[\s\-/.]+/g, '').toUpperCase();
+
+/**
+ * The claim with the late spouse's data where a pack looks for the insured
+ * person's. The claim's own columns hold what the client entered about
+ * themselves when they began an own refund first: never a fallback, a
+ * value the late spouse does not have is empty.
+ */
+export function withInsuredPerson<
+  T extends { lateSpouse?: LateSpouseDetails | null },
+>(claim: T) {
+  const ls = claim.lateSpouse ?? {};
+  return {
+    ...claim,
+    vsnr: compactNumber(ls.svNummer) || null,
+    moveOutDate: ls.moveOutDate || null,
+    germanStreet: ls.germanStreet || null,
+    germanPostalCode: ls.germanPostalCode || null,
+    germanCity: ls.germanCity || null,
+    germanContributionMonths: ls.germanContributionMonths ?? null,
+  };
+}
 
 export function isSurvivorClaim(claim: { claimType?: string | null }): boolean {
   return claim.claimType === SURVIVOR_CLAIM_TYPE;

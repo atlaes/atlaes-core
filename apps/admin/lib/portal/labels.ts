@@ -88,10 +88,11 @@ export function missingDataText(missing: string[]): string {
   return Array.from(new Set(names)).join(', ');
 }
 
-/** "Rechnung", "Auszahlung", "Auszahlung · FX", "Teilzahlung 1 von 2 · …". */
+/** "Rechnung", "Auszahlung", "FX · Zielwährung USD", "Teilzahlung 1 von 2 · …". */
 export function transferLabel(line: {
   kind: 'atlaes' | 'client';
   route?: string | null;
+  currency?: string | null;
   part: number;
   parts: number;
 }): string {
@@ -99,10 +100,10 @@ export function transferLabel(line: {
     line.kind === 'atlaes'
       ? 'Rechnung'
       : line.route === 'B'
-        ? 'Auszahlung · FX'
-        : line.route === 'C'
-          ? 'Auszahlung · SWIFT'
-          : 'Auszahlung';
+        ? line.currency
+          ? `FX · Zielwährung ${line.currency}`
+          : 'Auszahlung · FX'
+        : 'Auszahlung';
   return line.parts > 1
     ? `Teilzahlung ${line.part} von ${line.parts} · ${what}`
     : what;

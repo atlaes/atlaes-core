@@ -10,7 +10,8 @@
  * the external referring hostname (no path or query), the partner landing
  * page, and the permitted utm values and click ids. The record keeps the
  * first touch at the top (what forms always sent) and up to 20 touches in
- * `touches`, for 90 days in localStorage and a cookie. The backend decides
+ * `touches`, in localStorage and a cookie, until 90 days after the last
+ * arrival; an older record is deleted when it is read. The backend decides
  * the partner from the touches (packages/functions services/
  * partner-attribution.ts): the first partner introduction wins, a later ad
  * never replaces it.
@@ -51,6 +52,7 @@ export const ENTRY_PARAM = 'gpr_entry';
 /** The cookie that carried the entry route before 17 Dec 2026 (removed). */
 const OLD_ENTRY_COOKIE = 'gpr_entry';
 const MAX_TOUCHES = 20;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const SAME_ARRIVAL_MS = 30 * 60 * 1000;
 const COOKIE_MAX = 3500;
 
@@ -320,6 +322,21 @@ export function addTouch(
   };
 }
 
+/** Pure: when a record ends, 90 days after its last arrival (ms). */
+export function expiresAt(a: Attribution): number {
+  const times = [a.capturedAt, ...(a.touches || []).map((t) => t.at)]
+    .map((at) => Date.parse(at))
+    .filter((t) => !Number.isNaN(t));
+  return Math.max(...times) + ATTRIBUTION_DAYS * DAY_MS;
+}
+
+/** Pure: too old, without a usable date, or dated in the future. */
+export function isExpired(a: Attribution, now: number = Date.now()): boolean {
+  const left = expiresAt(a) - now;
+  // A day of tolerance for a clock that was ahead.
+  return !(left > 0 && left <= (ATTRIBUTION_DAYS + 1) * DAY_MS);
+}
+
 function parseStored(raw: string | null | undefined): Attribution | null {
   if (!raw) return null;
   try {
@@ -372,7 +389,8 @@ function persist(a: Attribution): void {
   }
   try {
     Cookies.set(ATTRIBUTION_KEY, JSON.stringify(cookieCopy(a)), {
-      expires: ATTRIBUTION_DAYS,
+      // The same end as the localStorage copy.
+      expires: new Date(expiresAt(a)),
       sameSite: 'Lax',
       secure: window.location.protocol === 'https:',
       path: '/',
@@ -382,9 +400,15 @@ function persist(a: Attribution): void {
   }
 }
 
+/** Call only with consent. Deletes what is older than 90 days. */
 function readStored(): Attribution | null {
-  const local = readLocalStorage();
-  const cookie = readCookie();
+  const current = (a: Attribution | null) => (a && !isExpired(a) ? a : null);
+  const found = { local: readLocalStorage(), cookie: readCookie() };
+  const local = current(found.local);
+  const cookie = current(found.cookie);
+  if (!local && !cookie && (found.local || found.cookie))
+    clearStoredAttribution();
+  else if (found.local && !local) removeLocal();
   if (local && cookie) {
     // Keep whichever saw more arrivals (another tab may have written).
     return (cookie.touches?.length || 0) > (local.touches?.length || 0)
@@ -401,14 +425,18 @@ export function getAttribution(): Attribution | null {
   return readStored();
 }
 
-/** Deletes the cookie and the localStorage entry (no or withdrawn consent). */
-export function clearStoredAttribution(): void {
-  if (typeof window === 'undefined') return;
+function removeLocal(): void {
   try {
     window.localStorage.removeItem(ATTRIBUTION_KEY);
   } catch {
     /* storage blocked: nothing stored */
   }
+}
+
+/** Deletes the cookie and the localStorage entry (no consent, or expired). */
+export function clearStoredAttribution(): void {
+  if (typeof window === 'undefined') return;
+  removeLocal();
   try {
     if (Cookies.get(ATTRIBUTION_KEY) !== undefined)
       Cookies.remove(ATTRIBUTION_KEY, { path: '/' });

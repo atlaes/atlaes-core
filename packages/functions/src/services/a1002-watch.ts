@@ -29,6 +29,8 @@ import { checksOf, type A1002View } from './claim-checks';
 import { postedByDate } from './document-signing/pack-current';
 import { endedState, type EndedState } from './claim-ended';
 import { addCalendarMonths, todayIso } from './client-updates/schedule';
+import { formStateOf, held } from './manual-application/state';
+import { OWN_FORM_WARNING } from './drv-pack/pack';
 import { OpsSettingsService } from './ops-settings';
 import { todayBerlin } from './payout-flow/deadlines';
 import { guarded } from './staff-tasks/guarded';
@@ -179,8 +181,18 @@ async function settle(
       actorId: null,
       reason: 'A posting date is recorded for this application',
     });
+  // It has the task "Prepare the application by hand" instead.
+  const byHandFirst = !postedOn && !dated && (await held(claim, tx));
+  if (byHandFirst)
+    await closeReleaseTask(tx, claim.id, {
+      actorId: null,
+      reason: 'The application is prepared by hand first',
+    });
   const ready =
-    !postedOn && !dated && (await readyToRelease(tx, claim.id, now));
+    !postedOn &&
+    !dated &&
+    !byHandFirst &&
+    (await readyToRelease(tx, claim.id, now));
   // Between the daily runs only a task that is there is brought up to date.
   if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id))))
     await openReleaseTask(
@@ -191,6 +203,7 @@ async function settle(
         claim.lawFirmStoppedAt &&
           'The case is stopped at the firm: it goes back with “Resume submission” under “Hold for a correction”.',
         finding && `${finding.title}. ${finding.detail}`,
+        (await formStateOf(claim, tx)).kind === 'by_hand' && OWN_FORM_WARNING,
       ]
         .filter(Boolean)
         .join(' ') || null
@@ -280,6 +293,23 @@ export async function watchReleases(now = new Date()): Promise<number> {
     });
   }
   return waiting;
+}
+
+/** The same for one claim that can go on now, in the caller's transaction. */
+export async function syncReleaseTask(
+  tx: Executor,
+  claimId: string
+): Promise<void> {
+  const [claim]: ClaimRow[] = await tx
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  if (
+    claim &&
+    resolveCaseType(claim) === 'drv_refund' &&
+    (!claim.handlingRoute || claim.handlingRoute === 'law_firm')
+  )
+    await settle(tx, claim, new Date(), { daily: true });
 }
 
 /** Staff recorded a date, or the firm a posting (`postedOn`). */

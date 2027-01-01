@@ -174,6 +174,11 @@ import { shownBeforeRule } from './shown-dates';
 import { NO_NEXT_UPDATE, SENT_FROM_FILE } from './emails/forwarded';
 import { contactOfDispatch } from '../document-dispatches/lookup';
 import {
+  keepStaffOffice,
+  keepTransfer,
+  transferEdited,
+} from '../office-times/history';
+import {
   complaintProblem,
   complaintVariables,
   refreshComplaint,
@@ -267,6 +272,7 @@ import {
   uploadForRequest,
   type AccountRequest,
 } from '../client-requests/client';
+import { companyPayoutOf, gprAccountCases } from '../service-scope';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -564,6 +570,11 @@ export interface AccountCaseRef {
 export interface AccountPanel {
   claimId: string;
   cases: AccountCaseRef[];
+  /**
+   * The client's CompanyPension claim with a payout or decision they can
+   * open, whatever the state of this case.
+   */
+  companyPayout: string | null;
   stage: ReturnType<typeof stageFor>;
   /** The client ended it themselves: no work and no updates follow. */
   stopped: boolean;
@@ -1251,6 +1262,7 @@ export class ClientUpdatesService {
             resource: 'claim',
             resourceId: claimId,
             details: result,
+            createdAt: new Date(),
           });
           return true;
         });
@@ -1348,6 +1360,7 @@ export class ClientUpdatesService {
           resource: 'claim',
           resourceId: claimId,
           details: { ...result, ...(starts ? {} : { draftOnly: true }) },
+          createdAt: new Date(),
         });
         return inserted as typeof clientUpdateTasks.$inferSelect;
       });
@@ -1380,7 +1393,22 @@ export class ClientUpdatesService {
       const row = await this.lockCase(tx, claimId);
       this.requireFirmDate(row, date);
       if (!row.submissionDate) await this.requirePapers(row, tx);
-      if (!row.submissionDate || row.submissionDate === date) return;
+      if (!row.submissionDate) return;
+      if (row.submissionDate === date) {
+        // The same day again, after the firm said "not posted": it counts now.
+        const { dateOverruled } =
+          await import('../document-signing/pack-current');
+        if (await dateOverruled(claimId, tx))
+          await tx.insert(auditLogs).values({
+            userId: actor.id,
+            action: 'client_updates_submission_confirmed',
+            resource: 'claim',
+            resourceId: claimId,
+            details: { submissionDate: date, reason: reason || null },
+            createdAt: new Date(),
+          });
+        return;
+      }
       if (!reason) {
         throw new Error(
           `Invalid submission date: ${row.submissionDate} is already recorded; give a reason to change it`
@@ -1514,6 +1542,7 @@ export class ClientUpdatesService {
       resource: 'claim',
       resourceId: claimId,
       details: { submissionDate: date, reason, ...moved },
+      createdAt: new Date(),
     });
   }
 
@@ -2013,7 +2042,10 @@ export class ClientUpdatesService {
       Object.entries(rest).filter(([, v]) => v !== undefined)
     ) as Partial<typeof claimCase.$inferInsert>;
     if (Object.keys(clean).length) await this.patchCase(claimId, clean);
-    if (rest.pensionOffice !== undefined) await settleOfficeReports(claimId);
+    if (rest.pensionOffice !== undefined) {
+      await settleOfficeReports(claimId);
+      await keepStaffOffice(row, rest.pensionOffice, actor.id);
+    }
     if (submissionDate && !row.submissionDate) {
       await this.onSubmitted(claimId, submissionDate, {
         keepExisting: true,
@@ -2303,6 +2335,8 @@ export class ClientUpdatesService {
         templateKey: template,
       })
       .returning();
+    if (input.type === 'transfer')
+      await keepTransfer(exec, row, contact, outdated);
 
     // unsuccessful_attempt: logged; no email; no date change.
     if (input.type === 'unsuccessful_attempt') {
@@ -2644,6 +2678,7 @@ export class ClientUpdatesService {
       existing.claimId,
       { contactId, patch }
     );
+    await transferEdited(existing, row);
     return row;
   }
 
@@ -5072,6 +5107,9 @@ export class ClientUpdatesService {
    *    closed claim is a leftover and does not count;
    * 4. the newest.
    *
+   * Never a CompanyPension claim next to a submitted pension refund, also
+   * not a named one (service-scope.ts).
+   *
    * An account with an invited payout customer's case shows the case the
    * client asked for (`claimId`, or the one of an open `requestId`; anything
    * else is ignored), else the one the payout screens show while its payout
@@ -5111,6 +5149,11 @@ export class ClientUpdatesService {
 
   /** Newest first; no drafts and no payout nobody was invited to yet. */
   private static async visibleCases(userId: string): Promise<ClaimCaseRow[]> {
+    return gprAccountCases(await this.submittedCases(userId));
+  }
+
+  /** The same, of both services. */
+  private static async submittedCases(userId: string): Promise<ClaimCaseRow[]> {
     const rows: ClaimCaseRow[] = await db
       .select()
       .from(claimCase)
@@ -5499,6 +5542,9 @@ export class ClientUpdatesService {
     return {
       claimId: row.id,
       cases: await this.accountCases(userId),
+      companyPayout: isClientUpdateCase(row)
+        ? await companyPayoutOf(await this.submittedCases(userId))
+        : null,
       stage,
       stopped,
       closed,
@@ -5611,7 +5657,7 @@ export class ClientUpdatesService {
     };
   }
 
-  private static validateUpload(file: File): string | null {
+  static validateUpload(file: File): string | null {
     if (file.size > 10 * 1024 * 1024) return 'File size exceeds 10MB limit';
     if (
       !['application/pdf', 'image/jpeg', 'image/png', 'image/jpg'].includes(

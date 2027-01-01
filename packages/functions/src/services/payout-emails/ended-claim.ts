@@ -31,14 +31,15 @@ export const inviteAnywayKey = (releaseId: string, cause: EndedCause) =>
 /** Why the client is not invited, as long as no manager decided on it. */
 export async function endedCauses(
   claim: ClaimRow,
-  releaseId: string
+  releaseId: string,
+  exec: Pick<typeof db, 'select'> = db
 ): Promise<EndedCause[]> {
   if (!readinessGated(claim)) return [];
   const causes: EndedCause[] = [];
   if (claim.status === 'rejected') causes.push('rejected');
-  if (await hasEffectiveWithdrawal(claim.id)) causes.push('withdrawn');
+  if (await hasEffectiveWithdrawal(claim.id, exec)) causes.push('withdrawn');
   if (!causes.length) return [];
-  const decided = await db
+  const decided: { key: string }[] = await exec
     .select({ key: payoutEmailLog.eventKey })
     .from(payoutEmailLog)
     .where(
@@ -49,6 +50,25 @@ export async function endedCauses(
     );
   const keys = new Set(decided.map((d) => d.key));
   return causes.filter((c) => !keys.has(inviteAnywayKey(releaseId, c)));
+}
+
+/**
+ * The client withdrew and nobody decided that this payout goes on: the
+ * payment to the client is neither listed nor recorded. Every case type;
+ * over as soon as the withdrawal is settled.
+ */
+export async function withdrawalStops(
+  claimId: string,
+  releaseId: string,
+  exec: Pick<typeof db, 'select'> = db
+): Promise<boolean> {
+  if (!(await hasEffectiveWithdrawal(claimId, exec))) return false;
+  const [decided] = await exec
+    .select({ key: payoutEmailLog.eventKey })
+    .from(payoutEmailLog)
+    .where(eq(payoutEmailLog.eventKey, inviteAnywayKey(releaseId, 'withdrawn')))
+    .limit(1);
+  return !decided;
 }
 
 export interface InviteDecision {

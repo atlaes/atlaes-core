@@ -7,6 +7,7 @@ import { useGermanDocument } from '@/components/portal/use-german-document';
 import { portalTarget } from '@/lib/portal/document-lang';
 import { LINK_EXPIRED, NO_ACCESS, signInLinkError } from '@/lib/portal/errors';
 import { PORTAL_DESCRIPTION } from '@/lib/portal/metadata';
+import { paymentSignIn, paymentTarget } from '@/lib/summitfx-portal-rules';
 
 /** Staff and the law firm share this page; portal links are German. */
 const TEXT = {
@@ -36,6 +37,7 @@ export default function MagicLinkPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const portalNext = portalTarget(searchParams.get('redirect'));
+  const paymentNext = paymentTarget(searchParams.get('redirect'));
   const t = TEXT[portalNext ? 'de' : 'en'];
   useGermanDocument(!!portalNext);
   useEffect(() => {
@@ -76,9 +78,11 @@ export default function MagicLinkPage() {
         // Law-firm accounts finish with the 6-digit code.
         if (result?.twoFactorRequired) {
           router.replace(
-            portalNext
-              ? `/auth/portal-sign-in?next=${encodeURIComponent(portalNext)}`
-              : '/auth/portal-sign-in'
+            paymentNext
+              ? paymentSignIn(paymentNext)
+              : portalNext
+                ? `/auth/portal-sign-in?next=${encodeURIComponent(portalNext)}`
+                : '/auth/portal-sign-in'
           );
           return;
         }
@@ -92,7 +96,15 @@ export default function MagicLinkPage() {
     };
 
     verify();
-  }, [token, confirmed, attempt, verifyMagicLink, router, portalNext]);
+  }, [
+    token,
+    confirmed,
+    attempt,
+    verifyMagicLink,
+    router,
+    portalNext,
+    paymentNext,
+  ]);
 
   useEffect(() => {
     if (confirmed && !verifying && isAuthenticated) {
@@ -156,7 +168,9 @@ export default function MagicLinkPage() {
               router.push(
                 portalNext
                   ? `/auth/portal-sign-in?next=${encodeURIComponent(portalNext)}`
-                  : '/'
+                  : paymentNext
+                    ? paymentSignIn(paymentNext)
+                    : '/'
               )
             }
             className="mt-4 rounded-lg bg-brand-dark px-4 py-2 text-sm font-medium text-white hover:bg-opacity-90"

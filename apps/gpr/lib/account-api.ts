@@ -45,10 +45,21 @@ export type AccountTaskButton =
   | 'upload_letter'
   | 'answer'
   | 'sign'
+  | 'questions'
   | null;
 
-/** 'signature': changed documents to sign again (/account/sign/[id]). */
-export type AccountTaskAccepts = 'files' | 'text' | 'both' | 'signature';
+/**
+ * 'signature': changed documents to sign again (/account/sign/[id]).
+ * 'questions': about the insurance record (/account/clarification/[id]).
+ * 'children': the questionnaire (/account/child-raising/[id]).
+ */
+export type AccountTaskAccepts =
+  | 'files'
+  | 'text'
+  | 'both'
+  | 'signature'
+  | 'questions'
+  | 'children';
 
 export interface AccountNextOfficeAction {
   type: string;
@@ -159,6 +170,8 @@ export interface AccountCaseRef {
 export interface AccountCase {
   /** All of them, this one too; empty for every ordinary account. */
   cases: AccountCaseRef[];
+  /** The company pension claim of the account whose payout is to be seen. */
+  companyPayout: string | null;
   caseId: string;
   stage: AccountStage;
   /** The client ended the application: no work and no updates follow. */
@@ -292,13 +305,22 @@ function openTaskOf(v: unknown): AccountOpenTask | null {
     id,
     text: str(v.text) || '',
     dueDate: isoDate(v.dueDate),
-    button: v.accepts === 'signature' ? 'sign' : taskButtonOf(v.button),
+    button:
+      v.accepts === 'signature'
+        ? 'sign'
+        : v.accepts === 'questions' || v.accepts === 'children'
+          ? 'questions'
+          : taskButtonOf(v.button),
     receivedAt: isoDate(v.documentsReceivedAt),
     title: str(v.title),
     reopenReason: str(v.reopenReason),
     part: str(v.part),
     accepts:
-      v.accepts === 'text' || v.accepts === 'both' || v.accepts === 'signature'
+      v.accepts === 'text' ||
+      v.accepts === 'both' ||
+      v.accepts === 'signature' ||
+      v.accepts === 'questions' ||
+      v.accepts === 'children'
         ? v.accepts
         : 'files',
     helpAskedAt: isoDate(v.helpAskedAt),
@@ -527,6 +549,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
     cases: arr(r.cases)
       .map(caseRefOf)
       .filter((c): c is AccountCaseRef => c !== null),
+    companyPayout: str(r.companyPayout),
     caseId: str(r.caseId) || str(r.claimId) || '',
     stage,
     stopped: r.stopped === true,

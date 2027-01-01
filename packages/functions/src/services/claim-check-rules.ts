@@ -114,6 +114,9 @@ export function intakeCheck(notes: readonly { text: string }[]): GprCheck {
   );
 }
 
+/** Only while the pack of a surviving spouse is built here (survivor-check.ts). */
+export const SURVIVOR_ITEM = 'survivor_pack_data';
+
 /** The findings an answer was given for: other dates or files, open again. */
 const intakeVersion = (notes: readonly IntakeNote[]): string =>
   notes
@@ -181,6 +184,8 @@ export interface CheckState {
   version: string;
   /** Nothing to look at yet: no certified form on the claim. */
   noDocument: boolean;
+  /** Data is missing: cannot be answered "in order" yet. */
+  incomplete?: boolean;
 }
 
 export interface EarlierApproval {
@@ -197,15 +202,19 @@ export function checkStates(input: {
   earlier: EarlierApproval;
   /** What the intake left for staff; none: no such point. */
   intake?: readonly IntakeNote[];
+  /** What the survivor pack prints and warns about. */
+  survivorPack?: { key: string; text: string; incomplete: boolean } | null;
 }): CheckState[] {
-  const { docs, saved, earlier, intake = [] } = input;
+  const { docs, saved, earlier, intake = [], survivorPack } = input;
   return [
     ...gprChecks(input.survivor),
     ...(intake.length ? [intakeCheck(intake)] : []),
+    ...(survivorPack ? [check(SURVIVOR_ITEM, survivorPack.text, [])] : []),
   ].map((c) => {
     const version =
       versionOf(docs, c.roles) +
-      (c.key === INTAKE_ITEM ? `|${intakeVersion(intake)}` : '');
+      (c.key === INTAKE_ITEM ? `|${intakeVersion(intake)}` : '') +
+      (c.key === SURVIVOR_ITEM ? survivorPack!.key : '');
     const mine = saved.get(c.key);
     const base = {
       key: c.key,
@@ -216,6 +225,9 @@ export function checkStates(input: {
       noDocument:
         c.key.startsWith('a1002_') &&
         !docs.some((d) => d.role === 'certified_id_form'),
+      ...(c.key === SURVIVOR_ITEM && survivorPack!.incomplete
+        ? { incomplete: true }
+        : {}),
     };
     if (mine) {
       const current = mine.documentVersion === version;

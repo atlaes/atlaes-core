@@ -89,6 +89,8 @@ import {
   packOutOfDate,
 } from './document-signing/pack-current';
 import { addFirmTask } from './firm-task';
+import { held, ownFormFor, type OwnForm } from './manual-application/state';
+import { PREPARED_BY_HAND } from './manual-application/rules';
 import { keepFirstFiling } from './filings';
 import { missingPapersOf } from './orders';
 import { openUncheckedUploads } from './unchecked-uploads';
@@ -270,6 +272,8 @@ export function directReleaseBlockers(
     missing: number;
     unchecked: number;
     identityChange?: boolean;
+    /** Needs another form, and none was prepared yet (manual-application). */
+    formOpen?: boolean;
   } = {
     missing: 0,
     unchecked: 0,
@@ -296,6 +300,7 @@ export function directReleaseBlockers(
       'An upload the automatic check could not confirm has not been verified yet.'
     );
   if (documents.identityChange) out.push(IDENTITY_CHANGE_UNCHECKED);
+  if (documents.formOpen) out.push(`Not possible yet: ${PREPARED_BY_HAND}.`);
   const m = directManifest(claim);
   if (!claim.submissionPackS3Key || !m) {
     out.push('Generate the direct pack first.');
@@ -324,7 +329,22 @@ async function openDocuments(claim: ClaimRow) {
     missing: (await missingPapersOf(claim)).length,
     unchecked: (await openUncheckedUploads(claim)).length,
     identityChange: await hasUncheckedChange(claim.id),
+    formOpen: await held(claim),
   };
+}
+
+/** The form prepared by hand; refused while it is still to come. */
+async function ownFormOf(claim: ClaimRow): Promise<OwnForm | null> {
+  try {
+    return await ownFormFor(claim);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (!message.startsWith('Invalid download: ')) throw error;
+    throw new DirectSubmissionError(
+      `The direct pack cannot be built: ${message.slice(18)}`,
+      409
+    );
+  }
 }
 
 /** With the claim locked, so that no change is saved in between. */
@@ -582,6 +602,7 @@ export class DirectSubmissionService {
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
     const { signature, signedOn, renewed } =
       await LawFirmService.loadPackSignatures(claim);
+    const ownForm = await ownFormOf(claim);
     const generatedAt = new Date();
     let pack;
     try {
@@ -599,6 +620,7 @@ export class DirectSubmissionService {
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
         certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
+        applicationForm: ownForm,
       });
     } catch (error) {
       if (error instanceof DirectPackIncompleteError)
@@ -616,7 +638,11 @@ export class DirectSubmissionService {
         .set({
           submissionPackS3Key: key,
           submissionPackGeneratedAt: generatedAt,
-          submissionPackManifest: { ...pack.manifest, content },
+          submissionPackManifest: {
+            ...pack.manifest,
+            content,
+            ...(ownForm ? { ownFormId: ownForm.recordId } : {}),
+          },
           updatedAt: generatedAt,
         })
         .where(eq(claimsTable.id, claim.id));

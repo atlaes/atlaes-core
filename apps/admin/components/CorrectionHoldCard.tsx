@@ -239,6 +239,8 @@ function AnswerForm({
   onSave: (body: Record<string, unknown>) => void;
   onCancel: () => void;
 }) {
+  // Held before the firm had a pack: only "not posted" can be recorded.
+  const hadPack = hold.filingState === 'downloaded';
   const [answer, setAnswer] = useState<FirmAnswer | ''>('');
   const [copiesSetAside, setCopies] = useState(false);
   const [postedVersion, setVersion] = useState(
@@ -262,30 +264,34 @@ function AnswerForm({
       }}
     >
       <fieldset className="space-y-2">
-        <legend className="font-medium">Was the old pack posted?</legend>
+        <legend className="font-medium">
+          {hadPack ? 'Was the old pack posted?' : 'Was anything posted?'}
+        </legend>
         {(
           [
             ['not_posted', 'No, it was not posted'],
             ['posted', 'Yes, it was posted'],
           ] as const
-        ).map(([value, text]) => (
-          <label key={value} className="flex items-center gap-2">
-            <input
-              type="radio"
-              name="correction-hold-answer"
-              checked={answer === value}
-              onChange={() => setAnswer(value)}
-            />
-            {text}
-          </label>
-        ))}
+        )
+          .filter(([value]) => hadPack || value === 'not_posted')
+          .map(([value, text]) => (
+            <label key={value} className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="correction-hold-answer"
+                checked={answer === value}
+                onChange={() => setAnswer(value)}
+              />
+              {text}
+            </label>
+          ))}
       </fieldset>
       {takeBack && (
         <p className="text-amber-900">
           {postedLine(hold, (iso) => formatDate(iso, true))}
         </p>
       )}
-      {answer === 'not_posted' && (
+      {answer === 'not_posted' && hadPack && (
         <label className="flex items-start gap-2">
           <input
             type="checkbox"

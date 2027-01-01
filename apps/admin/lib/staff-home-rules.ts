@@ -100,14 +100,19 @@ const REVIEW_TYPES = [
   'identity_change_review',
   'eligibility_review',
   'firm_release',
+  'application_by_hand',
   'drv_letter',
   'letter_original',
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'friend_reward',
+  'partner_conflict',
+  'inactive_order',
   'internal_review',
   'senior_review',
   'possible_duplicate',
+  'additional_service_check',
 ];
 export const isReview = (t: Pick<QueueTask, 'type'>) =>
   REVIEW_TYPES.includes(t.type);
@@ -185,6 +190,12 @@ export function taskTarget(
       hash: '',
       label: 'Open enquiry',
     };
+  if (t.source?.type === 'service_check')
+    return {
+      path: `/additional-services?check=${t.source.id}`,
+      hash: '',
+      label: 'Open check',
+    };
   if (t.source?.type === 'privacy_request')
     return {
       path: `/privacy-requests?request=${t.source.id}`,
@@ -196,6 +207,12 @@ export function taskTarget(
       path: `/privacy-requests?batch=${t.source.id}`,
       hash: '',
       label: 'Open trial run',
+    };
+  if (t.source?.type === 'inactive_order')
+    return {
+      path: `/inactive-orders?claim=${t.source.id}`,
+      hash: '',
+      label: 'Open inactive order',
     };
   if (t.source?.type === 'possible_duplicate')
     return {
@@ -209,21 +226,36 @@ export function taskTarget(
       hash: 'outside',
       label: 'Open payment',
     };
+  if (t.source?.type === 'friend_reward')
+    return {
+      path: '/friend-referrals',
+      hash: '',
+      label: 'Open friend referrals',
+    };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review' || t.source?.type === 'firm_release')
     return { path, hash: 'review', label: 'Open check' };
+  if (t.source?.type === 'manual_application')
+    return { path, hash: 'application-by-hand', label: 'Open application' };
   if (t.source?.type === 'claim_upload')
     return { path, hash: 'order', label: 'Open upload' };
   if (t.source?.type === 'claim_identity')
     return { path, hash: 'identity', label: 'Open identity step' };
+  if (t.source?.type === 'partner_hold')
+    return { path, hash: 'partner', label: 'Open partner conflict' };
   if (t.source?.type === 'drv_objection')
     return { path, hash: 'rejection', label: 'Open objection' };
   if (t.source?.type === 'client_request')
     return { path, hash: 'client-requests', label: 'Open request' };
+  if (t.source?.type === 'clarification')
+    return { path, hash: 'kontenklaerung', label: 'Open Kontenklärung' };
   if (t.source?.type === 'client_reminder')
     return { path, hash: 'document-reminders', label: 'Open reminders' };
-  if (t.source?.type === 'payout_task')
+  if (
+    t.source?.type === 'payout_task' ||
+    t.source?.type === 'summitfx_question'
+  )
     return { path, hash: 'payout', label: 'Open payout' };
   // The question itself, and "read the answer" for who asked it.
   if (

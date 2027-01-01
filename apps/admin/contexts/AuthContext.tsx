@@ -9,14 +9,15 @@ import { saveChallenge } from '../lib/two-factor-api';
 import type { StaffRole } from '../lib/staff-api';
 
 // Roles this app serves. Admins land on /claims, law-firm users on /portal.
-export type AppRole = 'admin' | 'law_firm';
-const APP_ROLES: AppRole[] = ['admin', 'law_firm'];
+export type AppRole = 'admin' | 'law_firm' | 'payment_operator';
+const APP_ROLES: AppRole[] = ['admin', 'law_firm', 'payment_operator'];
 
 export function isAppRole(role: unknown): role is AppRole {
   return typeof role === 'string' && APP_ROLES.includes(role as AppRole);
 }
 
 export function homeForRole(role: AppRole | null | undefined): string {
+  if (role === 'payment_operator') return '/summitfx';
   return role === 'law_firm' ? '/portal' : '/home';
 }
 

@@ -8,6 +8,7 @@ import {
   getLateSpouse,
   type LateSpouseState,
 } from '@/lib/admin-api';
+import { survivorPackLine } from '@/lib/survivor-pack-rules';
 import type { ViewerDoc } from '@/components/DocumentViewer';
 import {
   Button,
@@ -39,8 +40,8 @@ const missingValue = <span className="text-amber-700">missing</span>;
 const none = <span className="text-gray-400">—</span>;
 
 /**
- * Surviving-spouse claims: the late spouse is the insured person. Ops fill
- * the survivor pack by hand, so this shows the confirmed details next to
+ * Surviving-spouse claims: the late spouse is the insured person. This
+ * shows the confirmed details next to
  * what the documents say, with the notes to check before filing.
  * Read-only.
  */
@@ -102,9 +103,8 @@ export function LateSpouseCard({
   return wrap(
     <div className="space-y-4">
       <p className="text-xs text-gray-500">
-        The survivor pack is prepared by hand: V0901 with 1.2 and sections 3 and
-        9, the late spouse as the insured person. “Confirmed” is what the client
-        checked; the other columns are what we read from the documents.
+        {survivorPackLine(s.packByHand)} “Confirmed” is what the client checked;
+        the other columns are what we read from the documents.
       </p>
 
       {s.notes.length > 0 && (

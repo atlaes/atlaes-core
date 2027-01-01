@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { randomUUID } from 'crypto';
 import { logger } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
+import { siteOf } from '../middleware/service-site';
 import { listOwnDocuments } from '../services/own-documents';
 import { db } from '../utils/db';
 import { documents } from '../drizzle/schema/shared';
@@ -273,7 +274,7 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
 documentsRouter.get('/', authMiddleware, async (c) => {
   try {
     const user = c.get('user');
-    const userDocuments = await listOwnDocuments(user.id);
+    const userDocuments = await listOwnDocuments(user.id, siteOf(c));
 
     return c.json({
       success: true,

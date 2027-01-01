@@ -363,6 +363,7 @@ describe('partner introductions', () => {
       credited: 2,
       imported: 0,
       byPartner: { simplegermany: 1, settleinberlin: 1 },
+      accounts: { applied: 1, no_account: 1 },
     });
     expect(
       dry.rows.map((r) => [r.row, r.partner, r.placement, r.alreadyImported])

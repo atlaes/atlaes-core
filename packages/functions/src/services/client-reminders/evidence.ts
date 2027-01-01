@@ -27,6 +27,7 @@ import { OpsSettingsService } from '../ops-settings';
 import type { Executor } from '../staff-tasks/store';
 import { A1002_ROLE } from './a1002';
 import { documentsMail, DOCUMENT_REMINDER_COPY_VERSION } from './copy';
+import { mayBeReminded } from './request-kinds';
 import { notFiled } from './stops';
 import type { ReminderKind } from './types';
 
@@ -135,7 +136,8 @@ export const evidenceKind: ReminderKind = {
       // Asked for again: what is wrong with what came back.
       guidance: r.reopenReason ?? r.text,
       // The e-mail asks for an upload: not for an answer or a signature.
-      mailable: r.accepts === 'files' || r.accepts === 'both',
+      mailable:
+        mayBeReminded(r) && (r.accepts === 'files' || r.accepts === 'both'),
       expectedDate: r.expectedDate,
       helpTaskOpen: !!r.helpAskedAt,
       dueDate: r.dueDate,

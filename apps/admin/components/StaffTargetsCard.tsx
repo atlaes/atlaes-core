@@ -27,6 +27,7 @@ const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['firm_release', 'Approved application: release to the firm'],
   ['application_review', 'New application: check'],
   ['eligibility_review', 'Free eligibility review: answer'],
+  ['additional_service_check', 'Check of another German pension: finding'],
   ['payout_alert', 'Payment check'],
   ['possible_duplicate', 'Possible duplicate payment: decide'],
   ['internal_review', 'Internal review: answer'],

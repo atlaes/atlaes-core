@@ -32,6 +32,7 @@ import {
   recordsText,
   subjectHref,
 } from '@/lib/privacy-rules';
+import { BatchDeletion, DeletionSwitch } from '@/components/RetentionDeletion';
 import {
   HoldRow,
   nameOf,
@@ -65,7 +66,7 @@ const STATES: Record<ItemState, string> = {
   approved: 'Approved',
 };
 
-/** Managers: what the retention rules would affect. Nothing is deleted. */
+/** Managers: what the retention rules would affect, and the deletion. */
 export function RetentionPanel({
   batchId,
   onBatch,
@@ -104,9 +105,11 @@ export function RetentionPanel({
   return (
     <div className="space-y-8">
       <p className="rounded-md bg-sky-50 px-3 py-2 text-sm text-sky-900">
-        A trial run only lists what would be affected. Nothing is deleted or
-        changed, also not after an approval.
+        A trial run only lists what would be affected. An approval deletes
+        nothing: that is a separate step, and it works only while live deletion
+        is turned on.
       </p>
+      <DeletionSwitch kind="retention" />
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -399,6 +402,7 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
           </span>
         </div>
       )}
+      {b.status === 'approved' && <BatchDeletion batch={b} />}
       {act.isError && <ErrorText error={act.error} fallback="Could not save" />}
 
       <div className="flex flex-wrap gap-3">

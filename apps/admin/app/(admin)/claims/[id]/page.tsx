@@ -25,6 +25,7 @@ import {
 } from '@/lib/admin-api';
 import { V0901AnswersCard } from '@/components/V0901AnswersCard';
 import { DrvPackDataCard } from '@/components/DrvPackDataCard';
+import { SurvivorPackCard } from '@/components/SurvivorPackCard';
 import { LateSpouseCard } from '@/components/LateSpouseCard';
 import { employersShown } from '@/lib/claim-employer-rules';
 import { ClientDetailsCard } from '@/components/ClientDetailsCard';
@@ -34,6 +35,7 @@ import { PayoutCustomerPanel } from '@/components/payout-customers/PayoutCustome
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
+import { ManualApplicationCard } from '@/components/ManualApplicationCard';
 import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
 import { DocumentRemindersCard } from '@/components/DocumentRemindersCard';
 import { identityHistoryTitle } from '@/lib/identity-window-rules';
@@ -53,9 +55,12 @@ import { CustomerViewLog, ViewAsCustomerButton } from '@/components/CustomerView
 import { EligibilityCard } from '@/components/EligibilityCard';
 import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
 import { DocumentSigningCard } from '@/components/DocumentSigningCard';
+import { ClarificationCard } from '@/components/ClarificationCard';
+import { ChildRaisingCard } from '@/components/ChildRaisingCard';
 import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
 import { ComplaintCard } from '@/components/ComplaintCard';
+import { ServiceChecksCard } from '@/components/ServiceChecksCard';
 import { RefilingCard } from '@/components/RefilingCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
@@ -89,6 +94,7 @@ import { closedCaseBlock } from '@/lib/closed-case-controls';
 import { useCan } from '@/contexts/AuthContext';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
 import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
+import { FriendReferralCard } from '@/components/FriendReferralCard';
 
 const STAGE_REASON_LABELS: Record<string, string> = {
   contract_ended: 'Contract ended / not renewed',
@@ -690,8 +696,9 @@ export default function ClaimDetailPage() {
 
             <PartnerAttributionCard
               claimId={claim.id}
-              wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
+              wrap={(body, action) => <Section id="partner" title="Partner" action={action}>{body}</Section>}
             />
+            {isDrv && <FriendReferralCard claimId={claim.id} wrap={(body) => <Section id="friend-referral" title="Friend referral">{body}</Section>} />}
 
             {isDrv && (
               <PrivacyRequestsCard
@@ -725,9 +732,12 @@ export default function ClaimDetailPage() {
               onChanged={invalidate}
             />
 
+            {isDrv && claim.status !== 'draft' && <ManualApplicationCard claimId={claim.id} wrap={(body) => <Section id="application-by-hand" title="Application by hand"><ClosedCaseLock control="manualApplication" note>{body}</ClosedCaseLock></Section>} onChanged={invalidate} />}
             {isDrv && claim.status !== 'draft' && <PaperOriginalsCard claimId={claim.id} wrap={(body) => <Section id="paper-originals" title="Paper originals">{body}</Section>} onChanged={invalidate} />}
 
             {isDrv && claim.status !== 'draft' && <DocumentSigningCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="sign-again" title="Sign again"><ClosedCaseLock control="documentSigning" note>{body}</ClosedCaseLock></Section>} />}
+            {isDrv && claim.status !== 'draft' && <ClarificationCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="kontenklaerung" title="Kontenklärung"><ClosedCaseLock control="clarification" note>{body}</ClosedCaseLock></Section>} />}
+            {isDrv && claim.status !== 'draft' && <ChildRaisingCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="child-raising" title="Raising children (V0800)">{body}</Section>} />}
             {isLawFirmClaim && isDrv && (
               <CorrectionHoldCard
                 claimId={claim.id}
@@ -857,6 +867,7 @@ export default function ClaimDetailPage() {
               wrap={(body) => <Section title="DRV pack data"><ClosedCaseLock control="packData" note>{body}</ClosedCaseLock></Section>}
               onChanged={invalidate}
             />
+            {claim.claimType === 'surviving_spouse' && <SurvivorPackCard claimId={claim.id} wrap={(body) => <Section title="V0901: surviving spouse"><ClosedCaseLock control="packData" note>{body}</ClosedCaseLock></Section>} onChanged={invalidate} />}
 
             <V0901AnswersCard
               claimId={claim.id}
@@ -884,6 +895,7 @@ export default function ClaimDetailPage() {
             {isDrv && claim.status !== 'draft' && <RejectionCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="rejection" title="DRV rejection" action={action}>{body}</Section>} />}
             {isDrv && claim.status !== 'draft' && <ComplaintCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="complaints" title="Complaints to the pension office" action={action}>{body}</Section>} />}
             {isDrv && claim.status !== 'draft' && <RefilingCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="refiling" title="Applications to the DRV">{body}</Section>} />}
+            {isDrv && claim.status !== 'draft' && <ServiceChecksCard claimId={claim.id} wrap={(body) => <Section id="other-refunds" title="Other refunds from Germany">{body}</Section>} />}
             {isDrv && <ClaimLettersCard claimId={claim.id} onPreview={setViewer} wrap={(body, action) => <Section id="client-files" title="From the client and the pension office" action={action}>{body}</Section>} />}
             <ClientEmailsCard
               claimId={claim.id}

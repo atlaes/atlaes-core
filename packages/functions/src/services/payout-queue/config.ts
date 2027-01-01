@@ -6,6 +6,7 @@
  * defaults.
  */
 
+import { db } from '../../utils/db';
 import { payoutFeeConfig } from '../payout-flow/config';
 import {
   PayoutAccountsService,
@@ -22,8 +23,16 @@ export interface AtlaesAccount {
   bank: string | null;
 }
 
-export async function atlaesAccount(): Promise<AtlaesAccount> {
-  const a = await PayoutAccountsService.get('atlaes');
+export interface ProviderAccount extends CollectionAccount {
+  /** Staff confirmed who holds it (Settings, "Confirm holder"). */
+  holderVerified: boolean;
+}
+
+/** Both accounts are read as saved now: money goes there. */
+export async function atlaesAccount(
+  tx: Pick<typeof db, 'select'> = db
+): Promise<AtlaesAccount> {
+  const a = await PayoutAccountsService.current('atlaes', tx);
   return {
     holder: a?.holder || 'ATLAES GmbH',
     iban: a?.iban ?? null,
@@ -34,18 +43,10 @@ export async function atlaesAccount(): Promise<AtlaesAccount> {
 
 /** A provider collection account from the admin, in queue-line form. */
 export async function collectionAccount(
-  key: Exclude<PayoutAccountKey, 'atlaes'>
-): Promise<CollectionAccount | null> {
-  const a = await PayoutAccountsService.get(key);
-  return a
-    ? {
-        holder: a.holder,
-        iban: a.iban,
-        bic: a.bic,
-        bank: a.bank,
-        reference: a.reference,
-      }
-    : null;
+  key: Exclude<PayoutAccountKey, 'atlaes'>,
+  tx: Pick<typeof db, 'select'> = db
+): Promise<ProviderAccount | null> {
+  return PayoutAccountsService.current(key, tx);
 }
 
 /** The firm's daily online-banking transfer limit (brief §5: EUR 50,000). */

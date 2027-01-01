@@ -254,7 +254,10 @@ function DispatchRow({
       <ol className="list-decimal space-y-1 pl-5 text-sm text-gray-900">
         {d.items.map((i, n) => (
           <li key={n}>
-            <span className="mr-2">{i.label}</span>
+            <span className="mr-2">
+              {i.label}
+              {i.version ? ` (version ${i.version})` : ''}
+            </span>
             {i.documentId && i.fileName
               ? file(
                   {

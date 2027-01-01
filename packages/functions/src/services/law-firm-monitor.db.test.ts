@@ -18,6 +18,7 @@ import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimCorrespondence, claimsTable } from '../drizzle/schema/claims';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { claimCase } from './client-updates/case-columns';
 import {
   statementImports,
   statementLines,
@@ -517,6 +518,48 @@ describe('the intervention list of the managers', () => {
     const body = await res.json();
     expect(body.firm).toMatchObject({ failed: true, lines: [] });
     expect(Array.isArray(body.tasks)).toBe(true);
+  });
+});
+
+it('with ?posted=any a posting date of staff counts, as in the list', async () => {
+  await claims(1, at('2026-12-03'));
+  const id = claimIds.at(-1)!;
+  await db
+    .update(claimCase)
+    .set({ submissionDate: '2026-12-05' })
+    .where(eq(claimCase.id, id));
+  const awaiting = async (query: string) => {
+    const { overview: o } = await (await call('manager', query)).json();
+    const list = await call('manager', `/awaiting${query}`);
+    const { cases } = await list.json();
+    expect(cases).toHaveLength(o.counts.awaiting);
+    return cases.some((c: any) => c.claimId === id);
+  };
+  expect(await awaiting('')).toBe(true);
+  expect(await awaiting('?posted=any')).toBe(false);
+});
+
+describe('another month', () => {
+  it('moves the first two figures and their lists only', async () => {
+    const [nov, dec] = await Promise.all(
+      ['2026-11', '2026-12'].map((m) => LawFirmMonitorService.overview(now, m))
+    );
+    expect(dec!.counts).toEqual((await overview()).counts);
+    expect(nov!.counts.released).not.toBe(dec!.counts.released);
+    expect(nov!.counts).toMatchObject({
+      awaiting: dec!.counts.awaiting,
+      overdue: dec!.counts.overdue,
+    });
+    const res = await call('manager', '/released?month=2026-11');
+    const { cases } = await res.json();
+    expect(cases).toHaveLength(nov!.counts.released);
+    for (const c of cases) expect(c.releasedOn).toMatch(/^2026-11-/);
+    // A month to come is no month: this one.
+    const wrong = await (
+      await call('manager', '/released?month=2099-01')
+    ).json();
+    const plain = await (await call('manager', '/released')).json();
+    expect(wrong.cases).toEqual(plain.cases);
   });
 });
 

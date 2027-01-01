@@ -15,6 +15,7 @@ import {
   eq,
   gt,
   gte,
+  ilike,
   inArray,
   isNotNull,
   isNull,
@@ -54,12 +55,12 @@ import { todayBerlin } from '../payout-flow/deadlines';
 import { isAdditionalRefund } from '../payout-flow/additional-award';
 import { clientDueEur } from '../payout-flow/due';
 import { readinessGated } from '../payout-flow/readiness';
+import { replacedSent } from '../payout-flow/release-holds';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { addDays, type IsoDate } from '../client-updates/schedule';
 import { businessDayOnOrAfter, nextBusinessDay } from '../working-days';
 import {
   atlaesAccount,
-  collectionAccount,
   dailyTransferLimitEur,
   payoutFeeConfig,
 } from './config';
@@ -70,7 +71,6 @@ import {
   type ProposedPart,
 } from './forecast';
 import {
-  MISSING,
   bankAddressLine,
   buildPayoutLines,
   dayDe,
@@ -81,38 +81,45 @@ import {
   type ExportRow,
   type RouteCode,
 } from './lines';
-import { firmLineText } from './firm-text';
+import {
+  accountsNow,
+  confirmedCollection,
+  hasNoAccount,
+  withCurrentAccount,
+} from './current-accounts';
+import { fillMissingValues } from './fill-accounts';
+import { reportOverLimit } from './over-limit';
+import { firmHoldReason, firmLineText } from './firm-text';
 import { lineWasReplaced, lockForTransfer } from './transfer-lock';
+import {
+  PayoutOnHoldError,
+  PayoutQueueError,
+  PayoutRightError,
+  TRANSFER_CHANGED,
+} from './errors';
+import {
+  lockDay,
+  recordedOn,
+  recordedUsage,
+  takeCapacity,
+  type QueueDebit,
+} from './capacity';
+import {
+  assertSentDay,
+  isRealDay,
+  saveTransfer,
+  signedDayFor,
+  type SeenTransfer,
+} from './record-transfer';
 
 export * from './lines';
+export * from './firm-queue';
+export { PayoutOnHoldError, PayoutQueueError, PayoutRightError };
+export { isRealDay };
+export type { QueueDebit };
 export { FundsService } from './funds';
 
 const DOWNLOAD_TTL_SECONDS = 15 * 60;
-
-/** The portal shows its own German text for it (apps/admin portal/errors). */
-const TRANSFER_CHANGED =
-  'This transfer has changed since you opened the page. Check the amount in the refreshed queue before you record it.';
-
-/** Mark paid on a case ATLAES has put on payout hold (route: 409). */
-export class PayoutOnHoldError extends Error {
-  constructor() {
-    super(
-      'This case is on hold at ATLAES. Do not transfer; if the transfer already went out, contact ATLAES.'
-    );
-    this.name = 'PayoutOnHoldError';
-  }
-}
-
-/** A queue action the current state does not allow (route: 409). */
-export class PayoutQueueError extends Error {
-  constructor(
-    message: string,
-    readonly code: 'over_limit' | 'conflict' = 'conflict'
-  ) {
-    super(message);
-    this.name = 'PayoutQueueError';
-  }
-}
 
 export interface QueueLine {
   id: string;
@@ -128,6 +135,8 @@ export interface QueueLine {
   route: string | null;
   /** SWIFT: the receiving bank's address. */
   bankAddress: string | null;
+  /** SWIFT: what the bank needs next to the BIC (IFSC, sort code, …). */
+  routing: { label: string; value: string } | null;
   status: 'open' | 'paid';
   paidOn: string | null;
   remarks: string | null;
@@ -141,12 +150,20 @@ export interface QueueLine {
   proposal: ProposedPart[] | null;
   /** Needs more than two days: ATLAES sets the plan. */
   needsPlan: boolean;
+  /** No account on record yet: nothing to transfer to. */
+  noAccount: boolean;
+  /** Settings hold another account than when it was queued. */
+  accountChanged: boolean;
 }
 
 export interface QueueCase {
   claimId: string;
   releaseId: string;
   clientName: string;
+  /** The firm's own file number. */
+  aktenzeichen: string | null;
+  /** Version of the signed instruction the lines belong to. */
+  instructionVersion: number;
   zeSignedAt: string | null;
   invoiceNumber: string | null;
   valueDate: string;
@@ -158,7 +175,7 @@ export interface QueueCase {
   hasBescheid: boolean;
   /** ATLAES payout hold: the firm must not transfer; Mark paid is refused. */
   onHold: boolean;
-  /** Why, in German; null = no reason was given for the firm. */
+  /** Why, in German; null when it is not on hold. */
   holdReason: string | null;
   /** The client signed a new instruction in place of an earlier one. */
   instructionChanged: boolean;
@@ -168,13 +185,6 @@ export interface QueueCase {
   clientAmount: number;
   clientSent: number;
   lines: QueueLine[];
-}
-
-export interface QueueDebit {
-  id: string;
-  paidOn: string;
-  amount: number;
-  note: string | null;
 }
 
 export interface QueueView {
@@ -191,23 +201,27 @@ export interface QueueView {
   overruns: { date: string; totalEur: number }[];
   /** Other debits, today and later. */
   debits: QueueDebit[];
-  /** Transfers recorded lately, so a wrong entry can be corrected. */
-  recent: RecentTransfer[];
 }
 
-export interface RecentTransfer {
+/** A recorded transfer, found again to correct it. */
+export interface RecordedTransfer {
   id: string;
   clientName: string;
+  aktenzeichen: string | null;
   kind: 'atlaes' | 'client';
+  route: string | null;
+  currency: string | null;
   part: number;
   parts: number;
   amount: number;
   paidOn: string;
 }
 
-const RECENT_DAYS = 14;
+const CORRECTION_LIMIT = 20;
 
 const OVERRUN_LOOKBACK_DAYS = 30;
+/** How far back the firm can correct an entry itself. */
+const CORRECTION_DAYS = 60;
 const todayIso = () => todayBerlin();
 const n = (v: string | number | null | undefined) =>
   v == null ? 0 : Number(v);
@@ -215,9 +229,9 @@ const nameOf = (c: { firstName: string | null; lastName: string | null }) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim() || '—';
 
 function queueLine(
-  l: PayoutLineRow,
+  { line: l, changed }: { line: PayoutLineRow; changed: boolean },
   invoice: InvoiceRow | null,
-  bankAddress: string | null
+  swift: { bankAddress: string | null; routing: QueueLine['routing'] } | null
 ): QueueLine {
   const remarks = [l.remarks];
   if (
@@ -243,7 +257,8 @@ function queueLine(
     reference: firmLineText(l.reference),
     currency: l.currency,
     route: l.route,
-    bankAddress,
+    bankAddress: swift?.bankAddress ?? null,
+    routing: swift?.routing ?? null,
     status: l.status as QueueLine['status'],
     paidOn: l.paidOn,
     remarks: firmLineText(remarks.filter(Boolean).join(' · ') || null),
@@ -253,6 +268,8 @@ function queueLine(
     forecast: null,
     proposal: null,
     needsPlan: false,
+    noAccount: hasNoAccount(l.account),
+    accountChanged: changed,
   };
 }
 
@@ -347,8 +364,7 @@ export class PayoutQueueService {
       atlaes: await atlaesAccount(),
       feeCapEur: release.feeConfig?.capEur ?? payoutFeeConfig().capEur,
       // Route B pays into the SummitFX (TransferMate) collection account.
-      collectionAccount:
-        route === 'B' ? await collectionAccount('summitfx_collection') : null,
+      collectionAccount: route === 'B' ? await confirmedCollection() : null,
       providerName: CONVERSION_PROVIDER,
     });
 
@@ -438,63 +454,11 @@ export class PayoutQueueService {
         logger.error('[PayoutQueue] line creation failed', toErrorMeta(error));
       }
     }
+    await fillMissingValues(firmId);
   }
 
-  /** Recorded debits per actual transfer date, each counted once. */
-  private static async usage(
-    firmId: string,
-    from: IsoDate,
-    tx: Pick<typeof db, 'select'> = db
-  ): Promise<{ queue: Map<string, number>; other: QueueDebit[] }> {
-    const rows = await tx
-      .select({
-        paidOn: payoutLines.paidOn,
-        total: sql<string>`SUM(${payoutLines.amount})`,
-      })
-      .from(payoutLines)
-      .where(
-        and(
-          eq(payoutLines.lawFirmId, firmId),
-          eq(payoutLines.status, 'paid'),
-          gte(payoutLines.paidOn, from)
-        )
-      )
-      .groupBy(payoutLines.paidOn);
-    const debits = await tx
-      .select()
-      .from(lawFirmDebits)
-      .where(
-        and(
-          eq(lawFirmDebits.lawFirmId, firmId),
-          isNull(lawFirmDebits.removedAt),
-          gte(lawFirmDebits.paidOn, from)
-        )
-      )
-      .orderBy(asc(lawFirmDebits.paidOn), asc(lawFirmDebits.createdAt));
-    return {
-      queue: new Map(rows.map((r) => [r.paidOn as string, n(r.total)])),
-      other: debits.map((d) => ({
-        id: d.id,
-        paidOn: d.paidOn,
-        amount: n(d.amount),
-        note: d.note,
-      })),
-    };
-  }
-
-  static async paidTodayEur(
-    firmId: string,
-    today = todayIso(),
-    /** Inside a transaction: its own connection, never a second one. */
-    tx: Pick<typeof db, 'select'> = db
-  ): Promise<number> {
-    const { queue, other } = await this.usage(firmId, today, tx);
-    return round2(
-      (queue.get(today) ?? 0) +
-        other
-          .filter((d) => d.paidOn === today)
-          .reduce((sum, d) => sum + d.amount, 0)
-    );
+  static paidTodayEur(firmId: string, today = todayIso()): Promise<number> {
+    return recordedOn(firmId, today);
   }
 
   static async listQueue(
@@ -534,17 +498,20 @@ export class PayoutQueueService {
           lastName: claimsTable.lastName,
           payoutZeS3Key: claimsTable.payoutZeS3Key,
           payoutHoldAt: claimsTable.payoutHoldAt,
+          lawFirmRef: claimsTable.lawFirmRef,
         })
         .from(claimsTable)
         .where(inArray(claimsTable.id, claimIds));
       const heldIds = releases.filter((r) => r.heldAt).map((r) => r.id);
-      const firmReasons = new Map(
+      const replaced = await replacedSent(releases.map((r) => r.id));
+      const holds = new Map(
         heldIds.length
           ? (
               await db
                 .select({
                   releaseId: payoutReleaseHolds.releaseId,
-                  reason: payoutReleaseHolds.firmReason,
+                  kind: payoutReleaseHolds.kind,
+                  firmReason: payoutReleaseHolds.firmReason,
                 })
                 .from(payoutReleaseHolds)
                 .where(
@@ -553,7 +520,7 @@ export class PayoutQueueService {
                     isNull(payoutReleaseHolds.liftedAt)
                   )
                 )
-            ).map((h) => [h.releaseId, h.reason])
+            ).map((h) => [h.releaseId, h])
           : []
       );
       const lines = await db
@@ -590,6 +557,7 @@ export class PayoutQueueService {
         ).map((r) => r.claimId)
       );
 
+      const accounts = await accountsNow();
       for (const r of releases) {
         const claim = claimRows.find((c) => c.id === r.claimId);
         // The client's payment (or its funding) first, then ATLAES.
@@ -599,8 +567,24 @@ export class PayoutQueueService {
             a.kind === b.kind ? a.part - b.part : a.kind === 'client' ? -1 : 1
           );
         const clientLines = rl.filter((l) => l.kind === 'client');
-        const address =
-          r.route === 'C' && r.account ? bankAddressLine(r.account) : null;
+        const swift =
+          r.route === 'C' && r.account
+            ? {
+                bankAddress: bankAddressLine(r.account) || null,
+                routing: r.account.routingValue
+                  ? {
+                      label: r.account.routingLabel || 'Bankcode',
+                      value: r.account.routingValue,
+                    }
+                  : null,
+              }
+            : null;
+        // The same stops as in the save (transfer-lock.ts).
+        const onHold =
+          !!claim?.payoutHoldAt ||
+          !!r.heldAt ||
+          !!r.assignmentStoppedAt ||
+          replaced.has(r.id);
         const inv =
           invoiceRows
             .filter((i) =>
@@ -620,6 +604,8 @@ export class PayoutQueueService {
           claimId: r.claimId,
           releaseId: r.id,
           clientName: claim ? nameOf(claim) : '—',
+          aktenzeichen: claim?.lawFirmRef?.trim() || null,
+          instructionVersion: r.instructionVersion,
           zeSignedAt: r.signedAt ? r.signedAt.toISOString() : null,
           invoiceNumber: r.invoiceNumber ?? inv?.invoiceNumber ?? null,
           valueDate: r.valueDate,
@@ -629,8 +615,8 @@ export class PayoutQueueService {
           sumOk: sumCheck(figures),
           hasZe: !!r.zeS3Key,
           hasBescheid: bescheidClaims.has(r.claimId),
-          onHold: !!claim?.payoutHoldAt || !!r.heldAt,
-          holdReason: firmReasons.get(r.id) ?? null,
+          onHold,
+          holdReason: onHold ? firmHoldReason(holds.get(r.id)) : null,
           instructionChanged: r.instructionVersion > 1,
           priority: !!r.priorityRequestedAt,
           clientAmount: clientDueEur(r),
@@ -641,9 +627,9 @@ export class PayoutQueueService {
           ),
           lines: rl.map((l) =>
             queueLine(
-              l,
+              withCurrentAccount(l, accounts, claim ? nameOf(claim) : ''),
               l.kind === 'atlaes' ? inv : null,
-              l.kind === 'client' ? address || null : null
+              l.kind === 'client' ? swift : null
             )
           ),
         });
@@ -652,7 +638,7 @@ export class PayoutQueueService {
 
     const limit = dailyTransferLimitEur();
     const closures = await OpsSettingsService.closures();
-    const { queue, other } = await this.usage(
+    const { queue, other } = await recordedUsage(
       firmId,
       addDays(today, -OVERRUN_LOOKBACK_DAYS)
     );
@@ -660,14 +646,22 @@ export class PayoutQueueService {
     for (const d of other)
       used.set(d.paidOn, round2((used.get(d.paidOn) ?? 0) + d.amount));
 
-    const missing = new Set<string>(Object.values(MISSING));
-    const open = cases.flatMap((c) =>
-      c.lines
-        .filter((l) => l.status === 'open')
-        .map((l) => ({ c, l, blocked: c.onHold || missing.has(l.account) }))
-    );
-    for (const { l } of open)
-      l.needsPlan = l.parts === 1 && l.amount > 2 * limit;
+    for (const l of cases.flatMap((c) => c.lines))
+      l.needsPlan =
+        l.status === 'open' && l.parts === 1 && l.amount > 2 * limit;
+    const open = cases.flatMap((c) => {
+      const lines = c.lines.filter((l) => l.status === 'open');
+      // ATLAES comes after the client: it waits when the client's transfer
+      // cannot be planned.
+      const waits = lines.some(
+        (l) => l.kind === 'client' && (l.needsPlan || l.noAccount)
+      );
+      return lines.map((l) => ({
+        c,
+        l,
+        blocked: c.onHold || l.noAccount || waits,
+      }));
+    });
     const plan = planTransfers({
       today,
       limit,
@@ -676,7 +670,8 @@ export class PayoutQueueService {
       lines: open.map(({ c, l, blocked }) => ({
         id: l.id,
         amount: l.amount,
-        blocked: blocked || l.needsPlan,
+        blocked,
+        releaseId: c.releaseId,
         part:
           l.parts > 1 && l.plannedOn
             ? { releaseId: c.releaseId, number: l.part, plannedOn: l.plannedOn }
@@ -716,19 +711,29 @@ export class PayoutQueueService {
         .sort(([a], [b]) => (a < b ? 1 : -1))
         .map(([date, totalEur]) => ({ date, totalEur })),
       debits: other.filter((d) => d.paidOn >= today),
-      recent: await this.recentTransfers(firmId, addDays(today, -RECENT_DAYS)),
     };
   }
 
-  private static async recentTransfers(
+  /**
+   * Finds recorded transfers to correct one: by name, Aktenzeichen or
+   * reference, or by day. There is no list without a search (handover ch.
+   * 11: no completed archive).
+   */
+  static async findRecorded(
     firmId: string,
-    from: IsoDate
-  ): Promise<RecentTransfer[]> {
+    search: { q?: string | null; day?: IsoDate | null },
+    today: IsoDate = todayIso()
+  ): Promise<{ transfers: RecordedTransfer[]; debits: QueueDebit[] }> {
+    const q = search.q?.trim() ?? '';
+    const day = search.day || null;
+    if (!day && q.length < 3) return { transfers: [], debits: [] };
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
     const rows = await db
       .select({
         line: payoutLines,
         firstName: claimsTable.firstName,
         lastName: claimsTable.lastName,
+        lawFirmRef: claimsTable.lawFirmRef,
       })
       .from(payoutLines)
       .innerJoin(claimsTable, eq(claimsTable.id, payoutLines.claimId))
@@ -736,20 +741,39 @@ export class PayoutQueueService {
         and(
           eq(payoutLines.lawFirmId, firmId),
           eq(payoutLines.status, 'paid'),
-          gte(payoutLines.paidOn, from)
+          gte(payoutLines.paidOn, addDays(today, -CORRECTION_DAYS)),
+          day ? eq(payoutLines.paidOn, day) : undefined,
+          q
+            ? or(
+                sql`concat_ws(' ', ${claimsTable.firstName}, ${claimsTable.lastName}) ILIKE ${like}`,
+                ilike(claimsTable.lawFirmRef, like),
+                ilike(payoutLines.reference, like)
+              )
+            : undefined
         )
       )
       .orderBy(desc(payoutLines.paidOn), desc(payoutLines.paidAt))
-      .limit(100);
-    return rows.map(({ line, ...claim }) => ({
-      id: line.id,
-      clientName: nameOf(claim),
-      kind: line.kind as RecentTransfer['kind'],
-      part: line.part,
-      parts: line.parts,
-      amount: n(line.amount),
-      paidOn: line.paidOn as string,
-    }));
+      // All of a day: the entry that is wrong must be among them.
+      .limit(day ? 200 : CORRECTION_LIMIT);
+    return {
+      transfers: rows.map(({ line, lawFirmRef, ...claim }) => ({
+        id: line.id,
+        clientName: nameOf(claim),
+        aktenzeichen: lawFirmRef?.trim() || null,
+        kind: line.kind as RecordedTransfer['kind'],
+        route: line.route,
+        currency: line.currency,
+        part: line.part,
+        parts: line.parts,
+        amount: n(line.amount),
+        paidOn: line.paidOn as string,
+      })),
+      debits: day
+        ? (await recordedUsage(firmId, day)).other.filter(
+            (d) => d.paidOn === day
+          )
+        : [],
+    };
   }
 
   /**
@@ -920,7 +944,9 @@ export class PayoutQueueService {
 
   // ---------------- other debits ----------------
 
+  /** `id` from the page: the same entry sent twice is one debit. */
   static async addDebit(input: {
+    id?: string;
     firmId: string;
     paidOn: IsoDate;
     amount: number;
@@ -929,17 +955,42 @@ export class PayoutQueueService {
     ip?: string | null;
   }): Promise<void> {
     if (!(input.amount > 0)) throw new Error('Invalid amount');
-    const [row] = await db
-      .insert(lawFirmDebits)
-      .values({
-        lawFirmId: input.firmId,
-        paidOn: input.paidOn,
-        amount: input.amount.toFixed(2),
-        note: input.note?.trim() || null,
-        createdBy: input.actorId,
-      })
-      .returning();
-    await this.auditDebit('law_firm_debit_recorded', input, row);
+    if (!isRealDay(input.paidOn)) throw new Error('Invalid date');
+    await db.transaction(async (tx) => {
+      // A transfer saved at the same moment counts it, or is counted.
+      await lockDay(tx, input.firmId, input.paidOn);
+      const [row] = await tx
+        .insert(lawFirmDebits)
+        .values({
+          ...(input.id ? { id: input.id } : {}),
+          lawFirmId: input.firmId,
+          paidOn: input.paidOn,
+          amount: input.amount.toFixed(2),
+          note: input.note?.trim() || null,
+          createdBy: input.actorId,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (row) {
+        await this.auditDebit('law_firm_debit_recorded', input, row, tx);
+        return;
+      }
+      const [old] = await tx
+        .select()
+        .from(lawFirmDebits)
+        .where(eq(lawFirmDebits.id, input.id as string))
+        .limit(1);
+      // Corrected and sent again after an unclear answer: look first.
+      if (
+        old?.lawFirmId !== input.firmId ||
+        old.removedAt ||
+        old.paidOn !== input.paidOn ||
+        round2(n(old.amount)) !== round2(input.amount)
+      )
+        throw new PayoutQueueError(
+          'This debit has already been saved with other details. Refresh the page.'
+        );
+    });
   }
 
   static async removeDebit(input: {
@@ -966,9 +1017,10 @@ export class PayoutQueueService {
   private static async auditDebit(
     action: string,
     input: { firmId: string; actorId: string; ip?: string | null },
-    row: typeof lawFirmDebits.$inferSelect
+    row: typeof lawFirmDebits.$inferSelect,
+    tx: Pick<typeof db, 'insert'> = db
   ): Promise<void> {
-    await db.insert(auditLogs).values({
+    await tx.insert(auditLogs).values({
       userId: input.actorId,
       action,
       resource: 'law_firm',
@@ -1049,14 +1101,38 @@ export class PayoutQueueService {
     }
   }
 
+  private static async holdReason(releaseId: string): Promise<string> {
+    const [hold] = await db
+      .select({
+        kind: payoutReleaseHolds.kind,
+        firmReason: payoutReleaseHolds.firmReason,
+      })
+      .from(payoutReleaseHolds)
+      .where(
+        and(
+          eq(payoutReleaseHolds.releaseId, releaseId),
+          isNull(payoutReleaseHolds.liftedAt)
+        )
+      )
+      .limit(1);
+    return firmHoldReason(hold);
+  }
+
   /** "Mark paid" (brief §5): date defaults to today, editable. */
   static async markLinePaid(input: {
     firmId: string;
     lineId: string;
     paidOn?: string | null;
     /** What the firm saw and transferred; refused if the line changed. */
-    seen?: { amount: number; part: number; parts: number };
-    /** The day goes over the limit and the firm confirmed it did. */
+    seen?: SeenTransfer;
+    /** The new account as the person confirmed it. */
+    confirmedAccount?: string;
+    /** From the portal: checked again with the save. */
+    checkRight?: boolean;
+    /**
+     * Staff record what went out, whatever the day's limit says
+     * (bank-change.ts, markSent). Never from the portal.
+     */
     confirmOverrun?: boolean;
     /**
      * A manager records a transfer that had gone out before the hold
@@ -1069,13 +1145,13 @@ export class PayoutQueueService {
     line: PayoutLineRow;
     caseClosed: boolean;
     invoicePaid: boolean;
+    /** It was recorded before; nothing was written. */
+    repeated: boolean;
   }> {
     const paidOn = input.paidOn || todayIso();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) throw new Error('Invalid date');
-    if (paidOn > todayIso())
-      throw new Error('Invalid date: the transfer date is in the future');
-    const [line] = await db
-      .select()
+    assertSentDay(paidOn, null);
+    const [known] = await db
+      .select({ releaseId: payoutLines.payoutReleaseId })
       .from(payoutLines)
       .where(
         and(
@@ -1084,143 +1160,40 @@ export class PayoutQueueService {
         )
       )
       .limit(1);
-    if (!line) {
+    if (!known) {
       if (await lineWasReplaced(input.lineId)) {
         await this.reportRefused(input, paidOn);
         throw new PayoutQueueError(TRANSFER_CHANGED);
       }
       throw new Error('Line not found');
     }
-    if (line.status === 'paid') {
-      return { line, caseClosed: false, invoicePaid: false };
-    }
-    const [rel] = await db
-      .select({
-        signedAt: payoutReleases.signedAt,
-        heldAt: payoutReleases.heldAt,
-        claim: claimsTable,
-      })
-      .from(payoutReleases)
-      .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
-      .where(eq(payoutReleases.id, line.payoutReleaseId))
-      .limit(1);
-    // GPR, before the other checks: whatever else is wrong with the entry,
-    // the firm says that money left while it should not.
-    if (
-      !input.duringHold &&
-      rel &&
-      (rel.heldAt || rel.claim.payoutHoldAt) &&
-      readinessGated(rel.claim)
-    ) {
-      await this.reportRefused(input, paidOn);
-      throw new PayoutOnHoldError();
-    }
-    // v1.6 §2: an actual date from the signature through today (Berlin).
-    if (rel?.signedAt && paidOn < todayBerlin(rel.signedAt))
-      throw new PayoutQueueError(
-        'The transfer date is before the client signed the payment instruction. Enter the date you actually sent it.'
-      );
-    const changed = () => new PayoutQueueError(TRANSFER_CHANGED);
-    if (
-      input.seen &&
-      (round2(input.seen.amount) !== round2(n(line.amount)) ||
-        input.seen.part !== line.part ||
-        input.seen.parts !== line.parts)
-    )
-      throw changed();
-    const limit = dailyTransferLimitEur();
-    if (n(line.amount) > limit)
-      throw new PayoutQueueError(
-        'This amount is over the daily limit. Confirm the separate transfers first.'
-      );
-    if (line.part > 1) {
-      const earlier = await db
-        .select({ status: payoutLines.status })
-        .from(payoutLines)
-        .where(
-          and(
-            eq(payoutLines.payoutReleaseId, line.payoutReleaseId),
-            eq(payoutLines.kind, line.kind),
-            lt(payoutLines.part, line.part)
-          )
-        );
-      if (earlier.some((l) => l.status !== 'paid'))
-        throw new PayoutQueueError('Record the earlier part first.');
-    }
-    // v1.6 §5: two saves for the same firm and day are taken one after the
-    // other, so the capacity check and the save cannot both pass on the
-    // same free euros. The lock ends with the transaction.
-    const save = db.transaction(async (tx) => {
-      const state = await lockForTransfer(tx, line.payoutReleaseId);
-      if (state.held && !input.duringHold) throw new PayoutOnHoldError();
-      if (!state.signed) throw changed();
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext(${`payout-day:${input.firmId}:${paidOn}`}))`
-      );
-      const after = round2(
-        (await this.paidTodayEur(input.firmId, paidOn, tx)) + n(line.amount)
-      );
-      if (after > limit && !input.confirmOverrun)
-        throw new PayoutQueueError(
-          `This would bring ${paidOn} to EUR ${after.toFixed(2)}, over the daily limit. Check the date, or confirm that the transfer went out on that day.`,
-          'over_limit'
-        );
-      const [updated] = await tx
-        .update(payoutLines)
-        .set({
-          status: 'paid',
-          paidOn,
-          paidBy: input.actorId,
-          paidAt: new Date(),
-        })
-        .where(
-          and(
-            eq(payoutLines.id, line.id),
-            eq(payoutLines.status, 'open'),
-            // Not split again since it was read.
-            eq(payoutLines.amount, line.amount),
-            eq(payoutLines.part, line.part),
-            eq(payoutLines.parts, line.parts)
-          )
-        )
-        .returning();
-      return { after, updated };
-    });
-    const { after, updated } = await save.catch(async (error: unknown) => {
-      // Held at this very moment.
-      if (error instanceof PayoutOnHoldError)
+    const { line, repeated } = await saveTransfer({
+      ...input,
+      paidOn,
+      releaseId: known.releaseId,
+    }).catch(async (error: unknown) => {
+      if (error instanceof PayoutOnHoldError) {
+        await this.reportRefused(input, paidOn);
+        throw new PayoutOnHoldError(await this.holdReason(known.releaseId));
+      }
+      // From the portal only: staff record over the limit on purpose.
+      if (
+        input.checkRight &&
+        error instanceof PayoutQueueError &&
+        error.code === 'over_limit'
+      )
+        await reportOverLimit(input, paidOn, error.overBy);
+      // Replaced at this very moment.
+      if (
+        error instanceof PayoutQueueError &&
+        error.message === TRANSFER_CHANGED &&
+        (await lineWasReplaced(input.lineId))
+      )
         await this.reportRefused(input, paidOn);
       throw error;
     });
-    if (!updated) {
-      const [fresh] = await db
-        .select()
-        .from(payoutLines)
-        .where(eq(payoutLines.id, line.id));
-      if (!fresh && (await lineWasReplaced(line.id)))
-        await this.reportRefused(input, paidOn);
-      if (fresh?.status !== 'paid') throw changed();
-      return { line: fresh, caseClosed: false, invoicePaid: false };
-    }
-
-    await db.insert(auditLogs).values({
-      userId: input.actorId,
-      action: 'payout_line_paid',
-      resource: 'claim',
-      resourceId: line.claimId,
-      details: {
-        lineId: line.id,
-        kind: line.kind,
-        amount: line.amount,
-        recipient: line.recipient,
-        reference: line.reference,
-        part: line.part,
-        parts: line.parts,
-        paidOn,
-        ...(after > limit ? { overLimit: after } : {}),
-      },
-      ipAddress: input.ip ?? null,
-    });
+    if (repeated)
+      return { line, caseClosed: false, invoicePaid: false, repeated };
 
     // The hold is over and the firm records it again: its report is settled.
     if (!input.duringHold) {
@@ -1337,7 +1310,7 @@ export class PayoutQueueService {
         details: { lastLineId: line.id, paidOn },
       });
     }
-    return { line: updated, caseClosed, invoicePaid };
+    return { line, caseClosed, invoicePaid, repeated: false };
   }
 
   /**
@@ -1356,8 +1329,7 @@ export class PayoutQueueService {
   }): Promise<void> {
     const reason = input.reason.trim();
     if (!reason) throw new Error('Invalid reason: say what happened');
-    if (input.paidOn && input.paidOn > todayIso())
-      throw new Error('Invalid date: the transfer date is in the future');
+    if (input.paidOn) assertSentDay(input.paidOn, null);
     const [line] = await db
       .select()
       .from(payoutLines)
@@ -1371,6 +1343,8 @@ export class PayoutQueueService {
     if (!line) throw new Error('Line not found');
     if (line.status !== 'paid')
       throw new PayoutQueueError('This transfer is not marked as paid.');
+    // Sent twice: done already.
+    if (input.paidOn === line.paidOn) return;
     if (!input.paidOn) {
       const later = await db
         .select({ status: payoutLines.status })
@@ -1425,29 +1399,48 @@ export class PayoutQueueService {
         return;
       }
     }
-    await db
-      .update(payoutLines)
-      .set(
-        input.paidOn
-          ? { paidOn: input.paidOn }
-          : { status: 'open', paidOn: null, paidBy: null, paidAt: null }
-      )
-      .where(eq(payoutLines.id, line.id));
-    await db.insert(auditLogs).values({
-      userId: input.actorId,
-      action: 'payout_line_corrected',
-      resource: 'claim',
-      resourceId: line.claimId,
-      details: {
-        lineId: line.id,
-        kind: line.kind,
-        part: line.part,
-        amount: line.amount,
-        before: line.paidOn,
-        after: input.paidOn,
-        reason,
-      },
-      ipAddress: input.ip ?? null,
+    await db.transaction(async (tx) => {
+      const state = await lockForTransfer(tx, line.payoutReleaseId);
+      const [now] = await tx
+        .select()
+        .from(payoutLines)
+        .where(eq(payoutLines.id, line.id))
+        .for('update');
+      if (now?.status !== 'paid' || now.paidOn !== line.paidOn)
+        throw new PayoutQueueError(TRANSFER_CHANGED);
+      if (input.paidOn) {
+        assertSentDay(input.paidOn, signedDayFor(line.kind, state));
+        // As for a new entry: the bank cannot have gone over the limit.
+        await takeCapacity(tx, {
+          firmId: input.firmId,
+          day: input.paidOn,
+          amount: n(line.amount),
+        });
+      }
+      await tx
+        .update(payoutLines)
+        .set(
+          input.paidOn
+            ? { paidOn: input.paidOn }
+            : { status: 'open', paidOn: null, paidBy: null, paidAt: null }
+        )
+        .where(eq(payoutLines.id, line.id));
+      await tx.insert(auditLogs).values({
+        userId: input.actorId,
+        action: 'payout_line_corrected',
+        resource: 'claim',
+        resourceId: line.claimId,
+        details: {
+          lineId: line.id,
+          kind: line.kind,
+          part: line.part,
+          amount: line.amount,
+          before: line.paidOn,
+          after: input.paidOn,
+          reason,
+        },
+        ipAddress: input.ip ?? null,
+      });
     });
     // v1.6 §3: a summary that shows the wrong transfer is withdrawn at
     // once; with a corrected date a new version replaces it.
@@ -1579,6 +1572,8 @@ export class PayoutQueueService {
     /** The payout the documents belong to; a case can have several. */
     releaseId?: string | null;
     kind: 'ze' | 'bescheid';
+    /** Read in the page, or saved as a file. Both are logged. */
+    mode?: 'view' | 'download';
     actorId: string;
     ip?: string | null;
   }): Promise<{ url: string; fileName: string } | null> {
@@ -1682,17 +1677,19 @@ export class PayoutQueueService {
       }
     }
     if (!key) return null;
-    const url = await getPresignedUrl(key, DOWNLOAD_TTL_SECONDS);
+    const view = input.mode === 'view';
+    const url = await getPresignedUrl(
+      key,
+      DOWNLOAD_TTL_SECONDS,
+      view ? undefined : fileName
+    );
     if (!url) return null;
     await db.insert(auditLogs).values({
       userId: input.actorId,
-      action:
-        input.kind === 'ze'
-          ? 'law_firm_ze_download'
-          : 'law_firm_bescheid_download',
+      action: `law_firm_${input.kind}_${view ? 'view' : 'download'}`,
       resource: 'claim',
       resourceId: input.claimId,
-      details: { fileName },
+      details: { fileName, releaseId: input.releaseId ?? null },
       ipAddress: input.ip ?? null,
     });
     return { url, fileName };

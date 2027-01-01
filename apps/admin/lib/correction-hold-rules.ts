@@ -35,7 +35,11 @@ export function holdStatus(state: CorrectionHoldState): {
   return {
     tone: 'warn',
     text: 'On hold: the law firm cannot download or post',
-    next: state.resumeBlock ?? 'Everything is ready. Resume the submission.',
+    next:
+      // Never downloaded, but a posting date is on the claim.
+      h.filingState === 'released' && state.allowed.answer
+        ? `${state.resumeBlock ?? ''} If nothing was posted, record that under “Record the law firm’s answer”.`.trim()
+        : (state.resumeBlock ?? 'Everything is ready. Resume the submission.'),
   };
 }
 
@@ -79,6 +83,7 @@ export function holdLines(
 function answerText(h: CorrectionHold): string {
   if (h.firmAnswer === 'posted')
     return `posted${h.postedVersion ? `, version ${h.postedVersion}` : ''}`;
+  if (h.filingState === 'released') return 'not posted, it never had a pack';
   return h.copiesSetAside
     ? 'not posted, copies set aside'
     : 'not posted, copies not set aside yet';

@@ -54,8 +54,14 @@ const READS: RegExp[] = [
   `/api/account/(?:case|updates|documents)`,
   // "Sign again"; its service finds requests of the viewed claim only.
   `/api/account/signing/${ID}`,
+  // The Kontenklärung, and what became of earlier ones; likewise.
+  `/api/account/clarification/(?:${ID}|results)`,
+  // The V0800 questionnaire; likewise.
+  `/api/account/child-raising/${ID}`,
   // The forms and the guide are PDFs, see APPLICATION_PDF.
   `/api/account/originals/(${ID})(?:/forms|/guide)?`,
+  `/api/account/other-refunds/(${ID})`,
+  `/api/account/friend-referral`,
   `/api/account/payout`,
   `/api/account/payout/decision/${ID}/document`,
   `${RELEASE}/(?:options|ze|transfer-receipt|documents)`,

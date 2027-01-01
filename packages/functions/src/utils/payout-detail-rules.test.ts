@@ -53,7 +53,7 @@ describe('SummitFX list already downloaded', () => {
       expect.stringContaining('current account'),
     ]);
     expect(warn(null, '2027-01-04')).toEqual([
-      expect.stringMatching(/2027-01-04.*replaced account \(version 1\)/),
+      expect.stringMatching(/replaced account \(version 1\).*2027-01-04/),
     ]);
   });
 });
