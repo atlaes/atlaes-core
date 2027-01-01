@@ -441,7 +441,7 @@ function Release({ view, r, busy, send }: StepParts) {
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {view.allowed.prepare && <Preview view={view} />}
-        {view.allowed.decide && (
+        {view.allowed.release && (
           <Button
             size="sm"
             variant="primary"

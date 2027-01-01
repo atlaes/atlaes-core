@@ -81,7 +81,11 @@ export async function holdBackFromFirm(
         ?.firstDownloadedAt ??
       null)
     : null;
-  const stays = !!had || (!!why.keepInPortal && !!claim.lawFirmReleasedAt);
+  // Held for a correction already: it goes back with "Resume submission".
+  const stays =
+    !!had ||
+    (!!claim.lawFirmReleasedAt &&
+      (!!why.keepInPortal || !!(await openCorrectionHold(claimId, tx))));
   const since = claim.lawFirmStoppedAt ?? now;
   await tx
     .update(claimsTable)

@@ -11,8 +11,8 @@
  *   settle  the application was posted: a manager records what was done
  *
  * The approval, the daily run and a cleared hold on filing never end it;
- * only `resume` does, or a change of the route after the firm confirmed that
- * it did not post. A case stopped for another reason after the download has
+ * only `resume` does, or a change of the route: after the firm confirmed that
+ * it did not post, or when it never downloaded a pack. A case stopped for another reason after the download has
  * the same hold (cause `stopped`, opened by firm-stop.ts), but the firm can
  * record a posting itself. It clears nothing but itself. A posted application
  * keeps its pack, its date and the DRV clock. Payouts and money are not
@@ -445,9 +445,10 @@ export class CorrectionHoldsService {
   }
 
   /**
-   * Staff ask the client for a correction of a case whose pack the firm
-   * has: held, instead of vanishing from its portal. False when there is no
-   * such pack; the case is then taken back as before.
+   * Staff ask the client for a correction of a released case, downloaded or
+   * not: held in the firm's portal with its release date, instead of
+   * vanishing from it. False when there is nothing to hold: another service,
+   * not released, or held already.
    */
   static async holdForClientCorrection(
     claimId: string,
@@ -464,8 +465,6 @@ export class CorrectionHoldsService {
         resolveCaseType(claim) !== 'drv_refund' ||
         !holdable(claim) ||
         claim.lawFirmSubmittedAt ||
-        (!claim.lawFirmDownloadedAt &&
-          !(await PackVersionsService.lastDownloaded(tx, claimId))) ||
         (await openCorrectionHold(claimId, tx))
       )
         return null;

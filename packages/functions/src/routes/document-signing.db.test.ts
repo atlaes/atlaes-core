@@ -462,14 +462,17 @@ describe('a signed document changes', () => {
   });
 
   it('the client signs it once; the other documents keep their day', async () => {
-    const id = await makeClaim({ lawFirmReleasedAt: new Date() });
+    const lawFirmReleasedAt = new Date();
+    const id = await makeClaim({ lawFirmReleasedAt });
     await move(id);
     const requestId = await asked(id);
     expect(correctionMail).toHaveBeenCalledTimes(1);
     expect(correctionMail.mock.calls[0][1]).toMatchObject({ signOnly: true });
     expect(await claimOf(id)).toMatchObject({
       reviewStatus: 'changes_requested',
-      lawFirmReleasedAt: null,
+      // Held in the firm's portal, with its release date.
+      lawFirmReleasedAt,
+      lawFirmStoppedAt: expect.any(Date),
     });
     expect(await statusOf(id)).toMatchObject({ a1310: 'waiting' });
     expect((await signatureTasks(id))[0].detail).toContain('with the client');
@@ -500,10 +503,10 @@ describe('a signed document changes', () => {
     expect(stored.has(a1310[1].shownS3Key!)).toBe(true);
     expect(stored.has(a1310[1].signedS3Key!)).toBe(true);
 
-    // Back in the check by a person, nothing released by itself.
+    // Back in the check by a person, the hold is not ended by itself.
     expect(await claimOf(id)).toMatchObject({
       reviewStatus: 'pending',
-      lawFirmReleasedAt: null,
+      lawFirmStoppedAt: expect.any(Date),
     });
     expect((await requestOf(requestId)).state).toBe('received');
     expect((await signatureTasks(id))[0].status).toBe('done');

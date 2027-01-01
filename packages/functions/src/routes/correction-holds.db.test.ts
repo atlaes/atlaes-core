@@ -410,15 +410,16 @@ describe('what does not end it', () => {
     expect((await firm(id, '/package')).status).toBe(400);
   });
 
-  it('another handling route is refused', async () => {
+  it('another handling route is refused once the firm has a pack', async () => {
     const id = await makeClaim();
+    await download(id);
     await hold(id);
     await expect(
       ClaimsApplicationService.setHandlingRoute(id, managerId, {
         handlingRoute: 'direct',
         note: 'x',
       } as never)
-    ).rejects.toThrow(/on hold for a correction/);
+    ).rejects.toThrow(/Record its answer/);
   });
 });
 
@@ -920,15 +921,111 @@ describe('a correction asked from the client', () => {
     expect((await admin(id)).body.correctionHold.open).not.toBeNull();
   });
 
-  it('before the download: taken back as before', async () => {
+  const askBeforeDownload = async () => {
     const id = await makeClaim();
     vi.spyOn(mail, 'sendClaimCorrectionRequestEmail').mockResolvedValue(true);
-    await ClaimReviewService.requestCorrection(id, managerId, {
+    const asked = await ClaimReviewService.requestCorrection(id, managerId, {
       message: 'Please send the passport again.',
     });
-    expect((await claimOf(id)).lawFirmReleasedAt).toBeNull();
-    expect((await admin(id)).body.correctionHold.open).toBeNull();
+    expect(asked.withdrawn).toBe(true);
+    return id;
+  };
+  const openHold = async (id: string) =>
+    (await admin(id)).body.correctionHold.open;
+
+  it('the internal e-mail says what the firm can do', async () => {
+    const text = () => {
+      const m = firmMails().at(-1)![0];
+      return [m.summary, ...m.detailLines].join(' ');
+    };
+    const id = await askBeforeDownload();
+    expect(text()).toMatch(/had not downloaded a pack/);
+    expect(text()).toMatch(/neither download a pack nor record a posting/);
+    expect(text()).not.toMatch(/can still record|earlier pack/);
+
+    const had = await makeClaim();
+    await download(had);
+    await hold(had);
+    expect(text()).toMatch(/downloaded the earlier pack on/);
+    expect(text()).toMatch(/cannot record a posting until/);
   });
+
+  it('before the download: held as well, and resumed with its first release date', async () => {
+    const id = await askBeforeDownload();
+    const { lawFirmReleasedAt } = await claimOf(id);
+    expect(lawFirmReleasedAt).toEqual(new Date('2026-08-20T10:00:00Z'));
+    const { open } = (await admin(id)).body.correctionHold;
+    expect(open).toMatchObject({
+      cause: 'correction',
+      filingState: 'released',
+      downloadedVersion: null,
+    });
+    expect((await firm(id)).body.claim).toMatchObject({ dataCheck: true });
+    expect((await firm(id, '/package')).status).toBe(400);
+    expect((await post(id)).status).toBe(400);
+    // The firm has no copy, so there is nothing to ask it.
+    expect(await openTasks(id)).not.toContain(
+      'Ask the law firm whether it posted the pack'
+    );
+
+    await ClaimReviewService.closeCorrection(id, managerId);
+    await approve(id);
+    const r = await admin(id, '/resume', { holdId: open.id });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await claimOf(id)).toMatchObject({
+      lawFirmReleasedAt,
+      lawFirmStoppedAt: null,
+    });
+    await download(id);
+  });
+
+  it('asked twice: one hold', async () => {
+    const id = await askBeforeDownload();
+    const { id: first } = await openHold(id);
+    await ClaimReviewService.requestCorrection(id, managerId, {
+      message: 'The A1002 as well, please.',
+    });
+    expect((await openHold(id)).id).toBe(first);
+    expect((await admin(id)).body.correctionHold.history).toEqual([]);
+  });
+
+  it.each(['eligible later', 'closed and opened again'])(
+    'held before the download, then %s: still held, and it can be resumed',
+    async (what) => {
+      const id = await askBeforeDownload();
+      const actor = { id: managerId, role: 'manager' } as never;
+      if (what === 'eligible later') {
+        await EligibilityDecisionsService.decide(
+          id,
+          {
+            outcome: 'eligible_later',
+            reason: 'x',
+            earliestFilingDate: addDaysIso(todayBerlin(), 30),
+          },
+          actor
+        );
+        await patch(id, { fileFrom: null });
+      } else {
+        await EligibilityDecisionsService.decide(
+          id,
+          { outcome: 'closed_ineligible', reason: 'x', confirmed: true },
+          actor
+        );
+        await EligibilityDecisionsService.reopen(
+          id,
+          { reason: 'x', nextAction: 'Check again' },
+          actor
+        );
+      }
+      const open = await openHold(id);
+      expect(open).not.toBeNull();
+      expect((await claimOf(id)).lawFirmReleasedAt).not.toBeNull();
+      await ClaimReviewService.closeCorrection(id, managerId);
+      await approve(id);
+      const r = await admin(id, '/resume', { holdId: open.id });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    }
+  );
 });
 
 describe('stopped for another reason after the download', () => {
@@ -1065,6 +1162,72 @@ describe('to direct filing', () => {
     await LawFirmService.resetSubmissionPack(id, managerId, 'x');
     await expect(toDirect(id)).rejects.toThrow(/Record its answer/);
     expect((await firm(id)).body.claim).toMatchObject({ dataCheck: true });
+  });
+
+  const askForCorrection = async (id: string) => {
+    vi.spyOn(mail, 'sendClaimCorrectionRequestEmail').mockResolvedValue(true);
+    await ClaimReviewService.requestCorrection(id, managerId, {
+      message: 'Please send the passport again.',
+    });
+  };
+
+  it.each(['asked from the client', 'set by staff'])(
+    'held without a download (%s): changed, and out of the portal',
+    async (how) => {
+      const id = await makeClaim();
+      if (how === 'set by staff') await hold(id);
+      else await askForCorrection(id);
+      await toDirect(id);
+      expect(await claimOf(id)).toMatchObject({
+        handlingRoute: 'direct',
+        lawFirmId: null,
+        lawFirmReleasedAt: null,
+        lawFirmStoppedAt: null,
+        submissionPackS3Key: null,
+      });
+      const { open, history } = (await admin(id)).body.correctionHold;
+      expect(open).toBeNull();
+      expect(history).toHaveLength(1);
+      expect(history[0].endKind).toBe('route_changed');
+      for (const r of [
+        await firm(id),
+        await firm(id, '/package'),
+        await post(id),
+        await saveAz(id, 'AZ-2'),
+      ])
+        expect(r.status).toBe(404);
+      expect((await claimOf(id)).lawFirmSubmittedAt).toBeNull();
+      expect(await rowsOf(id)).toEqual([]);
+    }
+  );
+
+  it('held after the download: refused until the firm answered', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await askForCorrection(id);
+    await expect(toDirect(id)).rejects.toThrow(/Record its answer/);
+    // Also when the pack was downloaded before an earlier hold ended.
+    const { open } = (await admin(id)).body.correctionHold;
+    await admin(id, '/answer', { holdId: open.id, ...notPosted });
+    await ClaimReviewService.closeCorrection(id, managerId);
+    await approve(id);
+    await admin(id, '/resume', { holdId: open.id });
+    await hold(id);
+    await expect(toDirect(id)).rejects.toThrow(/Record its answer/);
+    expect(await claimOf(id)).toMatchObject({
+      handlingRoute: 'law_firm',
+      lawFirmStoppedAt: expect.any(Date),
+    });
+  });
+
+  it('held without a download, but with a posting date: refused', async () => {
+    const id = await makeClaim();
+    await hold(id);
+    await db
+      .update(claimCase)
+      .set({ submissionDate: '2026-09-10' })
+      .where(eq(claimCase.id, id));
+    await expect(toDirect(id)).rejects.toThrow(/end that hold first/);
   });
 
   it('no download: changed at once', async () => {

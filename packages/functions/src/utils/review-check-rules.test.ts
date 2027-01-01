@@ -4,8 +4,10 @@ import {
   a1002AgeText,
   checkHint,
   checksOpen,
+  correctionStop,
   releaseButton,
   releaseResultText,
+  takenBackText,
 } from '../../../../apps/admin/lib/review-check-rules';
 
 const day = (iso: string | null) => `[${iso}]`;
@@ -117,6 +119,31 @@ describe('release button', () => {
     expect(
       releaseResultText({ ...r, released: true, alreadyReleased: true }, day)
     ).toMatch(/Nothing was changed/);
+  });
+});
+
+describe('a correction with the client', () => {
+  const s = (releasedByPerson: boolean, ...receivedAt: (string | null)[]) => ({
+    releasedByPerson,
+    corrections: receivedAt.map((r) => ({ receivedAt: r })),
+  });
+
+  it('stops “Approve” for GPR until every answer is back', () => {
+    expect(correctionStop(s(true, null))).toMatch(/still with the client/);
+    expect(correctionStop(s(true, '2026-12-30', null))).not.toBeNull();
+    expect(correctionStop(s(true, '2026-12-30'))).toBeNull();
+    expect(correctionStop(s(true))).toBeNull();
+    expect(correctionStop(s(false, null))).toBeNull();
+  });
+
+  it('says what the firm sees after it was asked', () => {
+    const review = (releasedByPerson: boolean, stoppedAt: string | null) =>
+      ({ releasedByPerson, release: { stoppedAt } }) as never;
+    expect(takenBackText(review(true, '2026-12-30'))).toMatch(
+      /stays in the firm’s portal/
+    );
+    expect(takenBackText(review(true, null))).toMatch(/taken out/);
+    expect(takenBackText(review(false, null))).toMatch(/taken out/);
   });
 });
 

@@ -53,7 +53,13 @@ export interface RefilingView {
     closes: { decisionDate: string | null; filedOn: string | null }[];
   } | null;
   releaseEnabled: boolean;
-  allowed: { contact: boolean; prepare: boolean; decide: boolean };
+  allowed: {
+    contact: boolean;
+    prepare: boolean;
+    /** As a first release; the other steps with the firm need `decide`. */
+    release: boolean;
+    decide: boolean;
+  };
 }
 
 const base = (claimId: string) => `/admin/refilings/claims/${claimId}`;

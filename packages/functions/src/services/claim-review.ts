@@ -64,13 +64,13 @@ import {
   recordApproval,
   type A1002View,
 } from './claim-checks';
-import { waitsForFirm } from './correction-hold-state';
 import { postedByDate } from './document-signing/pack-current';
 import { gprGateOf, releasedByPersonOnly, withFirm } from './firm-release';
 import { watchReleases } from './a1002-watch';
 import { closeReleaseTaskUnlessReady } from './staff-tasks/release-ready';
 import {
   cleanChecklist,
+  CORRECTION_WITH_CLIENT,
   DOCUMENT_ROLE_LABELS,
   fileFromConfirmDue,
   futureFileFrom,
@@ -87,7 +87,9 @@ import {
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
 import { packByHand, withSurvivorPack } from './survivor-pack';
+import { StaffTaskError } from './staff-tasks';
 import { StaffTaskSources } from './staff-tasks/sources';
+import { FILING_DATE_DECIDED, filingDateDecided } from './filing-date-lock';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import {
   hasUncheckedChange,
@@ -119,10 +121,12 @@ const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const OPEN_STATUSES = ['submitted', 'processing'];
 
 /**
- * A hold blocks the filing of a GPR claim: any submission hold, or one for a
- * correction at the law firm. Read now; the release gate asks the same two.
+ * A GPR claim could not be released on its filing date as it stands: any
+ * block of the release gate but the date itself. Asked for that date, so an
+ * A1002 that is too old by then counts, too. Read now. Never for another
+ * service.
  */
-async function filingHeld(claimId: string): Promise<boolean> {
+async function notReadyToFile(claimId: string): Promise<boolean> {
   const [row] = await db
     .select()
     .from(claimsTable)
@@ -130,7 +134,7 @@ async function filingHeld(claimId: string): Promise<boolean> {
   return (
     !!row &&
     releasedByPersonOnly(row) &&
-    (!!row.submissionHold || (await waitsForFirm(claimId)))
+    !!(await gprGateOf(row, new Date(`${row.fileFrom}T12:00:00Z`))).block
   );
 }
 
@@ -203,6 +207,8 @@ export interface ReviewState {
   releasedByPerson: boolean;
   note: string | null;
   fileFrom: string | null;
+  /** After “Eligible later”: only a manager sets, changes or clears it. */
+  fileFromDecided: boolean;
   fileFromConfirmSentAt: Date | null;
   /** The e-mail that still follows before that date. */
   fileFromMail: FileFromMail;
@@ -345,6 +351,7 @@ export class ClaimReviewService {
       releasedByPerson: byPerson,
       note: row.reviewNote ?? null,
       fileFrom: row.fileFrom ?? null,
+      fileFromDecided: await filingDateDecided(row),
       fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
       fileFromMail: await fileFromMail(row),
       correction: corrections[0] ?? null,
@@ -538,10 +545,11 @@ export class ClaimReviewService {
   }
 
   /**
-   * Ops approve the claim. A correction task still open is closed. Refused
-   * while a point of the checklist is open: for GPR the answers saved for
-   * the current files count, not what the call says; others send their
-   * ticks. GPR then waits for a person to release it; other claims go to
+   * Ops approve the claim. Corrections that came back are accepted with it.
+   * GPR: refused while one is still with the client; for others it is
+   * closed. Refused while a point of the checklist is open: for GPR the
+   * answers saved for the current files count, not what the call says;
+   * others send their ticks. GPR then waits for a person to release it; other claims go to
    * the firm now, or on their filing date (daily cron).
    */
   static async approve(
@@ -601,6 +609,13 @@ export class ClaimReviewService {
       }
       if (await hasUncheckedChange(claimId, tx))
         throw new Error(`Invalid review: ${IDENTITY_CHANGE_UNCHECKED}`);
+      if (
+        gpr &&
+        (await activeRequests(claimId, tx)).some(
+          (r) => r.kind === 'correction' && r.state === 'open'
+        )
+      )
+        throw new Error(`Invalid review: ${CORRECTION_WITH_CLIENT}`);
       const checked = gpr ? await mustBeChecked(tx, locked) : ticks;
       await tx
         .update(claimsTable)
@@ -668,8 +683,9 @@ export class ClaimReviewService {
    * Ops ask the client for one or more corrections. The client gets one
    * e-mail and, per correction, a task in their account; with
    * `documentRole` the upload replaces that claim document, unless only a
-   * `part` of it was asked for. A case already with the firm (not yet sent
-   * by it) is taken back and its pack discarded.
+   * `part` of it was asked for. The pack of a case already with the firm
+   * (not yet sent by it) is discarded. GPR: the case is held in the portal;
+   * others are taken out of it.
    *
    * Asked again for the same document, the request that is there goes into
    * its next round, so links in earlier e-mails keep working. A claim of
@@ -844,7 +860,7 @@ export class ClaimReviewService {
     claimId: string,
     adminUserId: string
   ): Promise<boolean> {
-    // A pack the firm has cannot be called back: held in its portal instead.
+    // GPR: held in the firm's portal, whether it has the pack or not.
     const { CorrectionHoldsService } = await import('./correction-holds');
     if (
       await CorrectionHoldsService.holdForClientCorrection(claimId, adminUserId)
@@ -1074,11 +1090,15 @@ export class ClaimReviewService {
 
   // ------------------------------------------------------ filing date
 
-  /** Ops set or clear the earliest filing date. */
+  /**
+   * Ops set or clear the earliest filing date. After "Eligible later" only
+   * who has `claims.decide` does, also while the date is empty.
+   */
   static async setFileFrom(
     claimId: string,
     adminUserId: string,
-    fileFrom: string | null
+    fileFrom: string | null,
+    opts: { mayChangeDecided?: boolean } = {}
   ): Promise<{ released: boolean; block: ReleaseBlock | null }> {
     const row = await this.row(claimId);
     if (fileFrom !== null && !/^\d{4}-\d{2}-\d{2}$/.test(fileFrom)) {
@@ -1096,6 +1116,18 @@ export class ClaimReviewService {
     }
     const now = new Date();
     await db.transaction(async (tx: any) => {
+      // Locked: a decision at the same moment is seen here or comes after.
+      const [locked]: ClaimRow[] = await tx
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (
+        !opts.mayChangeDecided &&
+        fileFrom !== locked.fileFrom &&
+        (await filingDateDecided(locked, tx))
+      )
+        throw new StaffTaskError(FILING_DATE_DECIDED, 403, 'role_forbidden');
       await tx
         .update(claimsTable)
         .set({
@@ -1420,8 +1452,8 @@ export class ClaimReviewService {
       if (releasedByPersonOnly(row) && (await postedByDate([row.id])).size)
         continue;
       // Not marked as sent: once the withdrawal is recorded as not effective
-      // and the hold is lifted, it goes out if the date is still ahead.
-      if ((await updatesHeld(row.id)) || (await filingHeld(row.id))) {
+      // and nothing blocks the filing, it goes out if the date is still ahead.
+      if ((await updatesHeld(row.id)) || (await notReadyToFile(row.id))) {
         await noteFilingDateNotTold(row, today);
         continue;
       }

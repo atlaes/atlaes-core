@@ -43,6 +43,7 @@ import { clientRequests } from '../drizzle/schema/client-requests';
 import { activeRequests } from './client-requests';
 import { ClientUpdatesService, preparingNoteFor } from './client-updates';
 import { ClaimReviewService } from './claim-review';
+import { CorrectionHoldsService } from './correction-holds';
 import { releaseByPerson } from './firm-release';
 import { reviewChecklistFor } from './claim-review-rules';
 import {
@@ -797,16 +798,16 @@ describe('ATLAES check before the law firm', () => {
     expect(state.approvedBy).toBe(admin.email);
   });
 
-  it('a correction after release takes the case back; the re-release keeps one T1', async () => {
+  it('a correction after release holds the case; resuming keeps the date and one T1', async () => {
     const { claimId, admin } = await submittedDrv();
     await checkApproveRelease(claimId, admin.id);
     await db
       .update(claimsTable)
       .set({
-        // Downloaded already: held instead (correction-holds.db.test.ts).
         lawFirmDownloadedAt: null,
       })
       .where(eq(claimsTable.id, claimId));
+    const { lawFirmReleasedAt } = await row(claimId);
 
     const { withdrawn } = await ClaimReviewService.requestCorrection(
       claimId,
@@ -815,17 +816,22 @@ describe('ATLAES check before the law firm', () => {
     );
     expect(withdrawn).toBe(true);
     let r = await row(claimId);
-    expect(r.lawFirmReleasedAt).toBeNull();
+    expect(r.lawFirmReleasedAt).toEqual(lawFirmReleasedAt);
+    expect(r.lawFirmStoppedAt).not.toBeNull();
     expect(r.submissionPackS3Key).toBeNull();
     expect(r.lawFirmDownloadedAt).toBeNull();
-    expect(r.lawFirmCaseState).toBe('new');
-    expect(await audits(claimId, 'law_firm_case_withdrawn')).toHaveLength(1);
+    expect(await audits(claimId, 'law_firm_case_stopped')).toHaveLength(1);
 
     await ClaimReviewService.closeCorrection(claimId, admin.id);
     expect((await row(claimId)).reviewStatus).toBe('pending');
-    await checkApproveRelease(claimId, admin.id);
+    await passChecks(claimId, admin.id);
+    await ClaimReviewService.approve(claimId, admin.id);
+    const staff = { id: admin.id, role: 'case_manager' } as const;
+    const { open } = await CorrectionHoldsService.state(claimId, staff);
+    await CorrectionHoldsService.resume(claimId, { holdId: open!.id }, staff);
     r = await row(claimId);
-    expect(r.lawFirmReleasedAt).not.toBeNull();
+    expect(r.lawFirmReleasedAt).toEqual(lawFirmReleasedAt);
+    expect(r.lawFirmStoppedAt).toBeNull();
     expect(await handoffTasks(claimId)).toHaveLength(1);
   });
 

@@ -13,7 +13,7 @@ vi.mock('./email', async (original) => ({
 }));
 
 import { db } from '../utils/db';
-import { auditLogs, users } from '../drizzle/schema/shared';
+import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import {
   CLAIM_SUBMISSION_HOLDS,
   claimsTable,
@@ -28,6 +28,8 @@ import { ClaimReviewService } from './claim-review';
 import { ContractWithdrawalService } from './contract-withdrawal';
 import { releaseByPerson } from './firm-release';
 import { LawFirmService } from './law-firm';
+import { identityWindows } from '../drizzle/schema/identity-windows';
+import { addClaimFile, dateA1002 } from '../test/review-checks';
 import { addDaysIso, todayBerlin } from './payout-flow/deadlines';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -45,8 +47,14 @@ async function user(name: string) {
   userIds.push(u.id);
   return { id: u.id as string, email };
 }
-/** Approved and not released, without the newer order flow. */
-async function claim(set: Partial<typeof claimsTable.$inferInsert> = {}) {
+/**
+ * Approved and not released, without the newer order flow. A GPR claim has
+ * all that the release asks for, except what the arguments take away.
+ */
+async function claim(
+  set: Partial<typeof claimsTable.$inferInsert> = {},
+  a1002: { certifiedOn: string | null } = { certifiedOn: todayBerlin() }
+) {
   const owner = await user(`c${claimIds.length}`);
   const [c] = await db
     .insert(claimsTable)
@@ -58,6 +66,21 @@ async function claim(set: Partial<typeof claimsTable.$inferInsert> = {}) {
       handlingRoute: 'law_firm',
       firstName: 'Ana',
       lastName: 'Specimen',
+      dateOfBirth: '1990-03-12',
+      nationality: 'IN',
+      passportNumber: 'X0000000',
+      placeOfBirth: 'Pune',
+      currentAddressLine1: '1 Example Road',
+      currentCity: 'Pune',
+      currentPostalCode: '411001',
+      currentCountry: 'IN',
+      germanStreet: 'Musterstraße 1',
+      germanPostalCode: '10115',
+      germanCity: 'Berlin',
+      moveOutDate: '2023-01-31',
+      vsnr: '65120390S512',
+      sex: 'female',
+      germanContributionMonths: 38,
       reviewStatus: 'approved',
       submittedAt: new Date(Date.now() - 90 * 86_400_000),
       fileFrom: inDays(30),
@@ -65,6 +88,12 @@ async function claim(set: Partial<typeof claimsTable.$inferInsert> = {}) {
     })
     .returning();
   claimIds.push(c.id);
+  if (c.caseType === 'drv_refund') {
+    await addClaimFile(c.id, 'passport');
+    await addClaimFile(c.id, 'certified_id_form');
+    if (a1002.certifiedOn)
+      await dateA1002(c.id, new Date(`${a1002.certifiedOn}T12:00:00Z`));
+  }
   return { id: c.id as string, owner };
 }
 const row = async (id: string) =>
@@ -97,6 +126,7 @@ afterAll(async () => {
     .delete(contractWithdrawals)
     .where(inArray(contractWithdrawals.claimId, claimIds));
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
+  await db.delete(documents).where(inArray(documents.userId, userIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
   await db.delete(users).where(inArray(users.id, userIds));
 });
@@ -162,6 +192,37 @@ it('waits for every kind of hold that blocks the filing', async () => {
   await ClaimReviewService.runDaily();
   for (const c of [...held, correction])
     expect(mailsTo(c.owner.email)).toHaveLength(1);
+});
+
+it('waits for everything else that would stop the release on the date', async () => {
+  const noPackData = await claim({ vsnr: null, sex: null });
+  const noDate = await claim({}, { certifiedOn: null });
+  // Still good today, too old on the filing date.
+  const tooOldThen = await claim(
+    {},
+    { certifiedOn: addDaysIso(todayBerlin(), -75) }
+  );
+  const reported = await claim();
+  await db.insert(identityWindows).values({
+    claimId: reported.id,
+    waited: false,
+    answeredAt: new Date(),
+    changes: { residence: true, citizenship: false, work: false, note: null },
+  });
+  const all = [noPackData, noDate, tooOldThen, reported];
+  await ClaimReviewService.runDaily();
+  for (const c of all) {
+    expect(mailsTo(c.owner.email)).toEqual([]);
+    expect((await row(c.id)).fileFromConfirmSentAt).toBeNull();
+  }
+
+  await dateA1002(noDate.id, new Date());
+  await ClaimReviewService.runDaily();
+  expect(mailsTo(noDate.owner.email)).toHaveLength(1);
+  // CompanyPension is not asked any of it.
+  const bav = await claim({ caseType: 'bav_cashout', vsnr: null, sex: null });
+  await ClaimReviewService.runDaily();
+  expect(mailsTo(bav.owner.email)).toHaveLength(1);
 });
 
 it('is not sent once staff recorded the posting', async () => {

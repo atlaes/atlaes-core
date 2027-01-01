@@ -4,6 +4,7 @@ import {
   answerBody,
   holdLines,
   holdStatus,
+  stoppedInPortal,
 } from '../../../../apps/admin/lib/correction-hold-rules';
 import type {
   CorrectionHold,
@@ -149,4 +150,10 @@ it('names who had recorded "posted" after it was taken back', () => {
   expect(
     holdLines(hold({ ...posted, firmAnswer: 'posted' }), same)
   ).not.toContain(line);
+});
+
+it('says of a stopped case whether the firm has a pack', () => {
+  expect(stoppedInPortal(true)).toMatch(/has the pack and may have posted/);
+  expect(stoppedInPortal(false)).toMatch(/never downloaded a pack/);
+  expect(stoppedInPortal(false)).not.toMatch(/may have posted/);
 });
