@@ -41,9 +41,11 @@ import { correctionHolds as holdRows } from '../drizzle/schema/correction-holds'
 import { submissionPackVersions } from '../drizzle/schema/submission-packs';
 import { paperOriginals } from '../drizzle/schema/paper-originals';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { claimCase } from '../services/client-updates/case-columns';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { CorrectionHoldsService } from '../services/correction-holds';
 import { StaffRequests } from '../services/client-requests/staff';
 import { LawFirmService } from '../services/law-firm';
@@ -571,34 +573,90 @@ describe('a pack that stays on file', () => {
     expect(mail.sendOpsLawFirmActivityEmail).not.toHaveBeenCalled();
   };
 
-  it.each(['withdrawn', 'withdrawn and on hold', 'rejected'])(
-    '%s after the download: kept, and the posting can be recorded',
-    async (end) => {
+  const withdraw = async (id: string, onHold = true) => {
+    await db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId: clientId,
+      policyVersion: 'test',
+      declarationText: 'test',
+    });
+    if (onHold) await patch(id, { submissionHold: 'withdrawal_received' });
+  };
+
+  it('rejected after the download: kept, and the posting can be recorded', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await patch(id, { status: 'rejected' });
+    await unchanged(id, async () => {
+      expect(await replacePassport(id)).toMatchObject({
+        packReset: false,
+        held: false,
+        kept: 'ended',
+      });
+      await expect(discard(id)).rejects.toThrow(
+        /^Invalid change: the case has ended and the law firm has the pack/
+      );
+    });
+    expect((await post(id, todayBerlin())).status).toBe(200);
+    expect((await claimOf(id)).lawFirmSubmittedAt).toBeTruthy();
+  });
+
+  it.each([false, true])(
+    'withdrawn after the download (on hold: %s): held, and the posting can be recorded',
+    async (onHold) => {
       const id = await makeClaim();
       await download(id);
-      if (end === 'rejected') await patch(id, { status: 'rejected' });
-      else
-        await db.insert(contractWithdrawals).values({
-          claimId: id,
-          userId: clientId,
-          policyVersion: 'test',
-          declarationText: 'test',
-        });
-      if (end === 'withdrawn and on hold')
-        await patch(id, { submissionHold: 'withdrawal_received' });
-      await unchanged(id, async () => {
-        expect(await replacePassport(id)).toMatchObject({
-          packReset: false,
-          held: false,
-        });
-        await expect(discard(id)).rejects.toThrow(
-          /^Invalid change: the case has ended and the law firm has the pack/
-        );
-      });
+      await withdraw(id, onHold);
+      const changed = await replacePassport(id);
+      expect(changed).toMatchObject({ packReset: true, held: true });
+      expect(changed.kept).toBeUndefined();
+      expect(await holdsOf(id)).toHaveLength(1);
+      expect((await firm(id, '/package')).status).toBe(400);
       expect((await post(id, todayBerlin())).status).toBe(200);
       expect((await claimOf(id)).lawFirmSubmittedAt).toBeTruthy();
+      expect((await versions(id))[0].postedRecordedAt).toBeTruthy();
     }
   );
+
+  it('a withdrawal that is not effective: the old pack is not posted', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await withdraw(id);
+    await replacePassport(id);
+    await ContractWithdrawalService.markNotEffective(
+      id,
+      { id: managerId },
+      'Sent by mistake'
+    );
+    await ClaimHoldService.clearHold(id, {
+      triggeredBy: 'admin',
+      userId: managerId,
+    });
+    expect((await claimOf(id)).submissionHold).toBeNull();
+    expect((await firm(id, '/package')).status).toBe(400);
+    expect((await post(id, todayBerlin())).status).toBe(400);
+    expect(await claimOf(id)).toMatchObject({
+      lawFirmSubmittedAt: null,
+      reviewStatus: 'pending',
+    });
+    expect(await holdsOf(id)).toMatchObject([{ endedAt: null }]);
+  });
+
+  it('bAV, withdrawn after the download: kept, and staff are told', async () => {
+    const id = await makeClaim({
+      caseType: 'bav_cashout',
+      submissionPackS3Key: 'test/bav.pdf',
+      lawFirmDownloadedAt: RELEASED,
+    });
+    await withdraw(id);
+    expect(await replacePassport(id)).toMatchObject({
+      packReset: false,
+      held: false,
+      kept: 'ended',
+    });
+    expect((await claimOf(id)).submissionPackS3Key).toBe('test/bav.pdf');
+    expect(await holdsOf(id)).toEqual([]);
+  });
 
   it('ended, but the firm never had it: discarded as before', async () => {
     const id = await makeClaim();
@@ -629,9 +687,20 @@ describe('a pack that stays on file', () => {
       expect(await replacePassport(id)).toMatchObject({
         packReset: false,
         held: false,
+        kept: 'posted',
       });
       const r = await answered(id, 'received');
-      await StaffRequests.accept(r.id, { makeCurrent: true }, actor());
+      expect(
+        await StaffRequests.accept(r.id, { makeCurrent: true }, actor())
+      ).toEqual({ kept: 'posted' });
+      expect(
+        await StaffRequests.removeFile(
+          r.id,
+          r.files[0],
+          { reason: 'Wrong person' },
+          actor()
+        )
+      ).toEqual({ kept: 'posted' });
     });
     await download(id);
   });
@@ -836,6 +905,18 @@ describe('posting date', () => {
     await download(id);
     expect((await post(id, addDaysIso(day, -1))).status).toBe(400);
     expect((await post(id, posted)).status).toBe(200);
+  });
+
+  it('more than the Aktenzeichen changed: refused, with a task', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await LawFirmService.setFirmReference(firmId, id, managerId, 'AZ-3');
+    await patch(id, { currentAddressLine1: '2 Example Road' });
+    await download(id);
+    const before = addDaysIso(todayBerlin(), -3);
+    expect((await post(id, before)).status).toBe(400);
+    expect(await early(id)).toMatchObject([{ status: 'open' }]);
+    expect((await post(id, todayBerlin())).status).toBe(200);
   });
 
   it('a version replaced before that still counts', async () => {

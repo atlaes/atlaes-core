@@ -180,6 +180,7 @@ import { syncSignatureTask } from './identity-signature-task';
 import {
   PACK_RESET_FIELDS,
   discardPack,
+  keptBecause,
   packTaken,
   tellOpsOfDiscard,
 } from './pack-discard';
@@ -3199,7 +3200,7 @@ export class LawFirmService {
     return {
       reset: packTaken(pack),
       held: pack.kind === 'held',
-      ...(pack.kind === 'kept' ? { kept: pack.why } : {}),
+      ...keptBecause(pack),
     };
   }
 
