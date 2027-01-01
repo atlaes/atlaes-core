@@ -6,6 +6,7 @@ import { users } from '../drizzle/schema/shared';
 import integrationsAdmin from './integrations-admin';
 import { AuthService } from '../utils/auth';
 import {
+  DEFAULT_PAYOUT_TIMERS,
   DEFAULT_POSTAL_AGENT,
   OpsSettingsService,
   clearOpsSettingsCache,
@@ -204,6 +205,60 @@ describe('admin ops settings', () => {
     expect(
       (await call('PUT', '/ops-settings/unknown', adminToken, {})).status
     ).toBe(404);
+  });
+
+  it('an edit of one service keeps the other and what it does not name', async () => {
+    const saved = async (key: string) => {
+      const res = await call('GET', '/ops-settings', adminToken);
+      const { settings } = (await res.json()) as any;
+      return settings.find((s: any) => s.key === key).value;
+    };
+    const timers = '/ops-settings/payout_timers';
+    const put = async (path: string, body: unknown) =>
+      (await call('PUT', path, adminToken, body)).status;
+    expect(
+      await put(timers, { bav: { missingFundsDays: 12, lateReviewDays: 9 } })
+    ).toBe(200);
+    expect(await put(timers, { gpr: { missingFundsDays: 15 } })).toBe(200);
+    expect(await put(timers, { gpr: { followUpDays: 25 } })).toBe(200);
+    expect(await saved('payout_timers')).toEqual({
+      gpr: {
+        ...DEFAULT_PAYOUT_TIMERS.gpr,
+        missingFundsDays: 15,
+        followUpDays: 25,
+      },
+      bav: {
+        ...DEFAULT_PAYOUT_TIMERS.bav,
+        missingFundsDays: 12,
+        lateReviewDays: 9,
+      },
+    });
+
+    const before = await saved('payout_timers');
+    for (const bad of [{}, { value: before }, { gpr: null }, { gpr: 3 }])
+      expect(await put(timers, bad)).toBe(400);
+    expect(await put(timers, { gpr: { followUpDays: -1 } })).toBe(400);
+    expect(await saved('payout_timers')).toEqual(before);
+
+    // Two managers at the same moment, one per service.
+    expect(
+      await Promise.all([
+        put(timers, { gpr: { reminderDays: [4, 8] } }),
+        put(timers, { bav: { reminderDays: [5, 9] } }),
+        put(timers, { gpr: { arrivalCheckWorkingDays: 4 } }),
+        put(timers, { bav: { arrivalCheckWorkingDays: 5 } }),
+      ])
+    ).toEqual([200, 200, 200, 200]);
+    expect(await saved('payout_timers')).toMatchObject({
+      gpr: { reminderDays: [4, 8], arrivalCheckWorkingDays: 4 },
+      bav: { reminderDays: [5, 9], arrivalCheckWorkingDays: 5 },
+    });
+
+    const reviews = '/ops-settings/payout_reviews';
+    const link = { label: 'Reviews', url: 'https://example.com/review' };
+    expect(await put(reviews, { bav: { links: [link] } })).toBe(200);
+    expect(await put(reviews, { gpr: { links: [] } })).toBe(200);
+    expect((await saved('payout_reviews')).bav.links).toEqual([link]);
   });
 
   it('the confirmation document needs the firm’s approval on record', async () => {

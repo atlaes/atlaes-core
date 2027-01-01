@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { settingsHref } from '@/lib/settings-groups';
 import { useSearchParams } from 'next/navigation';
 import {
   keepPreviousData,
@@ -174,10 +175,10 @@ export default function EligibilityLeadsPage() {
         <p className="mb-4 text-sm text-gray-500">
           “Countries we don’t serve” is now under{' '}
           <Link
-            href="/settings#eligibility-rules"
+            href={settingsHref('eligibility-rules')}
             className="font-medium text-brand-dark hover:underline"
           >
-            Settings → Eligibility rules
+            Settings → Eligibility &amp; directories
           </Link>
           .
         </p>

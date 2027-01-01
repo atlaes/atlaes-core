@@ -644,6 +644,30 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
     });
   });
 
+  it('the ten-day values of CompanyPension change nothing for GPR', () => {
+    const plan = (days: number, gated: boolean, over: Partial<PlannerCase>) =>
+      planPayoutActions(
+        kase({
+          gated,
+          today: '2026-11-10',
+          ...over,
+          timers: {
+            ...kase().timers,
+            missingFundsDays: days,
+            missingDecisionDays: days,
+          },
+        })
+      );
+    // Decision without funds, and funds without a decision.
+    for (const over of [
+      { decision, releases: [] },
+      { decision: null, releases: [release({ matched: false })] },
+    ] as Partial<PlannerCase>[]) {
+      expect(plan(0, true, over)).toEqual(plan(90, true, over));
+      expect(plan(0, false, over)).not.toEqual(plan(90, false, over));
+    }
+  });
+
   it('E2R after a completed review asks only for the signature', () => {
     const a = planPayoutActions(
       gpr({

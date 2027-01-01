@@ -43,9 +43,12 @@ export function OpsSettingsCard() {
 
   return (
     <section className="rounded-lg border border-gray-200 bg-white p-4">
-      <h2 className="text-sm font-semibold text-gray-900">Direct route</h2>
+      <h2 className="text-sm font-semibold text-gray-900">
+        Filing without the law firm
+      </h2>
       <p className="mt-0.5 text-xs text-gray-500">
-        Who receives the post for direct-route clients and who sends the packs.
+        Who receives the post for these clients and who sends the packs. New
+        German pension refunds are filed by the law firm.
       </p>
       {settings.isLoading ? (
         <Spinner />
