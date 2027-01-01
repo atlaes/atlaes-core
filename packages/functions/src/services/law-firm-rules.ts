@@ -15,6 +15,7 @@
  */
 
 import { toPdfText } from '../utils/pdf-text';
+import { todayBerlin } from './payout-flow/deadlines';
 
 /** Length of claims.law_firm_ref. */
 export const AKTENZEICHEN_MAX_LENGTH = 100;
@@ -196,6 +197,26 @@ export function submissionPackFileName(
       .filter(Boolean)
       .join('_') + '.pdf'
   );
+}
+
+/**
+ * A posting before the firm was given the case, or before it had the pack,
+ * is a typing error, as for a second application (services/refilings). The
+ * earlier day counts: a case released again keeps an older download. The
+ * portal reads "submission date is not a valid date" as its German text for
+ * a wrong date (apps/admin/lib/portal/errors.ts).
+ */
+export function refusePostingBefore(
+  date: string,
+  releasedOrDownloaded: (Date | null)[]
+): void {
+  const times = releasedOrDownloaded.flatMap((d) => (d ? [d.getTime()] : []));
+  if (!times.length) return;
+  const first = todayBerlin(new Date(Math.min(...times)));
+  if (date < first)
+    throw new Error(
+      `Invalid event: the submission date is not a valid date: the case was released on ${first}`
+    );
 }
 
 export interface CopyBlockField {

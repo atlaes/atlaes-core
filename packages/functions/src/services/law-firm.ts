@@ -86,6 +86,7 @@ import {
   rereleaseUntil,
   submissionDeadline,
   submissionPackFileName,
+  refusePostingBefore,
   type CaseVisibility,
 } from './law-firm-rules';
 import {
@@ -122,6 +123,7 @@ import {
 import { a1002LanguageForResidence } from './drv-pack/a1002-form';
 import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
+import { refusePayoutRightForStaff } from './firm-payout-staff';
 import { survivorCopyFields } from './drv-pack/survivor';
 import { SURVIVOR_FIELD_LABELS } from './drv-pack/survivor-texts';
 import {
@@ -501,6 +503,13 @@ export function firmVisibleScope(firmId: string) {
 }
 
 type ClaimRow = typeof claimsTable.$inferSelect;
+
+/** What the GPR case screen reads from the history: when, and no more. */
+const GPR_SCREEN_EVENTS = ['reference_set', 'downloaded', 'submitted'];
+const firmEventTimes = (events: CaseEventEntry[]): CaseEventEntry[] =>
+  events
+    .filter((e) => GPR_SCREEN_EVENTS.includes(e.event))
+    .map((e) => ({ ...e, actor: null, note: null, date: null, channel: null }));
 
 const SIGNATURE_WAITED_FOR =
   'Invalid download: a document changed and the client has not signed it again yet; please contact ATLAES';
@@ -973,7 +982,8 @@ export class LawFirmService {
    * Sets the given rights of an active member; the others stay. Takes
    * effect on the member's next request (getFirmContext reads them each
    * time). Payouts belong to one person per firm: a second one is refused
-   * until the right is taken from the first. Null = no such active member.
+   * until the right is taken from the first. ATLAES staff never get it
+   * (firm-payout-staff.ts). Null = no such active member.
    */
   static async setMemberRights(
     firmId: string,
@@ -1018,6 +1028,9 @@ export class LawFirmService {
           'Invalid rights: another person at the firm has the payout right. Take it away there first.'
         );
       }
+
+      if (after.payouts && !before.payouts)
+        await refusePayoutRightForStaff(tx, member.userId);
 
       const [row] = await tx
         .update(lawFirmMembers)
@@ -1634,7 +1647,8 @@ export class LawFirmService {
       (await this.reportMissingData(claim, missingData));
 
     // DRV letters go through the Posteingang; the case shows none of them.
-    const caseLetters = resolveCaseType(claim) !== 'drv_refund';
+    const gpr = resolveCaseType(claim) === 'drv_refund';
+    const caseLetters = !gpr;
     const correspondence =
       rights.letters && caseLetters
         ? await this.listCorrespondence(claimId, {
@@ -1707,6 +1721,7 @@ export class LawFirmService {
           !isStopped(claim) &&
           !claim.lawFirmSubmittedAt &&
           !ended &&
+          gpr &&
           (await mustDownloadAgain(claimId)),
         download: refused
           ? { allowed: false as const, reason: refused }
@@ -1735,7 +1750,8 @@ export class LawFirmService {
           lastName: claim.lastName,
           dateOfBirth: claim.dateOfBirth,
           nationality: claim.nationality,
-          email: userInfo?.email ?? null,
+          // The GPR screen shows neither, so they are not sent.
+          email: gpr ? null : (userInfo?.email ?? null),
           address: {
             line1: claim.currentAddressLine1,
             line2: claim.currentAddressLine2,
@@ -1749,7 +1765,7 @@ export class LawFirmService {
             city: claim.germanCity,
             moveOutDate: claim.moveOutDate,
           },
-          taxId: claim.taxId,
+          taxId: gpr ? null : claim.taxId,
           ibanMasked: rights.payouts ? maskIban(claim.iban) : null,
           accountHolderName: rights.payouts ? claim.accountHolderName : null,
         },
@@ -1779,7 +1795,7 @@ export class LawFirmService {
         },
       },
       correspondence,
-      events,
+      events: gpr ? firmEventTimes(events) : events,
       downloads: downloads.entries,
       downloadsTotal: downloads.total,
     };
@@ -3017,8 +3033,9 @@ export class LawFirmService {
   /**
    * Discards the firm's frozen pack after ops corrected a document, so the
    * next download builds it again (with the corrected files). Refused once
-   * the firm saved its submission date. The firm is told to download it
-   * again when the case is visible to it.
+   * the firm saved its submission date. If the firm had downloaded it, its
+   * portal asks for a new download (mustDownloadAgain); staff changes to a
+   * downloaded GPR pack are held first (CorrectionHoldsService.holdForNewPack).
    */
   static async resetSubmissionPack(
     claimId: string,
@@ -3337,7 +3354,11 @@ export class LawFirmService {
     /** Once more when the case changed between the check and the save. */
     retry = true
   ): Promise<{ caseState: LawFirmCaseState }> {
-    const claim = await this.getClaimRowForFirm(firmId, claimId);
+    // Anything but a posting needs a case the firm can open now. A posting
+    // has its own checks below, with the reason.
+    const claim = await this.getClaimRowForFirm(firmId, claimId, {
+      visibleOnly: input.event !== 'submitted',
+    });
     if (!claim || claim.status === 'draft') throw new Error('Claim not found');
     const current = (claim.lawFirmCaseState ?? 'new') as LawFirmCaseState;
     const check = canRecordEvent(current, input.event);
@@ -3460,6 +3481,14 @@ export class LawFirmService {
               packVersion: correction?.postedVersion ?? input.packVersion,
             })
           : null;
+      if (
+        input.event === 'submitted' &&
+        resolveCaseType(claim) === 'drv_refund'
+      )
+        refusePostingBefore(input.date!, [
+          claim.lawFirmReleasedAt,
+          posted?.firstDownloadedAt ?? null,
+        ]);
       const updated = await tx
         .update(claimsTable)
         .set(patch)
@@ -3476,13 +3505,11 @@ export class LawFirmService {
                   ? undefined
                   : isNotNull(claimsTable.submissionPackS3Key)
               )
-            : input.event === 'downloaded'
-              ? and(
-                  eq(claimsTable.id, claimId),
-                  // Taken back meanwhile: the pack is not handed out.
-                  isNotNull(claimsTable.lawFirmReleasedAt)
-                )
-              : eq(claimsTable.id, claimId)
+            : and(
+                eq(claimsTable.id, claimId),
+                // Taken back meanwhile: the pack is not handed out.
+                isNotNull(claimsTable.lawFirmReleasedAt)
+              )
         )
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;

@@ -1086,7 +1086,7 @@ export class ClaimReviewService {
     adminUserId: string,
     file: File,
     role: string
-  ): Promise<{ documentId: string; packReset: boolean }> {
+  ): Promise<{ documentId: string; packReset: boolean; held: boolean }> {
     const row = await this.row(claimId);
     if (!isReplaceableRole(role, isSurvivorClaim(row))) {
       throw new Error('Invalid document: unknown document type');
@@ -1106,7 +1106,14 @@ export class ClaimReviewService {
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await uploadFile(s3Key, buffer, file.type);
-    const documentId = await db.transaction(async (tx: any) => {
+    const { CorrectionHoldsService } = await import('./correction-holds');
+    const { documentId, held } = await db.transaction(async (tx: any) => {
+      const held = await CorrectionHoldsService.holdForNewPack(
+        tx,
+        claimId,
+        `${roleLabel(role)} replaced by ATLAES`,
+        adminUserId
+      );
       const [doc] = await tx
         .insert(documents)
         .values({
@@ -1146,7 +1153,7 @@ export class ClaimReviewService {
         actorId: adminUserId,
         reason: `${roleLabel(role)} replaced by ATLAES`,
       });
-      return doc.id as string;
+      return { documentId: doc.id as string, held };
     });
     if (role === 'passport')
       void readReplacedPassport(claimId, documentId, {
@@ -1178,22 +1185,37 @@ export class ClaimReviewService {
       adminUserId,
       `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`
     );
-    return { documentId, packReset: reset };
+    if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
+    return { documentId, packReset: reset || !!held, held: !!held };
   }
 
-  /** Ops discard the firm's pack by hand (it is rebuilt on download). */
+  /**
+   * Ops discard the firm's pack by hand (it is rebuilt on download). One the
+   * firm has already: the case is held until its answer is recorded.
+   */
   static async resetPack(
     claimId: string,
     adminUserId: string,
     reason: string
-  ): Promise<{ reset: boolean }> {
+  ): Promise<{ reset: boolean; held: boolean }> {
     const row = await this.row(claimId);
+    const why = reason.trim() || 'reset by ATLAES';
     const { LawFirmService } = await import('./law-firm');
-    const result = await LawFirmService.resetSubmissionPack(
-      claimId,
-      adminUserId,
-      reason.trim() || 'reset by ATLAES'
+    const { CorrectionHoldsService } = await import('./correction-holds');
+    const held = await db.transaction((tx: any) =>
+      CorrectionHoldsService.holdForNewPack(tx, claimId, why, adminUserId)
     );
+    if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
+    const result = held
+      ? { reset: true, held: true }
+      : {
+          ...(await LawFirmService.resetSubmissionPack(
+            claimId,
+            adminUserId,
+            why
+          )),
+          held: false,
+        };
     if (result.reset) {
       await db.insert(claimWorkflowStates).values({
         claimId,

@@ -482,6 +482,38 @@ export class CorrectionHoldsService {
   }
 
   /**
+   * Staff change what is in a pack the firm has (a document, or the pack is
+   * discarded by hand): held first, in the caller's transaction, so that the
+   * old copy is not posted. Null when there is nothing to hold: another
+   * service, no copy at the firm, held already, or posted. After the commit
+   * the caller passes the claim to `LawFirmService.notifyOpsOfCaseUpdate`
+   * (an internal e-mail; the firm is not told).
+   */
+  static async holdForNewPack(
+    tx: any,
+    claimId: string,
+    reason: string,
+    actorId: string
+  ): Promise<ClaimRow | null> {
+    const [claim]: ClaimRow[] = await tx
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .for('update');
+    if (
+      !claim ||
+      resolveCaseType(claim) !== 'drv_refund' ||
+      !holdable(claim) ||
+      (await isPosted(claim, tx)) ||
+      (await openCorrectionHold(claimId, tx)) ||
+      !(await firmHasCopies(claimId, tx))
+    )
+      return null;
+    await this.openIn(tx, claim, reason, actorId);
+    return claim;
+  }
+
+  /**
    * Staff move a case to direct filing while the firm has a pack: stopped
    * in its portal first. False when it has none, or its answer is known.
    */

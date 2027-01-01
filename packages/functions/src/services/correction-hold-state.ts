@@ -196,10 +196,23 @@ export const FIRM_HAS_PACK =
   'the law firm has the pack and its portal shows the case as stopped. Record its answer under “Hold for a correction” first: not posted, and all copies set aside';
 
 /**
- * The case was resumed, whatever stopped it, the firm had a pack before and
- * has not fetched a new one since: its copy is not valid any more.
+ * The pack the firm downloaded last is not valid any more and it has not
+ * fetched a new one since. Either the case was resumed, whatever stopped it,
+ * or the pack was discarded without a hold.
  */
 export async function mustDownloadAgain(claimId: string): Promise<boolean> {
+  const [had] = await db
+    .select({ why: submissionPackVersions.supersededReason })
+    .from(submissionPackVersions)
+    .where(
+      and(
+        eq(submissionPackVersions.claimId, claimId),
+        isNotNull(submissionPackVersions.firstDownloadedAt)
+      )
+    )
+    .orderBy(desc(submissionPackVersions.version))
+    .limit(1);
+  if (had?.why === 'pack_reset') return true;
   return whenTableExists(async () => {
     const [last] = await db
       .select()

@@ -16,6 +16,7 @@
 
 import { gprChecks } from './claim-check-rules';
 import { PREPARED_BY_HAND } from './manual-application/rules';
+import { todayBerlin } from './payout-flow/deadlines';
 import type {
   ClaimCaseType,
   ClaimDocumentRole,
@@ -154,9 +155,9 @@ export function releaseBlockMessage(
   }
 }
 
-/** Today as YYYY-MM-DD (UTC), the calendar day the cron compares against. */
+/** Today in Berlin as YYYY-MM-DD: the day a filing date is compared with. */
 export function isoToday(now = new Date()): IsoDate {
-  return now.toISOString().slice(0, 10);
+  return todayBerlin(now);
 }
 
 /** Same day `months` calendar months earlier, clamped to the month's end. */

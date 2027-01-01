@@ -25,6 +25,7 @@ import {
 } from '../ops-settings';
 import { PayoutAccountsService } from '../payout-accounts';
 import { PayoutEmailService, type DailyPreview } from '../payout-emails';
+import { staffWithPayoutRight } from '../firm-payout-staff';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { testClaimIds } from '../test-claims';
 import { updateStart } from '../update-start';
@@ -403,6 +404,16 @@ export async function moveCheck(now: Date = new Date()): Promise<MoveCheck> {
     'law_firm',
     true,
     await named(await formsToPrepare(), null)
+  );
+  add(
+    'firm_payout_staff',
+    'law_firm',
+    true,
+    (await staffWithPayoutRight()).map((m) => ({
+      claim_id: null,
+      name: m.email,
+      detail: m.firm,
+    }))
   );
   const nextRun = nextMailRun(now);
   const preview = await PayoutEmailService.previewDaily(nextRun);

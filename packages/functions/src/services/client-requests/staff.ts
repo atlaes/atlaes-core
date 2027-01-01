@@ -96,6 +96,7 @@ export interface StaffActor {
 
 const FORM_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
 const FORM_MAX_BYTES = 10 * 1024 * 1024;
+const TAKEN_OUT = 'A file of the client was taken out by ATLAES';
 
 export interface RequestView {
   id: string;
@@ -694,7 +695,9 @@ export class StaffRequests {
           'filed'
         );
     }
-    const replaced = await db.transaction(async (tx: any) => {
+    const { CorrectionHoldsService } = await import('../correction-holds');
+    const { replaced, held } = await db.transaction(async (tx: any) => {
+      let held: ClaimRow | null = null;
       const r = await acceptRequest(
         tx,
         id,
@@ -715,6 +718,14 @@ export class StaffRequests {
           )
           .orderBy(asc(clientTaskDocuments.createdAt));
         const all = files.map((f) => f.id);
+        // The firm must not post the pack it has with the old file.
+        if (all.length)
+          held = await CorrectionHoldsService.holdForNewPack(
+            tx,
+            claim.id,
+            `${DOCUMENT_ROLE_LABELS[role as keyof typeof DOCUMENT_ROLE_LABELS]} replaced by ATLAES`,
+            actor.id
+          );
         for (const documentId of all)
           await putCurrentDocument(tx, {
             claimId: r.claimId,
@@ -746,7 +757,7 @@ export class StaffRequests {
         'review_correction_accepted',
         r.closeReason
       );
-      return replaced;
+      return { replaced, held };
     });
     if (replaced) {
       const { LawFirmService } = await import('../law-firm');
@@ -755,6 +766,7 @@ export class StaffRequests {
         actor.id,
         `${DOCUMENT_ROLE_LABELS[role as keyof typeof DOCUMENT_ROLE_LABELS]} replaced by ATLAES`
       );
+      if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
       await startCheckIfComplete(claim.id, 'admin', actor.id);
     }
   }
@@ -771,7 +783,9 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<void> {
     const claim = await claimOf((await requestOf(id)).claimId);
-    const wasCurrent = await db.transaction(async (tx: any) => {
+    const { CorrectionHoldsService } = await import('../correction-holds');
+    const { wasCurrent, held } = await db.transaction(async (tx: any) => {
+      let held: ClaimRow | null = null;
       const r = await lockRequest(tx, id);
       const files: { documentId: string; fileName: string }[] = await tx
         .select({
@@ -817,6 +831,12 @@ export class StaffRequests {
             409,
             'filed'
           );
+        held = await CorrectionHoldsService.holdForNewPack(
+          tx,
+          r.claimId,
+          TAKEN_OUT,
+          actor.id
+        );
         await makeEarlier(tx, {
           claimId: r.claimId,
           documentId,
@@ -855,15 +875,12 @@ export class StaffRequests {
         reason: input.reason,
         wasCurrent: !!current,
       });
-      return !!current;
+      return { wasCurrent: !!current, held };
     });
     if (wasCurrent) {
       const { LawFirmService } = await import('../law-firm');
-      await LawFirmService.resetSubmissionPack(
-        claim.id,
-        actor.id,
-        'A file of the client was taken out by ATLAES'
-      );
+      await LawFirmService.resetSubmissionPack(claim.id, actor.id, TAKEN_OUT);
+      if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
     }
   }
 
