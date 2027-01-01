@@ -134,12 +134,12 @@ export function clientDecision(
 
 /**
  * No payment is awaited for this decision: a person matched the money of the
- * case to another one. While that payout is open, always. Once it is signed,
- * if this decision was there when they chose. A decision that staff recorded
- * as a further award has a payment of its own.
+ * case to another one, and that payout is still open. Once it is signed, this
+ * one may be a further award whose money is missing. A decision that staff
+ * recorded as a further award has a payment of its own.
  */
 export const settledByChoice = (
-  d: Pick<DecisionRow, 'id' | 'publishedAt' | 'awardBasis'>,
+  d: Pick<DecisionRow, 'id' | 'awardBasis'>,
   releases: ReleaseRow[]
 ): boolean =>
   !d.awardBasis &&
@@ -149,7 +149,7 @@ export const settledByChoice = (
       byPerson(r) &&
       !!r.decisionId &&
       r.decisionId !== d.id &&
-      (!wasInstructed(r) || (!!d.publishedAt && d.publishedAt <= r.matchedAt!))
+      !wasInstructed(r)
   );
 
 const byPerson = (r: ReleaseRow): boolean =>

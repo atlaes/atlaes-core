@@ -354,7 +354,9 @@ describe('the decision a person picked', () => {
       .set({ reviewOutcome: null })
       .where(eq(payoutDecisions.id, old.id));
     await w.sign(c, r.id);
-    await none();
+    // From here on it may be a further award: staff look once.
+    await PayoutEmailService.run(c.id, month, true);
+    expect(await tasks(c.id, 'missing_funds')).toHaveLength(1);
   });
 
   it('corrected at the same moment: the match is refused', async () => {
@@ -424,6 +426,24 @@ describe('a further award before the first payout is signed', () => {
     });
     expect(await held(r.id)).toBe(false);
   });
+
+  it.each(['before', 'after'])(
+    'published %s the signature: its missing money is followed',
+    async (when) => {
+      const { c, r } = await matched();
+      if (when === 'after') await w.sign(c, r.id);
+      const award = await w.decide(c.id, 500, { decisionDate: LATER });
+      expect((await match(r.id, { note: 'Further award' })).status).toBe(200);
+      if (when === 'before') await w.sign(c, r.id);
+      const later = new Date(Date.now() + 60 * 86400_000);
+      await PayoutEmailService.run(c.id, later, true);
+      expect(await tasks(c.id, 'missing_funds')).toHaveLength(1);
+      const { items } = await RefundDocumentsService.list(later, c.id);
+      expect(items).toMatchObject([
+        { kind: 'payment', key: `missing_funds:${award.id}` },
+      ]);
+    }
+  );
 
   it('an award a manager recorded is no choice for the first payout', async () => {
     const { c, first, r } = await matched();
