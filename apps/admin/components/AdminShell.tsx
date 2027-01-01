@@ -13,8 +13,10 @@ import {
   Factory,
   FileClock,
   FileText,
+  Gift,
   HeartHandshake,
   Home,
+  Hourglass,
   Inbox,
   LogOut,
   Menu,
@@ -53,9 +55,11 @@ const ICONS: Record<string, LucideIcon> = {
   'eligibility-leads': ClipboardCheck,
   'additional-services': HeartHandshake,
   partners: Users,
+  'friend-referrals': Gift,
   employers: Factory,
   'pension-offices': Building2,
   'privacy-requests': ShieldCheck,
+  'inactive-orders': Hourglass,
   settings: Settings,
 };
 

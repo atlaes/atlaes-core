@@ -220,7 +220,11 @@ function PayoutTable({
               {r.thirdParty && <Pill tone="info">Third party</Pill>}{' '}
               {r.recipientChanged && <Pill tone="bad">New recipient</Pill>}
               <span className="block text-xs text-gray-500">
-                {[r.recipient.country, r.recipient.currency, r.recipient.ending]
+                {[
+                  r.recipient.country,
+                  r.recipient.currency,
+                  r.recipient.accountEnding,
+                ]
                   .filter(Boolean)
                   .join(' · ')}
               </span>
@@ -278,7 +282,7 @@ function HistoryTable({
                 </Td>
                 <Td nowrap={false}>
                   {r.recipient
-                    ? `${r.recipient.holder} ${r.recipient.ending ?? ''}`
+                    ? `${r.recipient.holder} ${r.recipient.accountEnding ?? ''}`
                     : 'Replaced since'}
                 </Td>
                 <Td align="right">{eur(r.amountEur)}</Td>

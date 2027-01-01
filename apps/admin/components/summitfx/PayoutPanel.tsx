@@ -83,7 +83,7 @@ export function PayoutPanel({
           <StatusDot tone="good">Dispatch confirmed</StatusDot>
           <dl className="mt-3 grid gap-3 sm:grid-cols-2">
             <Fact label="Recipient" value={sent.recipient?.holder} />
-            <Fact label="Account" value={sent.recipient?.ending} />
+            <Fact label="Account" value={sent.recipient?.accountEnding} />
             <Fact label="Exchanged" value={eur(sent.amountEur)} />
             <Fact label="Sent" value={money(sent.amount, sent.currency)} />
             <Fact label="Date" value={formatDate(sent.sentOn)} />
@@ -230,7 +230,7 @@ function RecipientBox({
         <Fact label="Currency" value={item.recipient.currency} />
         <Fact
           label={item.recipient.accountLabel}
-          value={item.recipient.ending}
+          value={item.recipient.accountEnding}
         />
       </FactGroup>
       {rows && (
@@ -520,7 +520,7 @@ function DispatchBox({
       <Check
         checked={form.recipientChecked}
         onChange={(v) => set({ recipientChecked: v })}
-        label={`The payment went to ${item.recipient.holder}, ${item.recipient.accountLabel} ${item.recipient.ending ?? ''}`}
+        label={`The payment went to ${item.recipient.holder}, ${item.recipient.accountLabel} ${item.recipient.accountEnding ?? ''}`}
       />
       <Check
         checked={form.fullAmountChecked}
