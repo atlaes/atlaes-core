@@ -1,0 +1,54 @@
+/* The complete guide: the client's HTML inside the article template. Type
+   and colours come from article.css through the template's classes. */
+.mk-guide-text {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow-wrap: break-word;
+}
+.mk .mk-guide-text > *,
+.mk .mk-guide-text > nav > * {
+  margin: 0;
+}
+.mk-guide-text > nav {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mk .mk-guide-text a.mk-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mk-guide-text .mk-table-wrap {
+  max-width: 100%;
+}
+.mk-guide-text .mk-table-wrap:focus-visible {
+  outline: 2px solid var(--mk-blue);
+  outline-offset: 2px;
+}
+
+/* anchors land below the sticky header (77px), old ones at the same spot */
+.mk-guide [id] {
+  scroll-margin-top: 101px;
+}
+.mk-guide-text .mk-h2,
+.mk-guide-text .mk-h3 {
+  position: relative;
+}
+.mk-guide-alias {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* room for the calculator's first screen, so later anchors do not move */
+.mk-guide-calculator {
+  min-height: 480px;
+}
+
+/* below the two-column layout "In this guide" is the navigation */
+@media (max-width: 1023px) {
+  .mk-guide .mk-art-toc {
+    display: none;
+  }
+}

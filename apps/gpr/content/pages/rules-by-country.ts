@@ -65,6 +65,6 @@ export const DIRECTORY_CITIZENSHIPS = {
   text: 'Every citizenship you hold matters. If you’re a citizen of Germany, another EU or EEA country, Switzerland or the UK, you generally can’t claim a refund of your own contributions before German retirement age. This also applies if you hold another citizenship.',
   link: {
     label: 'Read the complete refund guide',
-    href: '/post/how-to-get-a-german-pension-refund#german-pension-refund-eligibility-before-retirement-age',
+    href: '/post/how-to-get-a-german-pension-refund#71ql429222',
   },
 };
