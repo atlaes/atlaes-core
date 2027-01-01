@@ -34,6 +34,7 @@ import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurcharg
 import { PayoutCustomerPanel } from '@/components/payout-customers/PayoutCustomerPanel';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
+import { stoppedInPortal } from '@/lib/correction-hold-rules';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
 import { ManualApplicationCard } from '@/components/ManualApplicationCard';
 import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
@@ -86,6 +87,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { StatusError } from '@/components/StatusError';
 import { DocumentViewer, ViewerDoc } from '@/components/DocumentViewer';
 import { BavRecipientEditor, SubmissionHoldBanner, WithdrawalBanner } from '@/components/claim-hold';
 import { ClosedCaseBanner } from '@/components/ClosedCaseBanner';
@@ -289,7 +291,7 @@ export default function ClaimDetailPage() {
   };
 
   const statusMutation = useMutation({
-    mutationFn: ({ status, note }: { status: string; note?: string }) => updateClaimStatus(id, status, note),
+    mutationFn: ({ status, note, confirmed }: { status: string; note?: string; confirmed?: string }) => updateClaimStatus(id, status, note, confirmed),
     onSuccess: () => { setPendingStatus(null); setStatusNote(''); invalidate(); },
   });
   const noteMutation = useMutation({
@@ -379,7 +381,7 @@ export default function ClaimDetailPage() {
           review_file_from_set: meta.fileFrom ? `Earliest filing date set to ${formatDate(meta.fileFrom)}` : 'Earliest filing date removed',
           review_document_replaced: `Document replaced${meta.fileName ? `: ${meta.fileName}` : ''}`,
           review_file_from_confirm_sent: '“Anything changed?” e-mail sent before the filing date',
-          review_file_from_confirm_missed: `Client not told the filing date${meta.fileFrom ? ` ${formatDate(meta.fileFrom)}` : ''}: the claim was on hold until the day before`,
+          review_file_from_confirm_missed: `Client not told the filing date${meta.fileFrom ? ` ${formatDate(meta.fileFrom)}` : ''}: the claim was on hold or not ready until the day before`,
           firm_pack_reset: 'Firm pack discarded (rebuilt on the next download)',
         } as Record<string, string>)[meta.action] ?? meta.action.replace(/_/g, ' ');
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title, body: meta.note ?? null, actor: entry.triggeredBy };
@@ -445,7 +447,7 @@ export default function ClaimDetailPage() {
             ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
             : 'no, the claim ended before it was filed'
           : claim.lawFirmStoppedAt
-            ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
+            ? stoppedInPortal(!!claim.lawFirmDownloadedAt)
             : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
   // GPR: “Release to the law firm” is in the ATLAES check below.
@@ -523,7 +525,7 @@ export default function ClaimDetailPage() {
             </div>
             <Button variant="primary" disabled={statusMutation.isPending} onClick={() => statusMutation.mutate({ status: pendingStatus, note: statusNote || undefined })}>{statusMutation.isPending ? 'Saving…' : 'Confirm'}</Button>
             <Button variant="ghost" onClick={() => { setPendingStatus(null); setStatusNote(''); }}>Cancel</Button>
-            {statusMutation.isError && <div className="w-full"><ErrorText error={statusMutation.error} fallback="Could not update" /></div>}
+            {statusMutation.isError && <div className="w-full"><StatusError error={statusMutation.error} pending={statusMutation.isPending} onConfirm={(confirmed) => statusMutation.mutate({ status: 'completed', note: statusNote || undefined, confirmed })} /></div>}
           </div>
         )}
         {postingForm && !blockedPosting && (

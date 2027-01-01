@@ -1,4 +1,5 @@
 import apiClient from './api';
+import { todayBerlin } from './portal/format';
 
 /** Escrow payout controls on a claim (backend escrow spec 30 Oct 2026). */
 export interface EscrowConfirmation {
@@ -329,6 +330,19 @@ export interface EscrowView {
   readinessGated: boolean;
   /** Latest published decision. */
   decision: EscrowDecision | null;
+  /** Published decisions whose amount somebody corrected to 0.00. */
+  zeroedAwards?: {
+    decisionId: string;
+    decisionDate: string | null;
+    formerEur: number | null;
+    by: string | null;
+    at: string | null;
+  }[];
+  /** Earlier decisions whose money is missing: the claim stays open. */
+  openAwards?: (Pick<
+    EscrowDecision,
+    'decisionId' | 'refundAmountEur' | 'award'
+  > & { decisionDate: string | null; missingEur: number | null })[];
   reports: DecisionReport[];
   /** Decisions nobody has checked yet, newest first: internal until then. */
   pendingUploads: WaitingDecision[];
@@ -393,6 +407,8 @@ export async function publishDecision(
   decisionId: string,
   input: {
     receivedAt: string | null;
+    /** Entered here when the record has none. */
+    decisionDate?: string | null;
     atlaesReceivedAt: string | null;
     reviewBy: string | null;
     recipient: DecisionRecipient | null;
@@ -766,7 +782,7 @@ export async function downloadTransferMateCsv(): Promise<void> {
   const url = URL.createObjectURL(data as Blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `TransferMate_transfers_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `TransferMate_transfers_${todayBerlin()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }

@@ -27,6 +27,7 @@ export type ReleaseBlock =
   | 'pack_data_missing'
   | 'enclosures_missing'
   | 'office_unknown'
+  | 'originals_missing'
   | 'a1002_date_unknown'
   | 'a1002_too_old';
 
@@ -76,6 +77,8 @@ export interface ReviewState {
   releasedByPerson: boolean;
   note: string | null;
   fileFrom: string | null;
+  /** After “Eligible later”: only a manager sets, changes or clears it. */
+  fileFromDecided: boolean;
   fileFromConfirmSentAt: string | null;
   /** The e-mail that still follows before that date. */
   fileFromMail: 'confirm' | 'invitation' | 'none';

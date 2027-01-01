@@ -1,6 +1,7 @@
 /**
- * The staff task for possible duplicates (handover v1.2 ch. 07): only a
- * manager may decide on one, so it has to reach them on Home. One task per
+ * The staff task for possible duplicates (handover v1.2 ch. 07): case
+ * managers find them under Funds received and settle the clear ones, a
+ * disputed one is a manager's, so each has to reach them on Home. One task per
  * case, whatever the number of credits; a credit without a clear case has
  * one of its own. Always worked out from the queue as it is now, so it can
  * run after every upload and decision, and any number of times: booking one
@@ -31,15 +32,20 @@ interface Duplicate {
   claimId: string | null;
   since: Date;
   credits: number;
+  /** One of them is marked as disputed (./dispute.ts). */
+  disputed: boolean;
 }
 
-/** Credits in the queue only a manager may decide on, by case. */
+const DISPUTED_TITLE = 'Decide on a disputed duplicate payment';
+
+/** Possible duplicates in the queue, by case. */
 export async function openDuplicates(tx: Executor = db): Promise<Duplicate[]> {
   // As in StatementImportService.listReconciliation.
   const lines = await tx
     .select({
       id: statementLines.id,
       suggested: statementLines.suggestedClaimIds,
+      disputedAt: statementLines.duplicateDisputedAt,
       createdAt: statementLines.createdAt,
     })
     .from(statementLines)
@@ -61,7 +67,10 @@ export async function openDuplicates(tx: Executor = db): Promise<Duplicate[]> {
     lines.map((l: { id: string }) => l.id),
     tx
   );
-  const disputed = lines.filter((l: { id: string }) => similar.has(l.id));
+  const disputed = lines.filter(
+    (l: { id: string; disputedAt: Date | null }) =>
+      !!l.disputedAt || similar.has(l.id)
+  );
   const ids = [
     ...new Set(
       disputed.flatMap((l: { suggested: string[] | null }) => l.suggested ?? [])
@@ -76,17 +85,20 @@ export async function openDuplicates(tx: Executor = db): Promise<Duplicate[]> {
       l.suggested?.includes(c.id)
     );
     // CompanyPension credits are booked as before.
-    if (cases.length && cases.every(isBavCashout)) continue;
+    if (!l.disputedAt && cases.length && cases.every(isBavCashout)) continue;
     const claimId = cases.length === 1 ? cases[0].id : null;
     const id = claimId ?? l.id;
     const known = found.get(id);
-    if (known) known.credits += 1;
-    else
+    if (known) {
+      known.credits += 1;
+      known.disputed ||= !!l.disputedAt;
+    } else
       found.set(id, {
         id,
         claimId,
         since: l.createdAt ?? new Date(),
         credits: 1,
+        disputed: !!l.disputedAt,
       });
   }
   return [...found.values()];
@@ -103,8 +115,8 @@ export function syncDuplicateTasks(
       sql`select pg_advisory_xact_lock(hashtextextended('possible-duplicate-tasks', 0))`
     );
     const now = await openDuplicates(tx);
-    const tasks: { key: string | null }[] = await tx
-      .select({ key: staffTasks.dedupeKey })
+    const tasks: { key: string | null; title: string }[] = await tx
+      .select({ key: staffTasks.dedupeKey, title: staffTasks.title })
       .from(staffTasks)
       .where(
         and(
@@ -123,14 +135,18 @@ export function syncDuplicateTasks(
         { actorId, reason: 'Decided under Funds received' }
       );
     for (const d of now) {
-      if (keys.includes(duplicateKey(d.id))) continue;
+      const open = tasks.find((t) => t.key === duplicateKey(d.id));
+      // An open one changes only when a dispute begins or ends.
+      if (open && (open.title === DISPUTED_TITLE) === d.disputed) continue;
       await openForSource(tx, {
         type: 'possible_duplicate',
         dedupeKey: duplicateKey(d.id),
         source: { type: 'possible_duplicate', id: d.id },
         claimId: d.claimId,
-        detail:
-          'A credit has the same amount or reference as another one within 14 days. Decide under Funds received whether these are two payments.',
+        title: d.disputed ? DISPUTED_TITLE : undefined,
+        detail: d.disputed
+          ? 'A credit may be the same payment as another one, and staff marked it as disputed. Only a manager can decide, under Funds received, with the evidence and a reason.'
+          : 'A credit has the same amount or reference as another one within 14 days. Decide under Funds received whether these are two payments.',
         receivedAt: d.since,
         rule: 'possible_duplicate',
         reopenReason: 'Another possible duplicate',

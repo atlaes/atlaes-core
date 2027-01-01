@@ -10,7 +10,7 @@
 
 import type { NextAction, RejectionReason } from '../../utils/rejections';
 
-export const TEXT_VERSION = 'rejection-texts-2026-12-31c';
+export const TEXT_VERSION = 'rejection-texts-2027-01-02';
 
 export const MESSAGE_KINDS = [
   'waiting_period',
@@ -82,6 +82,9 @@ const NO_FEE_EMAIL = 'As promised, there is no refund service fee to pay.';
 const CLOSED = 'Your refund application is now closed.';
 const NO_FEE_ACCOUNT =
   'As you have not received a refund, you will not be charged our refund service fee.';
+/** They did get a refund, only earlier. Own words, to be approved. */
+const NO_FEE_ACCOUNT_REFUNDED_BEFORE =
+  'There is no refund service fee to pay for this application.';
 /**
  * Closings that say there is no fee. The handover's rule covers them all:
  * "Our service fee is only payable if your pension refund is successful."
@@ -393,7 +396,9 @@ export function writeMessage(kind: MessageKind, facts: MessageFacts) {
       ? SOMETHING_TO_DO
       : NOTHING_AT_THIS_STAGE,
     noFee: noFee ? NO_FEE_EMAIL : '',
-    closed: noFee ? `${CLOSED} ${NO_FEE_ACCOUNT}` : CLOSED,
+    closed: noFee
+      ? `${CLOSED} ${kind === 'previous_refund' ? NO_FEE_ACCOUNT_REFUNDED_BEFORE : NO_FEE_ACCOUNT}`
+      : CLOSED,
     button: `${BUTTON_LABEL}: ${facts.accountUrl}`,
   };
   const fill = (s: string) => s.replace(/\{(\w+)\}/g, (_m, k) => values[k]);

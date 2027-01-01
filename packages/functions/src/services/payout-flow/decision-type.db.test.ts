@@ -67,6 +67,7 @@ async function uploaded(name: string, isRefundDecision: boolean | null) {
         type: 'application/pdf',
       }),
       receivedAt: todayBerlin(),
+      decisionDate: todayBerlin(),
       runExtraction: false,
       publish: false,
       source: 'client_upload',

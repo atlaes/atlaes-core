@@ -290,12 +290,13 @@ export type WorkingCalendarSetting = z.output<
   typeof workingCalendarSettingSchema
 >;
 
-/** Holidays in every federal state; regional ones are ops' to add. */
+/** Public holidays in Berlin; those of other states are ops' to add. */
 export const DEFAULT_WORKING_CALENDAR: WorkingCalendarSetting = {
   closures: [
     ['2026-12-25', 'Christmas Day'],
     ['2026-12-26', 'Second day of Christmas'],
     ['2027-01-01', 'New Year'],
+    ['2027-03-08', 'International Women’s Day (Berlin)'],
     ['2027-03-26', 'Good Friday'],
     ['2027-03-29', 'Easter Monday'],
     ['2027-05-01', 'Labour Day'],
@@ -969,7 +970,7 @@ export const DEFAULT_POSTAL_AGENT: PostalAgent = {
 };
 
 /**
- * Turkish citizens who live in Türkiye need another form than the V0901
+ * Turkish citizens who live outside Germany need another form than the V0901
  * (services/manual-application). On: no pack is built with the V0901.
  */
 export const manualApplicationSettingSchema = z.object({
@@ -1182,7 +1183,7 @@ const SETTINGS = {
     fallback: DEFAULT_OLDER_PAYOUT_MAILS as unknown,
   },
   manual_application: {
-    label: 'Turkish citizens in Türkiye: application by hand (GPR)',
+    label: 'Turkish citizens abroad: application by hand (GPR)',
     schema: manualApplicationSettingSchema,
     fallback: DEFAULT_MANUAL_APPLICATION as unknown,
   },

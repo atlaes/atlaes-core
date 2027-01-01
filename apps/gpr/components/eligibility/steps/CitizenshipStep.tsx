@@ -10,9 +10,16 @@ import {
   TOP_RESIDENCES,
   likelyCountry,
 } from '@/lib/country-search';
-import { QUESTION_COPY, visibleQuestions } from '@/lib/eligibility-rules';
+import {
+  QUESTION_COPY,
+  secondCitizenshipCouldHelp,
+  visibleQuestions,
+} from '@/lib/eligibility-rules';
 
-/** Step 1: citizenship + country of residence (brief § 1, C1 + R). */
+/**
+ * Step 1: citizenship + country of residence (brief § 1, C1 + R), and the
+ * second citizenship when it can turn a refusal around or was given already.
+ */
 export default function CitizenshipStep() {
   const { formData, updateFormData, flowType, geoCountry, answers } =
     useEligibilityCheck();
@@ -31,6 +38,9 @@ export default function CitizenshipStep() {
   // The calculator flow has no work-history step, so P is asked here.
   const askP =
     flowType === 'calculator' && visibleQuestions(answers).localPension;
+
+  const asksC2 =
+    formData.showSecondCitizenship || secondCitizenshipCouldHelp(answers);
 
   return (
     <StepCard>
@@ -54,6 +64,21 @@ export default function CitizenshipStep() {
           likely={likely}
           top={TOP_RESIDENCES}
         />
+        {asksC2 ? (
+          <CountryCombobox
+            id="second-citizenship"
+            label={QUESTION_COPY.secondCitizenship}
+            hint={QUESTION_COPY.secondCitizenshipHint}
+            value={formData.secondCitizenship || null}
+            onChange={(code) =>
+              updateFormData({
+                secondCitizenship: code || '',
+                showSecondCitizenship: true,
+              })
+            }
+            top={TOP_CITIZENSHIPS}
+          />
+        ) : null}
         {askP ? <LocalPensionQuestion /> : null}
       </div>
     </StepCard>

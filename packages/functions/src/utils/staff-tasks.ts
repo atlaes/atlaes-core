@@ -175,7 +175,7 @@ export const STAFF_TASK_TYPES = {
     capability: 'claims.release',
     targetWorkingDays: 1,
   },
-  // Turkish citizens in Türkiye apply on another form than the V0901
+  // Turkish citizens abroad apply on another form than the V0901
   // (services/manual-application). No target in the handover: two days.
   application_by_hand: {
     label: 'Prepare the application by hand',

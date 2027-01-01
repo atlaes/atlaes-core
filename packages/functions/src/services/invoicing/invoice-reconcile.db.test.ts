@@ -34,7 +34,7 @@ import { claimPayoutColumns } from '../payout-queue/claim-columns';
 import { FundsService } from '../payout-queue/funds';
 import { PayoutFlowService } from '../payout-flow';
 import { PayoutEscrowService } from '../payout-flow/escrow';
-import { todayBerlin } from '../payout-flow/deadlines';
+import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
 import {
   InvoicingService,
   setInvoiceProviderForTests,
@@ -254,6 +254,18 @@ describe('invoice after the match', () => {
     expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
   });
 
+  it('carries the day in Berlin, also shortly after midnight', async () => {
+    const id = await newClaim();
+    await fund(id);
+    const day = new Date().toISOString().slice(0, 10);
+    vi.useFakeTimers({ now: new Date(`${day}T23:30:00Z`), toFake: ['Date'] });
+    try {
+      await decide(id, 4000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(lx.sent.at(-1)!.voucherDate).toBe(addDaysIso(day, 1));
+  });
   it('CompanyPension keeps its invoice with the funds', async () => {
     const id = await newClaim({ caseType: 'bav_cashout' });
     expect((await fund(id)).invoiceStatus).toBe('issued');

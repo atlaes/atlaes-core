@@ -200,20 +200,24 @@ export async function packReleasedAt(
 
 /**
  * The case must not go back to the firm by itself: it is held, or it was
- * stopped and nobody recorded yet whether the firm posted its pack.
+ * stopped and nobody recorded yet whether the firm posted its pack. Not when
+ * it was taken out of the portal during a hold and the firm never had a pack:
+ * a person releases it like a new one, and that ends the hold.
  */
 export async function waitsForFirm(
   claimId: string,
   exec: any = db
 ): Promise<boolean> {
-  if (await openCorrectionHold(claimId, exec)) return true;
+  const hold = await openCorrectionHold(claimId, exec);
   const [claim] = await exec
     .select({
+      releasedAt: claimsTable.lawFirmReleasedAt,
       stoppedAt: claimsTable.lawFirmStoppedAt,
       submittedAt: claimsTable.lawFirmSubmittedAt,
     })
     .from(claimsTable)
     .where(eq(claimsTable.id, claimId));
+  if (hold) return !!claim?.releasedAt || !(await neverHadPack(exec, hold));
   return (
     !!claim?.stoppedAt &&
     !claim.submittedAt &&
@@ -248,7 +252,8 @@ export function refusePostingDuringHold(
 /**
  * The route in front of a claim stays as it is while it is held, and while
  * the firm may still post the pack it has. A hold ends here once the firm
- * confirmed that it did not post and set its copies aside.
+ * confirmed that it did not post and set its copies aside, or when it never
+ * downloaded a pack: the caller then takes the case out of its portal.
  */
 export async function guardRouteChange(
   tx: any,
@@ -263,7 +268,7 @@ export async function guardRouteChange(
       throw new Error(`Invalid routing change: ${FIRM_HAS_PACK}`);
     return;
   }
-  if (!leavesFirm || !hold.copiesSetAside)
+  if (!leavesFirm || !(hold.copiesSetAside || (await neverHadPack(tx, hold))))
     throw new Error(
       `Invalid routing change: ${
         hold.filingState === 'downloaded' && !hold.copiesSetAside
@@ -275,6 +280,22 @@ export async function guardRouteChange(
     .update(correctionHolds)
     .set({ endKind: 'route_changed', endedBy: actorId, endedAt: new Date() })
     .where(eq(correctionHolds.id, hold.id));
+}
+
+/**
+ * Held before the firm downloaded any pack. Not with a posting date on the
+ * claim: staff record first that nothing was posted. Lazy import: that
+ * module reads from here.
+ */
+async function neverHadPack(exec: any, hold: CorrectionHoldRow) {
+  if (
+    hold.filingState !== 'released' ||
+    hold.firmAnswer === 'posted' ||
+    (await firmHasCopies(hold.claimId, exec))
+  )
+    return false;
+  const { postedByDate } = await import('./document-signing/pack-current');
+  return !(await postedByDate([hold.claimId], exec)).has(hold.claimId);
 }
 
 export const FIRM_HAS_PACK =

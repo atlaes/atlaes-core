@@ -4,6 +4,7 @@ import {
   factsChanged,
   originalsApply,
   originalsNeed,
+  releaseWaitsForOriginals,
   originalsState,
   outdated,
   papersToPost,
@@ -94,6 +95,24 @@ describe('who needs paper originals', () => {
     expect(factsChanged(made, moved, true)).toEqual([]);
     expect(factsChanged(made, moved, false)).toEqual(['country of residence']);
     expect(factsChanged(null, made, false)).toHaveLength(4);
+  });
+});
+
+describe('releaseWaitsForOriginals', () => {
+  const at = (
+    need: 'required' | 'check' | 'normal',
+    needed: boolean,
+    state: 'awaited' | 'incomplete' | 'received'
+  ) => releaseWaitsForOriginals({ need, needed, state });
+
+  it('holds only Oldenburg-Bremen off the paper route, until both are here', () => {
+    expect(at('required', false, 'awaited')).toBe(true);
+    expect(at('required', false, 'incomplete')).toBe(true);
+    expect(at('required', false, 'received')).toBe(false);
+    // On the paper route the originals may still be in the post.
+    expect(at('required', true, 'awaited')).toBe(false);
+    expect(at('check', false, 'awaited')).toBe(false);
+    expect(at('normal', false, 'awaited')).toBe(false);
   });
 });
 

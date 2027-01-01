@@ -18,7 +18,7 @@
  */
 
 import { publishedOn } from '../drv-letters/decision-copies';
-import { originalBlock } from '../drv-letters/original-check';
+import { dismissBlock, originalBlock } from '../drv-letters/original-check';
 import {
   confirmedLetterDate,
   letterBadges,
@@ -893,6 +893,9 @@ export class LawFirmLettersService {
       throw new LetterError('Invalid: the letter was already dismissed', 409);
     }
     await refusePossible(letterId);
+    const unchecked = await dismissBlock(letter);
+    if (unchecked)
+      throw new LetterError(unchecked.message, 409, unchecked.code);
     await db.transaction(async (tx: any) => {
       await lockUnchanged(tx, letter);
       await tx

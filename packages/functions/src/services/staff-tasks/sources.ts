@@ -1268,7 +1268,7 @@ export const SOURCE_HINTS: Record<string, string> = {
   senior_review:
     'It closes when the six-month review is finished under “Client e-mails” on the claim.',
   possible_duplicate:
-    'It closes when a manager books or dismisses the payment under Funds received.',
+    'It closes when the payment is assigned or dismissed under Funds received.',
   email_backlog:
     'It closes by itself when every one of these e-mails has its own task.',
   internal_review:

@@ -13,16 +13,12 @@
  */
 import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import {
-  isQuiet,
-  MAX_MESSAGES,
-  type ReminderPlan,
-} from '../../utils/client-reminder-rules';
+import { isQuiet, type ReminderPlan } from '../../utils/client-reminder-rules';
 import {
   againOnFor,
   clientDateOf,
   dueDatePlan,
-  MAX_PER_DATE,
+  MAX_PER_REQUEST,
   OFFICE_REQUEST_KIND,
   officeCheckOn,
   pauseUntil,
@@ -345,9 +341,6 @@ export async function officeItems(
     // Before the client had a date there was nothing to move.
     const moved = reachedTime ? asked.movedAfter(r, reachedTime) : null;
     const movedOn = moved && berlinDay(moved);
-    const mailsBefore = movedOn
-      ? (mails.get(subjectOf(r)) ?? []).filter((d) => d <= movedOn).length
-      : 0;
     const dueDate = clientDateOf(r);
     const planned = dueDatePlan(
       {
@@ -355,7 +348,9 @@ export async function officeItems(
         dueDate,
         officeDeadline: r.officeDeadline,
         movedOn,
-        remindedBeforeMove: mailsBefore > 0,
+        remindedBeforeMove:
+          !!movedOn &&
+          (mails.get(subjectOf(r)) ?? []).some((d) => d <= movedOn),
       },
       rules,
       rules.startsOn
@@ -392,11 +387,8 @@ export async function officeItems(
       // date the office's deadline has overtaken (staff-tasks).
       helpTaskOpen: !!r.helpAskedAt || !!r.expectedDate || clientDateTooLate(r),
       dueDate,
-      // One more for a moved date, within the limit of the engine.
-      maxMessages: Math.min(
-        MAX_MESSAGES,
-        Math.max(MAX_PER_DATE, movedOn ? mailsBefore + 1 : 0)
-      ),
+      // Also for a moved date: what is left after two is staff's.
+      maxMessages: MAX_PER_REQUEST,
       pauseEnds: (day: IsoDate) =>
         pauseUntil(day, r.officeDeadline, rules, today),
       againEnds: (day: IsoDate, chosenOn: IsoDate) =>

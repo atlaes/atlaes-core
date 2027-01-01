@@ -53,8 +53,8 @@ function summary(a: ManualApplication): {
 }
 
 /**
- * Claim page (GPR): Turkish citizens who live in Türkiye apply on another
- * form than the V0901. Renders nothing for everybody else.
+ * Claim page (GPR): Turkish citizens who live outside Germany apply on
+ * another form than the V0901. Renders nothing for everybody else.
  */
 export function ManualApplicationCard({
   claimId,
@@ -112,8 +112,8 @@ export function ManualApplicationCard({
       <StatusDot tone={tone}>{text}</StatusDot>
       <p>
         {a.survivor
-          ? 'The surviving spouse lives in Türkiye, and one of the two is a Turkish citizen.'
-          : 'The client is a Turkish citizen and lives in Türkiye.'}{' '}
+          ? 'The surviving spouse lives outside Germany, and one of the two is a Turkish citizen.'
+          : 'The client is a Turkish citizen and lives outside Germany.'}{' '}
         They apply on another form than the V0901, which the platform cannot
         fill in.
       </p>

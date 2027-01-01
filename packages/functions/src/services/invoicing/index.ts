@@ -84,8 +84,6 @@ export function setInvoiceProviderForTests(p: InvoiceProvider | null): void {
   providerOverride = p;
 }
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
-
 export class InvoicingError extends Error {
   constructor(
     message: string,
@@ -346,7 +344,7 @@ export class InvoicingService {
             ),
           },
           invoicingConfig(),
-          todayIso()
+          todayBerlin()
         ),
         reference: invoiceReference(receipt.id),
       },
@@ -1166,7 +1164,7 @@ export class InvoicingService {
     const receipt = invoice.fundsReceiptId
       ? await this.receiptById(invoice.fundsReceiptId)
       : null;
-    const voucherDate = todayIso();
+    const voucherDate = todayBerlin();
     return {
       ...buildInvoiceInput(
         claim,
@@ -1361,7 +1359,7 @@ export class InvoicingService {
             : { status: 'issued', issuedAt: new Date() }),
           grossAmount: row.grossAmount,
           taxRatePercent: row.taxRatePercent,
-          voucherDate: todayIso(),
+          voucherDate: todayBerlin(),
         })
         .returning();
       return created as InvoiceRow;

@@ -1,7 +1,7 @@
 /**
- * Public holidays that count in all of Germany, for the working calendar in
- * Settings. Regional ones (8 March in Berlin) are added there by hand. Tested
- * in packages/functions/src/utils/settings-groups.test.ts.
+ * Public holidays in Berlin, for the working calendar in Settings: the
+ * nationwide ones and 8 March. Those of other states are added there by hand.
+ * Tested in packages/functions/src/utils/settings-groups.test.ts.
  */
 
 export interface ClosedDay {
@@ -22,12 +22,13 @@ function easterSunday(year: number): number {
   return Date.UTC(year, Math.floor(n / 31) - 1, (n % 31) + 1);
 }
 
-export function nationalHolidays(year: number): ClosedDay[] {
+export function publicHolidays(year: number): ClosedDay[] {
   const easter = easterSunday(year);
   const after = (days: number) =>
     new Date(easter + days * 86_400_000).toISOString().slice(0, 10);
   return [
     { date: `${year}-01-01`, label: 'New Year' },
+    { date: `${year}-03-08`, label: 'International Women’s Day (Berlin)' },
     { date: after(-2), label: 'Good Friday' },
     { date: after(1), label: 'Easter Monday' },
     { date: `${year}-05-01`, label: 'Labour Day' },
@@ -42,8 +43,9 @@ export function nationalHolidays(year: number): ClosedDay[] {
 /**
  * The next year whose holidays are not in the calendar, with the days to
  * add; null when this year and the two after it are. A year counts as
- * entered once one of its holidays after New Year is listed, so a holiday
- * that was removed on purpose does not come back.
+ * entered once one of its nationwide holidays after New Year is listed, so a
+ * holiday that was removed on purpose does not come back. 8 March alone says
+ * nothing: it may have been added by hand.
  */
 export function holidaysToAdd(
   closures: ClosedDay[],
@@ -51,8 +53,9 @@ export function holidaysToAdd(
 ): { year: number; days: ClosedDay[] } | null {
   const listed = new Set(closures.map((c) => c.date));
   for (const year of [thisYear, thisYear + 1, thisYear + 2]) {
-    const [newYear, ...rest] = nationalHolidays(year);
-    if (rest.some((d) => listed.has(d.date))) continue;
+    const [newYear, ...rest] = publicHolidays(year);
+    if (rest.some((d) => listed.has(d.date) && !d.date.endsWith('-03-08')))
+      continue;
     return {
       year,
       days: [newYear, ...rest].filter((d) => !listed.has(d.date)),

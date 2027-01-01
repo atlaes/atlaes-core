@@ -280,6 +280,8 @@ export interface ClaimWithdrawal {
   contractDate: string | null;
   days: number | null;
   withinWindow: boolean | null;
+  /** From before the platform: staff check the old mandate's date. */
+  oldMandate: boolean;
   /** A manager found it not effective: the claim goes on. */
   notEffective: { at: string; by: string | null; reason: string } | null;
 }
@@ -312,14 +314,48 @@ export async function getClaimDetail(id: string): Promise<ClaimDetailResponse> {
   return data;
 }
 
+/**
+ * A change after which less money of a decision is missing, or (`carried`)
+ * an award whose money came with the payout of another decision.
+ */
+export interface AwardChange {
+  decisionId: string;
+  decisionDate: string | null;
+  what: 'amount' | 'award' | 'date' | 'rest' | 'carried';
+  from: string;
+  to: string;
+  by: string | null;
+  at: string | null;
+  note?: string | null;
+}
+
+/** What a manager confirms before a claim is completed (409), or null. */
+export function changesToConfirm(
+  error: unknown
+): { changes: AwardChange[]; key: string } | null {
+  const data = (
+    error as {
+      response?: {
+        data?: { code?: string; changes?: AwardChange[]; key?: string };
+      };
+    } | null
+  )?.response?.data;
+  return data?.code === 'changes_to_confirm' && data.changes && data.key
+    ? { changes: data.changes, key: data.key }
+    : null;
+}
+
 export async function updateClaimStatus(
   id: string,
   status: string,
-  note?: string
+  note?: string,
+  /** GPR "Mark completed": the key of the changes the manager checked. */
+  confirmedChanges?: string
 ): Promise<ClaimDetail> {
   const { data } = await apiClient.put(`/admin/claims/${id}/status`, {
     status,
     note,
+    confirmedChanges,
   });
   return data.claim;
 }

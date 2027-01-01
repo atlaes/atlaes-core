@@ -181,6 +181,7 @@ export const payoutText = (p: IncomingPayment): string =>
 /** What is wrong with a credit in the queue, in a few words. */
 export function attentionLabel(l: UnmatchedPayment): string {
   if (l.status === 'invalid') return 'Row could not be read';
+  if (l.dispute) return 'Disputed duplicate';
   if (l.disputed) return 'Possible duplicate';
   if (l.bookedBefore) return 'Came back from a cancelled payout';
   return l.matchReasonText ?? 'Needs a case';

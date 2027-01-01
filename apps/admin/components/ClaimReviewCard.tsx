@@ -30,9 +30,12 @@ import { FILE_FROM_MAIL } from '@/lib/identity-window-rules';
 import { approvalStop } from '@/lib/order-rules';
 import {
   checksOpen,
+  correctionStop,
   releaseButton,
   releaseResultText,
+  takenBackText,
 } from '@/lib/review-check-rules';
+import { useCan } from '@/contexts/AuthContext';
 import { ReviewChecks } from '@/components/ReviewChecks';
 import type { ViewerDoc } from '@/components/DocumentViewer';
 
@@ -66,7 +69,7 @@ const GPR_HINT: Record<string, string> = {
   posting_recorded:
     'A posting date is recorded for this application. It counts as posted and is not released to the law firm. If the date is wrong, tell a manager.',
   manual_application:
-    'Not released: a Turkish citizen in Türkiye applies on another form than the V0901. See “Application by hand” on this page.',
+    'Not released: a Turkish citizen who lives outside Germany applies on another form than the V0901. See “Application by hand” on this page.',
   hold: 'Resolve the hold first; then the case can be released.',
   file_from:
     'Checked. It can be released from its earliest filing date; you get a task on that day.',
@@ -97,6 +100,7 @@ export function ClaimReviewCard({
   onChanged?: () => void;
 }) {
   const queryClient = useQueryClient();
+  const can = useCan();
   const key = ['admin-claim-review', claimId];
   const state = useQuery({ queryKey: key, queryFn: () => getReview(claimId) });
 
@@ -184,9 +188,7 @@ export function ClaimReviewCard({
               : r.emailed
                 ? 'The client was e-mailed and has a task in their account.'
                 : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
-          r.withdrawn
-            ? 'The case was taken back from the firm and the firm was told not to send it.'
-            : null,
+          r.withdrawn ? takenBackText(r.review) : null,
         ]
           .filter(Boolean)
           .join(' ')
@@ -267,6 +269,7 @@ export function ClaimReviewCard({
         : 'info';
   const stop =
     approvalStop(s) ??
+    correctionStop(s) ??
     (s.release.block === 'identity_change_unchecked'
       ? BLOCK_HINT.identity_change_unchecked
       : null);
@@ -276,6 +279,7 @@ export function ClaimReviewCard({
       ? null
       : 'Tick every check first';
   const firm = releaseButton(s);
+  const dateLocked = s.fileFromDecided && !can('claims.decide');
   const pickReplacement = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -385,7 +389,10 @@ export function ClaimReviewCard({
           {s.severalCorrections && (
             <p className="text-xs text-amber-800">
               Accept, close or ask again for each one under “Requests to the
-              client”. Approving the application settles all of them.
+              client”.{' '}
+              {s.releasedByPerson
+                ? 'Approving the application accepts the answers that came back; a request still with the client must be closed first.'
+                : 'Approving the application settles all of them.'}
             </p>
           )}
           <Button
@@ -462,8 +469,8 @@ export function ClaimReviewCard({
           </Button>
         </div>
       )}
-      {s.checks && s.status !== 'approved' && notChecked && (
-        <p className="text-xs text-gray-500">{notChecked}.</p>
+      {s.checks && s.status !== 'approved' && (stop || notChecked) && (
+        <p className="text-xs text-gray-500">{stop ?? notChecked}.</p>
       )}
       {firm && !correction && (
         <div className="space-y-1">
@@ -601,8 +608,9 @@ export function ClaimReviewCard({
           </div>
           {s.release.released && !s.release.stoppedAt && (
             <p className="text-xs text-amber-700">
-              The case is with the firm: it is taken back and the firm is told
-              not to send it.
+              {s.releasedByPerson
+                ? 'The case is with the firm: it stays in its portal as “Versand gesperrt” and keeps its release date. Nobody writes to the firm.'
+                : 'The case is with the firm: it is taken out of its portal. Nobody writes to the firm.'}
             </p>
           )}
           <div className="flex gap-2">
@@ -629,13 +637,16 @@ export function ClaimReviewCard({
                 type="date"
                 className={inputClass}
                 value={fileFromInput}
-                disabled={s.release.released && !s.release.stoppedAt}
+                disabled={
+                  dateLocked || (s.release.released && !s.release.stoppedAt)
+                }
                 onChange={(e) => setFileFromInput(e.target.value)}
               />
               <Button
                 size="sm"
                 disabled={
                   busy ||
+                  dateLocked ||
                   (s.release.released && !s.release.stoppedAt) ||
                   fileFromInput === (s.fileFrom ?? '')
                 }
@@ -645,11 +656,17 @@ export function ClaimReviewCard({
               </Button>
             </div>
           </Field>
+          {dateLocked && (
+            <p className="mt-1 text-xs text-gray-500">
+              A manager decided “Eligible later”, so only a manager can set,
+              change or clear this date.
+            </p>
+          )}
           <p className="mt-1 text-xs text-gray-500">
             {s.packByHand
               ? 'For your reference: this claim is not released automatically.'
               : s.releasedByPerson
-                ? `${s.fileFrom ? 'You can release it from this day once it is approved.' : 'Empty: you can release it once it is approved.'}${s.fileFromConfirmSentAt ? ` “Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : s.fileFrom ? ` ${FILE_FROM_MAIL[s.fileFromMail]}` : ''}`
+                ? `${s.fileFrom ? 'You can release it from this day once it is approved.' : 'Empty: you can release it once it is approved.'}${s.fileFromConfirmSentAt ? ` “Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : s.fileFrom ? ` ${FILE_FROM_MAIL[s.fileFromMail]}${s.fileFromMail === 'confirm' ? ' It waits while something blocks the release.' : ''}` : ''}`
                 : s.fileFrom
                   ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : FILE_FROM_MAIL[s.fileFromMail]}`
                   : 'Empty: released as soon as it is checked.'}

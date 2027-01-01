@@ -6,7 +6,7 @@
  *
  * In order: the client is contacted on the follow-up date and the answers
  * are kept; a manager checks changed circumstances; staff choose the
- * enclosures; a manager releases one file to the law firm; the firm records
+ * enclosures; staff release one file to the law firm; the firm records
  * the day it posted it. Only that last step is a filing and starts the clock
  * (services/filings/later.ts).
  *
@@ -126,7 +126,12 @@ export interface RefilingView {
     closes: { decisionDate: IsoDate | null; filedOn: IsoDate | null }[];
   } | null;
   releaseEnabled: boolean;
-  allowed: { contact: boolean; prepare: boolean; decide: boolean };
+  allowed: {
+    contact: boolean;
+    prepare: boolean;
+    release: boolean;
+    decide: boolean;
+  };
 }
 
 /** The letter and the list of what is really in the file. */
@@ -356,6 +361,7 @@ export class RefilingsService {
       allowed: {
         contact: can(viewer.role, 'customer.contact'),
         prepare: can(viewer.role, 'cases.work'),
+        release: can(viewer.role, 'claims.release'),
         decide: can(viewer.role, 'rejections.decide'),
       },
     };
@@ -496,7 +502,7 @@ export class RefilingsService {
     input: { version: number },
     actor: TaskViewer
   ): Promise<RefilingView> {
-    mustBeAble(actor, 'rejections.decide');
+    mustBeAble(actor, 'claims.release');
     await mustBeOn();
     const l = await load(claimId);
     if (!l.rejection)

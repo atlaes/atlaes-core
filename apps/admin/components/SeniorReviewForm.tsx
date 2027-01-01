@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { completeReviewTask, REVIEWER_ROLES, setReviewer, type ClientUpdateTask } from '@/lib/client-emails-api';
-import { reviewMissing, type ReviewForm } from '@/lib/client-update-rules';
+import { completeReviewTask, setReviewer, type ClientUpdateTask } from '@/lib/client-emails-api';
+import { offeredRole, REVIEWER_ROLES, reviewMissing, type ReviewForm } from '@/lib/client-update-rules';
 import { DiscardDraft } from '@/components/ClientUpdateTools';
 import { getClaimTasks, getTaskAssignees, type TaskPerson } from '@/lib/staff-tasks-api';
 import { Button, ErrorText, Field, Spinner, formatDate, inputClass } from '@/components/ui';
@@ -21,7 +21,7 @@ function useReviewer(reviewerName: string | null, reviewerRole: string | null, o
   const form: ReviewForm = {
     ...EMPTY,
     reviewerId: onFile?.id ?? '',
-    reviewerRole: reviewerRole ?? '',
+    reviewerRole: offeredRole(reviewerRole),
     ...typed,
   };
   return { people, form, set: (patch: Partial<ReviewForm>) => setTyped((t) => ({ ...t, ...patch })) };

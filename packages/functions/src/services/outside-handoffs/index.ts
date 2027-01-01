@@ -38,6 +38,8 @@ import { StatementImportService } from '../statement-import';
 import { syncDuplicateTasks } from '../statement-import/duplicate-tasks';
 import {
   describeSimilar,
+  disputedText,
+  markOf,
   similarCredits,
 } from '../statement-import/duplicates';
 import { StaffRolesService } from '../staff-roles';
@@ -58,7 +60,7 @@ export class OutsideError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 403 | 404 | 409 = 409,
-    readonly code?: 'recorded_by_hand'
+    readonly code?: 'recorded_by_hand' | 'possible_duplicate'
   ) {
     super(message);
   }
@@ -114,8 +116,14 @@ async function markLine(
   id: string,
   actorId: string,
   /** A manager checked that it is not the money recorded by hand. */
-  recordedReason: string | null
-): Promise<{ status: string; nextStepStatus: null }> {
+  recordedReason: string | null,
+  /** What shows that a possible duplicate is a payment of its own. */
+  duplicateEvidence: string | null
+): Promise<{
+  previous: { status: string; nextStepStatus: null };
+  /** For the log: the possible duplicate that was decided here. */
+  duplicate: { evidence: string; similarCredits: string[] } | null;
+}> {
   const [seen]: (typeof statementLines.$inferSelect)[] = await tx
     .select()
     .from(statementLines)
@@ -151,17 +159,31 @@ async function markLine(
       409,
       'recorded_by_hand'
     );
-  // A possible duplicate leaves the queue by a manager only, as in dismiss().
+  // A possible duplicate is handed over by a manager only, with evidence.
   const similar = (await similarCredits([id], tx)).get(id) ?? [];
-  if (
-    similar.length &&
-    !(await StatementImportService.onlyForCompanyPension(l, tx)) &&
-    !(await StaffRolesService.staffCan(actorId, 'money.approve_difference'))
-  )
-    throw new OutsideError(
-      `Possible duplicate: ${describeSimilar(similar)}. ${forbiddenMessage('money.approve_difference')}`,
-      403
-    );
+  const mark = markOf(l);
+  const duplicate =
+    !!mark ||
+    (similar.length > 0 &&
+      !(await StatementImportService.onlyForCompanyPension(l, tx)));
+  if (duplicate) {
+    const found = similar.length
+      ? `Possible duplicate: ${describeSimilar(similar)}.`
+      : disputedText(mark!);
+    if (
+      !(await StaffRolesService.staffCan(actorId, 'money.approve_difference'))
+    )
+      throw new OutsideError(
+        `${found} ${forbiddenMessage('money.approve_difference')}`,
+        403
+      );
+    if (!duplicateEvidence)
+      throw new OutsideError(
+        `${found} Record what shows that it is a payment of its own; if it is the same payment, dismiss this line`,
+        409,
+        'possible_duplicate'
+      );
+  }
   for (const claimId of new Set(byHand.map((r) => r.claimId)))
     await tx.insert(auditLogs).values({
       userId: actorId,
@@ -180,7 +202,15 @@ async function markLine(
     .set({ status: 'outside', claimId: null, bookingStartedAt: null })
     .where(eq(statementLines.id, id));
   await StatementImportService.refreshCounts(l.importId, tx);
-  return { status: l.status, nextStepStatus: null };
+  return {
+    previous: { status: l.status, nextStepStatus: null },
+    duplicate: duplicate
+      ? {
+          evidence: duplicateEvidence!,
+          similarCredits: similar.map((c) => c.lineId),
+        }
+      : null,
+  };
 }
 
 const audit = (
@@ -224,13 +254,22 @@ export class OutsideHandoffService {
     id: string,
     input: OutsideInput,
     actorId: string,
-    opts: { recordedReason?: string | null } = {}
+    opts: {
+      recordedReason?: string | null;
+      duplicateEvidence?: string | null;
+    } = {}
   ): Promise<OutsideView> {
     await db.transaction(async (tx: any) => {
-      const previous =
+      const { previous, duplicate } =
         item === 'letter'
-          ? await markLetter(tx, id)
-          : await markLine(tx, id, actorId, opts.recordedReason ?? null);
+          ? { previous: await markLetter(tx, id), duplicate: null }
+          : await markLine(
+              tx,
+              id,
+              actorId,
+              opts.recordedReason ?? null,
+              opts.duplicateEvidence?.trim() || null
+            );
       const [row] = await tx
         .insert(outsideHandoffs)
         .values({
@@ -243,6 +282,7 @@ export class OutsideHandoffService {
       await audit(tx, item, id, 'handoff_recorded', actorId, {
         ...input,
         ...(opts.recordedReason ? { recordedReason: opts.recordedReason } : {}),
+        ...(duplicate ?? {}),
       });
       await StaffTaskSources.outsideChanged(tx, row, {
         actorId,

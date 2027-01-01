@@ -1,7 +1,7 @@
 /**
  * Public holidays in Berlin, calculated for any year. For staff review
- * targets only: payouts use the calendar in Settings, which has no
- * regional holidays. 8 March is Berlin's own; the rest is nationwide.
+ * targets only: payouts use the calendar in Settings, which a manager can
+ * change. 8 March is Berlin's own; the rest is nationwide.
  */
 
 import { addDays, type IsoDate } from '../services/client-updates/schedule';

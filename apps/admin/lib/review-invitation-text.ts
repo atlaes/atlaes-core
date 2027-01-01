@@ -32,8 +32,6 @@ export function reviewInvitationText(
       return `${failed}Not sent: the client was thanked for the confirmation without a review request`;
     case 'ended':
       return `${failed}Not sent: the claim is rejected or withdrawn`;
-    case 'dispute':
-      return `${failed}Not now: the client’s report on the decision is open`;
     case 'payment_problem':
       return `${failed}Not now: the payout is on hold or a payment problem is open`;
     case 'contact_paused':

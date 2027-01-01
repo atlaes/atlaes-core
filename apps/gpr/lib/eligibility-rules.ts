@@ -310,6 +310,23 @@ export function countryBlock(a: {
   return null;
 }
 
+/**
+ * The countries are refused, but another citizenship could change that
+ * (residence India without Indian citizenship; every other block stays). Such
+ * a visitor is asked for a second citizenship before the refusal.
+ */
+export function secondCitizenshipCouldHelp(a: {
+  citizenship: string;
+  secondCitizenship?: string | null;
+  residence: string;
+}): boolean {
+  return (
+    !!a.citizenship &&
+    !a.secondCitizenship &&
+    countryBlock(a) === 'residence-india'
+  );
+}
+
 /** Step A complete (A1–A6). */
 export function blockReasonOf(a: EligibilityAnswers): BlockReason | null {
   const byCountry = countryBlock(a);

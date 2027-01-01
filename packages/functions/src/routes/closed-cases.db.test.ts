@@ -21,6 +21,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
 import { AuthService } from '../utils/auth';
+import { addDaysIso } from '../services/payout-flow/deadlines';
 import { currentFileAudience, fileLinkUrl } from '../utils/file-link';
 import {
   auditLogs,
@@ -495,6 +496,28 @@ describe('a closed case for the case manager', () => {
     const denied = await call('caller', 'GET', '/payouts/transfermate.csv');
     expect(denied.status).toBe(403);
     expect(await logged()).toHaveLength(1);
+  });
+
+  it('the transfer export is named after the day in Berlin', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    vi.useFakeTimers({ now: new Date(`${day}T23:30:00Z`), toFake: ['Date'] });
+    try {
+      const { accessToken } = AuthService.generateTokens({
+        userId: ids.manager,
+        email: `closed-manager-${tag}@example.com`,
+        emailVerified: true,
+        role: 'admin',
+      });
+      const res = await app.request('/api/admin/payouts/transfermate.csv', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Disposition')).toContain(
+        `TransferMate_transfers_${addDaysIso(day, 1)}.csv`
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('counts a withdrawal as closed until it is recorded as not effective', async () => {

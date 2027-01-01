@@ -40,7 +40,6 @@ const at = (
     contactPaused: false,
     ended: false,
     payoutHold: false,
-    disputeOpen: false,
     paymentProblem: false,
     ...over,
   });
@@ -110,7 +109,6 @@ describe('review invitation: when', () => {
     ['opted_out', { optedOut: true }],
     ['privacy', { privacy: true }],
     ['ended', { ended: true }],
-    ['dispute', { disputeOpen: true }],
     ['payment_problem', { payoutHold: true }],
     ['payment_problem', { paymentProblem: true }],
     ['contact_paused', { contactPaused: true }],

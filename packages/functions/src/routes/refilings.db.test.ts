@@ -322,7 +322,6 @@ describe('before the release', () => {
     const c = await ready();
     expect((await w.call('caller', 'GET', path(c.id))).status).toBe(403);
     for (const [what, body] of [
-      ['release', { version: 3 }],
       ['review', { version: 3, note: 'x' }],
       ['posted', { version: 3, filedOn: today, evidenceNote: 'x' }],
       ['take-back', { version: 3, reason: 'x', firmDidNotPost: true }],
@@ -331,6 +330,10 @@ describe('before the release', () => {
       expect(
         (await w.call('case_manager', 'POST', path(c.id, what), body)).status
       ).toBe(403);
+    expect(
+      (await w.call('caller', 'POST', path(c.id, 'release'), { version: 3 }))
+        .status
+    ).toBe(403);
     expect((await release(c.id, 2)).status).toBe(409);
     await db
       .update(claimsTable)
@@ -351,6 +354,34 @@ describe('before the release', () => {
 });
 
 describe('release and posting', () => {
+  it('a case manager releases it, like a first application; no more than that', async () => {
+    const c = await ready();
+    const view = async (who: 'manager' | 'case_manager') =>
+      (await w.call(who, 'GET', path(c.id))).body.allowed;
+    expect(await view('case_manager')).toMatchObject({
+      release: true,
+      decide: false,
+    });
+    expect(await view('manager')).toMatchObject({
+      release: true,
+      decide: true,
+    });
+    const r = await w.call('case_manager', 'POST', path(c.id, 'release'), {
+      version: 3,
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.refiling.released.by.id).toBe(w.ids.case_manager);
+    expect(
+      (
+        await w.call('case_manager', 'POST', path(c.id, 'take-back'), {
+          version: 4,
+          reason: 'x',
+          firmDidNotPost: true,
+        })
+      ).status
+    ).toBe(403);
+  });
+
   it('a release is no filing; the posting of the firm is, once', async () => {
     const c = await ready();
     vi.mocked(email.sendOpsLawFirmActivityEmail).mockClear();

@@ -16,6 +16,7 @@ import {
   flowText,
   hiddenCard,
   mayAsk,
+  nextDecision,
   originalsSummary,
   receiptMailText,
 } from '@/lib/paper-originals-rules';
@@ -32,7 +33,8 @@ import {
 /**
  * Claim page (GPR): the power of attorney and the payment declaration a
  * client signs by hand and posts to the law firm. Only the firm records the
- * receipt. Renders nothing while the flow is off and nothing was recorded.
+ * receipt. Renders nothing while the flow is off and nothing was recorded,
+ * unless the release is refused for want of them.
  */
 export function PaperOriginalsCard({
   claimId,
@@ -76,6 +78,7 @@ export function PaperOriginalsCard({
   const s = query.data;
   if (!s || hiddenCard(s)) return null;
   const summary = originalsSummary(s);
+  const next = nextDecision(s);
 
   return wrap(
     <div className="space-y-3 text-sm text-gray-700">
@@ -134,19 +137,19 @@ export function PaperOriginalsCard({
             : 'The e-mail could not be sent. Please try again.'}
         </p>
       )}
-      {!s.posted && (s.needed || s.flow.active) && (
+      {next !== null && (
         <form
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
-            if (reason.trim()) decide.mutate(!s.needed);
+            if (reason.trim()) decide.mutate(next);
           }}
         >
           <Field
             label={
-              s.needed
-                ? 'Why are no originals needed?'
-                : 'Why are originals needed?'
+              next
+                ? 'Why are originals needed?'
+                : 'Why are no originals needed?'
             }
             htmlFor="originals-reason"
             hint="Check with the pension office first. A submission pack built before is built again."
@@ -170,9 +173,9 @@ export function PaperOriginalsCard({
           >
             {decide.isPending
               ? 'Saving…'
-              : s.needed
-                ? 'No originals needed'
-                : 'Originals needed'}
+              : next
+                ? 'Originals needed'
+                : 'No originals needed'}
           </Button>
         </form>
       )}

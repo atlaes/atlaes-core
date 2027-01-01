@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import type { AccountCase, AccountOpenTask } from '@/lib/account-api';
 import { clarificationHref } from '@/lib/account-clarification';
 import { ClarificationComplete } from './clarification/Complete';
+import { REPLACEMENT_COPY, requestTitle } from '@/lib/account-requests';
 import { signHref } from '@/lib/account-signing';
 import { leavePayoutClaim, usePayoutClaim } from '@/lib/payout-claim';
 import { childRaisingHref } from '@/lib/account-child-raising';
@@ -103,7 +104,9 @@ export function taskButton(task: AccountOpenTask) {
   if (task.button === 'upload_documents') {
     return {
       href: '/account/tasks/' + encodeURIComponent(task.id),
-      label: HOME_COPY.buttons.uploadDocuments,
+      label: task.replacement
+        ? REPLACEMENT_COPY.button
+        : HOME_COPY.buttons.uploadDocuments,
     };
   }
   if (task.button === 'answer') {
@@ -193,7 +196,7 @@ function TaskCard({
 }
 
 /** One request to the client; each has its own card. */
-function RequestCard({ task }: { task: AccountOpenTask }) {
+export function RequestCard({ task }: { task: AccountOpenTask }) {
   const button = taskButton(task);
   const copy = HOME_COPY.anythingToDo;
   if (task.receivedAt) {
@@ -226,14 +229,15 @@ function RequestCard({ task }: { task: AccountOpenTask }) {
       </Card>
     );
   }
+  const title = requestTitle(task);
   return (
-    <Card title={HOME_COPY.anythingToDo.heading}>
+    <Card title={task.replacement ? REPLACEMENT_COPY.heading : copy.heading}>
       {task.dueDate ? (
         <span className="acc-chip acc-chip-warn acc-chip-due">
           Due by {formatShortDate(task.dueDate)}
         </span>
       ) : null}
-      {task.title ? <p className="acc-tl-title">{task.title}</p> : null}
+      {title ? <p className="acc-tl-title">{title}</p> : null}
       <p>{task.text}</p>
       {task.reopenReason ? (
         <p>

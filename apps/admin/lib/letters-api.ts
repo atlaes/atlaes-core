@@ -179,7 +179,7 @@ export const outsidePath = (item: 'letter' | 'payment', id: string) =>
 /** `recordedReason`: a manager checked it is not the money recorded by hand. */
 export const handOver = (
   path: string,
-  input: OutsideInput & { recordedReason?: string }
+  input: OutsideInput & { recordedReason?: string; duplicateEvidence?: string }
 ) => apiClient.post(path, input);
 export const isRecordedByHand = (error: unknown): boolean =>
   (error as { response?: { data?: { code?: string } } } | null)?.response?.data
@@ -293,6 +293,12 @@ export async function dismissLetter(
 export function needsDecisionConfirmation(error: unknown): boolean {
   const e = error as { response?: { data?: { code?: string } } } | null;
   return e?.response?.data?.code === 'decision_type_unconfirmed';
+}
+
+/** Something does not fit the case: a written reason is asked for. */
+export function needsConflictReason(error: unknown): boolean {
+  const e = error as { response?: { data?: { code?: string } } } | null;
+  return e?.response?.data?.code === 'decision_does_not_fit';
 }
 
 /** The document does not read as a refund decision: blocked by default. */

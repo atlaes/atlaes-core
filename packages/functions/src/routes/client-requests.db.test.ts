@@ -354,7 +354,12 @@ describe('several requests on one claim', () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const [a, b] = r.body.taskIds;
     const [other] = await ask(c.claimId, [{ text: 'Your old contract' }]);
+    // The line under the title names the heading the account shows.
+    const note = async () =>
+      (await ClientUpdatesService.getAccountCase(ids[c.who]))!.preparingNote;
+    expect(await note()).toContain('Please see "Action required"');
     await upload(c.who, a);
+    expect(await note()).toContain('Please see "Anything for you to do"');
     expect(await reviewOf(c.claimId)).toBe('changes_requested');
     const answered = await send(
       c.who,

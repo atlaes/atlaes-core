@@ -87,6 +87,8 @@ export interface AccountOpenTask {
   /** Only this page or field of the document. */
   part: string | null;
   accepts: AccountTaskAccepts;
+  /** A document has to be uploaded again (ATLAES check). */
+  replacement: boolean;
   /** YYYY-MM-DD: the client asked for help on this day; not answered yet. */
   helpAskedAt: string | null;
   /** YYYY-MM-DD: the client asked for time until then. */
@@ -323,6 +325,12 @@ function openTaskOf(v: unknown): AccountOpenTask | null {
       v.accepts === 'children'
         ? v.accepts
         : 'files',
+    replacement:
+      v.source === 'review' &&
+      !!str(v.documentRole) &&
+      (v.accepts === undefined ||
+        v.accepts === 'files' ||
+        v.accepts === 'both'),
     helpAskedAt: isoDate(v.helpAskedAt),
     expectedDate: isoDate(v.expectedDate),
     moreTimeUntil: isoDate(v.moreTimeUntil),

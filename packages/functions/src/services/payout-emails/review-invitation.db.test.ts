@@ -20,9 +20,15 @@ import { opsSettings } from '../../drizzle/schema/ops-settings';
 import { privacyRequests } from '../../drizzle/schema/privacy';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { payoutReleases } from '../../drizzle/schema/payout';
+import {
+  payoutCustomerInputs,
+  payoutReleases,
+} from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
-import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
+import {
+  payoutEmailLog,
+  payoutTasks,
+} from '../../drizzle/schema/payout-emails';
 import { reviewInvitations } from '../../drizzle/schema/after-payout';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
 import payoutAdmin from '../../routes/payout-admin';
@@ -258,6 +264,32 @@ describe('one invitation per claim', () => {
     expect(await run(p.claimId)).toBe(true);
     expect(mails).toHaveLength(1);
   });
+});
+
+it('an open report on the decision does not hold it, a hold still does', async () => {
+  const p = await payout();
+  await db.insert(payoutCustomerInputs).values({
+    claimId: p.claimId,
+    description: 'A period is missing',
+    status: 'open',
+    submittedAt: NOW,
+  });
+  // The alert the report opens for staff.
+  await db.insert(payoutTasks).values({
+    claimId: p.claimId,
+    kind: 'review_issue',
+    dedupeKey: `review_issue:${p.claimId}`,
+  });
+  const hold = (at: Date | null) =>
+    db
+      .update(claimsTable)
+      .set({ payoutHoldAt: at })
+      .where(eq(claimsTable.id, p.claimId));
+  await hold(NOW);
+  expect(await run(p.claimId)).toBe(false);
+  await hold(null);
+  expect(await run(p.claimId)).toBe(true);
+  expect(mails).toHaveLength(1);
 });
 
 describe('nobody is invited', () => {

@@ -67,6 +67,13 @@ export function payableCents(d: DecisionRow): number | null {
     : cents(d.refundAmountEur);
 }
 
+/**
+ * The rest as the task names it, in cents. It follows the record while the
+ * task is open, so on a closed one it is the rest at that time.
+ */
+export const restOf = (detail: string | null): number =>
+  cents(detail?.match(/Still due: EUR (\d+\.\d\d)\./)?.[1] ?? 0);
+
 /** For the log entry of a match: the other payouts and what is missing. */
 export function paymentPosition(
   d: DecisionRow,

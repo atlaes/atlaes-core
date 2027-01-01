@@ -143,7 +143,7 @@ export const PLACEHOLDER_LABELS: Record<string, string> = {
   nextAction: 'next action',
   specificNextAction: 'specific next action',
   reviewerName: 'reviewer name',
-  reviewerRole: 'head of customer service / managing director',
+  reviewerRole: 'senior case manager / managing director',
   sentDate: 'sent date',
   requestedReplyDate: 'requested reply date',
   oldOffice: 'old office',

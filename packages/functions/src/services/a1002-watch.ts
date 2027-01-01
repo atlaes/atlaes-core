@@ -31,6 +31,7 @@ import { endedState, type EndedState } from './claim-ended';
 import { addCalendarMonths, todayIso } from './client-updates/schedule';
 import { sinceUpdate, updateStart } from './update-start';
 import { formStateOf, held } from './manual-application/state';
+import { releaseOriginalsBlock } from './paper-originals/state';
 import { OWN_FORM_WARNING } from './drv-pack/pack';
 import { OpsSettingsService } from './ops-settings';
 import { todayBerlin } from './payout-flow/deadlines';
@@ -110,7 +111,7 @@ export function a1002Finding(
         ? 'Certified A1002 too old before the firm posted the case'
         : 'Certified A1002 is too old',
       detail: where.withFirm
-        ? `${dated(a)} The firm has not recorded a posting. Decide whether the client has to have a new form certified; “Ask the client for a correction” takes the case back from the firm. Nobody has written to the firm.`
+        ? `${dated(a)} The firm has not recorded a posting. Decide whether the client has to have a new form certified; “Ask the client for a correction” holds the case in the firm’s portal. Nobody has written to the firm.`
         : where.stopped
           ? `${dated(a)} The case cannot be resumed with it. Use “Ask the client for a correction” in the ATLAES check to get a new form.`
           : `${dated(a)} The case cannot be released. The button in the ATLAES check asks the client for a new form.`,
@@ -222,7 +223,8 @@ async function settle(
     !byHandFirst &&
     (await readyToRelease(tx, claim.id, now));
   // Between the daily runs only a task that is there is brought up to date.
-  if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id))))
+  if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id)))) {
+    const originals = await releaseOriginalsBlock(claim, tx);
     await openReleaseTask(
       tx,
       claim.id,
@@ -231,11 +233,13 @@ async function settle(
         claim.lawFirmStoppedAt &&
           'The case is stopped at the firm: it goes back with “Resume submission” under “Hold for a correction”.',
         finding && `${finding.title}. ${finding.detail}`,
+        originals && `Not yet: ${originals}.`,
         (await formStateOf(claim, tx)).kind === 'by_hand' && OWN_FORM_WARNING,
       ]
         .filter(Boolean)
         .join(' ') || null
     );
+  }
   const own =
     ready || (finding && opts.history && (await fromBefore(tx, claim, finding)))
       ? null

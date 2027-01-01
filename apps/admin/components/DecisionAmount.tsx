@@ -8,6 +8,7 @@ import {
   type EscrowDecision,
   type EscrowRelease,
 } from '@/lib/escrow-payout-api';
+import { useCan } from '@/contexts/AuthContext';
 import { ENDED_CLIENT_TEXT } from '@/lib/release-status';
 import {
   Button,
@@ -49,26 +50,37 @@ export function DecisionAmount({
   onDone,
 }: {
   claimId: string;
-  decision: EscrowDecision;
+  decision: Pick<EscrowDecision, 'decisionId' | 'refundAmountEur' | 'award'> &
+    Partial<Pick<EscrowDecision, 'openToClient' | 'endedUndecided'>>;
   /** The open release that is not matched yet, if there is one. */
   waiting: EscrowRelease['readiness'] | null;
   onDone: () => void;
 }) {
   const a = decision.award;
   const further = !!a && a.state !== 'paid';
+  const unclear = a?.state === 'unclear' && decision.refundAmountEur !== 0;
   const [editing, setEditing] = useState(false);
-  const open = editing || a?.state === 'unclear';
+  const open = editing || unclear;
   const [stated, setStated] = useState(text(decision.refundAmountEur));
   const [basis, setBasis] = useState<AwardBasis | ''>(a?.basis ?? '');
   const [prior, setPrior] = useState(
     text(a?.priorAwardEur ?? a?.suggestedPriorEur ?? null)
   );
+  // The decision pays nothing itself, e.g. because another one replaced it.
+  const nothing = amount(stated) === 0;
+  const can = useCan();
+  const notAllowed =
+    nothing &&
+    decision.refundAmountEur !== 0 &&
+    !can('money.approve_difference');
   const save = useMutation({
     mutationFn: () =>
       saveDecisionAmount(claimId, decision.decisionId, {
         refundAmountEur: amount(stated),
         ...(further
-          ? { awardBasis: basis || null, priorAwardEur: amount(prior) }
+          ? nothing
+            ? { awardBasis: null, priorAwardEur: null }
+            : { awardBasis: basis || null, priorAwardEur: amount(prior) }
           : {}),
       }),
     onSuccess: () => {
@@ -84,32 +96,30 @@ export function DecisionAmount({
       ? null
       : Math.round((basis === 'cumulative' ? s - p : s) * 100) / 100;
   const incomplete =
-    s === null || (further && (additional === null || additional <= 0));
+    s === null ||
+    (further && !nothing && (additional === null || additional <= 0));
 
   return (
     <div className="space-y-2 rounded-md border border-gray-200 p-3">
       <StatusDot
         tone={
-          decision.refundAmountEur === null
-            ? 'bad'
-            : a?.state === 'unclear'
-              ? 'bad'
-              : 'good'
+          decision.refundAmountEur === null ? 'bad' : unclear ? 'bad' : 'good'
         }
       >
         {decision.refundAmountEur === null
           ? 'No refund amount on the decision yet'
-          : a?.state === 'unclear'
+          : unclear
             ? `Further decision over ${euro.format(decision.refundAmountEur)}: what is it?`
             : a?.figures
               ? `Additional refund ${euro.format(a.figures.additionalEur)}`
               : `Refund amount ${euro.format(decision.refundAmountEur)}`}
       </StatusDot>
-      {a?.state === 'unclear' && (
+      {unclear && (
         <p className="text-xs text-gray-600">
           A refund was already paid out on this case. Check the decision: does
           it state only the additional amount, or the revised total? The client
-          is not invited until this is recorded.
+          is not invited until this is recorded. If it is the same letter
+          recorded twice, a manager sets the amount to 0.00.
         </p>
       )}
       {a?.figures && !open && (
@@ -126,9 +136,12 @@ export function DecisionAmount({
       {open ? (
         <>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Amount on the decision (€)" htmlFor="award-stated">
+            <Field
+              label="Amount on the decision (€)"
+              htmlFor={`award-stated-${decision.decisionId}`}
+            >
               <input
-                id="award-stated"
+                id={`award-stated-${decision.decisionId}`}
                 type="number"
                 min="0"
                 step="0.01"
@@ -139,9 +152,12 @@ export function DecisionAmount({
             </Field>
             {further && (
               <>
-                <Field label="This amount is" htmlFor="award-basis">
+                <Field
+                  label="This amount is"
+                  htmlFor={`award-basis-${decision.decisionId}`}
+                >
                   <select
-                    id="award-basis"
+                    id={`award-basis-${decision.decisionId}`}
                     value={basis}
                     onChange={(e) => setBasis(e.target.value as AwardBasis)}
                     className={inputClass}
@@ -151,9 +167,12 @@ export function DecisionAmount({
                     <option value="cumulative">the revised total</option>
                   </select>
                 </Field>
-                <Field label="Awarded before (€)" htmlFor="award-prior">
+                <Field
+                  label="Awarded before (€)"
+                  htmlFor={`award-prior-${decision.decisionId}`}
+                >
                   <input
-                    id="award-prior"
+                    id={`award-prior-${decision.decisionId}`}
                     type="number"
                     min="0"
                     step="0.01"
@@ -165,7 +184,7 @@ export function DecisionAmount({
               </>
             )}
           </div>
-          {further && additional !== null && (
+          {further && !nothing && additional !== null && (
             <p
               className={`text-xs ${additional > 0 ? 'text-gray-600' : 'text-red-700'}`}
             >
@@ -174,11 +193,17 @@ export function DecisionAmount({
                 : 'The revised total has to be higher than the amount awarded before.'}
             </p>
           )}
+          {notAllowed && (
+            <p className="text-xs text-gray-600">
+              Only a manager can set the amount to 0.00: no money is awaited for
+              the decision after that.
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
               variant="primary"
-              disabled={save.isPending || incomplete}
+              disabled={save.isPending || incomplete || notAllowed}
               onClick={() => save.mutate()}
             >
               {save.isPending ? 'Saving...' : 'Save amount'}
