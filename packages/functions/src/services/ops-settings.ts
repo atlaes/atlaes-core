@@ -1257,23 +1257,26 @@ function view(key: OpsSettingKey, rows: Map<string, OpsSettingView>) {
     : found;
 }
 
+export interface UnusedSetting {
+  key: string;
+  label: string;
+  problem: 'unread' | 'unknown';
+}
+
 /**
  * Saved rows this version does not use: `unread`, not in a form it knows, so
  * the default counts instead; `unknown`, a key it does not have.
  */
-export async function unusedSettings(): Promise<
-  { key: string; label: string; problem: 'unread' | 'unknown' }[]
-> {
+export async function unusedSettings(): Promise<UnusedSetting[]> {
   const rows: { key: string; value: unknown }[] = await db
     .select({ key: opsSettings.key, value: opsSettings.value })
     .from(opsSettings);
-  return rows.flatMap(({ key, value }) => {
-    if (!(key in SETTINGS))
-      return [{ key, label: key, problem: 'unknown' as const }];
+  return rows.flatMap(({ key, value }): UnusedSetting[] => {
+    if (!(key in SETTINGS)) return [{ key, label: key, problem: 'unknown' }];
     const { label, schema } = SETTINGS[key as OpsSettingKey];
     return schema.safeParse(value).success
       ? []
-      : [{ key, label, problem: 'unread' as const }];
+      : [{ key, label, problem: 'unread' }];
   });
 }
 

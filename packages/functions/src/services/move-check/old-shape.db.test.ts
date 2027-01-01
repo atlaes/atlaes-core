@@ -234,6 +234,38 @@ describe(`records under way at migration ${OLD_END}`, () => {
     expect(line('tasks_missing').count).toBeGreaterThan(0);
   }, 60_000);
 
+  it('the check finds a request that was not taken over, and held funds', async () => {
+    const { moveCheck } = await import('.');
+    const { db } = await import('../../utils/db');
+    const { sql } = await import('drizzle-orm');
+    await db.execute(sql`create table claims.kept_requests as
+      select * from claims.client_requests where claim_id = ${s.ids.requestOpen}`);
+    await db.execute(
+      sql`delete from claims.client_requests where claim_id = ${s.ids.requestOpen}`
+    );
+    await db.execute(sql`update claims.payout_releases
+      set matched_at = null, match_held_at = now(), match_held_reason = 'Differs'
+      where id = ${s.ids['payoutNoInvoice1:release']}`);
+    try {
+      const { lines } = await moveCheck();
+      const names = (key: string) =>
+        lines
+          .find((l) => l.key === key)!
+          .items.map((i) => [nameOf(i.claimId), i.detail]);
+      expect(names('requests_lost')).toEqual([['requestOpen', null]]);
+      expect(names('payouts_held')).toEqual([['payoutNoInvoice1', 'Differs']]);
+    } finally {
+      await db.execute(
+        sql`insert into claims.client_requests select * from claims.kept_requests`
+      );
+      await db.execute(sql`drop table claims.kept_requests`);
+      await db.execute(sql`update claims.payout_releases
+        set matched_at = now() - interval '20 days', match_held_at = null,
+          match_held_reason = null
+        where id = ${s.ids['payoutNoInvoice1:release']}`);
+    }
+  }, 60_000);
+
   it('a manager opens the older tasks; again opens none', async () => {
     const { moveCheck, openOlderTasks } = await import('.');
     const sent = mails.length;
