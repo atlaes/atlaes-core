@@ -25,6 +25,7 @@ import {
 } from '../../drizzle/schema/payout-emails';
 import { clearPayoutAccountCache } from '../payout-accounts';
 import { PayoutEmailService } from '../payout-emails';
+import { updateStart } from '../update-start';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { fundsReceipts, invoices } from '../../drizzle/schema/payout-queue';
 import { publishedDecision } from '../../test/payout';
@@ -1106,6 +1107,32 @@ describe('a matched release without an invoice', () => {
     await PayoutFlowService.sweepMissingInvoices();
     expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
     expect((await release(releaseId)).invoiceNumber).toMatch(/^NR-/);
+  });
+
+  it('matched before the platform update: left to staff', async () => {
+    // An invoice made now would also invite the client of an old payout.
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    const step = vi
+      .spyOn(InvoicingService, 'createForRelease')
+      .mockRejectedValue(new Error('connection lost'));
+    const { payoutReleaseId } = await fund(id);
+    step.mockRestore();
+    const told = notices.length;
+    const start = (await updateStart())!;
+    const matchedAt = (hours: number) =>
+      db
+        .update(payoutReleases)
+        .set({ matchedAt: new Date(start.getTime() - hours * 3_600_000) })
+        .where(eq(payoutReleases.id, payoutReleaseId));
+    await matchedAt(72);
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toHaveLength(0);
+    expect(notices).toHaveLength(told);
+    // During the deploy: new work.
+    await matchedAt(1);
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
   });
 
   it('an attempt the process did not survive is looked up', async () => {

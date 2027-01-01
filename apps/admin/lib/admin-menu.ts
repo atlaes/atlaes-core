@@ -167,7 +167,7 @@ const GPR: MenuGroup[] = [
         label: 'Settings',
         href: '/settings',
         needs: 'settings.edit',
-        also: ['/law-firms', '/employers'],
+        also: ['/law-firms', '/employers', '/after-update'],
       },
     ],
   },

@@ -63,6 +63,7 @@ import staffHomeAdmin from './routes/staff-home-admin';
 import staffAlertsAdmin from './routes/staff-alerts-admin';
 import staffCoverAdmin from './routes/staff-cover-admin';
 import scheduledRunsAdmin from './routes/scheduled-runs-admin';
+import moveCheckAdmin from './routes/move-check-admin';
 import {
   accountOriginals,
   adminOriginals,
@@ -202,6 +203,7 @@ app.route('/api/admin/management', managementAdmin);
 app.route('/api/admin/staff-alerts', staffAlertsAdmin);
 app.route('/api/admin/staff-cover', staffCoverAdmin);
 app.route('/api/admin/scheduled-runs', scheduledRunsAdmin);
+app.route('/api/admin/move-check', moveCheckAdmin);
 app.route('/api/admin/internal-reviews', internalReviewsAdmin);
 app.route('/api/admin/employers', employersAdmin);
 app.route('/api/admin/privacy', privacyAdmin);

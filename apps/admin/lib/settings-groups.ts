@@ -137,6 +137,15 @@ const SECTIONS = [
     trigger: 'Every day or every hour',
     recipient: 'Managers check here whether each run worked',
   },
+  {
+    id: 'after-update',
+    group: 'tasks',
+    service: 'all',
+    trigger: 'The platform was updated while claims and payouts were under way',
+    recipient:
+      'Managers see what needs a person and allow the e-mails about older payouts',
+    keys: ['older_payout_mails'],
+  },
   // Applications & reminders
   {
     id: 'application-reminders',

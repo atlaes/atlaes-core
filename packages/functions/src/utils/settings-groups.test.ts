@@ -183,6 +183,7 @@ describe('settings in eight groups', () => {
       for (const key of s.keys ?? []) {
         // Set on the page this section links to.
         if (key === 'retention_trial_runs') continue;
+        if (key === 'older_payout_mails') continue;
         expect(withParts(wired.get(s.id)!.file), `${s.id}: ${key}`).toContain(
           `'${key}'`
         );

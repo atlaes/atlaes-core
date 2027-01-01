@@ -185,71 +185,11 @@ export class PayoutCompletionService {
    */
   static async sync(claimId: string, now: Date = new Date()): Promise<void> {
     try {
-      const [claim] = await db
-        .select()
-        .from(claimsTable)
-        .where(eq(claimsTable.id, claimId))
-        .limit(1);
-      if (!claim || !readinessGated(claim)) return;
-      const releases = await db
-        .select()
-        .from(payoutReleases)
-        .where(
-          and(
-            eq(payoutReleases.claimId, claimId),
-            eq(payoutReleases.status, 'signed')
-          )
-        );
-      if (!releases.length) return;
-      const { startsOn } = await OpsSettingsService.payoutCompletion();
-      const undone = releases.filter((r) => r.completedAt);
-      if (!startsOn && !undone.length) return;
-      const today = todayBerlin(now);
-      const closures = await OpsSettingsService.closures();
-      const issues = await db
-        .select({ releaseId: payoutTasks.releaseId })
-        .from(payoutTasks)
-        .where(
-          and(
-            eq(payoutTasks.claimId, claimId),
-            eq(payoutTasks.status, 'open'),
-            inArray(payoutTasks.kind, PAYMENT_ISSUES)
-          )
-        );
-      for (const r of releases) {
-        const dispatchedOn = await dispatchOf(r);
-        if (r.completedAt) {
-          if (r.receiptStatus === 'not_received' || !dispatchedOn)
-            await this.takeBack(r);
+      for (const { release: r, completion } of await this.due(claimId, now)) {
+        if (!completion) {
+          await this.takeBack(r);
           continue;
         }
-        const due = completesWithoutAnswer(
-          {
-            signed: true,
-            completed: false,
-            receiptStatus: r.receiptStatus,
-            dispatchedOn,
-            expectedArrival: r.expectedArrivalDate,
-            unresolved:
-              !!claim.payoutHoldAt ||
-              !!r.heldAt ||
-              issues.some((i) => !i.releaseId || i.releaseId === r.id),
-          },
-          today,
-          startsOn,
-          closures
-        );
-        if (!due) continue;
-        const completion: PayoutCompletion = {
-          dispatchedOn,
-          dueOn: completionDueOn(
-            dispatchedOn!,
-            r.expectedArrivalDate,
-            closures
-          ),
-          expectedArrival: r.expectedArrivalDate,
-          workingDays: COMPLETION_WORKING_DAYS,
-        };
         await db.transaction(async (tx: any) => {
           // Not when the client answered, or a hold came, in this moment.
           const [done] = await tx
@@ -283,6 +223,81 @@ export class PayoutCompletionService {
         ...toErrorMeta(error),
       });
     }
+  }
+
+  /** What `sync` would do now; `completion` null: take it back. Reads only. */
+  static async due(
+    claimId: string,
+    now: Date
+  ): Promise<{ release: ReleaseRow; completion: PayoutCompletion | null }[]> {
+    const found: {
+      release: ReleaseRow;
+      completion: PayoutCompletion | null;
+    }[] = [];
+    const [claim] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (!claim || !readinessGated(claim)) return found;
+    const releases = await db
+      .select()
+      .from(payoutReleases)
+      .where(
+        and(
+          eq(payoutReleases.claimId, claimId),
+          eq(payoutReleases.status, 'signed')
+        )
+      );
+    if (!releases.length) return found;
+    const { startsOn } = await OpsSettingsService.payoutCompletion();
+    const undone = releases.filter((r) => r.completedAt);
+    if (!startsOn && !undone.length) return found;
+    const today = todayBerlin(now);
+    const closures = await OpsSettingsService.closures();
+    const issues = await db
+      .select({ releaseId: payoutTasks.releaseId })
+      .from(payoutTasks)
+      .where(
+        and(
+          eq(payoutTasks.claimId, claimId),
+          eq(payoutTasks.status, 'open'),
+          inArray(payoutTasks.kind, PAYMENT_ISSUES)
+        )
+      );
+    for (const r of releases) {
+      const dispatchedOn = await dispatchOf(r);
+      if (r.completedAt) {
+        if (r.receiptStatus === 'not_received' || !dispatchedOn)
+          found.push({ release: r, completion: null });
+        continue;
+      }
+      const due = completesWithoutAnswer(
+        {
+          signed: true,
+          completed: false,
+          receiptStatus: r.receiptStatus,
+          dispatchedOn,
+          expectedArrival: r.expectedArrivalDate,
+          unresolved:
+            !!claim.payoutHoldAt ||
+            !!r.heldAt ||
+            issues.some((i) => !i.releaseId || i.releaseId === r.id),
+        },
+        today,
+        startsOn,
+        closures
+      );
+      if (!due) continue;
+      const completion: PayoutCompletion = {
+        dispatchedOn,
+        dueOn: completionDueOn(dispatchedOn!, r.expectedArrivalDate, closures),
+        expectedArrival: r.expectedArrivalDate,
+        workingDays: COMPLETION_WORKING_DAYS,
+      };
+      found.push({ release: r, completion });
+    }
+    return found;
   }
 
   private static async takeBack(r: ReleaseRow): Promise<void> {
