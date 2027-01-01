@@ -1,3 +1,5 @@
+'use client';
+
 /**
  * A friend's referral code (`/check/3-step?friend=CODE`, or typed in).
  *
