@@ -30,7 +30,12 @@ import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { letterTexts } from '../../drizzle/schema/letter-texts';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { readLetter } from './intake';
-import { missedLetters, takeInMissed } from './transfer';
+import {
+  givenUpLetters,
+  missedLetters,
+  openMissedTask,
+  takeInMissed,
+} from './transfer';
 import { OpsSettingsService } from '../ops-settings';
 import {
   isRuleActive,
@@ -62,7 +67,10 @@ export interface SweepResult {
   /** Letters read (again). */
   read: number;
   translated: number;
-  /** Tasks for a German reader opened, or closed with the rule. */
+  /**
+   * Tasks opened for a German reader (or closed with the rule), and for an
+   * upload that never got into the queue.
+   */
   tasks: number;
   failed: number;
 }
@@ -96,15 +104,14 @@ export async function sweepLetterReading(
   };
 
   // Uploaded, and a fault kept it out of the queue: nobody would see it.
+  const notFound = (error: unknown) => {
+    // The letters in the queue are still worked on.
+    result.failed += 1;
+    logger.error('Uploads outside the queue not found', toErrorMeta(error));
+    return [];
+  };
   const missed = new Map(
-    (
-      await missedLetters(now).catch((error) => {
-        // The letters in the queue are still worked on.
-        result.failed += 1;
-        logger.error('Uploads outside the queue not found', toErrorMeta(error));
-        return [];
-      })
-    )
+    (await missedLetters(now).catch(notFound))
       .slice(0, PER_RUN)
       .map((l) => [l.source!.id, l] as const)
   );
@@ -112,6 +119,17 @@ export async function sweepLetterReading(
     [...missed.keys()].map((id) => ({ id })),
     'takenIn',
     (id) => takeInMissed(missed.get(id)!)
+  );
+  // Tried for two days: now a person has to look at it.
+  const givenUpUploads = new Map(
+    (await givenUpLetters(now).catch(notFound)).map(
+      (l) => [l.source!.id, l] as const
+    )
+  );
+  await each(
+    [...givenUpUploads.keys()].map((id) => ({ id })),
+    'tasks',
+    (id) => openMissedTask(givenUpUploads.get(id)!, now)
   );
 
   // Stored, and not read yet or not readable so far: a limited number of

@@ -75,7 +75,12 @@ import {
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
 import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
-import { earlierContact, LETTER_OF_CONTACT } from './notify-once';
+import {
+  closeLeftOver,
+  draftCounts,
+  earlierContact,
+  LETTER_OF_CONTACT,
+} from './notify-once';
 import { clientLetters } from '../../drizzle/schema/client-updates';
 import { InternalReviewsService } from '../staff-tasks/internal-reviews';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -354,14 +359,18 @@ export async function lockUnchanged(tx: any, letter: LetterRow): Promise<void> {
 }
 
 /**
- * "Notify client" pressed twice prepares one draft: the second press is
- * refused while the first one works, and after it. Not a row lock: the draft
- * is written on another connection.
+ * "Notify client" pressed twice prepares one draft: `busy` while the first
+ * press works, `taken` after it. Not a row lock: the draft is written on
+ * another connection.
  */
-async function notifyOnce(tx: any, letter: LetterRow): Promise<void> {
+async function notifyState(
+  tx: any,
+  letter: LetterRow
+): Promise<'free' | 'busy' | 'taken'> {
   const [lock] = await tx.execute(
     sql`select pg_try_advisory_xact_lock(hashtextextended(${`letter-notify:${letter.id}`}, 0)) as free`
   );
+  if (!lock?.free) return 'busy';
   const [now] = await tx
     .select({
       step: lawFirmLetters.nextStepStatus,
@@ -369,17 +378,15 @@ async function notifyOnce(tx: any, letter: LetterRow): Promise<void> {
     })
     .from(lawFirmLetters)
     .where(eq(lawFirmLetters.id, letter.id));
-  if (
-    !lock?.free ||
-    now?.step !== 'pending' ||
+  return now?.step !== 'pending' ||
     now.claimId !== letter.claimId ||
     (await countsOfLetter(tx, letter.id)).steps.includes('notify_client')
-  )
-    throw new LetterError(
-      'Invalid: this next step was already taken for this letter. Please reload.',
-      409
-    );
+    ? 'taken'
+    : 'free';
 }
+/** How long a second press waits for the first one, without a connection. */
+const NOTIFY_WAITS = 40;
+const NOTIFY_WAIT_MS = 250;
 
 export async function loadLetter(letterId: string): Promise<LetterRow> {
   const [row] = await db
@@ -952,7 +959,20 @@ export class LawFirmLettersService {
     if (!letter.claimId) {
       throw new LetterError('Invalid: file the letter to a case first', 409);
     }
+    // "Notify client" pressed again after it worked: its draft, no change.
+    const pressedBefore = async () => {
+      if (input.action !== 'notify_client') return null;
+      const done = await earlierContact(letterId, letter.claimId!, true);
+      return done?.sameAs(input)
+        ? { letter: await this.getAdmin(letterId), result: { ...done.result } }
+        : null;
+    };
     if (letter.nextStepStatus !== 'pending') {
+      const before =
+        letter.nextStepAction === 'notify_client'
+          ? await pressedBefore()
+          : null;
+      if (before) return before;
       throw new LetterError('Invalid: the next step was already released', 409);
     }
     const block = await originalBlock(letter, input.action, input.blankPages);
@@ -961,11 +981,17 @@ export class LawFirmLettersService {
     const counts = await countsOfLetter(db, letterId);
     if (input.action === 'mark_handled' && counts.required)
       throw actionsOpen(counts.required);
-    if (input.action !== 'mark_handled' && counts.steps.includes(input.action))
+    if (
+      input.action !== 'mark_handled' &&
+      counts.steps.includes(input.action)
+    ) {
+      const before = await pressedBefore();
+      if (before) return before;
       throw new LetterError(
         'Invalid: this next step was already taken for this letter',
         409
       );
+    }
     let result: Record<string, unknown> = {};
     if (input.action !== 'record_decision') await refusePossible(letterId);
 
@@ -1017,7 +1043,7 @@ export class LawFirmLettersService {
     const notify = async () => {
       if (input.action !== 'notify_client') return;
       // The last try wrote the draft, and the letter was not closed.
-      const before = await earlierContact(letterId, claimId);
+      const before = await earlierContact(letterId, claimId, false);
       if (before) {
         if (!before.sameAs(input))
           throw new LetterError(
@@ -1063,11 +1089,21 @@ export class LawFirmLettersService {
         actor
       );
       result = { ...contact };
+      await closeLeftOver(letterId, claimId, contact.contactId, actor.id);
     };
 
     const note =
       input.action === 'mark_handled' ? input.note : (input.note ?? null);
     const release = async (tx: any) => {
+      if (
+        input.action === 'notify_client' &&
+        !(result.taskId && (await draftCounts(tx, result.taskId as string)))
+      )
+        throw new LetterError(
+          'Invalid: the draft was replaced or discarded meanwhile, so the letter stays open. Press again to prepare a new one.',
+          409,
+          'draft_replaced'
+        );
       await lockLetter(tx, letterId);
       const now = await countsOfLetter(tx, letterId);
       // Added while this was open on the screen.
@@ -1153,13 +1189,29 @@ export class LawFirmLettersService {
       });
       if (reviewed) await clientLetterReviewed(tx, letter, actor.id);
     };
-    await db.transaction(async (tx: any) => {
-      if (input.action === 'notify_client') {
-        await notifyOnce(tx, letter);
-        await notify();
-      }
-      await release(tx);
-    });
+    const work = (): Promise<'free' | 'busy' | 'taken'> =>
+      db.transaction(async (tx: any) => {
+        if (input.action === 'notify_client') {
+          const state = await notifyState(tx, letter);
+          if (state !== 'free') return state;
+          await notify();
+        }
+        await release(tx);
+        return 'free';
+      });
+    let state = await work();
+    for (let n = 0; state === 'busy' && n < NOTIFY_WAITS; n++) {
+      await new Promise((done) => setTimeout(done, NOTIFY_WAIT_MS));
+      state = await work();
+    }
+    if (state !== 'free') {
+      const before = state === 'taken' ? await pressedBefore() : null;
+      if (before) return before;
+      throw new LetterError(
+        'Invalid: this next step was already taken for this letter. Please reload.',
+        409
+      );
+    }
     return { letter: await this.getAdmin(letterId), result };
   }
 }

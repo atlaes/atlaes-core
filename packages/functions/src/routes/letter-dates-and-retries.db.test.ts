@@ -12,9 +12,12 @@ import {
   clientLetters,
   clientUpdateTasks,
 } from '../drizzle/schema/client-updates';
+import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { letterTexts } from '../drizzle/schema/letter-texts';
+import { opsSettings } from '../drizzle/schema/ops-settings';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { deps } from '../services/drv-letters/filing';
 import { readingDone } from '../services/drv-letters/intake';
 import { sweepLetterReading } from '../services/drv-letters/reading-sweep';
@@ -22,8 +25,9 @@ import { ClientUpdatesService } from '../services/client-updates';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { letterWorld } from '../test/letters';
+import staffTasksAdmin from './staff-tasks-admin';
 
-const w = letterWorld();
+const w = letterWorld({ '/api/admin/staff-tasks': staffTasksAdmin });
 const { call, clientLetter, newCase, one, taskOf } = w;
 const today = todayBerlin();
 
@@ -127,6 +131,118 @@ describe('"Notify client" after closing the letter failed', () => {
         .where(eq(clientRequests.claimId, c.id))
     ).toHaveLength(1);
     expect(again.body.letter.nextStepStatus).toBe('done');
+
+    // And once more: the same draft, nothing new.
+    const third = await ask();
+    expect(third.status).toBe(200);
+    expect(third.body.result.taskId).toBe(drafts[0].id);
+    expect(await draftsOf(c.id)).toHaveLength(1);
+    expect(await contactsOf(c.id)).toHaveLength(1);
+    // What was typed differently is not lost silently.
+    expect((await ask('Send a passport copy')).status).toBe(409);
+  });
+
+  const failOnce = async (press: () => Promise<{ status: number }>) => {
+    const broken = vi
+      .spyOn(StaffTaskSources, 'letterChanged')
+      .mockRejectedValue(new Error('Connection lost'));
+    try {
+      expect((await press()).status).toBeGreaterThanOrEqual(400);
+    } finally {
+      broken.mockRestore();
+    }
+  };
+  const setDraft = (claimId: string, status: string) =>
+    db
+      .update(clientUpdateTasks)
+      .set({ status })
+      .where(eq(clientUpdateTasks.claimId, claimId));
+  const requestsOf = (claimId: string) =>
+    db.select().from(clientRequests).where(eq(clientRequests.claimId, claimId));
+
+  it.each(['superseded', 'cancelled'])(
+    'writes a new draft when the first one is %s',
+    async (status) => {
+      const c = await newCase();
+      const l = await clientLetter(c, c.letter);
+      const press = () => notify(l.id, { infoRequestSource: 'customer' });
+      await failOnce(press);
+      const [first] = await draftsOf(c.id);
+      await setDraft(c.id, status);
+      const again = await press();
+      expect(again.status).toBe(200);
+      const open = (await draftsOf(c.id)).filter((d) => d.status === 'open');
+      expect(open).toHaveLength(1);
+      expect(open[0].id).not.toBe(first.id);
+      expect(again.body.result.taskId).toBe(open[0].id);
+      // The client is not asked twice.
+      const states = (await requestsOf(c.id)).map((r) => r.state);
+      expect(states.sort()).toEqual(['closed', 'open']);
+    }
+  );
+
+  it('closes with a draft that was sent meanwhile', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    await failOnce(() => notify(l.id));
+    await setDraft(c.id, 'sent');
+    const again = await notify(l.id);
+    expect(again.status).toBe(200);
+    expect(again.body.letter.nextStepStatus).toBe('done');
+    expect(await draftsOf(c.id)).toHaveLength(1);
+  });
+
+  it('stays open when the draft is replaced while it closes', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    const real = ClientUpdatesService.logContact.bind(ClientUpdatesService);
+    const raced = vi
+      .spyOn(ClientUpdatesService, 'logContact')
+      .mockImplementation(async (...args) => {
+        const contact = await real(...args);
+        await setDraft(c.id, 'superseded');
+        return contact;
+      });
+    try {
+      const res = await notify(l.id);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('draft_replaced');
+    } finally {
+      raced.mockRestore();
+    }
+    expect(
+      (await one(lawFirmLetters, eq(lawFirmLetters.id, l.id))).nextStepStatus
+    ).toBe('pending');
+    expect((await notify(l.id)).status).toBe(200);
+  });
+
+  it('two requests at once after that end with one draft', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    const press = () => notify(l.id, { infoRequestSource: 'customer' });
+    await failOnce(press);
+    const both = await Promise.all([press(), press()]);
+    expect(both.map((r) => r.status)).toEqual([200, 200]);
+    const drafts = await draftsOf(c.id);
+    expect(drafts).toHaveLength(1);
+    expect(both.map((r) => r.body.result.taskId)).toEqual([
+      drafts[0].id,
+      drafts[0].id,
+    ]);
+    expect(await requestsOf(c.id)).toHaveLength(1);
+  });
+
+  it('a letter opened again may ask the client anew', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    expect((await notify(l.id)).status).toBe(200);
+    await db
+      .update(lawFirmLetters)
+      .set({ nextStepStatus: 'pending', nextStepAction: null })
+      .where(eq(lawFirmLetters.id, l.id));
+    const other = await notify(l.id, { customerAction: 'Send a passport' });
+    expect(other.status).toBe(200);
+    expect(await contactsOf(c.id)).toHaveLength(2);
   });
 });
 
@@ -239,6 +355,120 @@ describe('a client letter that did not get into the queue', () => {
         .from(lawFirmLetters)
         .where(eq(lawFirmLetters.sourceId, id))
     ).toHaveLength(1);
+  });
+
+  const HOUR = 3600_000;
+  const taskFor = async (id: string) => {
+    const { documentId } = await one(clientLetters, eq(clientLetters.id, id));
+    return db
+      .select()
+      .from(staffTasks)
+      .where(eq(staffTasks.dedupeKey, `letter_missed:${documentId}`));
+  };
+  const sweepAfter = (hours: number) =>
+    sweepLetterReading(new Date(Date.now() + hours * HOUR));
+
+  it('gets one staff task after 48 hours of failing', async () => {
+    const { c, id } = await lost();
+    const real = deps.download;
+    deps.download = async () => {
+      throw new Error('The file is gone');
+    };
+    try {
+      await sweepAfter(47);
+      expect(await taskFor(id)).toHaveLength(0);
+      await Promise.all([sweepAfter(49), sweepAfter(49)]);
+      await sweepAfter(50);
+    } finally {
+      deps.download = real;
+    }
+    const [task, ...more] = await taskFor(id);
+    expect(more).toHaveLength(0);
+    expect(task).toMatchObject({
+      type: 'drv_letter',
+      status: 'open',
+      claimId: c.id,
+      ownerId: null,
+    });
+    expect(await w.letterOf(id)).toBeUndefined();
+
+    // Staff can settle it by hand, and it does not come back.
+    const closed = await call(
+      'case_manager',
+      'POST',
+      `/admin/staff-tasks/${task.id}/close`,
+      { note: 'The client sent the letter again' }
+    );
+    expect(closed.status, JSON.stringify(closed.body)).toBe(200);
+    await sweepAfter(51);
+    const after = await taskFor(id);
+    expect(after).toHaveLength(1);
+    expect(after[0].status).toBe('done');
+  });
+
+  it('the task goes to the owner of DRV letters, and closes with the letter', async () => {
+    const { id } = await lost();
+    const where = eq(opsSettings.key, 'staff_task_owners');
+    const [old] = await db.select().from(opsSettings).where(where);
+    const value = { ...(old?.value as object), drv_letter: w.ids.case_manager };
+    await db
+      .insert(opsSettings)
+      .values({ key: 'staff_task_owners', value })
+      .onConflictDoUpdate({ target: opsSettings.key, set: { value } });
+    try {
+      await sweepAfter(49);
+    } finally {
+      if (old)
+        await db.update(opsSettings).set({ value: old.value }).where(where);
+      else await db.delete(opsSettings).where(where);
+    }
+    expect((await taskFor(id))[0].ownerId).toBe(w.ids.case_manager);
+    // The manager's button: all that are left, ten at a time.
+    const moved = await call('manager', 'POST', '/admin/letters/transfer');
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(await w.letterOf(id)).toBeDefined();
+    expect((await taskFor(id))[0].status).toBe('done');
+  });
+
+  it('given up long before this rule gets no task', async () => {
+    const { id } = await lost();
+    await sweepAfter(97);
+    expect(await taskFor(id)).toHaveLength(0);
+  });
+
+  const withdraw = (
+    c: { id: string; userId: string },
+    notEffectiveAt: Date | null = null
+  ) =>
+    db.insert(contractWithdrawals).values({
+      claimId: c.id,
+      userId: c.userId,
+      policyVersion: 'test',
+      declarationText: 'Made up for a test',
+      notEffectiveAt,
+    } as typeof contractWithdrawals.$inferInsert);
+
+  it('is left out after a withdrawal, also from the tasks', async () => {
+    const a = await lost();
+    await withdraw(a.c);
+    const b = await lost();
+    await db
+      .update(claimsTable)
+      .set({ status: 'withdrawn' })
+      .where(eq(claimsTable.id, b.c.id));
+    await later();
+    await sweepAfter(49);
+    for (const { id } of [a, b]) {
+      expect(await w.letterOf(id)).toBeUndefined();
+      expect(await taskFor(id)).toHaveLength(0);
+    }
+  });
+
+  it('is taken in when the withdrawal is not effective', async () => {
+    const { c, id } = await lost();
+    await withdraw(c, new Date());
+    await later();
+    expect(await w.letterOf(id)).toBeDefined();
   });
 
   it('from before the queue started stays for a manager', async () => {
