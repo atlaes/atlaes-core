@@ -389,8 +389,10 @@ export function ClaimReviewCard({
           {s.severalCorrections && (
             <p className="text-xs text-amber-800">
               Accept, close or ask again for each one under “Requests to the
-              client”. Approving the application accepts the answers that came
-              back; a request still with the client must be closed first.
+              client”.{' '}
+              {s.releasedByPerson
+                ? 'Approving the application accepts the answers that came back; a request still with the client must be closed first.'
+                : 'Approving the application settles all of them.'}
             </p>
           )}
           <Button
