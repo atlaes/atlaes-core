@@ -58,14 +58,15 @@ export interface UncheckedDecision {
 
 /** The newest one of each case that has one. */
 export async function newerUncheckedOf(
-  claimIds: string[]
+  claimIds: string[],
+  exec: Pick<typeof db, 'execute'> = db
 ): Promise<Map<string, UncheckedDecision>> {
   if (!claimIds.length) return new Map();
   const ids = sql.join(
     claimIds.map((id) => sql`${id}::uuid`),
     sql`, `
   );
-  const found = await db.execute(sql`
+  const found = await exec.execute(sql`
     select distinct on (d.claim_id)
       d.claim_id as claim, d.id,
       (extract(epoch from d.created_at) * 1000)::float8 as ms

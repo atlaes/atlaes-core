@@ -204,6 +204,8 @@ export interface EscrowRelease {
     managerNote?: string | null;
     /** Matched, but a newer decision came since and waits for its check. */
     uncheckedSinceMatch?: boolean;
+    /** A newer decision has to be checked or matched before anything else. */
+    decisionHold?: string | null;
     /** Matched, but not invited: a manager has to decide. */
     endedCauses?: ('rejected' | 'withdrawn')[];
     /** Matched by hand with a reason: who (e-mail) and why. */

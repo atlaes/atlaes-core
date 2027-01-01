@@ -110,6 +110,7 @@ import {
   UNCHECKED_NOTE,
   UNCHECKED_REASON,
 } from '../unchecked-decisions';
+import { decisionHoldText } from './decision-hold';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
@@ -1803,6 +1804,8 @@ export class PayoutEscrowService {
               r.status === 'open' &&
               !r.invitedAt &&
               arrivedAfterMatch(unchecked, r.matchedAt),
+            // A newer decision comes first, whatever else is decided here.
+            decisionHold: gated ? decisionHoldText(r, unchecked) : null,
             // Why the client is not invited although matched; [] = no such
             // reason, or a manager decided to invite anyway.
             endedCauses: ended.get(r.id) ?? [],

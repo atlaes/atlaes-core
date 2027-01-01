@@ -33,6 +33,7 @@ import {
 } from '../payout-emails/templates';
 import { payoutLinkQuery } from '../service-scope';
 import { todayBerlin } from './deadlines';
+import { decisionHold } from './decision-hold';
 import { isContactPaused, isStoppedByAssignment } from './readiness';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -146,6 +147,8 @@ async function onHold(claim: ClaimRow, r: ReleaseRow): Promise<boolean> {
   if (claim.payoutHoldAt || isStoppedByAssignment(r)) return true;
   if ((await endedCauses(claim, r.id)).length) return true;
   if (await withdrawalStops(claim.id, r.id)) return true;
+  // A newer decision is to be checked, or matched, first.
+  if (await decisionHold(claim, r)) return true;
   if (!r.heldAt) return false;
   const open = await db
     .select({

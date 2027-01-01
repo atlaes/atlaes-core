@@ -1239,9 +1239,15 @@ function ReleaseRow({
               </li>
             ))}
           </ul>
+          {r.status === 'open' && r.readiness.decisionHold && (
+            <p className="text-xs font-medium">{r.readiness.decisionHold}</p>
+          )}
           <Button
             variant="primary"
-            disabled={act.isPending}
+            disabled={
+              act.isPending ||
+              (r.status === 'open' && !!r.readiness.decisionHold)
+            }
             onClick={() => {
               if (
                 window.confirm(
@@ -1442,8 +1448,11 @@ function PayoutMethodLine({
             use the other methods. Allowing it sends the client one e-mail that
             they can continue.
           </p>
+          {r.readiness.decisionHold && (
+            <p className="text-xs font-medium">{r.readiness.decisionHold}</p>
+          )}
           <Button
-            disabled={busy}
+            disabled={busy || !!r.readiness.decisionHold}
             onClick={() => {
               if (
                 window.confirm(
@@ -1508,6 +1517,9 @@ function Readiness({
           The payout is matched, but the client gets no invitation and no
           reminders. A manager can invite the client anyway.
         </p>
+        {x.decisionHold && (
+          <p className="text-xs font-medium">{x.decisionHold}</p>
+        )}
         <ManagerOnly capability="money.approve_difference">
           <Field
             label="Why should the client be invited?"
@@ -1523,7 +1535,7 @@ function Readiness({
           </Field>
           <Button
             variant="primary"
-            disabled={busy || !note.trim()}
+            disabled={busy || !note.trim() || !!x.decisionHold}
             onClick={() => onInvite(note.trim())}
           >
             Invite anyway

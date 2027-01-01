@@ -55,6 +55,7 @@ import {
   rematchPending,
 } from './match-hold';
 import { holdForNewerDecision } from './newer-decision';
+import { decisionHold } from './decision-hold';
 import { REPORT_OPEN, clearHeldAt, openTransferReports } from './release-holds';
 import {
   arrivedAfterMatch,
@@ -2244,6 +2245,8 @@ export class PayoutFlowService {
         .select({
           status: payoutReleases.status,
           matchedAt: payoutReleases.matchedAt,
+          matchHeldAt: payoutReleases.matchHeldAt,
+          matchHeldReason: payoutReleases.matchHeldReason,
         })
         .from(payoutReleases)
         .where(eq(payoutReleases.id, releaseId));
@@ -2252,6 +2255,9 @@ export class PayoutFlowService {
       // The money may have left: that is settled before the payout goes on.
       if ((await openTransferReports([releaseId], tx)).length)
         throw new PayoutFlowError(REPORT_OPEN, 409, 'transfer_reported');
+      // This decides on the rejection or withdrawal, not on the amount.
+      const newer = await decisionHold(claim, r, tx);
+      if (newer) throw new PayoutFlowError(newer, 409, 'newer_decision');
       if (gated && r.status === 'open' && !r.matchedAt)
         throw new PayoutFlowError(
           'Match the decision to these funds first',
@@ -3365,6 +3371,15 @@ export class PayoutFlowService {
           409,
           'details_changed'
         );
+      // The client would be told to continue, and could not.
+      if (row.reviewRequired && row.status === 'open') {
+        const newer = await decisionHold(
+          await this.getClaim(row.claimId),
+          row,
+          tx
+        );
+        if (newer) throw new PayoutFlowError(newer, 409, 'newer_decision');
+      }
       const [cleared] = await tx
         .update(payoutReleases)
         .set({
@@ -3444,6 +3459,9 @@ export class PayoutFlowService {
       )
     )
       throw new PayoutFlowError('There is nothing to confirm here', 409);
+    // As in clearReview.
+    const newer = await decisionHold(claim, r);
+    if (newer) throw new PayoutFlowError(newer, 409, 'newer_decision');
     await this.updateOpenRelease(r, {
       routing: {
         destination,

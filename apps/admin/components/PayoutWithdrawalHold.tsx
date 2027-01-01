@@ -43,6 +43,9 @@ export function PayoutWithdrawalHold({
           answers that report first; after that the payout can go on.
         </p>
       )}
+      {r.readiness.decisionHold && (
+        <p className="text-xs font-medium">{r.readiness.decisionHold}</p>
+      )}
       <ManagerOnly capability="money.approve_difference">
         <Field label="Why should the payout go on?" htmlFor={id}>
           <textarea
@@ -56,7 +59,12 @@ export function PayoutWithdrawalHold({
         </Field>
         <Button
           variant="primary"
-          disabled={busy || !note.trim() || r.transferReportOpen}
+          disabled={
+            busy ||
+            !note.trim() ||
+            r.transferReportOpen ||
+            !!r.readiness.decisionHold
+          }
           onClick={() => onContinue(note.trim())}
         >
           {r.status === 'signed' ? 'Let the payout go on' : 'Invite anyway'}
