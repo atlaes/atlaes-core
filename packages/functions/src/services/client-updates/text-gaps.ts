@@ -5,7 +5,9 @@
  * delay and describe only the action taken or planned". No wording is given,
  * so a person writes that paragraph. What can be checked is that each part of
  * the text has a paragraph of its own (the delay, what is still open, when the
- * client hears from us) and that it is no filler; not what it says.
+ * client hears from us) and that it is no filler; not what it says. The
+ * further update about the money has no sentence about what is still open, so
+ * nothing is asked about that.
  */
 
 import type { ClientUpdateTemplate } from '../../drizzle/schema/client-updates';
@@ -34,17 +36,16 @@ export const PROGRESS_MISSING =
 const ITEM_MISSING: Partial<Record<ClientUpdateTemplate, string>> = {
   F1_FUNDS_NEXT:
     'The paragraph that says we are waiting for the written decision is missing',
-  F2_DECISION_NEXT:
-    'The paragraph that says we are waiting for the money is missing',
 };
 const PROMISE_MISSING =
   'The paragraph that says when the client hears from us again is missing';
 const NOT_APART =
   'The delay, the item we are waiting for and the next update each need a paragraph of their own';
+const DELAY_NOT_APART =
+  'The delay and the next update each need a paragraph of their own';
 
 const ITEM: Partial<Record<ClientUpdateTemplate, RegExp>> = {
   F1_FUNDS_NEXT: /\b(?:decision|letter|notice|bescheid)\b/i,
-  F2_DECISION_NEXT: /\b(?:funds?|money|payment|refund|transfer)\b/i,
 };
 const PROMISE =
   /\b(?:in touch|hear from (?:us|me)|(?:update|write|contact|e-?mail) you|\d{1,2} \p{L}+ \d{4})\b/iu;
@@ -101,15 +102,26 @@ export function progressProblem(
     .split(/\n\s*\n/)
     .map((p) => p.replace(/\s+/g, ' ').trim())
     .filter((p) => p && !hasPlaceholderText(p));
-  const fixed = TEMPLATES[template].paragraphs
+  const itemWords = ITEM[template];
+  // The announcement is not to be repeated: its sentences do not count.
+  const fixed = [
+    ...TEMPLATES[template].paragraphs,
+    ...(template === 'F2_DECISION_NEXT'
+      ? TEMPLATES.F2_DECISION.paragraphs
+      : []),
+  ]
     .filter((p) => !p.startsWith('{{') && !p.startsWith('Hi '))
     .flatMap(sentences);
   const delay = parts.filter((p) => ownWords(p, fixed).size >= MIN_WORDS);
-  const item = parts.filter((p) => ITEM[template]!.test(p));
   const promise = parts.filter((p) => PROMISE.test(p));
   if (!delay.length) return PROGRESS_MISSING;
-  if (!item.length) return ITEM_MISSING[template]!;
+  const item = itemWords ? parts.filter((p) => itemWords.test(p)) : [];
+  if (itemWords && !item.length) return ITEM_MISSING[template]!;
   if (!promise.length) return PROMISE_MISSING;
+  if (!itemWords)
+    return delay.some((d) => promise.some((p) => p !== d))
+      ? null
+      : DELAY_NOT_APART;
   const apart = delay.some((d) =>
     item.some((i) => i !== d && promise.some((p) => p !== d && p !== i))
   );

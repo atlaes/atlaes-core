@@ -6,10 +6,15 @@
 
 import { StaffRolesService } from '../staff-roles';
 import { mayOwn } from '../../utils/staff-tasks';
+import { ROLE_PLACEHOLDER, withCurrentRoles } from './emails/former-wording';
 
-/** How the client e-mails name the reviewer (note of M5 and M6B). */
+/**
+ * How the client e-mails name the reviewer: the roles of handover v1.2
+ * ch. 04. Cases saved before 2 Jan 2027 may still carry "head of customer
+ * service"; it stays readable and is no longer offered.
+ */
 export const REVIEWER_ROLES = [
-  'head of customer service',
+  'senior case manager',
   'managing director',
 ] as const;
 export type ReviewerRole = (typeof REVIEWER_ROLES)[number];
@@ -83,9 +88,9 @@ export function putReviewer(
     out = out
       .split(`${before.name}, our ${before.role}`)
       .join(`${next.name}, our ${next.role}`);
-  return out
+  return withCurrentRoles(out)
     .split('[reviewer name]')
     .join(next.name)
-    .split('[head of customer service / managing director]')
+    .split(ROLE_PLACEHOLDER)
     .join(next.role);
 }

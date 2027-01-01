@@ -103,6 +103,19 @@ export function keepTyped(
   );
 }
 
+/**
+ * How the client e-mails name the person who reviewed the case; the same as
+ * on the server (services/client-updates/senior-review.ts).
+ */
+export const REVIEWER_ROLES = [
+  'senior case manager',
+  'managing director',
+] as const;
+
+/** The role on file as a choice; one no longer offered is chosen anew. */
+export const offeredRole = (role: string | null): string =>
+  REVIEWER_ROLES.find((r) => r === role) ?? '';
+
 export interface ReviewForm {
   reviewerId: string;
   reviewerRole: string;

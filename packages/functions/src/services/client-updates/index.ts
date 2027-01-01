@@ -229,6 +229,7 @@ import {
   type NewsAnswer,
   type NewsQuestion,
 } from './told';
+import { inCurrentWording } from './emails/former-wording';
 import { PAST_SIX_MONTHS, UPDATE_TEXTS } from './emails/update-texts';
 import {
   needsNextStep,
@@ -478,9 +479,7 @@ function warningInput(
       : isoFromDate(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
     submissionDate: row.submissionDate,
     nextClientUpdateDue:
-      off || heldAtFirm(row) || heldByWithdrawal(row)
-        ? null
-        : row.nextClientUpdateDue,
+      off || heldByWithdrawal(row) ? null : row.nextClientUpdateDue,
     lastClientUpdateSent: row.lastClientUpdateSent,
     openPromise: openPromiseOf(row),
     nextOfficeAction: visibleOfficeAction(row),
@@ -1940,7 +1939,8 @@ export class ClientUpdatesService {
     actor: Pick<Actor, 'id'>
   ): Promise<void> {
     const row = await this.requireCase(claimId);
-    // Stopped at the firm: the case goes on from there (next-update-task.ts).
+    // Stopped at the firm and not posted: no schedule runs yet. What the
+    // client was promised stays due by itself.
     if (updatesOff(row) || heldAtFirm(row)) return;
     const today = todayIso();
     if (row.submissionDate && !row.clientUpdateStoppedAt)
@@ -4179,7 +4179,7 @@ export class ClientUpdatesService {
         const rendered = renderStoredDraft(draft, todo);
         if (
           rendered.subject === task.draftSubject &&
-          rendered.body === task.draftBody
+          rendered.body === inCurrentWording(task)
         )
           return draft;
       }
@@ -5377,12 +5377,9 @@ export class ClientUpdatesService {
         reviewerRole: row.reviewerRole,
         caseManagerSignature: row.caseManagerSignature,
         nextClientUpdateDue:
-          updatesOff(row) || heldAtFirm(row) || heldByWithdrawal(row)
+          updatesOff(row) || heldByWithdrawal(row)
             ? null
             : row.nextClientUpdateDue,
-        /** The next update follows when the case resumes. */
-        heldAtFirm:
-          !updatesOff(row) && !row.clientUpdateStoppedAt && heldAtFirm(row),
         /** On hold until the contract withdrawal is decided. */
         withdrawalHeld: heldByWithdrawal(row),
         /** Came during the withdrawal; the draft follows once it is decided. */
@@ -5894,8 +5891,7 @@ export class ClientUpdatesService {
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it. Nor a date that is
     // only planned: no e-mail with it has gone out, unless the client saw it
-    // already before this rule came. Nor while the case is held at the law
-    // firm: a new date follows when that ends (next-update-task.ts).
+    // already before this rule came. A hold at the law firm changes nothing.
     // What a recorded rejection changes shows once the client was told.
     const internal =
       row.clientUpdateStopReason === OFFICE_REJECTION_STOP &&
@@ -5903,7 +5899,6 @@ export class ClientUpdatesService {
     const nextUpdateDate =
       (row.clientUpdateStoppedAt && !internal) ||
       updatesOff(row) ||
-      heldAtFirm(row) ||
       heldByWithdrawal(row) ||
       (row.nextClientUpdateDue ?? '') < todayBerlin() ||
       !(
@@ -6020,9 +6015,7 @@ export class ClientUpdatesService {
             paragraphs: told.paragraphs,
             // A day that passed is staff's to settle, as above.
             promisedDate:
-              heldAtFirm(row) ||
-              heldByWithdrawal(row) ||
-              (told.promisedDate ?? '') < todayBerlin()
+              heldByWithdrawal(row) || (told.promisedDate ?? '') < todayBerlin()
                 ? null
                 : told.promisedDate,
             documentUrl:

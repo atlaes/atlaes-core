@@ -655,33 +655,112 @@ describe('the next update promised to the client', () => {
       claimId: id,
     });
     return {
-      held: page!.case.heldAtFirm,
       date: page!.case.nextClientUpdateDue,
       warned: page!.warnings.some(overdue),
       alerted: daily.warnings.some((w) => w.claimId === id && overdue(w)),
       listed: list.items.some((i) => i.kind === 'client_update'),
     };
   };
-  const chase = { held: false, date: day(-7), warned: true, alerted: true };
+  const chase = { date: day(-7), warned: true, alerted: true, listed: true };
 
-  it('is not chased while the case is held', async () => {
+  const write = (id: string, text: string, promisedUpdateDate?: string) =>
+    call(
+      `/api/admin/client-updates/claims/${id}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          subject: 'Your application',
+          body: `Dear Asha,\n\n${text}`,
+          promisedUpdateDate,
+        }),
+      },
+      caseToken
+    );
+
+  it('stays due while the case is held, and nothing is prepared', async () => {
     const id = await late();
-    expect(await chased(id)).toEqual({ ...chase, listed: true });
+    expect(await chased(id)).toEqual(chase);
     const holdId = await hold(id);
-    expect(await chased(id)).toEqual({
-      held: true,
-      date: null,
-      warned: false,
-      alerted: false,
-      listed: false,
-    });
-    expect(await nextTasks(id)).toEqual([]);
+    expect(await chased(id)).toEqual(chase);
+    expect(await chased(id)).toEqual(chase);
+    expect(
+      await db
+        .select()
+        .from(clientUpdateTasks)
+        .where(eq(clientUpdateTasks.claimId, id))
+    ).toEqual([]);
     await resume(id, holdId);
-    expect(await chased(id)).toEqual({ ...chase, listed: true });
+    expect(await chased(id)).toEqual(chase);
+    // The date has passed: one person has to settle it.
+    expect(await nextTasks(id)).toMatchObject([{ status: 'open' }]);
   });
 
-  it('one task when it resumes, until the client has a date', async () => {
+  it.each([
+    ['passed', -7],
+    ['ahead', 30],
+  ])(
+    'held, not downloaded, then eligible later, date %s: one owned task',
+    async (_name, n) => {
+      const id = await makeClaim();
+      await db
+        .update(claimCase)
+        .set({ nextClientUpdateDue: day(n), communicationOwnerEmail: owner })
+        .where(eq(claimCase.id, id));
+      await hold(id);
+      expect((await claimOf(id)).lawFirmReleasedAt).not.toBeNull();
+      expect(await nextTasks(id)).toEqual([]);
+      await EligibilityDecisionsService.decide(
+        id,
+        {
+          outcome: 'eligible_later',
+          reason: 'The waiting period is still running',
+          earliestFilingDate: day(90),
+        },
+        { id: managerId, role: 'manager' } as any
+      );
+      expect((await claimOf(id)).lawFirmReleasedAt).toBeNull();
+      // The daily run does not look at it: the task is what is left.
+      const { warnings } = await ClientUpdatesService.runDaily();
+      expect(warnings.filter((w) => w.claimId === id)).toEqual([]);
+      const tasks = await nextTasks(id);
+      expect(tasks).toMatchObject([{ status: 'open' }]);
+      expect(tasks[0].ownerId).toBeTruthy();
+      if (n > 0) {
+        expect(tasks[0].dueDate! > day(0)).toBe(true);
+        expect(tasks[0].dueDate! <= day(n)).toBe(true);
+      }
+    }
+  );
+
+  it('staff promise a new date during the hold', async () => {
     const id = await late();
+    vi.spyOn(mail, 'sendClientMessageEmail').mockResolvedValue(true);
+    const holdId = await hold(id);
+    const r = await write(
+      id,
+      `Next update: ${formatLongDate(day(8))}.`,
+      day(8)
+    );
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const settled = {
+      date: day(8),
+      warned: false,
+      alerted: false,
+      // Planned, no longer overdue.
+      listed: true,
+    };
+    expect(await chased(id)).toEqual(settled);
+    await resume(id, holdId);
+    expect(await chased(id)).toEqual(settled);
+    expect(await nextTasks(id)).toEqual([]);
+  });
+
+  it('without a date: one task when it resumes, until there is one', async () => {
+    const id = await late();
+    await db
+      .update(claimCase)
+      .set({ nextClientUpdateDue: null })
+      .where(eq(claimCase.id, id));
     const toClient = vi
       .spyOn(mail, 'sendClientMessageEmail')
       .mockResolvedValue(true);
@@ -706,22 +785,13 @@ describe('the next update promised to the client', () => {
       (await nextTasks(id)).filter((t) => t.status === 'open').length;
     expect(await open()).toBe(1);
 
-    const write = (text: string, promisedUpdateDate?: string) =>
-      call(
-        `/api/admin/client-updates/claims/${id}/messages`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            subject: 'Your application',
-            body: `Dear Asha,\n\n${text}`,
-            promisedUpdateDate,
-          }),
-        },
-        caseToken
-      );
-    expect((await write('Thank you, we have it.')).status).toBe(200);
+    expect((await write(id, 'Thank you, we have it.')).status).toBe(200);
     expect(await open()).toBe(1);
-    const r = await write(`Next update: ${formatLongDate(day(8))}.`, day(8));
+    const r = await write(
+      id,
+      `Next update: ${formatLongDate(day(8))}.`,
+      day(8)
+    );
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((await nextTasks(id)).map((t) => t.status).sort()).toEqual([
       'cancelled',
@@ -729,7 +799,7 @@ describe('the next update promised to the client', () => {
     ]);
   });
 
-  it('the client is not shown the date while the case is held', async () => {
+  it('the client keeps reading the date while the case is held', async () => {
     const id = await late();
     const date = day(9);
     await db
@@ -759,7 +829,7 @@ describe('the next update promised to the client', () => {
     };
     expect(await shown()).toBe(date);
     const holdId = await hold(id);
-    expect(await shown()).toBeNull();
+    expect(await shown()).toBe(date);
     await resume(id, holdId);
     expect(await shown()).toBe(date);
   });
@@ -778,7 +848,6 @@ describe('the next update promised to the client', () => {
     expect((await post(id, 1)).status).toBe(200);
     expect(await nextTasks(id)).toMatchObject([{ status: 'done' }]);
     const page = await ClientUpdatesService.getAdminCase(id);
-    expect(page!.case.heldAtFirm).toBe(false);
     expect(page!.case.nextClientUpdateDue).not.toBe(day(-7));
   });
 

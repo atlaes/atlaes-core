@@ -20,7 +20,6 @@ import type { TaskViewer } from '../../utils/staff-tasks';
 import {
   claimCase,
   caseWithWithdrawal,
-  heldAtFirm,
   heldByWithdrawal,
   isClientUpdateCase,
   isClosedCase,
@@ -322,7 +321,7 @@ export class OfficeCallsService {
     const promised =
       updatesOff(row) || row.clientUpdateStoppedAt
         ? openPromiseOf(row)
-        : heldAtFirm(row) || heldByWithdrawal(row)
+        : heldByWithdrawal(row)
           ? null
           : row.nextClientUpdateDue;
     // The request the client has to answer first, by the client's own date.
@@ -445,7 +444,7 @@ export class OfficeCallsService {
       communicationOwner: row.communicationOwner || DEFAULT_COMMUNICATION_OWNER,
       promisedUpdate: updatesOff(row)
         ? openPromiseOf(row)
-        : heldAtFirm(row) || heldByWithdrawal(row)
+        : heldByWithdrawal(row)
           ? null
           : row.nextClientUpdateDue,
       clientUpdates: !updatesOff(row),
@@ -538,7 +537,7 @@ export class OfficeCallsService {
         )?.dueDate ?? null,
       scheduled: waiting ?? scheduled,
       submissionDate: active ? row.submissionDate : null,
-      promised: active && !heldAtFirm(row) ? row.nextClientUpdateDue : null,
+      promised: active ? row.nextClientUpdateDue : null,
       latest,
       decisionMissing: !!input.itemKey?.startsWith('decision:'),
       closures,
