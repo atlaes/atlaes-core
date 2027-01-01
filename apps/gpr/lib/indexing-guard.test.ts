@@ -44,7 +44,10 @@ function run(mode: string, env: Record<string, string>) {
 
 describe('before the deploy', () => {
   it('refuses indexing on the test host', () => {
-    const r = run('config', { GPR_HOST: TEST_HOST, GPR_ALLOW_INDEXING: 'true' });
+    const r = run('config', {
+      GPR_HOST: TEST_HOST,
+      GPR_ALLOW_INDEXING: 'true',
+    });
     expect(r.ok).toBe(false);
     expect(r.out).toContain('::error::');
   });
@@ -91,9 +94,9 @@ describe('after the deploy', () => {
   it.each(Object.keys(OPEN) as (keyof typeof OPEN)[])(
     'finds one wrong answer: %s',
     (key) => {
-      expect(run('smoke', { ...launched, ...OPEN, [key]: HIDDEN[key] }).ok).toBe(
-        false
-      );
+      expect(
+        run('smoke', { ...launched, ...OPEN, [key]: HIDDEN[key] }).ok
+      ).toBe(false);
       expect(run('smoke', { ...testing, ...HIDDEN, [key]: OPEN[key] }).ok).toBe(
         false
       );
