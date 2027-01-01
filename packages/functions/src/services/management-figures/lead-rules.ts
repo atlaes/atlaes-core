@@ -7,6 +7,7 @@
  */
 
 import { partnerDef } from '../partner-attribution';
+import { PAID_CLICKS } from '../../utils/paid-clicks';
 import { pageOf, type Page } from './paging';
 import {
   changeOf,
@@ -101,13 +102,6 @@ const PAID_MEDIUMS = new Set([
   'paidsocial',
   'displayads',
 ]);
-/** Marks an ad platform puts on a paid click, and that platform. */
-const PAID_CLICKS = [
-  ['gclid', 'google'],
-  ['gbraid', 'google'],
-  ['wbraid', 'google'],
-  ['msclkid', 'microsoft'],
-] as const;
 const OWN_HOST =
   /(^|\.)(germanypensionrefund\.com|atlaes\.de|companypension\.de|localhost)$/;
 
