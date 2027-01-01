@@ -68,6 +68,7 @@ import { RefilingsService } from '../services/refilings';
 import { blockedReasons } from '../services/refilings/blocked';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
+import { setUpdateStart } from '../test/update-start';
 import admin from './admin';
 import lawFirm from './law-firm';
 import manual from './manual-applications-admin';
@@ -172,6 +173,13 @@ const tasks = (id: string) =>
         eq(staffTasks.type, 'application_by_hand')
       )
     );
+const openTypes = async (id: string) =>
+  (
+    await db
+      .select({ type: staffTasks.type })
+      .from(staffTasks)
+      .where(and(eq(staffTasks.claimId, id), eq(staffTasks.status, 'open')))
+  ).map((t: { type: string }) => t.type);
 const setSwitch = (enabled: boolean) =>
   db
     .insert(opsSettings)
@@ -226,6 +234,16 @@ const manifest = async (id: string) =>
   };
 const form = async (id: string) =>
   (await manifest(id)).documents.find((d) => d.key === 'v0901');
+
+// As on staging: the update came before the wider rule.
+const STAGING_START = new Date(OTHER_COUNTRIES_FROM.getTime() - 3 * 86_400_000);
+let startBefore: Date | null = null;
+beforeAll(async () => {
+  startBefore = await setUpdateStart(STAGING_START);
+});
+afterAll(async () => {
+  await setUpdateStart(startBefore);
+});
 
 beforeAll(async () => {
   pdf = await pdfOf(1, [400, 300]);
@@ -356,14 +374,6 @@ describe('the stop, on by default', () => {
       currentCountry: 'CH',
       submittedAt: new Date(OTHER_COUNTRIES_FROM.getTime() - 5 * 86_400_000),
     };
-    const openTypes = async (id: string) =>
-      (
-        await db
-          .select({ type: staffTasks.type })
-          .from(staffTasks)
-          .where(and(eq(staffTasks.claimId, id), eq(staffTasks.status, 'open')))
-      ).map((t: { type: string }) => t.type);
-
     it('keeps its release task through the daily runs, and is released', async () => {
       const id = await approved(before);
       await watchReleases();
@@ -383,6 +393,51 @@ describe('the stop, on by default', () => {
       expect((await form(id))!.label).toBe(
         'V0901 Antrag auf Beitragserstattung'
       );
+    });
+  });
+
+  // Production: the release, and with it the update start, comes later.
+  describe('another country, the update start is after the wider rule', () => {
+    const updated = new Date('2027-01-12T08:00:00Z');
+    const abroad = (day: string) => ({
+      currentCountry: 'CH',
+      submittedAt: new Date(`${day}T08:00:00Z`),
+    });
+    const daily = async () => {
+      await watchReleases();
+      await syncManualTasks();
+      await StaffTaskSources.closeStale();
+    };
+    afterEach(async () => {
+      await setUpdateStart(STAGING_START);
+    });
+
+    it('submitted between the two: goes on with the V0901', async () => {
+      await setUpdateStart(updated);
+      const id = await approved(abroad('2027-01-05'));
+      await daily();
+      await daily();
+      expect(await openTypes(id)).toEqual(['firm_release']);
+      expect(await tasks(id)).toEqual([]);
+      expect((await release(id)).body.released).toBe(true);
+
+      const withFirm = await released(abroad('2027-01-05'));
+      expect((await download(withFirm)).status).toBe(200);
+      expect((await form(withFirm))!.label).toBe(
+        'V0901 Antrag auf Beitragserstattung'
+      );
+    });
+
+    it('submitted after both: the task "by hand" takes over', async () => {
+      // No update start recorded: the wider rule applies to nobody.
+      await setUpdateStart(null);
+      const id = await approved(abroad('2027-01-13'));
+      await daily();
+      expect(await openTypes(id)).toEqual(['firm_release']);
+      await setUpdateStart(updated);
+      await daily();
+      expect(await openTypes(id)).toEqual(['application_by_hand']);
+      expect((await release(id)).body.released).toBe(false);
     });
   });
 

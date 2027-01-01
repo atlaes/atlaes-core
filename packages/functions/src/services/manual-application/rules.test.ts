@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { needsOtherForm, OTHER_COUNTRIES_FROM } from './rules';
+import {
+  needsOtherForm as rule,
+  OTHER_COUNTRIES_FROM,
+  type FormFacts,
+} from './rules';
+
+const DAY = 86_400_000;
+const days = (n: number) => new Date(OTHER_COUNTRIES_FROM.getTime() + n * DAY);
+/** As on staging: the update came before the wider rule. */
+const needsOtherForm = (facts: FormFacts) => rule(facts, days(-3));
 
 const claim = (
   nationality: string | null,
@@ -48,6 +57,16 @@ describe('who applies on another form than the V0901', () => {
   ])('a claim %s: only Türkiye counts', (_, submitted) => {
     expect(needsOtherForm(claim('TR', 'CH', submitted))).toBe(false);
     expect(needsOtherForm(claim('TR', 'TR', submitted))).toBe(true);
+  });
+
+  it.each([
+    ['an update start after the submission', days(3), days(10), false],
+    ['the update start itself', days(10), days(10), true],
+    ['both dates passed', days(11), days(10), true],
+    ['no update start', days(11), null, false],
+  ])('another country, %s', (_, submitted, start, needed) => {
+    expect(rule(claim('TR', 'CH', submitted), start)).toBe(needed);
+    expect(rule(claim('TR', 'TR', submitted), start)).toBe(true);
   });
 
   it('dual citizenship: the one of the passport on the claim counts', () => {

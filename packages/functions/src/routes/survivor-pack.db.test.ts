@@ -44,6 +44,7 @@ import {
 import { releaseByPerson } from '../services/firm-release';
 import { getLateSpouse } from '../services/late-spouse-admin';
 import { LawFirmService } from '../services/law-firm';
+import { setUpdateStart } from '../test/update-start';
 import { watchReleases } from '../services/a1002-watch';
 import { readyToRelease } from '../services/staff-tasks/release-ready';
 import { V0901AnswersService } from '../services/v0901-answers-admin';
@@ -201,6 +202,16 @@ async function call(as: string, method: string, id: string, body?: object) {
   });
   return { status: res.status, body: (await res.json()) as any };
 }
+
+// As on staging: the update came before the wider rule.
+const STAGING_START = new Date(OTHER_COUNTRIES_FROM.getTime() - 3 * 86_400_000);
+let startBefore: Date | null = null;
+beforeAll(async () => {
+  startBefore = await setUpdateStart(STAGING_START);
+});
+afterAll(async () => {
+  await setUpdateStart(startBefore);
+});
 
 beforeAll(async () => {
   const doc = await PDFDocument.create();
