@@ -51,6 +51,7 @@ describe('payouts from before the update', () => {
   beforeAll(async () => {
     old = await oldShapeDatabase(database);
     s = await seedInFlight(old.sql);
+    await secondAward(s.ids.payoutThanksDue);
     await old.update();
     await old.sql`insert into shared.payout_accounts (key, holder, iban)
       values ('atlaes', 'Sample Holder', 'DE00 0000 0000 0000 0000 00')`;
@@ -67,6 +68,27 @@ describe('payouts from before the update', () => {
     vi.resetModules();
     await old.drop();
   });
+
+  /** A further award with a difference, still waiting: 0066 holds it. */
+  let second: { decision: string; release: string };
+  const secondAward = async (claimId: string) => {
+    const [decision] = await old.sql<{ id: string }[]>`
+      insert into claims.payout_decisions (claim_id, received_at,
+        client_review_by, decision_date, refund_amount_eur, award_basis, prior_award_eur,
+        published_at, source, objection_deadline, review_outcome,
+        reviewed_at, created_at)
+      values (${claimId}, ${iso(on(-9))}, ${iso(on(-5))}, ${iso(on(-10))}, '800.00',
+        'additional', '5000.00', ${on(-9)}, 'admin', ${iso(on(60))},
+        'confirmed', ${on(-8)}, ${on(-9)}) returning id`;
+    const [release] = await old.sql<{ id: string }[]>`
+      insert into claims.payout_releases (claim_id, amount_received_eur,
+        value_date, funds_recorded_at, fee_eur, law_firm_fee_eur,
+        atlaes_share_eur, client_amount_eur, status, created_at, updated_at)
+      values (${claimId}, '700.00', ${iso(on(-7))}, ${on(-7)}, '68.25',
+        '24.99', '43.26', '631.75', 'open', ${on(-7)}, ${on(-7)})
+      returning id`;
+    second = { decision: decision.id, release: release.id };
+  };
 
   const service = async () =>
     (await import('../payout-emails')).PayoutEmailService;
@@ -99,6 +121,52 @@ describe('payouts from before the update', () => {
     return { held: names(p.held), due: names(p.due) };
   };
 
+  it('the difference that migration 0066 holds does not end the hold of the older payout', async () => {
+    const id = s.ids.payoutThanksDue;
+    const [row] = await old.sql`select match_held_at, match_held_by,
+      match_held_reason from claims.payout_releases
+      where id = ${second.release}`;
+    expect(row.match_held_at).toBeInstanceOf(Date);
+    expect(row.match_held_by).toBeNull();
+    expect(row.match_held_reason).toContain('800.00');
+    expect(await isHeld(id)).toBe(true);
+    const now = await preview(on(0));
+    expect(now.held.join()).toContain('payoutThanksDue: ');
+    expect(now.due).toEqual([]);
+    expect(await sentBy(id, on(0), true)).toEqual([]);
+
+    // Held by a person since the update: that is an action.
+    await old.sql`update claims.payout_releases set match_held_by = ${s.ids.staff}
+      where id = ${second.release}`;
+    expect(await isHeld(id)).toBe(false);
+
+    await old.sql`delete from claims.payout_releases where id = ${second.release}`;
+    await old.sql`delete from claims.payout_decisions where id = ${second.decision}`;
+  }, 60_000);
+
+  it('a stop by the daily comparison with the old process does not end the hold, one by a person does', async () => {
+    const id = s.ids.payoutNoInvoice1;
+    const release = s.ids['payoutNoInvoice1:release'];
+    const { WrongAssignmentService } =
+      await import('../payout-flow/wrong-assignment');
+    const stop = (actor: { id: string } | null) =>
+      WrongAssignmentService.stop(
+        id,
+        release,
+        { kind: 'old_process', reason: 'Sample' },
+        actor as any
+      );
+    expect(await isHeld(id)).toBe(true);
+    expect(await stop(null)).toEqual({ stopped: true });
+    expect(await isHeld(id)).toBe(true);
+
+    await old.sql`update claims.payout_releases set held_at = null,
+      assignment_stopped_at = null, assignment_stop_kind = null,
+      assignment_stop_reason = null where id = ${release}`;
+    expect(await stop({ id: s.ids.staff })).toEqual({ stopped: true });
+    expect(await isHeld(id)).toBe(false);
+  }, 60_000);
+
   it('every recorded action of a person or movement of money ends the hold', async () => {
     const id = s.ids.payoutReviewDue;
     const release = s.ids['payoutReviewDue:release'];
@@ -113,7 +181,6 @@ describe('payouts from before the update', () => {
       payout_releases: [
         'funds_recorded_at',
         'matched_at',
-        'match_held_at',
         'account_confirmed_at',
         'review_cleared_at',
         'invited_at',
