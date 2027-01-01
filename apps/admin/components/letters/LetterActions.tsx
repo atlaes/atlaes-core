@@ -10,6 +10,8 @@ import {
   choiceOf,
   emptyDraft,
   forwardLink,
+  processLink,
+  requestLink,
   mayReopen,
   newAction,
   reviewHint,
@@ -886,6 +888,8 @@ function ActionRow({
       a.officeDeadline !== a.currentDeadline &&
       `first date ${formatDate(a.officeDeadline)}`,
   ].filter(Boolean);
+  const process =
+    l.case && !settledElsewhere(a) ? processLink(a, l.case.claimId) : null;
   const changed = !!due || !!owner || officeChanged || required !== a.required;
   return (
     <li className="space-y-2 px-3 py-2 text-sm">
@@ -926,7 +930,7 @@ function ActionRow({
         <p className="text-gray-600">
           Asked of the client.{' '}
           <Link
-            href={`/claims/${l.case.claimId}#${a.kind === 'start_child_periods' ? 'child-raising' : 'client-requests'}`}
+            href={requestLink(a.kind, l.case.claimId)}
             className="underline"
           >
             Accept or close the request on the claim
@@ -939,6 +943,13 @@ function ActionRow({
             Record what was forwarded on the claim
           </Link>
           , then settle this action here.
+        </p>
+      )}
+      {process && (
+        <p className="text-gray-600">
+          <Link href={process.href} className="underline">
+            {process.text}
+          </Link>
         </p>
       )}
       {a.kind === 'start_child_periods' &&

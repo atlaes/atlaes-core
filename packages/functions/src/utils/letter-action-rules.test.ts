@@ -9,6 +9,9 @@ import {
   handledBlock,
   mayReopen,
   newAction,
+  officeDateNote,
+  processLink,
+  requestLink,
   reviewHint,
   settledElsewhere,
   suggestedActions,
@@ -169,6 +172,44 @@ it('leads to the forwarding form of the claim, with the letter', () => {
   const page = { letters: [{ id: 'l1' }] } as never;
   expect(letterOf(page, searchParams.get('forwardLetter'))).toBe('l1');
   expect(claimTabOf(hash.slice(1), null)).toBe('documents');
+});
+
+it('leads from Kontenklärung and deregistration to their sections', () => {
+  const at = (kind: string) =>
+    processLink(action({ kind }), 'c1')?.href.split('#')[1];
+  expect(at('start_clarification')).toBe('kontenklaerung');
+  expect(claimTabOf('kontenklaerung', null)).toBe('documents');
+  expect(at('start_deregistration')).toBe('deregistration-surcharge');
+  expect(claimTabOf('deregistration-surcharge', null)).toBe('payout');
+  expect(at('internal')).toBeUndefined();
+  expect(
+    processLink(action({ kind: 'start_clarification', status: 'done' }), 'c1')
+  ).toBeNull();
+  // Once the client was asked, too.
+  expect(requestLink('start_clarification', 'c1')).toBe(
+    '/claims/c1#kontenklaerung'
+  );
+  expect(requestLink('start_child_periods', 'c1')).toBe(
+    '/claims/c1#child-raising'
+  );
+  expect(requestLink('request_documents', 'c1')).toBe(
+    '/claims/c1#client-requests'
+  );
+  expect(choiceOf('start_clarification')?.hint).not.toMatch(/by hand/);
+});
+
+it('says whether the date of the office is confirmed before it goes along', () => {
+  const note = (deadline: string | null, deadlineConfirmed: boolean) =>
+    officeDateNote({ deadline, deadlineConfirmed }, (d) => `<${d}>`);
+  expect(note('2027-01-15', false)).toMatchObject({ unconfirmed: true });
+  expect(note('2027-01-15', false).text).toContain(
+    '<2027-01-15> (read, not confirmed)'
+  );
+  expect(note('2027-01-15', true)).toMatchObject({ unconfirmed: false });
+  expect(note('2027-01-15', true).text).toContain('<2027-01-15> (confirmed)');
+  expect(note(null, false).text).toMatch(/No date to answer by was read/);
+  expect(note(null, true).text).toMatch(/Staff confirmed/);
+  expect(officeDateNote(null, String).unconfirmed).toBe(true);
 });
 
 it('a request to the client decides about its action', () => {
