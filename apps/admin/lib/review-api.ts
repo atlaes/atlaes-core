@@ -27,6 +27,7 @@ export type ReleaseBlock =
   | 'pack_data_missing'
   | 'enclosures_missing'
   | 'office_unknown'
+  | 'originals_missing'
   | 'a1002_date_unknown'
   | 'a1002_too_old';
 

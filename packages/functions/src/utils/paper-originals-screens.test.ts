@@ -7,6 +7,7 @@ import {
   flowText,
   hiddenCard,
   mayAsk,
+  nextDecision,
   originalsSummary,
   receiptMailText,
 } from '../../../../apps/admin/lib/paper-originals-rules';
@@ -103,6 +104,7 @@ describe('claim page and settings', () => {
     need: 'required',
     office: null,
     needed: true,
+    holdsRelease: false,
     decision: null,
     papers: { poa: 'awaited', payment: 'awaited' },
     state: 'awaited',
@@ -115,6 +117,37 @@ describe('claim page and settings', () => {
     reference: 'AB12CD34',
     history: [],
   };
+  it('agrees with a release that is refused for want of originals', () => {
+    const held = { ...s, needed: false, holdsRelease: true };
+    for (const active of [true, false]) {
+      const at = { ...held, flow: { active, missing: [] } };
+      expect(hiddenCard(at)).toBe(false);
+      expect(originalsSummary(at)).toMatchObject({
+        tone: 'bad',
+        text: expect.stringMatching(/Oldenburg-Bremen needs paper originals/),
+      });
+    }
+  });
+  it('offers no "not needed" for an office that always needs them', () => {
+    const staff = {
+      source: 'staff' as const,
+      needed: true,
+      reason: null,
+      at: '',
+      lapsed: [] as string[],
+    };
+    expect(nextDecision({ ...s, needed: false })).toBe(true);
+    expect(nextDecision(s)).toBe(true);
+    expect(nextDecision({ ...s, decision: staff })).toBeNull();
+    expect(
+      nextDecision({ ...s, decision: { ...staff, lapsed: ['nationality'] } })
+    ).toBe(true);
+    expect(nextDecision({ ...s, need: 'check' })).toBe(false);
+    expect(nextDecision({ ...s, need: 'check', needed: false })).toBe(true);
+    expect(nextDecision({ ...s, posted: true })).toBeNull();
+    const off = { active: false, missing: [] };
+    expect(nextDecision({ ...s, needed: false, flow: off })).toBeNull();
+  });
   it('says what comes next', () => {
     expect(originalsSummary(s).text).toMatch(/not been asked/);
     expect(

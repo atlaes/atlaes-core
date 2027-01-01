@@ -55,6 +55,7 @@ import { reviewAfterCorrections } from './client-requests/store';
 import { isPosted, postedByDate } from './document-signing/pack-current';
 import { gprGateOf } from './firm-release';
 import { LawFirmService } from './law-firm';
+import { keepOriginalsWithRelease } from './paper-originals';
 import { PackVersionsService } from './pack-versions';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
 import { StaffTaskSources } from './staff-tasks/sources';
@@ -697,6 +698,7 @@ export class CorrectionHoldsService {
           'The case changed at the same moment. Reload the page.',
           'changed'
         );
+      await keepOriginalsWithRelease(tx, claim);
       await record(tx, claim, actor.id, 'correction_hold_resumed', {
         holdId: hold.id,
       });

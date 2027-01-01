@@ -99,6 +99,19 @@ export function originalsApply(c: {
   );
 }
 
+/**
+ * Oldenburg-Bremen takes no online signature, whatever the settings, the day
+ * of the order or an earlier "not needed" say. While the case is on the paper
+ * route (`needed`) it may go to the firm with the originals in the post: the
+ * firm records them, and nothing is posted before. Off that route nothing
+ * would stop a pack signed online, so the release waits for both originals.
+ */
+export const releaseWaitsForOriginals = (c: {
+  need: OriginalsNeed;
+  needed: boolean;
+  state: OriginalsState;
+}): boolean => c.need === 'required' && !c.needed && c.state !== 'received';
+
 export type PaperStates = Record<PaperKey, PaperState>;
 /** What the portal shows: outstanding, incomplete, or both here. */
 export type OriginalsState = 'awaited' | 'incomplete' | 'received';

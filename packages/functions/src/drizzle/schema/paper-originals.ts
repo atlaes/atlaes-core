@@ -71,6 +71,7 @@ export const paperOriginals = claims.table('paper_originals', {
   completedBy: uuid('completed_by').references(() => users.id, {
     onDelete: 'set null',
   }),
+  /** Of the latest request: a new one clears 'sent' (askClient). */
   receiptMailStatus: varchar('receipt_mail_status', { length: 10 }).$type<
     'sending' | 'sent' | 'failed'
   >(),
