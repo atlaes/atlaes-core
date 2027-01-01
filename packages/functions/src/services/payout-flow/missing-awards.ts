@@ -10,8 +10,10 @@
  *    same for one letter that was recorded twice: equal dates and amounts
  *    can also be two awards, so nobody but a person can tell.
  *
- * A payout covers the decision it is matched to and no other one: what is
- * above its award says nothing about the money of another award.
+ * A payout covers the decision it is matched to. What is above its award can
+ * be the money of another one (one transfer for two awards). When that makes
+ * up for everything, no money is missing, but the manager who completes the
+ * claim confirms it (award-changes.ts).
  */
 import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { claimsTable } from '../../drizzle/schema/claims';
@@ -93,14 +95,49 @@ function awardsOf(decisions: DecisionRow[]): Award[] {
   return awards;
 }
 
-/** Pure; `decisions` published, `releases` not cancelled. */
-export function missingAwards(
+/** Money of a payout (null: of the old process) above its own award. */
+export interface Surplus {
+  releaseId: string | null;
+  eur: number;
+}
+
+type Input = Parameters<typeof settleAwards>;
+
+/** Money that did not come at all. */
+export function missingAwards(...input: Input): MissingAward[] {
+  const { open } = settleAwards(...input);
+  return carriedAwards(...input) ? [] : open;
+}
+
+/**
+ * Awards without (enough) money of their own, where the surplus of other
+ * payouts makes up for all of them; else null.
+ */
+export function carriedAwards(
+  ...input: Input
+): { awards: MissingAward[]; surplus: Surplus[] } | null {
+  const { open: awards, surplus } = settleAwards(...input);
+  if (!awards.length || awards.some((a) => a.missingEur === null)) return null;
+  const due = awards.reduce((sum, a) => sum + cents(a.missingEur!), 0);
+  const there = surplus.reduce((sum, s) => sum + cents(s.eur), 0);
+  return there >= due ? { awards, surplus } : null;
+}
+
+/**
+ * Each award against its own money only. Pure; `decisions` published,
+ * `releases` not cancelled.
+ */
+export function settleAwards(
   decisions: DecisionRow[],
   releases: ReleaseRow[],
   oldProcess: OldProcessRefund[] = [],
   /** Credits after which a person noted that nothing more will come. */
   restSettled: Set<string> = new Set()
-): MissingAward[] {
+): { open: MissingAward[]; surplus: Surplus[] } {
+  const surplus: Surplus[] = [];
+  const above = (releaseId: string | null, c: number) => {
+    if (c > 0) surplus.push({ releaseId, eur: c / 100 });
+  };
   // The second credit of a refund paid twice belongs to the sender.
   const toSender = new Set(
     oldProcess.filter((o) => o.decision === 'twice').map((o) => o.releaseId)
@@ -115,22 +152,26 @@ export function missingAwards(
     );
     if (!credits.length) continue;
     a.got = credits.reduce((sum, r) => sum + cents(r.amountReceivedEur), 0);
-    const settled = restSettled.has(credits[credits.length - 1].id);
-    if (a.need === null || (settled && a.got < a.need)) a.need = 0;
-    else a.need = Math.max(0, a.need - a.got);
+    const last = credits[credits.length - 1].id;
+    if (a.need === null || (restSettled.has(last) && a.got < a.need))
+      a.need = 0;
+    else {
+      above(last, a.got - a.need);
+      a.need = Math.max(0, a.need - a.got);
+    }
   }
   // Signed before payouts named their decision (0049): it was the one of
-  // that time. Recorded later, only the money counts, for one decision.
+  // that time. Recorded later, only the money counts.
   for (const r of releases) {
     if (r.decisionId || toSender.has(r.id)) continue;
     const then = [...awards]
       .reverse()
       .find((a) => !r.signedAt || (a.d.createdAt ?? 0) <= r.signedAt);
     const one = then ?? awards.find(isOpen);
-    if (one)
-      one.need = then
-        ? 0
-        : Math.max(0, (one.need ?? 0) - cents(r.amountReceivedEur));
+    const amount = cents(r.amountReceivedEur);
+    if (!one) continue;
+    above(r.id, amount - (one.need ?? amount));
+    one.need = then ? 0 : Math.max(0, (one.need ?? 0) - amount);
   }
   for (const o of oldProcess) {
     // Said before the award was known: not about it, if there was another.
@@ -142,9 +183,12 @@ export function missingAwards(
     }
     const amount = cents(o.amount);
     const one = open.find((a) => a.need === amount) ?? open[0];
-    if (one) one.need = Math.max(0, (one.need ?? 0) - amount);
+    // None open: the money of a payout that is on record here too.
+    if (!one) continue;
+    above(null, amount - (one.need ?? amount));
+    one.need = Math.max(0, (one.need ?? 0) - amount);
   }
-  return awards.filter(isOpen).map((a) => ({
+  const open = awards.filter(isOpen).map((a) => ({
     decisionId: a.d.id,
     decisionDate: a.d.decisionDate,
     payableEur: a.payable === null ? null : a.payable / 100,
@@ -154,6 +198,7 @@ export function missingAwards(
       !a.d.awardBasis &&
       awards.slice(0, awards.indexOf(a)).some((x) => x.payable !== 0),
   }));
+  return { open, surplus };
 }
 
 export interface AwardRecord {
@@ -351,7 +396,7 @@ export function missingAwardText(m: MissingAward, others: number): string {
       'If nothing more will come, complete the task “Part of the refund has not arrived” with a note (without such a task, start the follow-up under Outstanding documents → Part of the money missing). Unless a manager completes that task, the manager who completes the claim then has to check and confirm it.',
     'If it was paid outside the platform, a manager records it under Funds received → Old process and decides that it is the same money.',
     !m.partly &&
-      'If another decision replaced this one, if it is the same letter recorded twice, or if its money came with the payout of another decision, a manager corrects its amount to 0.00 under “Payout”.',
+      'If another decision replaced this one, or it is the same letter recorded twice, a manager corrects its amount to 0.00 under “Payout”.',
   ].filter(Boolean);
   return `EUR ${m.missingEur.toFixed(2)} of ${which} ${m.partly ? 'are missing' : 'are not paid: no payout is completed for it'}. ${ways.join(' ')}${more}`;
 }

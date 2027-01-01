@@ -1,7 +1,8 @@
 /**
  * What staff who are not managers changed on published decisions so that
  * less money is missing. Correcting a decision is their daily work; the
- * manager who completes the claim looks at the list and confirms it.
+ * manager who completes the claim looks at the list and confirms it. So is
+ * an award whose money came with the payout of another decision.
  *
  * Only what still counts is listed: a value that is back where it was, or
  * that a manager changed afterwards, needs no confirmation.
@@ -12,12 +13,13 @@ import type { claimsTable } from '../../drizzle/schema/claims';
 import { auditLogs, profiles, users } from '../../drizzle/schema/shared';
 import { can } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
-import { awardRecord, missingAwards } from './missing-awards';
+import { awardRecord, carriedAwards, settleAwards } from './missing-awards';
 
 export interface AwardChange {
   decisionId: string;
   decisionDate: string | null;
-  what: 'amount' | 'award' | 'date' | 'rest';
+  /** `carried` is no change: nobody did it, `by` and `at` are null. */
+  what: 'amount' | 'award' | 'date' | 'rest' | 'carried';
   from: string;
   to: string;
   by: string | null;
@@ -170,7 +172,9 @@ export async function changesToConfirm(
       'amount',
       unconfirmed(
         steps(['refundAmountEur'], amountOf),
-        (now, known) => known === null || (now !== null && now >= known)
+        // A first amount after the publication is confirmed as well.
+        (now, known) =>
+          now === known || (now !== null && known !== null && now >= known)
       ),
       amountText
     );
@@ -183,7 +187,7 @@ export async function changesToConfirm(
   }
 
   // Only a closing without which money would be missing.
-  const without = missingAwards(decisions, releases, oldProcess);
+  const { open: without } = settleAwards(decisions, releases, oldProcess);
   for (const [releaseId, task] of settled) {
     if (isManager(task.by)) continue;
     const decisionId = releases.find((r) => r.id === releaseId)?.decisionId;
@@ -202,6 +206,30 @@ export async function changesToConfirm(
       note: task.note,
     });
   }
+  const carried = carriedAwards(
+    decisions,
+    releases,
+    oldProcess,
+    new Set(settled.keys())
+  );
+  for (const a of carried?.awards ?? [])
+    changes.push({
+      decisionId: a.decisionId,
+      decisionDate: a.decisionDate,
+      what: 'carried',
+      from: `EUR ${a.missingEur!.toFixed(2)} without a payout of its own`,
+      to: carried!.surplus
+        .map((s) => {
+          const r = releases.find((x) => x.id === s.releaseId);
+          const source = r
+            ? `payout of ${r.valueDate}${r.statementReference ? ` (${r.statementReference})` : ''}`
+            : 'refund of the old process';
+          return `${source} is EUR ${s.eur.toFixed(2)} above its award`;
+        })
+        .join('; '),
+      by: null,
+      at: null,
+    });
   return changes.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
 }
 

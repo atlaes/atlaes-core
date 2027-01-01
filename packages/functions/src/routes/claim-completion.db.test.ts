@@ -712,7 +712,52 @@ describe('"Mark completed" on a GPR claim', () => {
     ]);
   });
 
-  it('a lowered first award never pays a further one', async () => {
+  it('a manager confirms one transfer for two awards', async () => {
+    const two = async (amountReceivedEur: string) => {
+      const id = await makeClaim();
+      const first = await decide(id, { decisionDate: addDaysIso(today, -9) });
+      const further = await decide(id, {
+        refundAmountEur: '900.00',
+        awardBasis: 'additional',
+        priorAwardEur: '5000.00',
+      });
+      await payout(id, {
+        decisionId: first,
+        amountReceivedEur,
+        statementReference: 'REF-1',
+      });
+      return { id, further };
+    };
+    const { id, further } = await two('5900.00');
+    await confirms(id, [
+      {
+        decisionId: further,
+        what: 'carried',
+        from: 'EUR 900.00 without a payout of its own',
+        to: `payout of ${today} (REF-1) is EUR 900.00 above its award`,
+        by: null,
+      },
+    ]);
+    // Less than awarded in all: money is missing, whatever is confirmed.
+    const short = await two('5899.99');
+    await refused(short.id, 'EUR 900.00');
+    expect(await complete('manager', short.id, 'x')).toMatchObject({
+      status: 409,
+      body: { code: 'payout_open' },
+    });
+  });
+
+  it('a manager confirms an amount first entered after publication', async () => {
+    const id = await makeClaim();
+    const d = await decide(id, { refundAmountEur: null });
+    await payout(id, { decisionId: d, amountReceivedEur: '2000.00' });
+    await ok(correct('case_manager', id, d, { refundAmountEur: 2000 }));
+    await confirms(id, [
+      { decisionId: d, what: 'amount', from: 'empty', to: 'EUR 2000.00', by },
+    ]);
+  });
+
+  it('a lowered first award pays a further one only when confirmed', async () => {
     const id = await makeClaim();
     const first = await decide(id, { decisionDate: addDaysIso(today, -9) });
     await payout(id, { decisionId: first });
@@ -722,9 +767,8 @@ describe('"Mark completed" on a GPR claim', () => {
       priorAwardEur: '5000.00',
     });
     await ok(correct('case_manager', id, first, { refundAmountEur: 4100 }));
-    await refused(id, 'EUR 900.00');
-    await payout(id, { decisionId: further, amountReceivedEur: '900.00' });
     await confirms(id, [
+      { decisionId: further, what: 'carried' },
       { decisionId: first, from: 'EUR 5000.00', to: 'EUR 4100.00' },
     ]);
   });

@@ -64,7 +64,8 @@ const refuse = (reason: string) =>
 /**
  * Every published decision has to be paid: by completed payouts, or, as a
  * manager decided, by the old process. The payouts were checked before.
- * What other staff changed so that less is missing, the manager confirms.
+ * What other staff changed so that less is missing, and an award paid with
+ * the payout of another one, the manager confirms.
  */
 async function refuseMissingMoney(
   tx: any,
@@ -87,7 +88,7 @@ async function refuseMissingMoney(
   const key = changesKey(changes);
   if (confirmed !== key)
     throw new ClaimCompletionError(
-      `The claim is not completed yet. Staff without manager rights changed the record so that less money is missing (${changes.length === 1 ? 'one change' : `${changes.length} changes`}).${confirmed ? ' The list has changed since it was shown.' : ''} A manager has to check and confirm this first.`,
+      `The claim is not completed yet: a manager has to check and confirm ${changes.length === 1 ? 'one point' : `${changes.length} points`} about the money of its refund decisions first.${confirmed ? ' The list has changed since it was shown.' : ''}`,
       'changes_to_confirm',
       { changes, key }
     );

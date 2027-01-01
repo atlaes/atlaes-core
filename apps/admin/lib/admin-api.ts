@@ -314,11 +314,14 @@ export async function getClaimDetail(id: string): Promise<ClaimDetailResponse> {
   return data;
 }
 
-/** A change after which less money of a decision is missing. */
+/**
+ * A change after which less money of a decision is missing, or (`carried`)
+ * an award whose money came with the payout of another decision.
+ */
 export interface AwardChange {
   decisionId: string;
   decisionDate: string | null;
-  what: 'amount' | 'award' | 'date' | 'rest';
+  what: 'amount' | 'award' | 'date' | 'rest' | 'carried';
   from: string;
   to: string;
   by: string | null;

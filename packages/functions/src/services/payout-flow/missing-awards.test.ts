@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OldProcessRefund } from '../old-process/blocks';
-import { missingAwards } from './missing-awards';
+import { carriedAwards, missingAwards } from './missing-awards';
 
 const at = (day: number) => new Date(Date.UTC(2026, 11, day, 10));
 const on = (day: number) => `2026-12-${String(day).padStart(2, '0')}`;
@@ -73,19 +73,48 @@ describe('money of refund decisions that is missing', () => {
     ]);
   });
 
-  it('never covers another decision with what is above an award', () => {
+  it('tells an award paid with another one from money that is missing', () => {
     const b = decision('b', 5, '900.00', further('additional', '5000.00'));
-    expect(missing([a, b], [credit('r', 'b', '5900.00')])).toEqual([
-      ['a', 5000],
+    const carried = (...args: Parameters<typeof carriedAwards>) => {
+      const c = carriedAwards(...args);
+      expect(!c || !missing(...args).length).toBe(true);
+      return c && [c.awards.map((x) => x.decisionId), c.surplus];
+    };
+    const with900 = [['b'], [{ releaseId: 'r', eur: 900 }]];
+    expect(carried([a, b], [credit('r', 'a', '5900.00')])).toEqual(with900);
+    // Signed before both were recorded.
+    expect(carried([a, b], [credit('r', null, '5900.00', 0)])).toEqual(with900);
+    expect(carried([a, b], [], [old(7, { amount: '5900.00' })])).toEqual([
+      ['b'],
+      [{ releaseId: null, eur: 900 }],
     ]);
-    const low = { ...a, refundAmountEur: '4100.00' };
-    expect(missing([low, b], [credit('r', 'a', '5000.00')])).toEqual([
-      ['b', 900],
-    ]);
-    // Signed before both were recorded: one of them.
-    expect(missing([a, b], [credit('r', null, '5900.00', 0)])).toEqual([
-      ['b', 900],
-    ]);
+    // Paid under a, which another decision replaced.
+    expect(
+      carried(
+        [{ ...a, refundAmountEur: '0.00' }, decision('b', 5, '4500.00')],
+        [credit('r', 'a', '5000.00')]
+      )
+    ).toEqual([['b'], [{ releaseId: 'r', eur: 5000 }]]);
+    // One cent too little in all.
+    const short = [credit('r', 'a', '5899.99')];
+    expect(carried([a, b], short)).toBeNull();
+    expect(missing([a, b], short)).toEqual([['b', 900]]);
+    // Each has its own; an amount nobody knows is never covered.
+    expect(
+      carried([a, b], [credit('r', 'a', '5000.00'), credit('s', 'b', '900.00')])
+    ).toBeNull();
+    expect(
+      carried([a, decision('b', 5, null)], [credit('r', 'a', '9000.00')])
+    ).toBeNull();
+    // The same refund on both lists is no second one.
+    const c = decision('c', 9, '700.00');
+    expect(
+      carried(
+        [a, c],
+        [credit('r', 'a', '5000.00')],
+        [old(7, { amount: '5000.00' })]
+      )
+    ).toBeNull();
   });
 
   it('never guesses that two equal decisions are one letter', () => {
@@ -135,9 +164,7 @@ describe('money of refund decisions that is missing', () => {
     expect(missing([a, b], [], [old(7, { amount: '900.00' })])).toEqual([
       ['a', 5000],
     ]);
-    expect(missing([a, b], [], [old(7, { amount: '5900.00' })])).toEqual([
-      ['b', 900],
-    ]);
+    expect(missing([a, b], [], [old(7, { amount: '5900.00' })])).toEqual([]);
     expect(missing([a], [], [old(2, { amount: '2000.00' })])).toEqual([
       ['a', 3000],
     ]);
