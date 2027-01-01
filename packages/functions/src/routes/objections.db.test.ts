@@ -11,7 +11,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { and, eq, like } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { letterWorld } from '../test/letters';
 import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
@@ -19,6 +19,7 @@ import { clientRequests } from '../drizzle/schema/client-requests';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import { drvObjections } from '../drizzle/schema/drv-objections';
 import {
+  drvRejectionEvents,
   drvRejectionMessages,
   drvRejections,
 } from '../drizzle/schema/drv-rejections';
@@ -545,10 +546,216 @@ describe('a decision the client uploaded', () => {
   });
 });
 
+const setDates = async (id: string, notified: number, until: number) =>
+  w.call('manager', 'PUT', `/admin/rejections/${id}/deadline`, {
+    version: (await rejection(id)).version,
+    notificationDate: inDays(notified),
+    objectionDeadline: inDays(until),
+  });
+const alarm = async (c: any, id: string) =>
+  (await tasksOf(c.id, `objection_deadline:${id}`))[0]?.status;
+const shownDeadline = async (c: any) =>
+  (await w.call('manager', 'GET', `/admin/rejections/claims/${c.id}`)).body
+    .rejections[0];
+
+describe('the deadline after a withdrawal', () => {
+  it('is watched again while it runs, until somebody chooses anew', async () => {
+    const { c, id } = await recorded();
+    expect((await setDates(id, -10, 20)).status).toBe(200);
+    await file(id, inDays(-1));
+    expect(await alarm(c, id)).toBe('done');
+    await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    expect((await shownDeadline(c)).deadline.alert).toBe('monitoring');
+    // The daily check leaves it open.
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    await reject(id, 'disposition', {
+      version: (await rejection(id)).version,
+      disposition: 'no_objection',
+      reason: 'The client does not want another one',
+    });
+    expect(await alarm(c, id)).toBe('done');
+  });
+
+  it('a withdrawal entered by mistake, or a new filing, ends it again', async () => {
+    const { c, id } = await recorded();
+    await setDates(id, -10, 20);
+    await file(id, inDays(-1));
+    await outcome(id, 'withdrawn');
+    const back = await call(id, 'POST', '/reopen', {
+      version: (await objection(id)).version,
+      reason: 'Wrong claim',
+    });
+    expect(back.status).toBe(200);
+    expect(await alarm(c, id)).toBe('done');
+    await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    await file(id, today);
+    expect(await alarm(c, id)).toBe('done');
+  });
+
+  it('stays quiet when the deadline was over, or the office decided', async () => {
+    const over = await recorded();
+    await setDates(over.id, -60, -30);
+    await file(over.id, inDays(-31));
+    await outcome(over.id, 'withdrawn');
+    expect(await alarm(over.c, over.id)).toBe('done');
+    const lost = await recorded();
+    await setDates(lost.id, -10, 20);
+    await file(lost.id, inDays(-1));
+    await outcome(lost.id, 'rejected');
+    expect(await alarm(lost.c, lost.id)).toBe('done');
+  });
+});
+
+/** As a withdrawal recorded before the alarm came back is on file. */
+async function withdrawnBefore(notified: number, until: number | null) {
+  const { c, id } = await recorded();
+  if (until !== null)
+    expect((await setDates(id, notified, until)).status).toBe(200);
+  await file(id, inDays(notified + 1));
+  await outcome(id, 'withdrawn');
+  await db
+    .update(drvRejectionEvents)
+    .set({ details: sql`${drvRejectionEvents.details} - 'deadlineWatched'` })
+    .where(eq(drvRejectionEvents.rejectionId, id));
+  await db
+    .update(staffTasks)
+    .set({ status: 'done', closedAt: new Date() })
+    .where(eq(staffTasks.dedupeKey, `objection_deadline:${id}`));
+  return { c, id };
+}
+const historyOf = async (id: string) =>
+  (
+    await db
+      .select()
+      .from(drvRejectionEvents)
+      .where(eq(drvRejectionEvents.rejectionId, id))
+  ).filter((e: { action: string }) => e.action === 'deadline_watched');
+
+describe('an objection withdrawn before the alarm came back', () => {
+  it('a verified deadline that still runs: one alarm, which stays', async () => {
+    const { c, id } = await withdrawnBefore(-10, 20);
+    await StaffTaskSources.daily();
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    expect(await tasksOf(c.id, `objection_deadline:${id}`)).toHaveLength(1);
+    expect(await historyOf(id)).toHaveLength(1);
+    // The deadline passes without a choice: the alarm does not end.
+    await db
+      .update(drvRejections)
+      .set({ objectionDeadline: inDays(-1) })
+      .where(eq(drvRejections.id, id));
+    await db
+      .update(drvObjections)
+      .set({ outcomeOn: inDays(-2) })
+      .where(eq(drvObjections.rejectionId, id));
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    expect((await shownDeadline(c)).deadline.alert).toBe('passed');
+  });
+
+  it('a deadline that has passed: none', async () => {
+    const { c, id } = await withdrawnBefore(-40, 20);
+    // It was running on the day of the withdrawal.
+    await db
+      .update(drvRejections)
+      .set({ objectionDeadline: inDays(-5) })
+      .where(eq(drvRejections.id, id));
+    await db
+      .update(drvObjections)
+      .set({ outcomeOn: inDays(-10) })
+      .where(eq(drvObjections.rejectionId, id));
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('done');
+    expect(await historyOf(id)).toEqual([]);
+    expect((await shownDeadline(c)).deadline.alert).toBe('closed');
+  });
+
+  it('an unverified deadline: none, until somebody verifies one that runs', async () => {
+    const { c, id } = await withdrawnBefore(-10, null);
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('done');
+    expect(await historyOf(id)).toEqual([]);
+    expect((await setDates(id, -10, 20)).status).toBe(200);
+    expect(await alarm(c, id)).toBe('open');
+  });
+});
+
+describe('a withdrawal today without a verified deadline', () => {
+  it('brings the alarm back', async () => {
+    const { c, id } = await recorded();
+    await file(id, inDays(-1));
+    await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    expect((await shownDeadline(c)).deadline.alert).toBe('unverified');
+  });
+});
+
+describe('an objection filed after the deadline', () => {
+  const late = (c: any) => tasksOf(c.id, 'objection_late:');
+
+  it('is recorded with a warning and one urgent task', async () => {
+    const { c, id } = await recorded();
+    await setDates(id, -60, -30);
+    const shown = await file(id, inDays(-29));
+    expect(shown.disposition).toMatchObject({ late: true });
+    expect(await late(c)).toMatchObject([
+      { status: 'open', priority: 'urgent', dueDate: today },
+    ]);
+    // The day was wrong: nothing is late any more.
+    const again = await file(id, inDays(-30));
+    expect(again.disposition).toMatchObject({ late: false });
+    expect((await late(c)).map((t) => t.status)).toEqual(['done']);
+  });
+
+  it('is found as well when the deadline is corrected later', async () => {
+    const { c, id } = await recorded();
+    await file(id, inDays(-29));
+    expect(await late(c)).toEqual([]);
+    await setDates(id, -60, -30);
+    expect((await late(c)).map((t) => t.status)).toEqual(['open']);
+  });
+});
+
+describe('the dates of a rejection', () => {
+  it('the client is not notified before the decision', async () => {
+    const { c, id, letter } = await recorded();
+    const r = await setDates(id, -201, 20);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/before the date of the decision/);
+    expect((await setDates(id, -200, 20)).status).toBe(200);
+    // Nor by correcting the decision afterwards.
+    const moved = await w.call(
+      'manager',
+      'POST',
+      `/admin/rejections/letters/${letter.id}/record`,
+      {
+        version: (await rejection(id)).version,
+        decisionDate: inDays(-199),
+        filedOn: inDays(-300),
+        reason: 'disputed_entitlement',
+        nextAction: 'refer',
+        ownerId: w.ids.case_manager,
+        nextDate: inDays(7),
+      }
+    );
+    expect(moved.status).toBe(400);
+    expect((await rejection(id)).decisionDate).toBe(inDays(-200));
+    expect(c.id).toBeTruthy();
+  });
+});
+
 describe('a second application', () => {
   it('waits for the review and the objection, not for the outcome', async () => {
     const { c, id } = await recorded();
-    expect(await refilingObjections(c.id)).toHaveLength(0);
+    // Nobody has chosen: like "under review".
+    expect(await refilingObjections(c.id)).toEqual([
+      expect.stringContaining('Nobody has decided yet whether to object'),
+    ]);
     await reject(id, 'disposition', {
       version: (await rejection(id)).version,
       disposition: 'under_review',

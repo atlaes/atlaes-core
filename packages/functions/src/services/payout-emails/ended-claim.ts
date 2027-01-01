@@ -12,7 +12,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs, users } from '../../drizzle/schema/shared';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { hasEffectiveWithdrawal } from '../contract-withdrawal';
 import { sendOpsClaimAttentionEmail } from '../email';
@@ -69,6 +69,45 @@ export async function withdrawalStops(
     .where(eq(payoutEmailLog.eventKey, inviteAnywayKey(releaseId, 'withdrawn')))
     .limit(1);
   return !decided;
+}
+
+/** The same for several payouts: the ids of the stopped releases. */
+export async function stoppedByWithdrawal(
+  releases: { id: string; claimId: string }[]
+): Promise<Set<string>> {
+  if (!releases.length) return new Set();
+  const rows: { claimId: string }[] = await db
+    .select({ claimId: contractWithdrawals.claimId })
+    .from(contractWithdrawals)
+    .where(
+      inArray(contractWithdrawals.claimId, [
+        ...new Set(releases.map((r) => r.claimId)),
+      ])
+    );
+  const claims = new Set(rows.map((r) => r.claimId));
+  const out = new Set<string>();
+  for (const r of releases)
+    if (claims.has(r.claimId) && (await withdrawalStops(r.claimId, r.id)))
+      out.add(r.id);
+  return out;
+}
+
+/**
+ * What a manager decides with "Invite anyway": why the client is not
+ * invited (GPR) and an open withdrawal, which stops the payment to the
+ * client of every case type.
+ */
+export async function causesToDecide(
+  claim: ClaimRow,
+  releaseId: string
+): Promise<EndedCause[]> {
+  const causes = await endedCauses(claim, releaseId);
+  if (
+    !causes.includes('withdrawn') &&
+    (await withdrawalStops(claim.id, releaseId))
+  )
+    causes.push('withdrawn');
+  return causes;
 }
 
 export interface InviteDecision {

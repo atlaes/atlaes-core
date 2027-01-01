@@ -73,6 +73,7 @@ import {
 } from '../payout-flow/deadlines';
 import { objectionChanged } from '../objections/changes';
 import { endedObjections, refilingProblem } from '../objections/state';
+import { withdrawnOn } from '../objections/withdrawn';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -86,6 +87,7 @@ import {
 } from '../staff-tasks/store';
 import { syncHeldMessages } from './held-message';
 import { hasRecordedRejection } from './lookup';
+import { isFiledLate, syncLateObjection } from './late-objection';
 import {
   claimOfLetter,
   lockRejection,
@@ -199,6 +201,8 @@ export interface RejectionView {
     by: TaskPerson | null;
     at: string | null;
     filedOn: IsoDate | null;
+    /** After the verified deadline. */
+    late: boolean;
     evidenceUrl: string | null;
   } | null;
   events: { action: string; by: TaskPerson | null; at: string }[];
@@ -771,6 +775,7 @@ export class RejectionsService {
       ...new Set(rows.flatMap((r) => (r.claimId ? [r.claimId] : []))),
     ]);
     const ended = await endedObjections(ids);
+    const withdrawn = await withdrawnOn(ids);
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const today = todayBerlin();
     return Promise.all(
@@ -808,7 +813,7 @@ export class RejectionsService {
           dismissedReason: r.dismissedReason,
           duplicateOf: r.duplicateOf,
           deadline: {
-            alert: deadlineAlert(r, today),
+            alert: deadlineAlert(r, today, withdrawn.get(r.id)),
             notificationDate: r.notificationDate,
             objectionDeadline: r.objectionDeadline,
             verifiedBy: person(r.deadlineVerifiedBy),
@@ -821,6 +826,7 @@ export class RejectionsService {
                 by: person(r.dispositionBy),
                 at: iso(r.dispositionAt),
                 filedOn: r.objectionFiledOn,
+                late: isFiledLate(r),
                 evidenceUrl: proof
                   ? await getPresignedUrl(proof.s3Key, URL_TTL_SECONDS)
                   : null,
@@ -989,6 +995,14 @@ export class RejectionsService {
           .onConflictDoNothing()
           .returning();
       if (!row) throw conflict('Somebody was faster. Reload.', 'changed');
+      if (
+        row.state !== 'dismissed' &&
+        row.notificationDate &&
+        row.notificationDate < input.decisionDate
+      )
+        throw invalid(
+          `The notification date on record (${row.notificationDate}) is before this date of the decision. Check both; correct the wrong one first`
+        );
       if (await hasMessage(tx, row.id, ['sending']))
         throw conflict(
           'The explanation is being sent. Finish that first.',
@@ -1223,6 +1237,7 @@ export class RejectionsService {
       const by = { actorId: actor.id, reason: `No rejection: ${reason}` };
       await syncRejectionTasks(tx, next, by);
       await objectionChanged(tx, next, false, by);
+      await syncLateObjection(tx, next, actor.id);
       await closeForSource(
         tx,
         { dedupeKeys: [nextStepKey(id)] },
@@ -1318,6 +1333,15 @@ export class RejectionsService {
       if (now.state === 'dismissed')
         throw conflict('This is marked as no rejection.');
       if (cleared && !now.objectionDeadline) throw invalid('Enter both dates');
+      const early = cleared
+        ? null
+        : verifiedDatesProblem(
+            notificationDate,
+            objectionDeadline,
+            todayBerlin(),
+            now.decisionDate
+          );
+      if (early) throw invalid(early);
       return {
         values: {
           notificationDate,
@@ -1392,6 +1416,12 @@ export class RejectionsService {
               filedOn: submitted ? input.filedOn : null,
               evidenceDocumentId: evidenceId,
               objectionDeadline: now.objectionDeadline,
+              ...(submitted &&
+              now.deadlineVerifiedAt &&
+              now.objectionDeadline &&
+              input.filedOn > now.objectionDeadline
+                ? { filedLate: true }
+                : {}),
             },
           };
         }
@@ -1481,14 +1511,16 @@ export class RejectionsService {
       const next = await save(tx, now, values);
       await logEvent(tx, id, action, actor.id, details);
       await audit(tx, next, action, actor, details);
-      await syncRejectionTasks(tx, next, {
-        actorId: actor.id,
-        reason: ACTION_REASONS[action] ?? 'Changed',
-      });
       await objectionChanged(tx, next, action.startsWith('disposition_'), {
         actorId: actor.id,
         reason: ACTION_REASONS[action] ?? 'Changed',
       });
+      // After it: an objection filed anew is no longer a withdrawn one.
+      await syncRejectionTasks(tx, next, {
+        actorId: actor.id,
+        reason: ACTION_REASONS[action] ?? 'Changed',
+      });
+      await syncLateObjection(tx, next, actor.id);
       return next;
     });
     if (row.claimId) await syncHeldMessages(row.claimId, actor.id);

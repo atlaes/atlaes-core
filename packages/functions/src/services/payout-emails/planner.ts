@@ -45,6 +45,7 @@ import type { FormalDeadline } from '../payout-flow/deadlines';
 import type { OlderPayout } from './older';
 import type { PayoutProduct, PayoutTemplate } from './templates';
 import {
+  businessDayN,
   NO_CLOSURES,
   businessDaysElapsed,
   type Closures,
@@ -52,7 +53,6 @@ import {
 import {
   addDays,
   diffDays,
-  isWorkingDay,
   nextWorkingDayOnOrAfter,
   type IsoDate,
 } from '../client-updates/schedule';
@@ -86,6 +86,10 @@ export interface PlannerRelease {
   signable: boolean;
   /** Spec v1.5: the published decision is matched to these funds. */
   matched: boolean;
+  /** A newer decision came after the match and waits for its check. */
+  uncheckedSinceMatch?: boolean;
+  /** The day that one came in, if no other task asks for its check. */
+  uncheckedTask?: IsoDate | null;
   /** The decision it is matched to. */
   decisionId?: string | null;
   route: 'A' | 'B' | 'C' | null;
@@ -123,7 +127,12 @@ export interface PlannerRelease {
   /** Payout completed (payout-flow/completion.ts). */
   completed?: boolean;
   /** Hold on this release: what staff do next (null: the client's turn). */
-  hold?: { step: HoldStep; since: IsoDate } | null;
+  hold?: {
+    step: HoldStep;
+    since: IsoDate;
+    /** Placed because the law firm clicked "sent" on a stopped transfer. */
+    reported?: boolean;
+  } | null;
 }
 
 /** GPR payouts invited before the launch schedule finish on the old one. */
@@ -145,6 +154,20 @@ const HOLD_TEXT: Record<Exclude<HoldStep, null>, string> = {
     'Verify the request with the client, then reopen the payout on the case so that the client can enter the new account and sign again.',
   lift: 'The client has signed a new payment instruction. A manager checks it and lifts the hold; until then nothing is transferred.',
 };
+
+function holdText(
+  step: Exclude<HoldStep, null>,
+  since: IsoDate,
+  reported: boolean
+): string {
+  if (!reported)
+    return `The client asked for another account and this payout is on hold since ${since}. ${HOLD_TEXT[step]}`;
+  const next =
+    step === 'reopen'
+      ? 'A manager asks the firm whether the money left, answers the report on the payout and then lifts the hold. The client did not ask for anything and does not have to sign again.'
+      : HOLD_TEXT[step];
+  return `The law firm marked a stopped transfer as sent, so this payout is on hold since ${since}. ${next}`;
+}
 
 /** Why a matched payout has no client to invite (ended-claim.ts). */
 export type EndedCause = 'rejected' | 'withdrawn';
@@ -172,6 +195,8 @@ export interface PlannerCase {
    * its objection deadline matters: nothing goes to the client.
    */
   unchecked?: { id: string; formal: FormalDeadline | null } | null;
+  /** Published after `decision`, which the open payout stays with. */
+  later?: { id: string; formal: FormalDeadline | null } | null;
   releases: PlannerRelease[];
   payoutHold: boolean;
   /** Nobody can sign (Settings): no e-mail asks for a signature. */
@@ -204,6 +229,12 @@ export interface PlannerCase {
    * rejected or withdrawn; only while the portal is on.
    */
   portalStopped?: { releaseId: string; causes: EndedCause[] }[];
+  /**
+   * Signed payouts with a transfer still open, the client's or our share,
+   * that an open contract withdrawal stops; every case type, without those
+   * in `portalStopped`.
+   */
+  withdrawnSigned?: { releaseId: string; clientPaid: boolean }[];
   timers: PayoutTimers;
   /** Rejected, or finished without a payout here: nothing to chase. */
   closed?: boolean;
@@ -262,27 +293,29 @@ export type PlannedAction =
       escalate?: boolean;
     };
 
-export function addWorkingDays(date: IsoDate, n: number): IsoDate {
-  let d = date;
-  let left = n;
-  while (left > 0) {
-    d = addDays(d, 1);
-    if (isWorkingDay(d)) left -= 1;
-  }
-  return d;
-}
+/** Monday to Friday, without the days the company is closed (Settings). */
+export const addWorkingDays = (
+  date: IsoDate,
+  n: number,
+  closures: Closures
+): IsoDate => businessDayN(date, n, closures);
 
 /** Expected arrival at the client's bank, or null (E5 unscheduled). */
 export function expectedArrival(
   r: Pick<PlannerRelease, 'route' | 'expectedArrival' | 'clientLinePaidOn'> & {
     onward: Pick<PlannerRelease['onward'], 'expectedArrival'>;
   },
-  timers: PayoutTimers
+  timers: PayoutTimers,
+  closures: Closures
 ): IsoDate | null {
   if (r.route === 'B') return r.onward.expectedArrival;
   if (r.expectedArrival) return r.expectedArrival;
   if (r.clientLinePaidOn && timers.directArrivalWorkingDays !== null)
-    return addWorkingDays(r.clientLinePaidOn, timers.directArrivalWorkingDays);
+    return addWorkingDays(
+      r.clientLinePaidOn,
+      timers.directArrivalWorkingDays,
+      closures
+    );
   return null;
 }
 
@@ -439,12 +472,13 @@ function planSignedPayout(
       });
     return;
   }
-  const arrival = expectedArrival(r, c.timers);
+  const arrival = expectedArrival(r, c.timers, closures);
   if (
     arrival &&
     !r.completed &&
     (has(`E4:${r.id}`) || has(`E4D:${r.id}`)) &&
-    c.today >= addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays)
+    c.today >=
+      addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays, closures)
   )
     email('E5', `E5:${r.id}`, r.id, { inviteReview: false });
 }
@@ -523,6 +557,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   const deadlines = [
     ...(d && d.reviewOutcome !== 'confirmed' && !paidOut ? [d] : []),
     ...(c.unchecked ? [c.unchecked] : []),
+    ...(c.later ? [c.later] : []),
   ];
   for (const { id, formal } of c.closed ? [] : deadlines) {
     if (!formal) continue;
@@ -565,7 +600,8 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     !c.signingPaused &&
     open.signable &&
     !c.contactPaused &&
-    (!c.gated || open.matched)
+    (!c.gated || open.matched) &&
+    !open.uncheckedSinceMatch
   ) {
     const key = `E1:${open.id}`;
     // Signed before: the client was told to continue when it was reopened.
@@ -585,6 +621,18 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       });
     }
   }
+
+  // The invitation waits for the check of a newer decision: say so, once.
+  if (c.gated && open?.matched && open.uncheckedTask && !open.invitedOn)
+    out.push({
+      kind: 'task',
+      task: 'newer_unchecked',
+      key: `newer_unchecked:${open.id}`,
+      releaseId: open.id,
+      urgent: false,
+      detail: `The payout is matched, but a newer decision, recorded on ${open.uncheckedTask}, waits for its check. The client is not invited until then. Verify and publish it, or reject it. This task closes by itself.`,
+      inAppOnly: true,
+    });
 
   // Gated: working days from the real arrival, with an escalation.
   for (const { escalate, ...x } of c.refundTasks ?? [])
@@ -772,6 +820,22 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       detail: `The payout is signed, but ${endedText(causes)}. SummitFX no longer sees it in the payment portal and must not send it. Decide what happens with the money. If the payout is to go on, settle the withdrawal or the rejection on the claim; SummitFX then sees it again.`,
     });
 
+  // Signed, and the law firm may not send it either.
+  for (const { releaseId, clientPaid } of c.withdrawnSigned ?? [])
+    out.push({
+      kind: 'task',
+      task: 'ended_claim_payout',
+      key: `ended_claim_payout:${releaseId}:signed:withdrawn`,
+      releaseId,
+      urgent: true,
+      inAppOnly: true,
+      detail: `${
+        clientPaid
+          ? 'The client has been paid, but our share is still open and the client withdrew from the contract. The law firm sees our share as on hold and cannot record it.'
+          : 'The payout is signed, but the client withdrew from the contract. The law firm sees it as on hold and nobody can record a payment.'
+      } Settle the withdrawal on the claim, or let the payout go on: a manager can do that on the case under Escrow payout, with a reason.`,
+    });
+
   // 7. Still no signature (GPR: day 21): one personal follow-up. GPR: not
   //    while the client could not sign or must not be contacted.
   if (
@@ -797,7 +861,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       task(
         'bank_change_hold',
         `bank_change:${instructionKey(r)}:${r.hold.step}:${r.hold.since}`,
-        `The client asked for another account and this payout is on hold since ${r.hold.since}. ${HOLD_TEXT[r.hold.step]}`,
+        holdText(r.hold.step, r.hold.since, !!r.hold.reported),
         r.id,
         true
       );
@@ -840,11 +904,16 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       );
       continue;
     }
-    const arrival = expectedArrival(r, t);
+    const arrival = expectedArrival(r, t, c.closures ?? NO_CLOSURES);
     if (
       arrival &&
       has(`E4:${r.id}`) &&
-      c.today >= addWorkingDays(arrival, t.arrivalCheckWorkingDays)
+      c.today >=
+        addWorkingDays(
+          arrival,
+          t.arrivalCheckWorkingDays,
+          c.closures ?? NO_CLOSURES
+        )
     ) {
       const inviteReview = !has(`REVIEWINV:${c.claimId}`);
       email('E5', `E5:${r.id}`, r.id, {

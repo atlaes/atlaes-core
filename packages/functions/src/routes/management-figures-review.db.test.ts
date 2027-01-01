@@ -125,12 +125,21 @@ describe('orders the pension office rejected', () => {
 
   it('are future, active or out, as on the dashboard', async () => {
     const before = (await get('/pipeline')).leftOut.rejected;
-    const again = { nextAction: 'schedule_resubmission' as const };
+    const again = {
+      nextAction: 'schedule_resubmission' as const,
+      disposition: 'no_objection' as const,
+    };
     const later = await rejected({ ...again, resubmitFrom: day(200) });
     const now = await rejected({ ...again, resubmitFrom: day(-1) });
     const over = [
       await rejected({}),
       await rejected({ nextAction: 'request_evidence' }),
+      // Planned again, but nobody has decided whether to object.
+      await rejected({
+        ...again,
+        disposition: null,
+        resubmitFrom: day(200),
+      }),
     ];
     // Filed again after the decision, and a letter nobody has read yet.
     const refiled = await rejected({}, { lawFirmSubmittedAt: new Date() });
@@ -144,7 +153,7 @@ describe('orders the pension office rejected', () => {
     for (const id of [now, refiled, possible])
       expect(all.get(id)?.group).toBe('active');
     for (const id of over) expect(all.has(id)).toBe(false);
-    expect((await get('/pipeline')).leftOut.rejected - before).toBe(2);
+    expect((await get('/pipeline')).leftOut.rejected - before).toBe(3);
 
     // The dashboard counts "Future eligibility" by this place.
     const views = new Map(

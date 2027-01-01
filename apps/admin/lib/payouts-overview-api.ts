@@ -65,3 +65,22 @@ export async function getPayoutAttention(): Promise<number> {
   const { data } = await apiClient.get('/admin/payout/overview/counts');
   return data.counts.attention;
 }
+
+/** A payout e-mail that was started and never confirmed as sent. */
+export interface StuckEmail {
+  id: string;
+  claimId: string;
+  client: string | null;
+  template: string;
+  startedAt: string;
+  /** False: gets its task when one of the open ones is closed. */
+  hasTask: boolean;
+}
+
+export async function getStuckEmails(): Promise<{
+  total: number;
+  items: StuckEmail[];
+}> {
+  const { data } = await apiClient.get('/admin/payout/stuck-emails');
+  return { total: data.total, items: data.items };
+}

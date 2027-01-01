@@ -128,6 +128,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'money.approve_difference',
     targetWorkingDays: 1,
   },
+  // Payout e-mails that may not have gone out, beyond those with a task of
+  // their own (services/payout-emails/stuck.ts).
+  email_backlog: {
+    label: 'Payout e-mails that may not have gone out',
+    capability: 'money.approve_difference',
+    targetWorkingDays: 1,
+  },
   // Money that waits for a manager, too (services/friend-referrals).
   friend_reward: {
     label: 'Friend referral reward',
@@ -226,6 +233,7 @@ export const isManualTaskType = (t: string) =>
 /** Without an owner these are in the My Work of every manager. */
 export const MANAGER_POOL_TYPES: StaffTaskType[] = [
   'possible_duplicate',
+  'email_backlog',
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
@@ -253,6 +261,7 @@ export type StaffTaskSource =
   | 'payout_task'
   | 'summitfx_question'
   | 'possible_duplicate'
+  | 'email_backlog'
   | 'internal_review'
   | 'client_request'
   | 'clarification'

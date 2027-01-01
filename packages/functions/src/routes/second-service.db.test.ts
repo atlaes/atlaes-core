@@ -17,7 +17,6 @@ import {
 } from '../drizzle/schema/claims';
 import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
 import { clearPayoutAccountCache } from '../services/payout-accounts';
-import * as updateMails from '../services/client-updates/emails/send';
 import { WITHDRAWAL_NOT_FOUND_MESSAGE } from '../services/contract-withdrawal';
 import { PaymentService } from '../services/payment';
 import { PayoutEmailService } from '../services/payout-emails';
@@ -626,22 +625,18 @@ describe('payout e-mails', () => {
   });
 
   it('name the claim when a payout can go on', async () => {
-    const links: string[] = [];
-    const mail = vi
-      .spyOn(updateMails, 'sendClientUpdateEmail')
-      .mockImplementation(async (m: any) => {
-        links.push(JSON.stringify(m));
-        return true;
-      });
     const p = await person();
     const b = await claim(p, 'bav_cashout');
-    await PayoutFlowService.notifyCanContinue(b);
+    await payout(b);
+    const { release } = await PayoutFlowService.getClientState(p.id, b);
+    mails.length = 0;
+    await PayoutFlowService.notifyCanContinue(b, release!.id, 'first');
     await claim(p, 'drv_refund');
-    await PayoutFlowService.notifyCanContinue(b);
+    await PayoutFlowService.notifyCanContinue(b, release!.id, 'second');
+    const links = mails.filter((m) => m.to === p.email).map((m) => m.text);
     expect(links).toHaveLength(2);
     expect(links[0]).not.toContain('claim=');
     expect(links[1]).toContain(`/payout/release?claim=${b}`);
-    mail.mockRestore();
   });
 
   it('stay as they were for a client with one claim', async () => {

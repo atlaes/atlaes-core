@@ -25,11 +25,15 @@ export interface OutstandingRefund {
   otherAmountEur: number | null;
   /** The amounts agree now, but a manager has to match them: why. */
   managerReason?: string | null;
+  /** A newer decision ended the match: a manager matches it again. */
+  rematch?: string | null;
   workingDay: number;
   alertOn: string;
   escalateOn: string;
   owner: string | null;
   unverifiedUpload: boolean;
+  /** A newer decision than the published one waits for its check. */
+  uncheckedNewer?: boolean;
   lastFollowUp: RefundFollowUp | null;
   nextFollowUpOn: string | null;
   dueToday: boolean;
@@ -45,6 +49,33 @@ export async function getOutstandingRefunds(): Promise<{
 }> {
   const { data } = await apiClient.get('/admin/payout/outstanding');
   return { today: data.today, items: data.items };
+}
+
+/** Less arrived than the decision pays out, and no task follows the rest. */
+export interface PartialPayment {
+  claimId: string;
+  releaseId: string;
+  client: string;
+  reference: string;
+  payableEur: string;
+  receivedEur: string;
+  missingEur: string;
+  credits: number;
+  lastOn: string;
+}
+
+export const PARTIAL_KEY = ['admin-partial-payments'];
+
+export async function getPartialPayments(): Promise<PartialPayment[]> {
+  const { data } = await apiClient.get('/admin/payout/outstanding/partial');
+  return data.items;
+}
+
+export async function followUpPartialPayment(p: PartialPayment): Promise<void> {
+  await apiClient.post(
+    `/admin/payout/outstanding/partial/${p.claimId}/${p.releaseId}/task`,
+    {}
+  );
 }
 
 export async function getOutstandingRefundCount(): Promise<number> {

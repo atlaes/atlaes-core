@@ -1054,6 +1054,11 @@ export class StaffTaskSources {
       }
       case 'senior_review':
         return this.seniorReviewChanged(exec, sourceId, by);
+      case 'email_backlog': {
+        // Loaded on use: that file imports the store of this one.
+        const { syncStuckBacklog } = await import('../payout-emails/stuck');
+        return syncStuckBacklog(exec);
+      }
       case 'outside_handoff': {
         const [h] = await exec
           .select()
@@ -1264,6 +1269,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when the six-month review is finished under “Client e-mails” on the claim.',
   possible_duplicate:
     'It closes when a manager books or dismisses the payment under Funds received.',
+  email_backlog:
+    'It closes by itself when every one of these e-mails has its own task.',
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
   privacy_request: 'It closes when a manager completes the privacy request.',

@@ -48,10 +48,15 @@ import { formatLongDate, isDraftDue } from '../client-updates/schedule';
 import { conflict, invalid, mustBeAble } from '../drv-rejections';
 import { syncHeldMessages } from '../drv-rejections/held-message';
 import { RejectionMessagesService } from '../drv-rejections/messages';
-import { lockRejection, logEvent } from '../drv-rejections/tasks';
+import {
+  lockRejection,
+  logEvent,
+  syncRejectionTasks,
+} from '../drv-rejections/tasks';
 import { clientServiceOwner } from '../office-calls/client-proposal';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { WATCHED } from './withdrawn';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import { eligibleOwner, insertTask } from '../staff-tasks/store';
 import {
@@ -217,6 +222,7 @@ async function change(
         outcome,
         outcomeOn,
         note: next.outcomeNote,
+        ...(outcome === 'withdrawn' && WATCHED),
       }),
       ...(action === 'objection_reopened' && { taken: o.outcome }),
     });
@@ -224,6 +230,15 @@ async function change(
       actorId: actor.id,
       reason: REASONS[action],
     });
+    // Withdrawn: the original deadline counts again.
+    if (action !== 'objection_reviewed')
+      await syncRejectionTasks(tx, r, {
+        actorId: actor.id,
+        reason:
+          next.outcome === 'withdrawn'
+            ? 'The objection was withdrawn'
+            : REASONS[action],
+      });
     claimId = r.claimId;
   });
   if (claimId) await syncHeldMessages(claimId, actor.id);

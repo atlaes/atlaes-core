@@ -848,9 +848,10 @@ describe('a transfer SummitFX returns', () => {
     await arrive([[text(c), amount]]);
     const [r] = await live(c.id);
     await w.sign(c, r.id);
+    const { account } = await release(r.id);
     await db
       .update(payoutReleases)
-      .set({ route: 'B' })
+      .set({ route: 'B', account: { ...account!, currency: 'INR' } })
       .where(eq(payoutReleases.id, r.id));
     await db
       .update(payoutLines)

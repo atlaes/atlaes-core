@@ -54,7 +54,7 @@ import {
   untrueReason,
   endedObjections,
 } from '../objections/state';
-import { refilingObjections } from '../filings/rejections';
+import { NOT_CHOSEN, refilingObjections } from '../filings/rejections';
 import { refreshObjection } from '../objections/tasks';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError } from '../staff-tasks';
@@ -223,9 +223,11 @@ async function problemsOf(
       !`${m.accountHeading}\n${m.accountBody}`.includes(date)
     )
       out.push(`E-mail and account have to name the checked date (${date})`);
-    // It announces a second application, which may not go out now.
+    // It announces a second application, which may not go out now. That
+    // nobody chose about an objection yet does not hold the explanation.
     for (const why of await refilingObjections(row.claimId!))
-      out.push(`The text announces a new application. ${why}`);
+      if (why !== NOT_CHOSEN)
+        out.push(`The text announces a new application. ${why}`);
   }
   for (const date of staleDates(m.body, today))
     out.push(`The text still announces ${date}, which has passed`);

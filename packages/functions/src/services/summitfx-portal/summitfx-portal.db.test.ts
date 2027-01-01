@@ -541,6 +541,7 @@ describe('a withdrawal while the portal is off', () => {
   ] as const)('a %s cannot record it (%s) until it is settled', (who, kind) =>
     off(async () => {
       const p = await payout();
+      await fund(p);
       if (kind === 'bAV') await setClaim(p, { caseType: 'bav_cashout' });
       await withdraw(p);
       // Closed to case managers by now, unless a manager opens it again.
@@ -567,6 +568,7 @@ describe('a withdrawal while the portal is off', () => {
   it('one sent before the withdrawal can still be corrected', () =>
     off(async () => {
       const p = await payout();
+      await fund(p);
       expect((await staffRecord('case_manager', p)).status).toBe(200);
       await withdraw(p);
       expect((await staffRecord('manager', p, { amount: '2.00' })).status).toBe(

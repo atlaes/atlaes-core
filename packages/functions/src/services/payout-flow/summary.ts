@@ -443,6 +443,9 @@ export interface SummaryActor {
   id: string | null;
 }
 
+/** A version still "pending" after this was cut off and is written again. */
+export const SUMMARY_STUCK_MS = 10 * 60_000;
+
 const LIVE = ['pending', 'ready', 'failed'] as const;
 
 export class PayoutSummaryService {
@@ -499,7 +502,12 @@ export class PayoutSummaryService {
     if (!content) return null;
 
     const [live] = await this.live([r.id]);
-    if (live?.status === 'ready' || live?.status === 'pending') return live;
+    if (
+      live?.status === 'ready' ||
+      (live?.status === 'pending' &&
+        Date.now() - live.createdAt.getTime() < SUMMARY_STUCK_MS)
+    )
+      return live;
     let row = live ?? null;
     if (!row) {
       const [last] = await this.history(r.id);
@@ -543,8 +551,10 @@ export class PayoutSummaryService {
       const [done] = await db
         .update(payoutSummaries)
         .set({ status: 'ready', documentId, readyAt: new Date(), error: null })
-        .where(eq(payoutSummaries.id, row.id))
+        .where(this.unfinished(row.id))
         .returning();
+      // Withdrawn or finished by someone else meanwhile: that stands.
+      if (!done) return await this.current(row);
       await this.audit(actor, 'payout_summary_saved', claim.id, {
         releaseId: row.releaseId,
         summaryId: row.id,
@@ -559,10 +569,25 @@ export class PayoutSummaryService {
       const [failed] = await db
         .update(payoutSummaries)
         .set({ status: 'failed', error: message })
-        .where(eq(payoutSummaries.id, row.id))
+        .where(this.unfinished(row.id))
         .returning();
-      return failed;
+      return failed ?? (await this.current(row));
     }
+  }
+
+  private static unfinished(id: string) {
+    return and(
+      eq(payoutSummaries.id, id),
+      inArray(payoutSummaries.status, ['pending', 'failed'])
+    );
+  }
+
+  private static async current(row: SummaryRow): Promise<SummaryRow> {
+    const [now] = await db
+      .select()
+      .from(payoutSummaries)
+      .where(eq(payoutSummaries.id, row.id));
+    return now ?? row;
   }
 
   /**
