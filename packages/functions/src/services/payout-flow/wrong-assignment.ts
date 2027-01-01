@@ -68,6 +68,7 @@ import { closeClientTold, openClientTold } from '../wrong-payment-told';
 import { syncMissingRest } from '../partial-payment';
 import { lockRelease } from './bank-change';
 import { todayBerlin } from './deadlines';
+import { rematchPending } from './match-hold';
 import { isStoppedByAssignment, readinessGated } from './readiness';
 import { executionStage } from './release-holds';
 import { missingCents, notBackProblem, shortfallCents } from './return-rules';
@@ -840,8 +841,11 @@ export class WrongAssignmentService {
         assignmentStopKind: null,
         assignmentStopReason: null,
         assignmentStopUncertain: false,
-        // A bank change keeps its own hold.
-        heldAt: holds.some((h) => !h.liftedAt) ? release.heldAt : null,
+        // A bank change keeps its own hold, so does a newer decision.
+        heldAt:
+          holds.some((h) => !h.liftedAt) || rematchPending(release)
+            ? release.heldAt
+            : null,
         updatedAt: now,
       })
       .where(eq(payoutReleases.id, releaseId));

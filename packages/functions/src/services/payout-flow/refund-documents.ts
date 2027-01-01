@@ -41,7 +41,7 @@ import {
 import { formatLongDate } from '../client-updates/schedule';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
 import { awardState } from './additional-award';
-import { isMatchHeld } from './match-hold';
+import { isMatchHeld, rematchPending, rematchReason } from './match-hold';
 import { amountsMatch, readinessGated } from './readiness';
 import { newerUncheckedOf } from '../unchecked-decisions';
 
@@ -70,6 +70,8 @@ export interface RefundItem {
   uncheckedNewer: boolean;
   /** The amounts agree now, but a manager has to match them: the reason. */
   managerReason: string | null;
+  /** A newer decision ended the match: a manager matches it again. */
+  rematch: string | null;
   workingDay: number;
   phase: RefundItemPhase;
   alertOn: IsoDate;
@@ -101,6 +103,8 @@ export interface RefundCase {
     matched: boolean;
     /** Set while a manager has to match it (match-hold.ts). */
     heldReason?: string | null;
+    /** A newer decision with another amount ended the match. */
+    rematch?: string | null;
     signedOn: IsoDate | null;
   }[];
   /** Payment noted on the case without a recorded credit. */
@@ -135,7 +139,8 @@ export function refundItems(c: RefundCase): RefundItem[] {
     receivedOn: IsoDate,
     amountEur: number | null,
     otherAmountEur: number | null = null,
-    managerReason: string | null = null
+    managerReason: string | null = null,
+    rematch: string | null = null
   ): RefundItem => {
     const days =
       kind === 'payment' ? c.days.missingPayment : c.days.missingDecision;
@@ -156,6 +161,7 @@ export function refundItems(c: RefundCase): RefundItem[] {
         otherAmountEur !== null && amountsMatch(otherAmountEur, amountEur ?? 0)
           ? managerReason
           : null,
+      rematch,
       workingDay,
       phase:
         kind === 'reconcile'
@@ -170,9 +176,11 @@ export function refundItems(c: RefundCase): RefundItem[] {
     };
   };
 
-  if (waiting.length)
-    return waiting.map((r) =>
-      free
+  // Signed for the older decision: held until it is matched again.
+  const again = live.filter((r) => r.rematch && !waiting.includes(r));
+  if (waiting.length || again.length)
+    return [...waiting, ...again].map((r) =>
+      free || r.rematch
         ? // Both sides are there and still not matched: amounts differ or
           // are missing, or it is unclear which credit belongs to it.
           build(
@@ -181,8 +189,9 @@ export function refundItems(c: RefundCase): RefundItem[] {
             r.id,
             r.valueDate,
             amount(r.amountReceivedEur),
-            amount(free.refundAmountEur),
-            r.heldReason ?? null
+            amount(free?.refundAmountEur ?? null),
+            r.heldReason ?? null,
+            r.rematch ?? null
           )
         : build(
             'decision',
@@ -244,18 +253,22 @@ export function refundTask(
     const { amountEur: got, otherAmountEur: award } = item;
     return {
       task: 'award_mismatch',
-      title: `Reconcile refund · ${reference}`,
-      detail: item.uncheckedNewer
-        ? `${eur(got ?? 0)} was credited on ${on}, and a newer decision waits for its check. Verify and publish it, or reject it; the payment is compared again then. No invoice and no payout message until then.`
-        : item.awardUnclear
-          ? `A further decision is on file for the ${eur(got ?? 0)} credited on ${on}. Record whether it states the additional amount or the revised total. No payout message goes to the client until then.`
-          : award === null
-            ? `The decision for the ${eur(got ?? 0)} credited on ${on} is on file without a refund amount. Enter the amount from the decision or confirm the match. No payout message goes to the client until then.`
-            : item.managerReason
-              ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree now, but not before the decision was corrected or replaced. ${item.managerReason} A manager has to approve the match. No payout message goes to the client until then.`
-              : amountsMatch(award, got ?? 0)
-                ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree, but it is unclear which payment they belong to. Confirm the match. No payout message goes to the client until then.`
-                : `The decision awards ${eur(award)}, but ${eur(got ?? 0)} was credited on ${on}. Check both and confirm the match or correct the record. No payout message goes to the client until then.`,
+      title: item.rematch
+        ? `Newer decision, match the payment again · ${reference}`
+        : `Reconcile refund · ${reference}`,
+      detail: item.rematch
+        ? `${item.rematch} The credit is ${eur(got ?? 0)} of ${on}. Compare both decisions with it. A manager then matches the payment again on the claim under Payout, with a reason. Until then the payout does not go on.`
+        : item.uncheckedNewer
+          ? `${eur(got ?? 0)} was credited on ${on}, and a newer decision waits for its check. Verify and publish it, or reject it; the payment is compared again then. No invoice and no payout message until then.`
+          : item.awardUnclear
+            ? `A further decision is on file for the ${eur(got ?? 0)} credited on ${on}. Record whether it states the additional amount or the revised total. No payout message goes to the client until then.`
+            : award === null
+              ? `The decision for the ${eur(got ?? 0)} credited on ${on} is on file without a refund amount. Enter the amount from the decision or confirm the match. No payout message goes to the client until then.`
+              : item.managerReason
+                ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree now, but not before the decision was corrected or replaced. ${item.managerReason} A manager has to approve the match. No payout message goes to the client until then.`
+                : amountsMatch(award, got ?? 0)
+                  ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree, but it is unclear which payment they belong to. Confirm the match. No payout message goes to the client until then.`
+                  : `The decision awards ${eur(award)}, but ${eur(got ?? 0)} was credited on ${on}. Check both and confirm the match or correct the record. No payout message goes to the client until then.`,
       escalate: false,
     };
   }
@@ -323,7 +336,8 @@ export function refundCase(input: {
       valueDate: r.valueDate,
       amountReceivedEur: r.amountReceivedEur,
       decisionId: r.decisionId,
-      matched: !!r.matchedAt,
+      matched: !!r.matchedAt && !rematchPending(r),
+      rematch: rematchReason(r),
       heldReason: isMatchHeld(r) ? r.matchHeldReason : null,
       signedOn: berlin(r.signedAt),
     })),

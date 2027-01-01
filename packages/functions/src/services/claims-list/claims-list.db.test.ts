@@ -28,6 +28,7 @@ import { staffAbsences } from '../../drizzle/schema/staff-cover';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { publishedDecision } from '../../test/payout';
+import rejectionsAdmin from '../../routes/rejections-admin';
 import admin from '../../routes/admin';
 import { ClaimHoldService } from '../claim-holds';
 import {
@@ -52,6 +53,7 @@ import { CLAIM_VIEWS, type ClaimView } from './rule';
 
 const tag = `cl${Math.random().toString(36).slice(2, 8)}`;
 const app = new Hono();
+app.route('/api/admin/rejections', rejectionsAdmin);
 app.route('/api/admin', admin);
 
 const PEOPLE = [
@@ -662,6 +664,57 @@ describe('cases from the review', () => {
         'vividius',
         'New application: downloaded, not posted',
       ]);
+    });
+  });
+
+  it('a new application without a choice about an objection is with the DRV', async () => {
+    await only(posted, {}, async (id) => {
+      const [r] = await rejection('Only', {
+        nextAction: 'schedule_resubmission',
+        resubmitFrom: inDays(90),
+        disposition: null,
+      }).returning();
+      const view = async (v: ClaimView) => names(await list({ view: v }));
+      // Before, it stood under "Waiting for eligibility".
+      expect(await place()).toEqual([
+        'office',
+        'Rejected: objection under review',
+      ]);
+      expect((await workOf('Only')).waitingOn).toBe('atlaes');
+      expect(await view('office')).toContain('Only');
+      expect(await view('eligibility')).not.toContain('Only');
+
+      // Staff can open it and make the choice; then it goes back.
+      const call = (
+        who: Person,
+        method: string,
+        path: string,
+        body?: unknown
+      ) =>
+        app.request(`/api/admin/rejections${path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${tokens[who]}`,
+            'Content-Type': 'application/json',
+          },
+          body: body && JSON.stringify(body),
+        });
+      const opened = await call('case_manager', 'GET', `/claims/${id}`);
+      expect(opened.status).toBe(200);
+      const [shown] = (await opened.json()).rejections;
+      expect(shown).toMatchObject({ id: r.id, disposition: null });
+      const chosen = await call('manager', 'POST', `/${r.id}/disposition`, {
+        version: shown.version,
+        disposition: 'no_objection',
+        reason: 'A new application is the better way',
+      });
+      expect(chosen.status).toBe(200);
+      expect(await place()).toEqual([
+        'eligibility',
+        'Waiting for resubmission',
+      ]);
+      expect(await view('eligibility')).toContain('Only');
+      expect(await view('office')).not.toContain('Only');
     });
   });
 

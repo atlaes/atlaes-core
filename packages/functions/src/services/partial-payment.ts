@@ -59,7 +59,7 @@ const matchedTo = (decisionId: string, releases: ReleaseRow[]) =>
     .sort((a, b) => a.matchedAt!.getTime() - b.matchedAt!.getTime());
 
 /** What the decision pays out itself, without earlier awards; in cents. */
-function payableCents(d: DecisionRow): number | null {
+export function payableCents(d: DecisionRow): number | null {
   const figures = awardFigures(d);
   if (figures) return cents(figures.additionalEur);
   return d.refundAmountEur === null || d.awardBasis

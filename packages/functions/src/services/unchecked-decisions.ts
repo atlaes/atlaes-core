@@ -2,7 +2,8 @@
  * A newer refund decision that nobody has checked yet. While one waits, the
  * published decision may be out of date, so a payment is not matched to it
  * automatically: no invoice and no invitation until a person published or
- * rejected the newer one, or a manager matched by hand with a reason.
+ * rejected the newer one, or a manager matched by hand with a reason. After a
+ * rejection the daily check invites; the rejection itself sends nothing.
  *
  * GPR only; CompanyPension is matched as before. The callers leave out
  * payouts that do not wait for a match (`readinessGated`).

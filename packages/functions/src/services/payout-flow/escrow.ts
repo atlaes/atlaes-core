@@ -95,7 +95,12 @@ import { confirmedDispatches } from '../summitfx-portal/confirmed';
 import type { EndedCause } from '../payout-emails/planner';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
-import { isMatchHeld, matchHeldNote } from './match-hold';
+import {
+  isMatchHeld,
+  matchHeldNote,
+  rematchPending,
+  rematchReason,
+} from './match-hold';
 import {
   arrivedAfterMatch,
   newerUncheckedDecision,
@@ -1724,7 +1729,9 @@ export class PayoutEscrowService {
           })(),
           readiness: {
             gated,
-            matchedAt: iso(r.matchedAt),
+            matchedAt: rematchPending(r) ? null : iso(r.matchedAt),
+            /** A newer decision ended the match: why, for a manager. */
+            rematch: gated ? rematchReason(r) : null,
             matchedBy:
               r.matchedBy === 'auto' || r.matchedBy === 'backfill'
                 ? r.matchedBy
@@ -1735,7 +1742,7 @@ export class PayoutEscrowService {
             decisionAmountEur: award?.payableEur ?? publishedAmount,
             // The difference that was seen, also after a correction.
             heldReason:
-              gated && isMatchHeld(r)
+              gated && (isMatchHeld(r) || rematchPending(r))
                 ? r.matchHeldReason
                 : unchecked && !r.matchedAt
                   ? UNCHECKED_REASON
@@ -1759,7 +1766,7 @@ export class PayoutEscrowService {
             endedCauses: ended.get(r.id) ?? [],
             // Matched by hand, with a reason: who and why.
             approval:
-              r.matchedAt && r.matchedBy && r.matchNote
+              r.matchedAt && !rematchPending(r) && r.matchedBy && r.matchNote
                 ? {
                     by: approvers.get(r.matchedBy) ?? null,
                     reason: r.matchNote,

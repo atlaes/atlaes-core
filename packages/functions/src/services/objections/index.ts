@@ -47,11 +47,7 @@ import { claimCase, isClosedCase } from '../client-updates/case-columns';
 import { formatLongDate, isDraftDue } from '../client-updates/schedule';
 import { conflict, invalid, mustBeAble } from '../drv-rejections';
 import { RejectionMessagesService } from '../drv-rejections/messages';
-import {
-  lockRejection,
-  logEvent,
-  syncRejectionTasks,
-} from '../drv-rejections/tasks';
+import { lockRejection, logEvent } from '../drv-rejections/tasks';
 import { clientServiceOwner } from '../office-calls/client-proposal';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
@@ -226,15 +222,6 @@ async function change(
       actorId: actor.id,
       reason: REASONS[action],
     });
-    // Withdrawn: the original deadline counts again.
-    if (action !== 'objection_reviewed')
-      await syncRejectionTasks(tx, r, {
-        actorId: actor.id,
-        reason:
-          next.outcome === 'withdrawn'
-            ? 'The objection was withdrawn'
-            : REASONS[action],
-      });
   });
 }
 

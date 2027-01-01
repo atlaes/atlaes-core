@@ -73,7 +73,6 @@ import {
 } from '../payout-flow/deadlines';
 import { objectionChanged } from '../objections/changes';
 import { endedObjections, refilingProblem } from '../objections/state';
-import { withdrawnOn } from '../objections/withdrawn';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -774,7 +773,6 @@ export class RejectionsService {
       ...new Set(rows.flatMap((r) => (r.claimId ? [r.claimId] : []))),
     ]);
     const ended = await endedObjections(ids);
-    const withdrawn = await withdrawnOn(ids);
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const today = todayBerlin();
     return Promise.all(
@@ -812,7 +810,7 @@ export class RejectionsService {
           dismissedReason: r.dismissedReason,
           duplicateOf: r.duplicateOf,
           deadline: {
-            alert: deadlineAlert(r, today, withdrawn.get(r.id)),
+            alert: deadlineAlert(r, today),
             notificationDate: r.notificationDate,
             objectionDeadline: r.objectionDeadline,
             verifiedBy: person(r.deadlineVerifiedBy),
@@ -1508,12 +1506,11 @@ export class RejectionsService {
       const next = await save(tx, now, values);
       await logEvent(tx, id, action, actor.id, details);
       await audit(tx, next, action, actor, details);
-      await objectionChanged(tx, next, action.startsWith('disposition_'), {
+      await syncRejectionTasks(tx, next, {
         actorId: actor.id,
         reason: ACTION_REASONS[action] ?? 'Changed',
       });
-      // After it: an objection filed anew is no longer a withdrawn one.
-      await syncRejectionTasks(tx, next, {
+      await objectionChanged(tx, next, action.startsWith('disposition_'), {
         actorId: actor.id,
         reason: ACTION_REASONS[action] ?? 'Changed',
       });

@@ -8,8 +8,15 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { auditLogs, documents } from '../drizzle/schema/shared';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
-import { payoutDecisions } from '../drizzle/schema/payout';
+import {
+  payoutDecisions,
+  payoutReleases,
+  UPLOAD_REJECTED,
+} from '../drizzle/schema/payout';
 import { payoutEmailLog, payoutTasks } from '../drizzle/schema/payout-emails';
+import { claimsTable } from '../drizzle/schema/claims';
+import { invoices as invoiceRows } from '../drizzle/schema/payout-queue';
+import { claimPayoutColumns } from './payout-queue/claim-columns';
 import { moneyWorld } from '../test/money';
 import { setInvoiceProviderForTests } from './invoicing';
 import { PayoutEmailService } from './payout-emails';
@@ -17,7 +24,7 @@ import { PayoutFlowService } from './payout-flow';
 import { PayoutEscrowService } from './payout-flow/escrow';
 import { RefundDocumentsService } from './payout-flow/refund-documents';
 import { StatementImportService } from './statement-import';
-import { UNCHECKED_NOTE } from './unchecked-decisions';
+import { newerUncheckedDecision, UNCHECKED_NOTE } from './unchecked-decisions';
 
 const w = moneyWorld();
 let invoices: string[] = [];
@@ -42,6 +49,15 @@ const matches = (claimId: string) =>
         eq(auditLogs.resourceId, claimId)
       )
     );
+/** The daily job also works on the cases of other tests. */
+const invoicesOf = (claimId: string) =>
+  db.select().from(invoiceRows).where(eq(invoiceRows.claimId, claimId));
+/** The daily job, a day later. */
+const daily = async () => {
+  const now = new Date(Date.now() + 86400_000);
+  await PayoutEmailService.runDaily(now);
+  await PayoutFlowService.sweepMissingInvoices({ now });
+};
 /** One published, a second one waits, then the first amount arrives. */
 async function waiting(
   second: 'same' | 'other',
@@ -146,7 +162,7 @@ describe('a newer decision waits for its check', () => {
     ]);
   });
 
-  it('rejecting the newer one matches the older one, once', async () => {
+  it('rejecting the newer one matches the older one, and sends nothing', async () => {
     const { c, first, newer } = await waiting('other');
     await PayoutFlowService.rejectUpload(
       c.id,
@@ -155,10 +171,16 @@ describe('a newer decision waits for its check', () => {
       w.actor()
     );
     const rows = await w.releases(c.id);
-    expect(rows).toMatchObject([{ decisionId: first.id, matchedBy: 'auto' }]);
-    expect(rows[0].invitedAt).not.toBeNull();
+    expect(rows).toMatchObject([
+      { decisionId: first.id, matchedBy: 'auto', invitedAt: null },
+    ]);
+    expect(await mails(c.id)).toEqual([]);
+    expect(invoices).toHaveLength(0);
+    // The daily check creates the invoice and invites, once.
+    await daily();
+    await daily();
     await recheck();
-    expect(invoices).toHaveLength(1);
+    expect(await invoicesOf(c.id)).toHaveLength(1);
     expect((await mails(c.id)).filter((t: string) => t === 'E1R')).toHaveLength(
       1
     );
@@ -173,9 +195,12 @@ describe('a newer decision waits for its check', () => {
     await recheck();
     // Name and amount alone: the credit itself waits.
     expect((await w.line(lines[0])).status).toBe('unmatched');
+    // A credit that is not booked stays with staff after the rejection.
     await PayoutFlowService.rejectUpload(c.id, newer.id, 'Other', w.actor());
-    expect((await w.line(lines[0])).status).toBe('matched');
-    expect(await w.releases(c.id)).toHaveLength(1);
+    expect((await w.line(lines[0])).status).toBe('unmatched');
+    expect(await w.releases(c.id)).toHaveLength(0);
+    await w.assign(lines[0], c.id);
+    expect(await w.releases(c.id)).toMatchObject([{ matchedBy: 'auto' }]);
   });
 
   it('a copy the client uploaded counts until staff closed it', async () => {
@@ -220,19 +245,24 @@ describe('a newer decision waits for its check', () => {
     );
     expect(res.status).toBe(200);
     const [r] = await w.releases(c.id);
-    expect(r).toMatchObject({ matchedBy: 'auto' });
-    expect(invoices).toHaveLength(1);
+    expect(r).toMatchObject({ matchedBy: 'auto', invitedAt: null });
+    expect(invoices).toHaveLength(0);
   });
 
   it('two at once match once after the check', async () => {
     const { c, newer } = await waiting('other');
-    await PayoutFlowService.rejectUpload(c.id, newer.id, 'No', w.actor());
+    const before = await newerUncheckedDecision(c.id);
+    await db
+      .update(payoutDecisions)
+      .set({ source: UPLOAD_REJECTED })
+      .where(eq(payoutDecisions.id, newer.id));
     await Promise.all([
-      PayoutFlowService.uncheckedSettled(c.id, w.actor()),
-      PayoutFlowService.uncheckedSettled(c.id, w.actor()),
+      PayoutFlowService.uncheckedSettled(c.id, w.actor(), before),
+      PayoutFlowService.uncheckedSettled(c.id, w.actor(), before),
     ]);
     expect(await matches(c.id)).toHaveLength(1);
-    expect(invoices).toHaveLength(1);
+    await daily();
+    expect(await invoicesOf(c.id)).toHaveLength(1);
   });
 
   it('an older one that waits changes nothing', async () => {
@@ -263,7 +293,6 @@ it('matched before it arrived: no invitation until it is checked', async () => {
   await recheck();
   expect((await w.releases(c.id))[0].matchedAt).not.toBeNull();
   const newer = await w.decide(c.id, 12000, { publish: false });
-  const { claimsTable } = await import('../drizzle/schema/claims');
   await db
     .update(claimsTable)
     .set({ contactPausedAt: null })
@@ -271,5 +300,93 @@ it('matched before it arrived: no invitation until it is checked', async () => {
   await PayoutEmailService.run(c.id);
   expect((await w.releases(c.id))[0].invitedAt).toBeNull();
   await PayoutFlowService.rejectUpload(c.id, newer.id, 'Other', w.actor());
+  expect((await w.releases(c.id))[0].invitedAt).toBeNull();
+  await PayoutEmailService.run(c.id, new Date(), true);
   expect((await w.releases(c.id))[0].invitedAt).not.toBeNull();
+});
+
+describe('a rejection starts nothing for a payout that did not wait for it', () => {
+  /** Matched in June, and the invoice never came. */
+  async function old() {
+    const c = await w.newCase({ contactPausedAt: new Date() });
+    amount += 10;
+    await w.decide(c.id, amount);
+    await w.credits([[c.text, amount]]);
+    await recheck();
+    const [r] = await w.releases(c.id);
+    await db.delete(invoiceRows).where(eq(invoiceRows.claimId, c.id));
+    await db
+      .update(payoutReleases)
+      .set({ matchedAt: new Date('2026-06-10T10:00:00Z'), invoiceNumber: null })
+      .where(eq(payoutReleases.id, r.id));
+    await db
+      .update(claimsTable)
+      .set({ contactPausedAt: null })
+      .where(eq(claimsTable.id, c.id));
+    await db
+      .update(claimPayoutColumns)
+      .set({ invoiceNumber: null })
+      .where(eq(claimPayoutColumns.id, c.id));
+    invoices = [];
+    return c;
+  }
+  const upload = {
+    publish: false,
+    source: 'client_upload' as const,
+  };
+  const dated = (id: string, decisionDate: string, createdAt?: Date) =>
+    db
+      .update(payoutDecisions)
+      .set({ decisionDate, ...(createdAt ? { createdAt } : {}) })
+      .where(eq(payoutDecisions.id, id));
+  const long = new Date('2026-05-01T10:00:00Z');
+
+  it.each([
+    ['a client upload, newer', upload, null],
+    ['a client upload of the same letter', { ...upload, same: true }, null],
+    ['a client upload, older', upload, long],
+    ['a decision staff recorded, newer', { publish: false }, null],
+    ['a decision staff recorded, older', { publish: false }, long],
+    ['one that waits for "Verify and publish"', { verifyFirst: true }, null],
+  ])('%s', async (_kind, { same, ...over }: any, createdAt) => {
+    const c = await old();
+    const d = await w.decide(c.id, same ? amount : amount + 500, over);
+    if (createdAt) await dated(d.id, '2026-01-05', createdAt);
+    const res = await w.call(
+      'manager',
+      'POST',
+      `/admin/payout/claims/${c.id}/decision/${d.id}/reject-upload`,
+      { reason: 'Not a refund decision' }
+    );
+    expect(res).toMatchObject({ status: 200 });
+    expect(invoices).toHaveLength(0);
+    expect(await mails(c.id)).toEqual([]);
+    expect((await w.releases(c.id))[0].invitedAt).toBeNull();
+  });
+
+  it('a payout that is ready, but was never invited', async () => {
+    const c = await w.newCase({ contactPausedAt: new Date() });
+    amount += 10;
+    await w.decide(c.id, amount);
+    await w.credits([[c.text, amount]]);
+    await recheck();
+    const d = await w.decide(c.id, amount, upload);
+    await db
+      .update(claimsTable)
+      .set({ contactPausedAt: null })
+      .where(eq(claimsTable.id, c.id));
+    await PayoutFlowService.rejectUpload(c.id, d.id, 'A copy', w.actor());
+    expect(await mails(c.id)).toEqual([]);
+  });
+
+  it('a claim that is completed stays with staff', async () => {
+    const { c, newer } = await waiting('other');
+    await db
+      .update(claimsTable)
+      .set({ status: 'completed' })
+      .where(eq(claimsTable.id, c.id));
+    await PayoutFlowService.rejectUpload(c.id, newer.id, 'Other', w.actor());
+    expect((await w.releases(c.id))[0].matchedAt).toBeNull();
+    expect(invoices).toHaveLength(0);
+  });
 });

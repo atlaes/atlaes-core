@@ -187,6 +187,8 @@ export interface EscrowRelease {
     decisionAmountEur: number | null;
     /** The difference that was seen, also after a correction. */
     heldReason?: string | null;
+    /** A newer decision with another amount ended the match: why. */
+    rematch?: string | null;
     /** Set while only a manager may match, with the reason. */
     managerNote?: string | null;
     /** Matched, but a newer decision came since and waits for its check. */

@@ -210,3 +210,59 @@ it('CompanyPension cases get none', async () => {
   if (r && !r.matchedAt) await match(r.id);
   expect(await restTasks(c.id)).toEqual([]);
 });
+
+it('older partial payments are listed until a task follows them', async () => {
+  const c = await w.newCase();
+  await w.decide(c.id, 7331);
+  const r = await credit(c, 7031);
+  await match(r.id);
+  const listed = async () => {
+    const res = await w.call(
+      'case_manager',
+      'GET',
+      '/admin/payout/outstanding/partial'
+    );
+    expect(res.status).toBe(200);
+    return res.body.items.filter(
+      (i: { claimId: string }) => i.claimId === c.id
+    );
+  };
+  // A new match has its task; an older one has none.
+  expect(await listed()).toEqual([]);
+  await db
+    .delete(staffTasks)
+    .where(eq(staffTasks.dedupeKey, `partial_rest:${r.id}`));
+  expect(await listed()).toMatchObject([
+    {
+      releaseId: r.id,
+      payableEur: '7331.00',
+      receivedEur: '7031.00',
+      missingEur: '300.00',
+      credits: 1,
+    },
+  ]);
+  const open = () =>
+    w.call(
+      'case_manager',
+      'POST',
+      `/admin/payout/outstanding/partial/${c.id}/${r.id}/task`
+    );
+  expect((await open()).status).toBe(200);
+  expect((await open()).status).toBe(409);
+  expect(await restTasks(c.id)).toMatchObject([{ status: 'open' }]);
+  expect(await listed()).toEqual([]);
+  // Completed by a person: dealt with, not listed again.
+  await db
+    .update(staffTasks)
+    .set({ status: 'done', closedBy: w.ids.manager, closedAt: new Date() })
+    .where(eq(staffTasks.dedupeKey, `partial_rest:${r.id}`));
+  expect(await listed()).toEqual([]);
+});
+
+it('a payment in full, and other services, are not in that list', async () => {
+  const c = await w.newCase();
+  await w.decide(c.id, 6400);
+  await credit(c, 6400);
+  const { partialPayments } = await import('./partial-payment-list');
+  expect(await partialPayments(c.id)).toEqual([]);
+});

@@ -1183,7 +1183,7 @@ function ReleaseRow({
           )}
         </div>
       )}
-      {r.status === 'open' && r.readiness.gated && (
+      {(r.status === 'open' || r.readiness.rematch) && r.readiness.gated && (
         <Readiness
           claimId={claimId}
           r={r}
@@ -1530,7 +1530,7 @@ function Readiness({
           ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})`
           : ''}.{' '}
         {x.uncheckedSinceMatch
-          ? 'A newer decision arrived since and waits for its check. The invitation goes out once it is verified and published, or rejected.'
+          ? 'A newer decision arrived since and waits for its check. The invitation goes out once it is verified and published with the same amount; after a rejection, with the next daily check.'
           : waitsForInvoice(r)
             ? 'The client can open the payout; the invitation goes out once the invoice is there.'
             : 'The client can open the payout; the invitation goes out once.'}
@@ -1538,8 +1538,15 @@ function Readiness({
     );
   const decision =
     x.decisionAmountEur !== null ? `€${x.decisionAmountEur.toFixed(2)}` : null;
-  const text =
-    x.gap === 'decision_paid'
+  // Signed for the older decision: no gap of its own, only the hold.
+  const signed = r.status === 'signed';
+  const text = x.rematch
+    ? `${x.rematch} Compare both decisions with the payment. The payout goes on only when a manager matches it again.${
+        x.gap === 'award_unclear'
+          ? ' First record on the decision above whether it states the additional amount or the revised total.'
+          : ''
+      }`
+    : x.gap === 'decision_paid'
       ? 'The published decision was already paid out. Upload and publish the further decision for this credit. If the credit belongs to the earlier decision after all, match by hand with a reason.'
       : x.gap === 'award_unclear'
         ? 'Record on the decision above whether it states the additional amount or the revised total.'
@@ -1565,14 +1572,20 @@ function Readiness({
           onMatch(null, null);
       }}
     >
-      Match decision to these funds
+      {x.rematch ? 'Match again' : 'Match decision to these funds'}
     </Button>
   );
   return (
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
-      <p className="font-medium">Not open to the client yet</p>
+      <p className="font-medium">
+        {x.rematch
+          ? 'Newer decision: match the payment again'
+          : 'Not open to the client yet'}
+      </p>
       <p className="text-xs">{text}</p>
-      {x.managerNote && <p className="text-xs">{x.managerNote}</p>}
+      {x.managerNote && !x.rematch && (
+        <p className="text-xs">{x.managerNote}</p>
+      )}
       {canMatch && !needsReason && match}
       {canMatch && needsReason && (
         <ManagerOnly
@@ -1581,11 +1594,15 @@ function Readiness({
         >
           <Field
             label={
-              x.gap === 'decision_paid'
-                ? 'Why does this credit belong to the decision that was already paid out?'
-                : x.gap
-                  ? 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
-                  : `${x.heldReason} Why do you approve this match?`
+              x.rematch
+                ? signed
+                  ? 'Why may the signed payout go on with its amount?'
+                  : 'Why do the newer decision and these funds belong together?'
+                : x.gap === 'decision_paid'
+                  ? 'Why does this credit belong to the decision that was already paid out?'
+                  : x.gap
+                    ? 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+                    : `${x.heldReason} Why do you approve this match?`
             }
             htmlFor={`match-note-${r.releaseId}`}
           >
