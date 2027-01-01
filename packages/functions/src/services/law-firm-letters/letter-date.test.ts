@@ -101,6 +101,48 @@ describe('the date of a letter', () => {
       `${office.trim()}${dear}Text${bye}\nV0800\nDatum: 20.12.2026`,
       null,
     ],
+    // From the review: birth dates in other forms, and tables.
+    ...[
+      'Geb. Datum: 12.05.2019',
+      'Geb.-Datum: 12.05.2019',
+      'Geb. 12.05.2019',
+      'Geb.: 12.05.2019',
+      'geboren am 12.05.2019',
+      'geboren in Kiel am 12.05.2019',
+      'Geburtsdatum 12.05.2019',
+      'Date of birth: 12.05.2019',
+      'Muster, Mei, 12.05.2019',
+      'Frau Mei Muster\n12.05.2019',
+      '| Name | Geburtsdatum |\n| --- | --- |\n| Muster, Mei | 12.05.2019 |',
+      'Name\nGeburtsdatum\nMuster, Mei\n12.05.2019',
+      // Any layout: too old to be the date of a new letter.
+      'Mei Muster, 12.05.1991',
+      'Datum: 12.05.1991',
+      'Kiel, den 12.05.1991',
+      '12.05.1991',
+      // Two headings, one value: nobody can tell.
+      '| Ihr Schreiben vom | Datum |\n| --- | --- |\n| 03.11.2026 | |',
+    ].map((line): [string, string, null] => [
+      `unknown: only "${line.replace(/\n/g, ' / ')}"`,
+      `${office}${line}${dear}Text`,
+      null,
+    ]),
+    ...[
+      '| Geburtsdatum | Datum |\n| --- | --- |\n| 12.05.1991 | 04.01.2027 |',
+      'Geburtsdatum Datum\n12.05.1991 04.01.2027',
+      'Geburtsdatum\nDatum\n12.05.1991\n04.01.2027',
+      '| Ihr Schreiben vom | Datum |\n| --- | --- |\n| 03.11.2026 | 04.01.2027 |',
+      'Ihr Schreiben vom Datum\n03.11.2026 04.01.2027',
+      'Ihr Schreiben vom: Datum: 03.11.2026 04.01.2027',
+      '| Datum | Geburtsdatum |\n| --- | --- |\n| 04.01.2027 | 12.05.2019 |',
+      '| Geburtsdatum | 12.05.2019 |\n| Datum | 04.01.2027 |',
+      'Muster, Mei, 12.05.2019\nLübeck, 04.01.2027',
+      'Geb. Datum: 12.05.2019\nLübeck, den 04.01.2027',
+    ].map((lines): [string, string, string] => [
+      `the right one of "${lines.replace(/\n/g, ' / ')}"`,
+      `${office}${lines}${dear}Text`,
+      '2027-01-04',
+    ]),
     [
       'none on a completed form',
       'V0900\nAntrag auf Beitragserstattung\nGeburtsdatum: 12.05.1991\nDatum: 20.12.2026\nUnterschrift',
