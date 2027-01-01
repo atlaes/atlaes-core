@@ -1,26 +1,52 @@
 /** A daily job does nothing while migrations of its version are missing. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { eq, sql } from 'drizzle-orm';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import journal from '../drizzle/migrations/meta/_journal.json';
-import { scheduledRuns } from '../drizzle/schema/scheduled-runs';
-import { recordRun } from '../services/scheduled-runs';
-import { databaseBehind } from './database-version';
-import { db } from './db';
+import {
+  migrateFrom,
+  ownDatabase,
+  useDatabase,
+  type OwnDatabase,
+} from '../test/own-database';
 
 const last = journal.entries[journal.entries.length - 1];
 const before = journal.entries[journal.entries.length - 2];
 
+// Never on the database the other tests use: their daily jobs would stop.
+let own: OwnDatabase;
+let back: () => Promise<void>;
+let databaseBehind: typeof import('./database-version').databaseBehind;
+let recordRun: typeof import('../services/scheduled-runs').recordRun;
+
+beforeAll(async () => {
+  own = await ownDatabase('behind');
+  await migrateFrom(own.url);
+  back = useDatabase(own.url);
+  ({ databaseBehind } = await import('./database-version'));
+  ({ recordRun } = await import('../services/scheduled-runs'));
+}, 60_000);
+
+afterAll(async () => {
+  await back?.();
+  await own?.drop();
+});
+
 /** As if the last migration had not run yet. */
 const without = (from: number) =>
-  db.execute(
-    sql`update drizzle.__drizzle_migrations set created_at = -created_at where created_at > ${from}`
-  );
+  own.sql`update drizzle.__drizzle_migrations
+    set created_at = -created_at where created_at > ${from}`;
 
 afterEach(async () => {
-  await db.execute(
-    sql`update drizzle.__drizzle_migrations set created_at = -created_at where created_at < 0`
-  );
-  await db.delete(scheduledRuns).where(eq(scheduledRuns.job, 'payout_emails'));
+  await own.sql`update drizzle.__drizzle_migrations
+    set created_at = -created_at where created_at < 0`;
+  await own.sql`delete from shared.scheduled_runs where job = 'payout_emails'`;
 });
 
 const job = () =>
@@ -45,10 +71,8 @@ describe('a database behind the code', () => {
     expect(res.statusCode).toBe(503);
     expect(JSON.parse(res.body)).toMatchObject({ skipped: true });
     expect(run).not.toHaveBeenCalled();
-    const [row] = await db
-      .select()
-      .from(scheduledRuns)
-      .where(eq(scheduledRuns.job, 'payout_emails'));
+    const [row] = await own.sql`select status, error from shared.scheduled_runs
+      where job = 'payout_emails'`;
     expect(row).toMatchObject({
       status: 'failed',
       error: `Not run: the database does not have migration ${last.tag} yet`,
