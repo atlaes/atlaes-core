@@ -253,17 +253,15 @@ describe('Mark as forwarded', () => {
     const r = await ask(c.id);
     await upload(c, r);
     const items = itemsOf(await get(c.id), r);
+    const proofIds = [await proofFor(c.id)];
     await db.insert(contractWithdrawals).values({
       claimId: c.id,
       userId: c.userId,
       policyVersion: 'test',
       declarationText: 'I withdraw from the contract.',
     });
-    const { status } = await mark(
-      c.id,
-      input({ items, proofIds: [await proofFor(c.id)] }),
-      'manager'
-    );
+    const body = input({ items, proofIds });
+    const { status } = await mark(c.id, body, 'manager');
     expect(status).toBe(200);
     expect(await forwardings(c.id)).toHaveLength(1);
     expect(await drafts(c.id)).toEqual([]);
