@@ -4,6 +4,7 @@
  */
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { PgDatabase } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { logger } from '../utils/logger';
 import { claimsTable } from '../drizzle/schema/claims';
@@ -356,6 +357,43 @@ describe('the opportunity of another pension', () => {
     expect((await opportunitiesOf(userId)).map((r) => r.originClaimId)).toEqual(
       [first.id]
     );
+  });
+
+  it('never stops the order: a failing lookup leaves only the event out', async () => {
+    stubSubmission();
+    const userId = await newUser();
+    const claim = await draft(userId);
+    const select = PgDatabase.prototype.select;
+    let failed = 0;
+    // A real error of the database, which ends its transaction.
+    const spy = vi
+      .spyOn(PgDatabase.prototype, 'select')
+      .mockImplementation(function (this: any, fields?: any) {
+        const lookup =
+          Object.keys(fields ?? {}).join() ===
+          'caseType,pensionType,applicationId';
+        if (lookup) failed += 1;
+        return (select as any).call(
+          this,
+          lookup ? { ...fields, caseType: sql`1 / 0` } : fields
+        );
+      } as any);
+    try {
+      await service.submitClaim(claim.id, userId, TERMS);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(failed).toBe(1);
+    const [order] = await db
+      .select({ status: claimsTable.status, at: claimsTable.submittedAt })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claim.id));
+    expect(order.status).not.toBe('draft');
+    expect(order.at).not.toBeNull();
+    expect((await eventsOf(userId)).map((e) => e.event)).toContain(
+      'service_agreed'
+    );
+    expect(await opportunitiesOf(userId)).toEqual([]);
   });
 });
 

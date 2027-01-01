@@ -5,6 +5,7 @@
 import { and, eq, ne } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { logger, toErrorMeta } from '../../utils/logger';
 import { recordServiceEvent } from '../service-events';
 import type { Exec } from './facts';
 
@@ -51,26 +52,36 @@ type Tx = Exclude<Parameters<typeof recordServiceEvent>[1], undefined>;
  * The order of a refund: this client may have another pension, whether or
  * not we ever offer the check. Same key as the offer (`service_offered`), so
  * a report can set one against the other. Orders from before this was added
- * have none.
+ * have none. Runs on the order's transaction in a savepoint of its own and
+ * never throws: the order goes through without the event.
  */
 export async function recordOpportunity(
   claim: Parameters<typeof ownRefund>[0] & { id: string; userId: string },
   occurredAt: Date,
   tx: Tx & Exec
 ): Promise<void> {
-  if (!ownRefund(claim) || (await hasOtherService(claim.userId, claim.id, tx)))
-    return;
-  await recordServiceEvent(
-    {
-      event: 'service_opportunity',
-      key: `other_refunds:${claim.id}`,
-      occurredAt,
-      userId: claim.userId,
-      service: 'company_pension',
-      originService: 'gpr',
-      originClaimId: claim.id,
-      source: 'claim_submission',
-    },
-    tx
-  );
+  if (!ownRefund(claim)) return;
+  try {
+    await tx.transaction(async (within: Tx & Exec) => {
+      if (await hasOtherService(claim.userId, claim.id, within)) return;
+      await recordServiceEvent(
+        {
+          event: 'service_opportunity',
+          key: `other_refunds:${claim.id}`,
+          occurredAt,
+          userId: claim.userId,
+          service: 'company_pension',
+          originService: 'gpr',
+          originClaimId: claim.id,
+          source: 'claim_submission',
+        },
+        within
+      );
+    });
+  } catch (error) {
+    logger.error('Opportunity of another pension not recorded', {
+      claimId: claim.id,
+      ...toErrorMeta(error),
+    });
+  }
 }
