@@ -30,7 +30,11 @@ import { forbiddenMessage, type Capability } from '../../utils/staff-roles';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
 import { documents, users } from '../../drizzle/schema/shared';
-import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import {
+  claimsTable,
+  contractWithdrawals,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
   payoutReleases,
@@ -38,6 +42,7 @@ import {
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
+import { clientIsPaid, isUnsent } from '../payout-queue/unsent';
 import {
   DEADLINE_TASK_KINDS,
   payoutEmailLog,
@@ -83,6 +88,7 @@ import { PayoutCompletionService } from '../payout-flow/completion';
 import {
   executionStage,
   holdStep,
+  REPORTED_HOLD,
   openHolds,
 } from '../payout-flow/release-holds';
 import { freshReviewDate, refreshReviewDate } from '../payout-flow/review-date';
@@ -108,7 +114,7 @@ import {
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { payoutLinkQuery } from '../service-scope';
-import { stuckEmails } from './stuck';
+import { stuckEmails, syncStuckBacklog } from './stuck';
 import {
   alertEndedPayout,
   endedCauses,
@@ -504,6 +510,7 @@ export class PayoutEmailService {
           )
         )
           tasks += 1;
+      await syncStuckBacklog(db, now);
     } catch (error) {
       logger.error('Payout e-mails: stuck check failed', toErrorMeta(error));
     }
@@ -630,9 +637,20 @@ export class PayoutEmailService {
           notInArray(claimCase.status, ['draft', 'rejected', 'completed'])
         )
       );
+    // Our share can wait although the client confirmed the receipt.
+    const withdrawn = await db
+      .selectDistinct({ claimId: payoutLines.claimId })
+      .from(payoutLines)
+      .innerJoin(
+        contractWithdrawals,
+        eq(contractWithdrawals.claimId, payoutLines.claimId)
+      )
+      .where(eq(payoutLines.status, 'open'));
     return [
       ...new Set<string>(
-        [...fromDecisions, ...fromReleases, ...noted].map((r) => r.claimId)
+        [...fromDecisions, ...fromReleases, ...noted, ...withdrawn].map(
+          (r) => r.claimId
+        )
       ),
     ];
   }
@@ -827,6 +845,7 @@ export class PayoutEmailService {
                 )
               ),
               since: todayBerlin(hold.placedAt),
+              reported: hold.reason === REPORTED_HOLD,
             }
           : r.heldAt
             ? // A returned payment has its own task (returned-payments.ts).
@@ -850,19 +869,24 @@ export class PayoutEmailService {
           if (causes.length) portalStopped.push({ releaseId: r.id, causes });
         }
 
-    // The law firm's own payment (SEPA, SWIFT, funding of the conversion).
-    const withdrawnSigned = [
-      ...(await stoppedByWithdrawal(
-        releases.filter(
-          (r) =>
-            r.status === 'signed' &&
-            !portalStopped.some((p) => p.releaseId === r.id) &&
-            (r.route === 'B'
-              ? !r.onwardTransferDate
-              : !transfers.get(r.id)?.completedOn)
-        )
-      )),
-    ];
+    // The law firm's own payments (SEPA, SWIFT, funding of the conversion,
+    // and our share, also once the client is paid).
+    const linesOf = (id: string) =>
+      lineRows.filter((l) => l.payoutReleaseId === id);
+    const stopped = await stoppedByWithdrawal(
+      releases.filter(
+        (r) =>
+          r.status === 'signed' &&
+          !portalStopped.some((p) => p.releaseId === r.id) &&
+          isUnsent(r, linesOf(r.id))
+      )
+    );
+    const withdrawnSigned = releases
+      .filter((r) => stopped.has(r.id))
+      .map((r) => ({
+        releaseId: r.id,
+        clientPaid: clientIsPaid(r, linesOf(r.id)),
+      }));
 
     const contactPaused = isContactPaused(claim, today);
     const signingPaused = await OpsSettingsService.signingPaused();

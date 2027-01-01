@@ -124,6 +124,8 @@ import {
 import { mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
 import { dailyTransferLimitEur } from '../payout-queue/config';
+import { lockClaimWithReleases } from '../payout-queue/transfer-lock';
+import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { adminCaseUrl } from '../client-updates';
 import { payoutFeeConfig, ROUTE_DISCLOSURE_VERSION } from './config';
 import { addPrior, type BookingTerms } from '../payout-customers/terms';
@@ -1158,13 +1160,9 @@ export class PayoutFlowService {
     return target && isMatchHeld(target) ? matchHeldNote(target) : null;
   }
 
-  /** Always the claim first, then its decision: no deadlock between staff. */
-  private static async lockClaim(tx: any, claimId: string): Promise<void> {
-    await tx
-      .select({ id: claimsTable.id })
-      .from(claimsTable)
-      .where(eq(claimsTable.id, claimId))
-      .for('update');
+  /** Its releases, the claim, then its decision (see transfer-lock.ts). */
+  private static lockClaim(tx: any, claimId: string): Promise<void> {
+    return lockClaimWithReleases(tx, claimId);
   }
 
   /**
@@ -1465,11 +1463,8 @@ export class PayoutFlowService {
     // The claim row is locked from the checks to the insert, so that two
     // records of the same money at the same moment cannot both pass.
     const recorded = await db.transaction(async (tx: any) => {
-      await tx
-        .select({ id: claimsTable.id })
-        .from(claimsTable)
-        .where(eq(claimsTable.id, claimId))
-        .for('update');
+      // The releases too: the new one refers to an earlier one.
+      await this.lockClaim(tx, claimId);
       await input.beforeBooking?.(tx);
       const inserted = await this.insertRelease(tx, claim, input);
       await input.onBooked?.(tx, inserted.release.id);
@@ -2050,21 +2045,20 @@ export class PayoutFlowService {
       );
     const now = new Date();
     const signed: boolean = await db.transaction(async (tx: any) => {
-      await tx
-        .select({ id: claimsTable.id })
-        .from(claimsTable)
-        .where(eq(claimsTable.id, claimId))
-        .for('update');
+      // Release before claim, as every transfer does (transfer-lock.ts).
+      await this.lockClaim(tx, claimId);
       const [r] = await tx
         .select({
           status: payoutReleases.status,
           matchedAt: payoutReleases.matchedAt,
         })
         .from(payoutReleases)
-        .where(eq(payoutReleases.id, releaseId))
-        .for('update');
+        .where(eq(payoutReleases.id, releaseId));
       if (r?.status !== 'open' && r?.status !== 'signed')
         throw new PayoutFlowError('This release is no longer open', 409);
+      // The money may have left: that is settled before the payout goes on.
+      if ((await openTransferReports([releaseId], tx)).length)
+        throw new PayoutFlowError(REPORT_OPEN, 409, 'transfer_reported');
       if (gated && r.status === 'open' && !r.matchedAt)
         throw new PayoutFlowError(
           'Match the decision to these funds first',

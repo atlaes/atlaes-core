@@ -95,6 +95,7 @@ describe('filters', () => {
     expect(of('drv_letter')).toEqual(['drv_letters']);
     expect(of('payout_alert')).toEqual(['payments']);
     expect(of('possible_duplicate')).toEqual(['payments']);
+    expect(of('email_backlog')).toEqual(['payments']);
     expect(of('internal_review')).toEqual(['internal_reviews']);
     expect(of('general')).toEqual([]);
     expect(

@@ -74,6 +74,7 @@ import {
   PayoutEmailService,
   PAYOUT_TASK_LABELS,
 } from '../services/payout-emails';
+import { listStuckEmails } from '../services/payout-emails/stuck';
 import { FundsService } from '../services/payout-queue/funds';
 import {
   OUTSIDE_CREDIT,
@@ -1027,6 +1028,15 @@ router.get('/tasks', async (c) => {
     });
   } catch (error) {
     return payoutFail(c, error, 'Admin payout tasks');
+  }
+});
+
+// Payout e-mails "sending" for more than an hour: the page behind the task.
+router.get('/stuck-emails', async (c) => {
+  try {
+    return c.json({ success: true, ...(await listStuckEmails()) });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin stuck payout e-mails');
   }
 });
 

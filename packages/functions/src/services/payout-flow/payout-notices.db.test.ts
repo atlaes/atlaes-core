@@ -12,7 +12,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, like } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
@@ -25,7 +25,12 @@ import { payoutLines } from '../../drizzle/schema/payout-queue';
 import * as updateMails from '../client-updates/emails/send';
 import { clearPayoutAccountCache } from '../payout-accounts';
 import { PayoutEmailService } from '../payout-emails';
-import { STUCK_EMAIL_MS } from '../payout-emails/stuck';
+import {
+  listStuckEmails,
+  STUCK_EMAIL_MS,
+  STUCK_TASKS_PER_RUN,
+} from '../payout-emails/stuck';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import * as payoutMails from '../payout-emails/send';
 import { PayoutEscrowService } from './escrow';
 import { PayoutSummaryService, SUMMARY_STUCK_MS } from './summary';
@@ -331,6 +336,62 @@ describe('an e-mail that is still "sending"', () => {
       .from(payoutEmailLog)
       .where(eq(payoutEmailLog.eventKey, `STUCK:${p.id}`));
     expect(row.status).toBe('sending');
+  });
+
+  it('a large backlog: 20 tasks, and one for a manager with the rest', async () => {
+    const p = await client('drv_refund');
+    await db.insert(payoutEmailLog).values(
+      Array.from({ length: STUCK_TASKS_PER_RUN + 15 }, (_, i) => ({
+        claimId: p.claimId,
+        releaseId: p.id,
+        template: 'E3',
+        eventKey: `BACKLOG:${i}:${p.id}`,
+        templateVersion: '1',
+        recipient: 'client@example.com',
+        createdAt: new Date(Date.now() - STUCK_EMAIL_MS - (i + 1) * 60_000),
+      }))
+    );
+    const mine = and(
+      eq(payoutTasks.claimId, p.claimId),
+      eq(payoutTasks.kind, 'email_stuck')
+    );
+    const single = async () =>
+      (await db.select().from(payoutTasks).where(mine)).length;
+    const summary = () =>
+      db.select().from(staffTasks).where(eq(staffTasks.type, 'email_backlog'));
+    const notice = vi.mocked(updateMails.sendClientUpdateEmail);
+    notice.mockClear();
+
+    await PayoutEmailService.runDaily();
+    await PayoutEmailService.runDaily();
+    expect(await single()).toBe(STUCK_TASKS_PER_RUN);
+    expect(await summary()).toMatchObject([
+      { status: 'open', claimId: null, sourceType: 'email_backlog' },
+    ]);
+    expect((await summary())[0].detail).toMatch(/^15 more payout e-mails/);
+    const list = await listStuckEmails();
+    expect(list.total).toBe(STUCK_TASKS_PER_RUN + 15);
+    expect(list.items.filter((m) => m.hasTask)).toHaveLength(
+      STUCK_TASKS_PER_RUN
+    );
+
+    // Staff closed them: the rest gets its own, and the summary ends.
+    await db.update(payoutTasks).set({ status: 'done' }).where(mine);
+    await PayoutEmailService.runDaily();
+    expect(await single()).toBe(STUCK_TASKS_PER_RUN + 15);
+    expect(await summary()).toMatchObject([{ status: 'done' }]);
+    expect((await listStuckEmails()).total).toBe(15);
+
+    // Nothing was sent again.
+    const logs = await db
+      .select()
+      .from(payoutEmailLog)
+      .where(like(payoutEmailLog.eventKey, `BACKLOG:%:${p.id}`));
+    expect(logs.every((l) => l.status === 'sending')).toBe(true);
+    await db
+      .delete(payoutEmailLog)
+      .where(like(payoutEmailLog.eventKey, `BACKLOG:%:${p.id}`));
+    await db.delete(staffTasks).where(eq(staffTasks.type, 'email_backlog'));
   });
 });
 

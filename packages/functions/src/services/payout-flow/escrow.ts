@@ -68,6 +68,7 @@ import {
 import { clientDueEur } from './due';
 import { normaliseCurrency } from './currency-routing';
 import { clientTransfer } from '../payout-queue/lines';
+import { clientIsPaid, isUnsent } from '../payout-queue/unsent';
 import { dailyTransferLimitEur } from '../payout-queue/config';
 import { DecisionReportService } from './decision-report';
 import { PayoutSummaryService } from './summary';
@@ -1454,12 +1455,13 @@ export class PayoutEscrowService {
     const pending = (await waitingDecisions(claimId)).filter(
       (d) => d.source === 'client_upload' || mustBeChecked(claim)
     );
-    const clientLines = await db
+    const allLines = await db
       .select()
       .from(payoutLines)
-      .where(
-        and(eq(payoutLines.claimId, claimId), eq(payoutLines.kind, 'client'))
-      );
+      .where(eq(payoutLines.claimId, claimId));
+    const clientLines = allLines.filter((l) => l.kind === 'client');
+    const linesOf = (releaseId: string) =>
+      allLines.filter((l) => l.payoutReleaseId === releaseId);
     const { InvoicingService } = await import('../invoicing');
     const typedNumbers = new Map<string, string | null>();
     for (const r of releases)
@@ -1495,10 +1497,12 @@ export class PayoutEscrowService {
       releases.filter(
         (r) =>
           r.status === 'open' ||
-          (r.status === 'signed' &&
-            (r.route === 'B'
-              ? !r.onwardTransferDate
-              : !transferOf(r.id)?.completedOn))
+          (r.status === 'signed' && isUnsent(r, linesOf(r.id)))
+      )
+    );
+    const reported = new Set(
+      (await openTransferReports(releases.map((r) => r.id))).map(
+        (r) => r.releaseId
       )
     );
     const limit = dailyTransferLimitEur();
@@ -1734,8 +1738,12 @@ export class PayoutEscrowService {
           accountConfirmedAt: iso(r.accountConfirmedAt),
           method: payoutMethodView(claim, r),
           delay: activeDelay(r),
-          // An open contract withdrawal stops the payment; false once sent.
+          // An open contract withdrawal stops the payment; false once the
+          // client's money and our share are out.
           withdrawalOpen: withdrawn.has(r.id),
+          clientPaid: r.status === 'signed' && clientIsPaid(r, linesOf(r.id)),
+          // The firm's "sent" on a stopped transfer waits for an answer.
+          transferReportOpen: reported.has(r.id),
           priority: r.priorityRequestedAt
             ? { reason: r.priorityReason, at: iso(r.priorityRequestedAt) }
             : null,

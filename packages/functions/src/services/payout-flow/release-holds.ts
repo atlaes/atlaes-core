@@ -157,6 +157,10 @@ export async function openTransferReports(
     );
 }
 
+/** The reason of a hold that `TransferReportService` places by itself. */
+export const REPORTED_HOLD =
+  'The law firm reported a stopped transfer as sent.';
+
 export const REPORT_OPEN =
   'The law firm reported a stopped transfer as sent. A manager checks with the firm and answers that report first.';
 

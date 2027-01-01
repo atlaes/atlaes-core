@@ -510,6 +510,25 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
     expect(emails(again)).toEqual([]);
   });
 
+  it('a hold after a click of the firm does not speak of another account', () => {
+    const detail = (reported: boolean) => {
+      const a = planPayoutActions(
+        gpr({
+          releases: [
+            release({
+              status: 'signed',
+              hold: { step: 'reopen', since: '2026-11-03', reported },
+            }),
+          ],
+        })
+      ).find((x) => x.kind === 'task' && x.task === 'bank_change_hold');
+      return a?.kind === 'task' ? a.detail : null;
+    };
+    expect(detail(false)).toContain('asked for another account');
+    expect(detail(true)).toContain('marked a stopped transfer as sent');
+    expect(detail(true)).not.toContain('account');
+  });
+
   it('matched but internal checks open (no invoice yet) or on hold: waits', () => {
     expect(
       emails(

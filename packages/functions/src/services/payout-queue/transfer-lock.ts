@@ -3,9 +3,20 @@
  * the transaction that saves it. The release and the claim stay locked, so
  * a hold or a new instruction (payout-flow/bank-change.ts) comes before or
  * after the save, never in between.
+ *
+ * THE ORDER OF THE LOCKS, for everything that touches a payout:
+ *
+ *   1. the release (several of one claim: by id)
+ *   2. the claim
+ *   3. its transfers, holds, decisions, statement lines and lists
+ *
+ * Who takes the claim first and then needs a release can wait for a
+ * transfer that waits for the claim, and the database ends one of the two
+ * with an error. `lockForTransfer`, `lockRelease` (bank-change.ts) and
+ * `lockClaimWithReleases` (below) keep to it.
  */
 
-import { eq, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   payoutReleases,
@@ -14,13 +25,17 @@ import {
 import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { db } from '../../utils/db';
 import { withdrawalStops } from '../payout-emails/ended-claim';
-import { replacedSent } from '../payout-flow/release-holds';
+import {
+  openTransferReports,
+  replacedSent,
+} from '../payout-flow/release-holds';
 
 export interface TransferState {
   signed: boolean;
   /**
-   * Hold on the case or on this release, or the money already went out
-   * under a replaced instruction.
+   * Hold on the case or on this release, the money already went out under
+   * a replaced instruction, or the firm's report that a stopped transfer
+   * was sent is not answered.
    */
   held: boolean;
   /**
@@ -34,6 +49,24 @@ export interface TransferState {
   /** What the client signed: where the money goes. */
   route: string | null;
   account: PayoutAccount | null;
+}
+
+/** The claim for a change, its releases before it. */
+export async function lockClaimWithReleases(
+  tx: Pick<typeof db, 'select'>,
+  claimId: string
+): Promise<void> {
+  await tx
+    .select({ id: payoutReleases.id })
+    .from(payoutReleases)
+    .where(eq(payoutReleases.claimId, claimId))
+    .orderBy(asc(payoutReleases.id))
+    .for('update');
+  await tx
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .for('update');
 }
 
 export async function lockForTransfer(
@@ -70,6 +103,7 @@ export async function lockForTransfer(
     .where(eq(claimsTable.id, release.claimId))
     .for('share');
   const replaced = await replacedSent([releaseId], tx);
+  const reports = await openTransferReports([releaseId], tx);
   // A withdrawal is saved together with the claim, which is locked above.
   const withdrawn = await withdrawalStops(release.claimId, releaseId, tx);
   return {
@@ -78,7 +112,8 @@ export async function lockForTransfer(
       !!release.heldAt ||
       !!release.stoppedAt ||
       !!claim?.heldAt ||
-      replaced.size > 0,
+      replaced.size > 0 ||
+      reports.length > 0,
     withdrawn,
     instructionVersion: release.instructionVersion,
     signedAt: release.signedAt,

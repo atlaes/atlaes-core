@@ -123,7 +123,12 @@ export interface PlannerRelease {
   /** Payout completed (payout-flow/completion.ts). */
   completed?: boolean;
   /** Hold on this release: what staff do next (null: the client's turn). */
-  hold?: { step: HoldStep; since: IsoDate } | null;
+  hold?: {
+    step: HoldStep;
+    since: IsoDate;
+    /** Placed because the law firm clicked "sent" on a stopped transfer. */
+    reported?: boolean;
+  } | null;
 }
 
 /** GPR payouts invited before the launch schedule finish on the old one. */
@@ -145,6 +150,20 @@ const HOLD_TEXT: Record<Exclude<HoldStep, null>, string> = {
     'Verify the request with the client, then reopen the payout on the case so that the client can enter the new account and sign again.',
   lift: 'The client has signed a new payment instruction. A manager checks it and lifts the hold; until then nothing is transferred.',
 };
+
+function holdText(
+  step: Exclude<HoldStep, null>,
+  since: IsoDate,
+  reported: boolean
+): string {
+  if (!reported)
+    return `The client asked for another account and this payout is on hold since ${since}. ${HOLD_TEXT[step]}`;
+  const next =
+    step === 'reopen'
+      ? 'A manager asks the firm whether the money left, answers the report on the payout and then lifts the hold. The client did not ask for anything and does not have to sign again.'
+      : HOLD_TEXT[step];
+  return `The law firm marked a stopped transfer as sent, so this payout is on hold since ${since}. ${next}`;
+}
 
 /** Why a matched payout has no client to invite (ended-claim.ts). */
 export type EndedCause = 'rejected' | 'withdrawn';
@@ -205,10 +224,11 @@ export interface PlannerCase {
    */
   portalStopped?: { releaseId: string; causes: EndedCause[] }[];
   /**
-   * Signed payouts, not fully sent, that an open contract withdrawal stops;
-   * every case type, without those in `portalStopped`.
+   * Signed payouts with a transfer still open, the client's or our share,
+   * that an open contract withdrawal stops; every case type, without those
+   * in `portalStopped`.
    */
-  withdrawnSigned?: string[];
+  withdrawnSigned?: { releaseId: string; clientPaid: boolean }[];
   timers: PayoutTimers;
   /** Rejected, or finished without a payout here: nothing to chase. */
   closed?: boolean;
@@ -781,7 +801,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     });
 
   // Signed, and the law firm may not send it either.
-  for (const releaseId of c.withdrawnSigned ?? [])
+  for (const { releaseId, clientPaid } of c.withdrawnSigned ?? [])
     out.push({
       kind: 'task',
       task: 'ended_claim_payout',
@@ -789,8 +809,11 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       releaseId,
       urgent: true,
       inAppOnly: true,
-      detail:
-        'The payout is signed, but the client withdrew from the contract. The law firm sees it as on hold and nobody can record a payment. Settle the withdrawal on the claim, or let the payout go on: a manager can do that on the case under Escrow payout, with a reason.',
+      detail: `${
+        clientPaid
+          ? 'The client has been paid, but our share is still open and the client withdrew from the contract. The law firm sees our share as on hold and cannot record it.'
+          : 'The payout is signed, but the client withdrew from the contract. The law firm sees it as on hold and nobody can record a payment.'
+      } Settle the withdrawal on the claim, or let the payout go on: a manager can do that on the case under Escrow payout, with a reason.`,
     });
 
   // 7. Still no signature (GPR: day 21): one personal follow-up. GPR: not
@@ -818,7 +841,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       task(
         'bank_change_hold',
         `bank_change:${instructionKey(r)}:${r.hold.step}:${r.hold.since}`,
-        `The client asked for another account and this payout is on hold since ${r.hold.since}. ${HOLD_TEXT[r.hold.step]}`,
+        holdText(r.hold.step, r.hold.since, !!r.hold.reported),
         r.id,
         true
       );

@@ -154,8 +154,15 @@ export interface EscrowRelease {
       rateDate: string | null;
     } | null;
   };
-  /** An open contract withdrawal stops the payment; false once sent. */
+  /**
+   * An open contract withdrawal stops the payment; false once the client's
+   * money and our share are out.
+   */
   withdrawalOpen?: boolean;
+  /** Signed, and all of the client's money is out. */
+  clientPaid?: boolean;
+  /** The firm's "sent" on a stopped transfer waits for an answer. */
+  transferReportOpen?: boolean;
   /** Told to the client in place of the usual estimate. */
   delay: { reason: string; updateBy: string } | null;
   /** "Priority payout requested", shown to the law firm. */
