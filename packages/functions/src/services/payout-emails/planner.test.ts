@@ -11,6 +11,7 @@ import {
   type PlannerRelease,
 } from './planner';
 import { DEFAULT_PAYOUT_TIMERS } from '../ops-settings';
+import { NO_CLOSURES } from '../working-days';
 
 const decision = {
   id: 'd1',
@@ -403,8 +404,40 @@ describe('payout e-mail planner (spec acceptance checks)', () => {
     ).toEqual([]);
   });
 
-  it('adds working days across a weekend', () => {
-    expect(addWorkingDays('2026-11-06', 2)).toBe('2026-11-10');
+  it('adds working days across a weekend and a closed day', () => {
+    expect(addWorkingDays('2026-11-06', 2, NO_CLOSURES)).toBe('2026-11-10');
+    expect(addWorkingDays('2026-11-06', 2, new Set(['2026-11-09']))).toBe(
+      '2026-11-11'
+    );
+  });
+
+  it('expects the money, and asks for it, later when we are closed', () => {
+    const asked = (today: string, closures?: Set<string>) =>
+      planPayoutActions(
+        kase({
+          today,
+          closures,
+          timers: {
+            ...DEFAULT_PAYOUT_TIMERS.bav,
+            directArrivalWorkingDays: 2,
+            arrivalCheckWorkingDays: 1,
+          },
+          releases: [
+            release({
+              status: 'signed',
+              route: 'A',
+              clientLinePaidOn: '2026-11-06',
+            }),
+          ],
+          sent: new Set(['E4:r1']),
+        })
+      ).some((a) => a.kind === 'email' && a.template === 'E5');
+    // Friday, two working days (Tuesday), then one more.
+    expect(asked('2026-11-10')).toBe(false);
+    expect(asked('2026-11-11')).toBe(true);
+    const closed = new Set(['2026-11-09', '2026-11-11']);
+    expect(asked('2026-11-12', closed)).toBe(false);
+    expect(asked('2026-11-13', closed)).toBe(true);
   });
 });
 

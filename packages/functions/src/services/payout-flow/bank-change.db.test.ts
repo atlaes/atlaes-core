@@ -740,22 +740,24 @@ it('the last transfer recorded during a hold closes the case', async () => {
 });
 
 it('"You can continue" waits while contact is paused', async () => {
-  const send = vi
-    .spyOn(mail, 'sendClientUpdateEmail')
-    .mockResolvedValue(undefined as never);
+  const send = vi.spyOn(mail, 'sendClientUpdateEmail').mockResolvedValue(true);
   const { claimId } = await client();
+  const { id: releaseId } = await signedRelease(claimId, {
+    status: 'open',
+    signedAt: null,
+  });
   const pause = (nextContactDate: string | null) =>
     db
       .update(claimsTable)
       .set({ contactPausedAt: new Date(), nextContactDate })
       .where(eq(claimsTable.id, claimId));
   await pause(null);
-  await PayoutFlowService.notifyCanContinue(claimId);
+  await PayoutFlowService.notifyCanContinue(claimId, releaseId, 'x');
   await pause(day(3));
-  await PayoutFlowService.notifyCanContinue(claimId);
+  await PayoutFlowService.notifyCanContinue(claimId, releaseId, 'x');
   expect(send).not.toHaveBeenCalled();
   await pause(day(-1));
-  await PayoutFlowService.notifyCanContinue(claimId);
+  await PayoutFlowService.notifyCanContinue(claimId, releaseId, 'x');
   expect(send).toHaveBeenCalledTimes(1);
   send.mockRestore();
 });
