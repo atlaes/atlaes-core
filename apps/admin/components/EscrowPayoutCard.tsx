@@ -51,6 +51,7 @@ import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { releaseAnchor } from '@/lib/claim-tabs';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
+import { PayoutWithdrawalHold } from './PayoutWithdrawalHold';
 import { PayoutReleaseDetail } from './PayoutReleaseDetail';
 import { mayComplete, taskNoteHint } from '@/lib/payout-task-rules';
 import { useCan } from '@/contexts/AuthContext';
@@ -91,6 +92,7 @@ export const TEMPLATE_LABELS: Record<string, string> = {
   E4B: 'E4B SummitFX payment sent',
   E5: 'E5 arrival check',
   E5R: 'E5R review invitation',
+  CONT: '“You can continue with your payout”',
 };
 
 const ROUTE_LABEL = METHOD_NAMES;
@@ -1196,6 +1198,13 @@ function ReleaseRow({
           }
         />
       )}
+      <PayoutWithdrawalHold
+        r={r}
+        busy={act.isPending}
+        onContinue={(reason) =>
+          act.mutate(() => inviteAnyway(r.releaseId, reason))
+        }
+      />
       <StaffDecisions r={r} />
       <PayoutMethodLine
         r={r}
@@ -1298,7 +1307,7 @@ function StaffDecisions({ r }: { r: EscrowRelease }) {
       )}
       {inviteDecisions.map((d, i) => (
         <p key={i} className="break-words">
-          Invited anyway{' '}
+          Payout goes on{' '}
           {d.causes.includes('rejected')
             ? 'although the claim is rejected'
             : 'although the client withdrew'}

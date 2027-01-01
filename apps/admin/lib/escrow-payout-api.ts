@@ -29,6 +29,8 @@ export interface EscrowTransfer {
   onwardTransferDate: string | null;
   /** The client withdrew before it was sent: nothing may be recorded. */
   withdrawalOpen?: boolean;
+  /** GPR: the law firm's transfer to SummitFX is not recorded as paid. */
+  waitsForFunding?: boolean;
   hasReceipt: boolean;
   expectedArrivalDate: string | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
@@ -152,6 +154,8 @@ export interface EscrowRelease {
       rateDate: string | null;
     } | null;
   };
+  /** An open contract withdrawal stops the payment; false once sent. */
+  withdrawalOpen?: boolean;
   /** Told to the client in place of the usual estimate. */
   delay: { reason: string; updateBy: string } | null;
   /** "Priority payout requested", shown to the law firm. */
@@ -706,7 +710,10 @@ export async function setTransferPlan(releaseId: string) {
   await apiClient.post(`/admin/payouts/releases/${releaseId}/transfer-plan`);
 }
 
-/** Rejected or withdrawn claim: a manager lets the invitation go out. */
+/**
+ * Rejected or withdrawn claim: a manager lets the invitation go out, or a
+ * payout go on that an open withdrawal stopped.
+ */
 export async function inviteAnyway(releaseId: string, reason: string) {
   await apiClient.post(`/admin/payout/releases/${releaseId}/invite-anyway`, {
     reason,

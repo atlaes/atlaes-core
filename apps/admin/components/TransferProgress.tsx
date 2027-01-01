@@ -110,6 +110,11 @@ export function TransferProgress({
             {(confirmed) =>
               t.withdrawalOpen ? (
                 <WithdrawalStop />
+              ) : t.waitsForFunding ? (
+                <p className="text-xs text-gray-600">
+                  The payment to the client can be recorded once the law
+                  firm&rsquo;s transfer to SummitFX is recorded as paid.
+                </p>
               ) : (
                 <OnwardForm
                   key={`${t.onwardAmount}-${t.onwardTransferDate}-${t.expectedArrivalDate}`}
@@ -190,7 +195,7 @@ export function WithdrawalStop() {
     <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">
       <strong>Held: the client has withdrawn from the contract.</strong> Nothing
       may be sent, and the payout is not on the TransferMate list. It comes back
-      once the withdrawal is settled.
+      once the withdrawal is settled or a manager lets the payout go on.
     </p>
   );
 }
@@ -456,10 +461,12 @@ function SummaryBlock({
         </div>
       ) : (
         <div className="space-y-1 text-xs">
-          <StatusDot tone="bad">
-            {live?.status === 'failed'
-              ? 'The summary could not be created. The client has not been e-mailed.'
-              : 'No summary in the client’s account yet. The client has not been e-mailed.'}
+          <StatusDot tone={live?.status === 'pending' ? 'neutral' : 'bad'}>
+            {live?.status === 'pending'
+              ? 'The summary is being created. If it is not here in ten minutes, create it again.'
+              : live?.status === 'failed'
+                ? 'The summary could not be created. The client has not been e-mailed.'
+                : 'No summary in the client’s account yet. The client has not been e-mailed.'}
           </StatusDot>
           {live?.error ? <p className="text-gray-500">{live.error}</p> : null}
           <Button
