@@ -51,7 +51,7 @@ export interface PromiseInput extends PromiseAnswer {
   active: boolean;
   /** Days until the next update when it is less than the usual interval. */
   limit?: number | null;
-  /** Closed or stopped, at the law firm too: no next update to promise. */
+  /** Closed, stopped or withdrawn: no next update to promise. */
   ended?: boolean;
   /** A receipt or a free message: it may leave the next update out. */
   acknowledgement?: boolean;

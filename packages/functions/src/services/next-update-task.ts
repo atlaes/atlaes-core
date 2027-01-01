@@ -1,8 +1,8 @@
 /**
- * The task "Set the next update date". While a case is held at the law firm
- * nothing new can be promised to the client, and the date they had is not
- * chased (heldAtFirm). When that ends, the case manager gives them a new
- * one. At most one open task per case; nothing is e-mailed by it.
+ * The task "Set the next update date", for a case that is no longer held at
+ * the law firm and whose client has no date. A date the client has stays due
+ * during the hold and after it, so it needs no task of its own. At most one
+ * open task per case; nothing is e-mailed by it.
  */
 
 import { and, eq, like } from 'drizzle-orm';
@@ -51,6 +51,7 @@ export async function askForNextUpdate(
     .where(eq(claimCase.id, claimId));
   // Stopped: also while a rejection is worked on, which has its own task.
   if (!row || row.clientUpdateStoppedAt || noNextUpdate(row)) return;
+  if (row.nextClientUpdateDue) return;
   if ((await openKeys(tx, claimId)).length) return;
   const { closures } = await OpsSettingsService.forStaffTasks(tx);
   await insertTask(tx, {

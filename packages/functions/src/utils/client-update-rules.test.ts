@@ -12,7 +12,10 @@ import {
   switchNeedsConfirm,
   templateChoices,
   templateHint,
+  offeredRole,
+  REVIEWER_ROLES,
 } from '../../../../apps/admin/lib/client-update-rules';
+import { REVIEWER_ROLES as serverRoles } from '../services/client-updates/senior-review';
 
 it('offers the own template and what the case supports', () => {
   const all = ['M0', 'M1', 'M4', 'M6A'].map((key) => ({ key, title: key }));
@@ -37,6 +40,15 @@ it('recognises the check for newer contacts', () => {
     ])
   ).toBe(true);
   expect(needsEvidenceCheck(['Invalid link: www.x.de'])).toBe(false);
+});
+
+it('offers the two roles of the handover, as the server does (Q21)', () => {
+  expect(REVIEWER_ROLES).toEqual(['senior case manager', 'managing director']);
+  expect(REVIEWER_ROLES).toEqual(serverRoles);
+  expect(offeredRole('managing director')).toBe('managing director');
+  // Saved before: not offered any more, so it is chosen again.
+  expect(offeredRole('head of customer service')).toBe('');
+  expect(offeredRole(null)).toBe('');
 });
 
 it('a review needs person, name, role and reason', () => {

@@ -30,7 +30,6 @@ import { activeRequestsOf } from './client-requests/store';
 import {
   DEFAULT_COMMUNICATION_OWNER,
   claimCase,
-  heldAtFirm,
   heldByWithdrawal,
   openWithdrawalOf,
   openPromiseOf,
@@ -352,10 +351,9 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
         ? shownOfficeAction({ ...r, ...kind }, r.nextOfficeAction)
         : r.nextOfficeAction,
       reportedOffice: reported.get(r.id) ?? null,
-      nextClientUpdateDue:
-        heldAtFirm(r) || heldByWithdrawal(r)
-          ? null
-          : isoOf(r.nextClientUpdateDue),
+      nextClientUpdateDue: heldByWithdrawal(r)
+        ? null
+        : isoOf(r.nextClientUpdateDue),
       clientRequests: asked.get(r.id) ?? [],
       decisionReceivedAt: isoOf(r.decisionReceivedAt),
       fundsReceivedAt: isoOf(r.fundsReceivedAt),

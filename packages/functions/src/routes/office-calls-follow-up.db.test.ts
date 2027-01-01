@@ -965,8 +965,6 @@ describe('the promised date', () => {
   it.each([
     ['closed', () => ({ status: 'completed' })],
     ['stopped', () => ({ clientUpdateStoppedAt: new Date() })],
-    // Every correction hold sets this (services/firm-stop.ts).
-    ['held at the law firm', () => ({ lawFirmStoppedAt: new Date() })],
   ])('a %s case cannot be promised a next update', async (_name, change) => {
     const { claimId } = await running(day(8));
     await setCase(claimId, change());
@@ -991,7 +989,36 @@ describe('the promised date', () => {
     ).toEqual({ current: null, ended: true });
   });
 
-  it('a draft for a held case cannot promise a next update either', async () => {
+  // Every correction hold sets lawFirmStoppedAt (services/firm-stop.ts).
+  it('a case held at the law firm can be promised a next update', async () => {
+    const { claimId, userId } = await running(day(8));
+    await setCase(claimId, { lawFirmStoppedAt: new Date() });
+    expect(
+      (await ClientMessagesService.getContext(claimId))!.nextUpdate
+    ).toEqual({ current: day(8), ended: false });
+    const text = `You'll hear from us again by ${by(11)}.`;
+    const sent = await writeTo(claimId, text, { promisedUpdateDate: day(11) });
+    expect(sent.status).toBe(200);
+    expect(await shownOf(claimId, userId)).toEqual([day(11), day(11)]);
+  });
+
+  it('the daily job prepares the update of a held case once', async () => {
+    const { claimId } = await running(day(-1));
+    await setCase(claimId, { lawFirmStoppedAt: new Date() });
+    for (let run = 0; run < 2; run += 1) {
+      const { warnings } = await ClientUpdatesService.runDaily();
+      expect(
+        warnings.filter(
+          (w) => w.claimId === claimId && w.kind === 'customer_update_overdue'
+        )
+      ).toHaveLength(1);
+      expect(await drafts(claimId)).toHaveLength(1);
+    }
+    expect(await due(claimId)).toBe(day(-1));
+    expect(sendClientMessageEmail).not.toHaveBeenCalled();
+  });
+
+  it('a draft goes out while the case is held', async () => {
     const { claimId } = await running(day(8));
     await log('case_manager', claimId, {
       clientUpdate: 'now',
@@ -999,12 +1026,6 @@ describe('the promised date', () => {
     });
     const [draft] = await drafts(claimId);
     await setCase(claimId, { lawFirmStoppedAt: new Date() });
-    const refused = await sendDraft(draft.id, actor());
-    expect(refused.sent).toBe(false);
-    expect(refused.problems.join()).toContain('has no next update');
-    expect(await due(claimId)).toBe(day(8));
-    // Resumed: it goes out again.
-    await setCase(claimId, { lawFirmStoppedAt: null });
     expect(await sendDraft(draft.id, actor())).toMatchObject({ sent: true });
   });
 

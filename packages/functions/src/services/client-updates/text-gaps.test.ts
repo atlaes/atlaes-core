@@ -1,6 +1,7 @@
 /** What a draft may not go out with, and what counts as good news told. */
 import { expect, it } from 'vitest';
 import { hasPlaceholderText, progressProblem } from './text-gaps';
+import { inCurrentWording } from './emails/former-wording';
 import { newsIn } from './told';
 import { followUpReason, statedFollowUps } from './scheduled-choice';
 import { renderTemplate } from './templates';
@@ -34,7 +35,10 @@ it('a further interim update needs its own paragraph', () => {
     expect(
       progressProblem(
         t,
-        next('It takes longer than expected. We called them today.', t)
+        next(
+          'It takes longer than expected to get the money. We called them today.',
+          t
+        )
       )
     ).toBeNull();
   }
@@ -85,6 +89,30 @@ it('each part needs a paragraph of its own (recheck, should 2)', () => {
   expect(
     progressProblem(t, [hi, own, item, 'Best regards,\nX'].join('\n\n'))
   ).toContain('hears from us again is missing');
+});
+
+it('a further update about the money does not repeat the decision (Q145)', () => {
+  const t = 'F2_DECISION_NEXT';
+  const own = 'The money has still not arrived. We called them today.';
+  const text = next(own, t);
+  expect(text).toBe(
+    `Hi Ana,\n\n${own}\n\nWe'll be in touch by 15 January 2027 at the latest.\n\nBest regards,\nYour Case Management Team at the Office`
+  );
+  expect(newsIn(text)).toEqual([]);
+  expect(progressProblem(t, text)).toBeNull();
+  expect(
+    progressProblem(t, next('It takes longer. We called them today.', t))
+  ).toContain('still waiting for the money');
+  // The sentence of the first update is no paragraph of their own.
+  const first =
+    "We've received the official decision and are now waiting for the funds to arrive in our partner law firm's escrow account.";
+  expect(progressProblem(t, next(first, t))).toContain('delay');
+  // An open draft from before: still seen as untouched.
+  const before = next('', t).replace("We'll be", `${first}\n\nWe'll be`);
+  expect(before).not.toBe(next('', t));
+  expect(inCurrentWording({ templateKey: t, draftBody: before })).toBe(
+    next('', t)
+  );
 });
 
 it('finds placeholders, and no words of a normal text', () => {

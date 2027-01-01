@@ -140,11 +140,9 @@ export function updatesOff(
 
 /**
  * Stopped at the law firm and not posted (firm-stop.ts; every correction
- * hold sets it). The date the client had is not overdue meanwhile, and a new
- * one follows when this ends (next-update-task.ts).
- *
- * A posted case with an open correction hold is not held: its updates still
- * run, and each one needs a date.
+ * hold sets it). That does not end what the client was promised (handover
+ * v1.2 ch. 02, "Keep … customer promise active"): the date stays due, and
+ * staff may promise a new one.
  */
 export const heldAtFirm = (
   row: Pick<ClaimCaseRow, 'lawFirmStoppedAt' | 'lawFirmSubmittedAt'>
@@ -167,9 +165,9 @@ export const WITHDRAWAL_HELD =
   'The client withdrew from the contract, so client updates are on hold. They go on once a manager records the withdrawal as not effective on the claim page';
 
 /**
- * Closed, stopped or held: no next update can be promised to the client. One
- * can while a rejection is worked on: the claim is open, only the routine
- * updates have ended.
+ * Closed, stopped or withdrawn: no next update can be promised to the client.
+ * One can while the law firm holds the case, and while a rejection is worked
+ * on: the claim is open, only the routine updates have ended.
  */
 export function noNextUpdate(
   row: CaseKind &
@@ -179,8 +177,6 @@ export function noNextUpdate(
       | 'status'
       | 'clientUpdateStoppedAt'
       | 'clientUpdateStopReason'
-      | 'lawFirmStoppedAt'
-      | 'lawFirmSubmittedAt'
       | 'withdrawalOpen'
     >
 ): boolean {
@@ -188,7 +184,6 @@ export function noNextUpdate(
     updatesOff(row) ||
     (!!row.clientUpdateStoppedAt &&
       row.clientUpdateStopReason !== OFFICE_REJECTION_STOP) ||
-    heldAtFirm(row) ||
     heldByWithdrawal(row)
   );
 }

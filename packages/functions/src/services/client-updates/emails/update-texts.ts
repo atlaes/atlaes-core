@@ -7,8 +7,9 @@
  * F1_FUNDS_NEXT and F2_DECISION_NEXT follow a first interim update. The
  * handover gives no text for them, only what they have to do: acknowledge the
  * delay, describe the action taken or planned, no second announcement. So
- * they carry the approved sentences about the open item, and a placeholder
- * staff have to fill before the mail can go out.
+ * they carry the promise and a placeholder staff have to fill before the mail
+ * can go out. The approved sentence about the missing decision stays; the one
+ * about the missing money repeats the decision, so staff say it themselves.
  */
 
 import type { ClientUpdateTemplate } from '../../../drizzle/schema/client-updates';
@@ -41,7 +42,8 @@ const HI = 'Hi {{firstName}},';
 const LATEST_UPDATE = 'Your pension refund — latest update';
 const DECISION_MISSING =
   "We're now waiting for the official written decision from the pension office.";
-const FUNDS_MISSING =
+/** Also repeats the decision: only for the first update. */
+export const FUNDS_MISSING =
   "We've received the official decision and are now waiting for the funds to arrive in our partner law firm's escrow account.";
 const FUNDS_PROMISE =
   "There's nothing you need to do at this stage. We'll be in touch as soon as everything is ready, or by {{customerUpdateDate}} at the latest.";
@@ -139,9 +141,9 @@ export const UPDATE_TEXT_TEMPLATES = {
   F2_DECISION_NEXT: {
     key: 'F2_DECISION_NEXT',
     title: 'Funds still outstanding, further update',
-    note: 'The client already knows about the approval. Acknowledge the delay and say what we have done or will do next; do not announce the approval again.',
+    note: 'The client already knows about the approval. Acknowledge the delay and say what we have done or will do next; do not announce the decision again. Say that the money is still missing.',
     subject: LATEST_UPDATE,
-    paragraphs: [HI, '{{interimProgress}}', FUNDS_MISSING, DECISION_PROMISE],
+    paragraphs: [HI, '{{interimProgress}}', DECISION_PROMISE],
     button: '',
   },
 } satisfies Partial<Record<ClientUpdateTemplate, EmailTemplate>>;

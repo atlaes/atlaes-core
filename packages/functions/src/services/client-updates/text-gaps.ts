@@ -5,7 +5,9 @@
  * delay and describe only the action taken or planned". No wording is given,
  * so a person writes that paragraph. What can be checked is that each part of
  * the text has a paragraph of its own (the delay, what is still open, when the
- * client hears from us) and that it is no filler; not what it says.
+ * client hears from us) and that it is no filler; not what it says. Where the
+ * template has no sentence about the missing money, staff may say that in the
+ * paragraph about the delay.
  */
 
 import type { ClientUpdateTemplate } from '../../drizzle/schema/client-updates';
@@ -35,7 +37,7 @@ const ITEM_MISSING: Partial<Record<ClientUpdateTemplate, string>> = {
   F1_FUNDS_NEXT:
     'The paragraph that says we are waiting for the written decision is missing',
   F2_DECISION_NEXT:
-    'The paragraph that says we are waiting for the money is missing',
+    'The text does not say that we are still waiting for the money: write it',
 };
 const PROMISE_MISSING =
   'The paragraph that says when the client hears from us again is missing';
@@ -101,7 +103,12 @@ export function progressProblem(
     .split(/\n\s*\n/)
     .map((p) => p.replace(/\s+/g, ' ').trim())
     .filter((p) => p && !hasPlaceholderText(p));
-  const fixed = TEMPLATES[template].paragraphs
+  const ownItem = template === 'F2_DECISION_NEXT';
+  // The announcement is not to be repeated: its sentences do not count.
+  const fixed = [
+    ...TEMPLATES[template].paragraphs,
+    ...(ownItem ? TEMPLATES.F2_DECISION.paragraphs : []),
+  ]
     .filter((p) => !p.startsWith('{{') && !p.startsWith('Hi '))
     .flatMap(sentences);
   const delay = parts.filter((p) => ownWords(p, fixed).size >= MIN_WORDS);
@@ -111,7 +118,9 @@ export function progressProblem(
   if (!item.length) return ITEM_MISSING[template]!;
   if (!promise.length) return PROMISE_MISSING;
   const apart = delay.some((d) =>
-    item.some((i) => i !== d && promise.some((p) => p !== d && p !== i))
+    item.some(
+      (i) => (ownItem || i !== d) && promise.some((p) => p !== d && p !== i)
+    )
   );
   return apart ? null : NOT_APART;
 }
