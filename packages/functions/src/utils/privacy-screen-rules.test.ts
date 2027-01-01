@@ -81,6 +81,17 @@ describe('a trial run', () => {
     expect(block([cls(), cls({ eligible: 0, confirmed: false })])).toBeNull();
   });
 
+  it('counts what was set aside before, and asks for it separately', () => {
+    const again = cls({ setAsideBefore: 2, confirmed: false });
+    const block = (classes: object[], confirmed?: boolean) =>
+      screen.approvalBlock({ classes, status: 'prepared' } as any, confirmed);
+    expect(screen.setAsideBefore({ classes: [cls(), again] } as any)).toBe(2);
+    expect(block([again])).toMatch('set aside before');
+    // Left out, it does not stand in the way; confirmed, it counts.
+    expect(block([cls(), again])).toBeNull();
+    expect(block([cls(), again], true)).toMatch('not confirmed yet');
+  });
+
   it('says whether something was deleted', () => {
     expect(screen.batchState({ status: 'approved', deleted: 0 }).text).toBe(
       'Approved, nothing deleted'

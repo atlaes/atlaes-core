@@ -10,7 +10,7 @@
  * with a reason. An item is deleted once at most.
  */
 
-import { and, asc, count, desc, eq, gte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   retentionBatchItems,
@@ -177,6 +177,76 @@ async function setAsideSince(
   return new Set(rows.flatMap((r) => keysOf(r.records)));
 }
 
+export interface EarlierSetAside {
+  reason: string;
+  at: Date;
+  by: string | null;
+}
+
+/**
+ * What a manager set aside in a run that was decided before this one was
+ * prepared, as `table:id`, with the last time. Together with setAsideSince
+ * this covers every run. Such a record goes only when a manager confirmed
+ * it separately (RetentionService.approve). `only`: nothing but what these
+ * records share with it.
+ */
+export async function setAsideBefore(
+  exec: Pick<Tx, 'select'>,
+  batch: RetentionBatchRow,
+  only?: Records[]
+): Promise<Map<string, EarlierSetAside>> {
+  const rows: {
+    records: Records[];
+    reason: string | null;
+    at: Date | null;
+    by: string | null;
+    decidedAt: Date;
+  }[] = await exec
+    .select({
+      records: retentionBatchItems.records,
+      reason: retentionBatchItems.setAsideReason,
+      at: retentionBatchItems.setAsideAt,
+      by: retentionBatchItems.setAsideBy,
+      decidedAt: retentionBatches.decidedAt,
+    })
+    .from(retentionBatchItems)
+    .innerJoin(
+      retentionBatches,
+      eq(retentionBatches.id, retentionBatchItems.batchId)
+    )
+    .where(
+      and(
+        eq(retentionBatchItems.state, 'set_aside'),
+        ne(retentionBatches.id, batch.id),
+        ne(retentionBatches.status, 'prepared'),
+        lt(retentionBatches.decidedAt, batch.preparedAt),
+        only &&
+          sql`exists (select 1
+            from jsonb_array_elements(${retentionBatchItems.records}) r,
+              jsonb_array_elements_text(r->'ids') i
+            where (r->>'table') || ':' || i in (select
+              jsonb_array_elements_text(${JSON.stringify(keysOf(only))}::text::jsonb)))`
+      )
+    );
+  const found = new Map<string, EarlierSetAside>();
+  for (const r of rows) {
+    const at = r.at ?? r.decidedAt;
+    for (const key of keysOf(r.records))
+      if (at > (found.get(key)?.at ?? 0))
+        found.set(key, { reason: r.reason ?? '', at, by: r.by });
+  }
+  return found;
+}
+
+/** The last time a manager set a record of this item aside, if any. */
+export const earlierOf = (
+  records: Records[],
+  before: Map<string, EarlierSetAside>
+): EarlierSetAside | null =>
+  keysOf(records)
+    .flatMap((key) => before.get(key) ?? [])
+    .sort((a, b) => b.at.getTime() - a.at.getTime())[0] ?? null;
+
 /**
  * What an earlier item left behind only because this claim still used it.
  * It goes with the approved item only when the rules list it under exactly
@@ -331,13 +401,17 @@ export async function deleteItem(
 
       const claims = await claimsOf(tx, item);
       const setAside = await setAsideSince(tx, batch);
+      const before = await setAsideBefore(tx, batch);
+      // The approval keeps the earlier reason on an item that was confirmed
+      // separately; that covers the records listed in it, nothing else.
+      const confirmed = new Set(item.setAsideAt ? keysOf(item.records) : []);
       const records = [
         ...item.records,
         ...(await leftBehind(
           tx,
           item,
           strictItems(candidates, periods, asOf).get(item.itemKey),
-          setAside
+          new Set([...setAside, ...before.keys()])
         )),
       ];
       const plan = await planErase(
@@ -366,6 +440,15 @@ export async function deleteItem(
         )
       )
         return skip(['set_aside']);
+      if (
+        [...plan.rows].some(([table, ids]) =>
+          [...ids].some((id) => {
+            const key = `${table}:${id}`;
+            return before.has(key) && !confirmed.has(key);
+          })
+        )
+      )
+        return skip(['set_aside_before']);
       if (plan.refusals.some((r) => r.startsWith('other_claim:')))
         return skip(['other_claim']);
       if (plan.refusals.length) {

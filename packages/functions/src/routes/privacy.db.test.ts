@@ -748,6 +748,61 @@ describe('trial runs', () => {
     expect(await clientData()).toEqual(before);
   });
 
+  it('asks separately for what was set aside before', async () => {
+    const url = '/privacy/retention';
+    for (const key of [
+      'prospect_email',
+      'account_uploads',
+      'contract_identity',
+    ])
+      await confirm(key, 12);
+    const again = await makeLead('again');
+    const plain = await makeLead('plain');
+    const key = (id: string) => `prospect_email:lead:${id}`;
+    const first = await prepare('quarterly');
+    const item = (await itemsOf(first.id, [again])).get(key(again));
+    await call('manager', 'POST', `${url}/items/${item.id}/set-aside`, {
+      reason: 'Court case',
+    });
+    await call('manager', 'POST', `${url}/batches/${first.id}/dismiss`, {
+      reason: 'Not used',
+    });
+    for (const confirmed of [false, true]) {
+      const { id } = await prepare('quarterly');
+      const sum = (classes: any[], k: string) =>
+        classes.reduce((n, c) => n + c[k], 0);
+      const seen = (await call('manager', 'GET', `${url}/batches/${id}`)).body
+        .batch.classes;
+      const before = sum(seen, 'setAsideBefore');
+      const list = (
+        await call(
+          'manager',
+          'GET',
+          `${url}/batches/${id}/items?state=set_aside_before`
+        )
+      ).body;
+      expect(list.total).toBe(before);
+      expect(
+        list.items.find((i: any) => i.subject.id === again).setAsideBefore
+      ).toMatchObject({ reason: 'Court case', by: { id: ids.manager } });
+      const done = await call(
+        'manager',
+        'POST',
+        `${url}/batches/${id}/approve`,
+        {
+          expected: sum(seen, 'eligible'),
+          ...(confirmed && { setAsideBefore: before }),
+        }
+      );
+      expect(done.body.batch.status).toBe('approved');
+      const items = await itemsOf(id, [again, plain]);
+      expect(items.get(key(plain)).state).toBe('approved');
+      expect(items.get(key(again)).state).toBe(
+        confirmed ? 'approved' : 'eligible'
+      );
+    }
+  });
+
   it('PostgreSQL refuses a write while the rules are read', async () => {
     await expect(
       readOnly(async (tx) =>

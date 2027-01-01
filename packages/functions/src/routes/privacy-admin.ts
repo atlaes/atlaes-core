@@ -279,7 +279,13 @@ router.get('/retention/batches/:id/items', managers, uuid, (c) =>
     z.object({
       class: keys(RETENTION_CLASSES).optional(),
       state: z
-        .enum(['eligible', 'excluded', 'set_aside', 'approved'])
+        .enum([
+          'eligible',
+          'excluded',
+          'set_aside',
+          'approved',
+          'set_aside_before',
+        ])
         .optional(),
       page,
     }),
@@ -289,7 +295,12 @@ router.get('/retention/batches/:id/items', managers, uuid, (c) =>
 router.post('/retention/batches/:id/approve', managers, uuid, (c) =>
   answer(
     c,
-    z.object({ expected: z.number().int().min(0), note: optional(1000) }),
+    z.object({
+      expected: z.number().int().min(0),
+      // How many items that were set aside before the manager confirmed.
+      setAsideBefore: z.number().int().min(0).nullish(),
+      note: optional(1000),
+    }),
     async (data, viewer) => ({
       batch: await RetentionService.approve(id(c), data, viewer),
     })

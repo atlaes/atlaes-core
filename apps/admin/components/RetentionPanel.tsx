@@ -16,6 +16,7 @@ import {
   setItemAside,
   type BatchView,
   type Cadence,
+  type ItemFilter,
   type ItemState,
   type PeriodView,
   type RetentionItem,
@@ -30,6 +31,7 @@ import {
   labelOf,
   periodText,
   recordsText,
+  setAsideBefore,
   subjectHref,
 } from '@/lib/privacy-rules';
 import { BatchDeletion, DeletionSwitch } from '@/components/RetentionDeletion';
@@ -229,10 +231,20 @@ function BatchRow({
       <Td>{formatDate(b.asOf)}</Td>
       <Td>{b.trigger === 'automatic' ? 'Daily job' : nameOf(b.preparedBy)}</Td>
       <Td align="right">
-        {b.classes.reduce((n, c) => n + c.eligible + c.approved, 0)}
+        {b.classes.reduce(
+          (n, c) => n + c.approved + (b.status === 'approved' ? 0 : c.eligible),
+          0
+        )}
       </Td>
       <Td align="right">
-        {b.classes.reduce((n, c) => n + c.excluded + c.setAside, 0)}
+        {b.classes.reduce(
+          (n, c) =>
+            n +
+            c.excluded +
+            c.setAside +
+            (b.status === 'approved' ? c.eligible : 0),
+          0
+        )}
       </Td>
       <Td>
         <StatusDot tone={state.tone}>{state.text}</StatusDot>
@@ -245,10 +257,11 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
   const refresh = useRefreshPrivacy();
   const [filter, setFilter] = useState<{
     class?: string;
-    state?: ItemState;
+    state?: ItemFilter;
     page: number;
   }>({ page: 1 });
   const [note, setNote] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
   const batch = useQuery({
     queryKey: [...PRIVACY_KEY, 'batch', id],
     queryFn: () => getBatch(id),
@@ -268,6 +281,7 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
     }) => actOnBatch(id, action, body),
     onSuccess: () => {
       setNote('');
+      setConfirmed(false);
       refresh();
     },
   });
@@ -289,8 +303,10 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
       </div>
     );
   const state = batchState(b);
-  const block = approvalBlock(b);
-  const count = eligibleItems(b);
+  const block = approvalBlock(b, confirmed);
+  const before = setAsideBefore(b);
+  const expected = eligibleItems(b);
+  const count = expected - (confirmed ? 0 : before);
   return (
     <div className="space-y-5">
       {back}
@@ -307,6 +323,22 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
         </div>
         <StatusDot tone={state.tone}>{state.text}</StatusDot>
       </div>
+
+      {before > 0 && b.status !== 'dismissed' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <span>
+            {b.status === 'approved'
+              ? `${before} ${before === 1 ? 'item was' : 'items were'} set aside before and not confirmed separately. ${before === 1 ? 'It is' : 'They are'} not approved and will not be deleted.`
+              : `${before} ${before === 1 ? 'item' : 'items'} in this run ${before === 1 ? 'was' : 'were'} set aside before by a manager.`}
+          </span>
+          <Button
+            size="sm"
+            onClick={() => setFilter({ state: 'set_aside_before', page: 1 })}
+          >
+            Show {before === 1 ? 'it' : 'them'}
+          </Button>
+        </div>
+      )}
 
       <Table>
         <TableHead>
@@ -341,7 +373,9 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
                   : `${c.eligible} (${c.eligibleRecords} records)`}
               </Td>
               <Td align="right">{c.setAside}</Td>
-              <Td align="right">{c.excluded}</Td>
+              <Td align="right">
+                {c.excluded + (b.status === 'approved' ? c.eligible : 0)}
+              </Td>
             </tr>
           ))}
         </TableBody>
@@ -361,6 +395,21 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
               onChange={(e) => setNote(e.target.value)}
             />
           </Field>
+          {before > 0 && (
+            <label className="flex items-start gap-2 text-sm text-gray-800">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={confirmed}
+                disabled={act.isPending}
+                onChange={(e) => setConfirmed(e.target.checked)}
+              />
+              I checked the {before} {before === 1 ? 'item' : 'items'} set aside
+              before. Approve {before === 1 ? 'it' : 'them'} too. Without this
+              tick {before === 1 ? 'it stays' : 'they stay'} out of the
+              deletion.
+            </label>
+          )}
           {block && <p className="text-sm text-amber-800">{block}</p>}
           <div className="flex flex-wrap gap-2">
             <Button
@@ -369,7 +418,11 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
               onClick={() =>
                 act.mutate({
                   action: 'approve',
-                  body: { expected: count, note: note.trim() || null },
+                  body: {
+                    expected,
+                    setAsideBefore: confirmed ? before : 0,
+                    note: note.trim() || null,
+                  },
                 })
               }
             >
@@ -432,7 +485,7 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
           onChange={(e) =>
             setFilter((f) => ({
               ...f,
-              state: (e.target.value || undefined) as ItemState | undefined,
+              state: (e.target.value || undefined) as ItemFilter | undefined,
               page: 1,
             }))
           }
@@ -443,6 +496,7 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
               {label}
             </option>
           ))}
+          <option value="set_aside_before">Set aside before this run</option>
         </select>
       </div>
       {!items.data ? (
@@ -468,7 +522,7 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
                   key={i.id}
                   item={i}
                   label={b.classes.find((c) => c.class === i.class)?.label}
-                  open={b.status === 'prepared'}
+                  status={b.status}
                 />
               ))}
             </TableBody>
@@ -490,12 +544,13 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
 function ItemRow({
   item: i,
   label,
-  open,
+  status,
 }: {
   item: RetentionItem;
   label?: string;
-  open: boolean;
+  status: BatchView['status'];
 }) {
+  const open = status === 'prepared';
   const refresh = useRefreshPrivacy();
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState('');
@@ -537,12 +592,21 @@ function ItemRow({
       <Td nowrap={false}>
         {i.recheck && !i.recheck.ok
           ? 'Approved, would be skipped'
-          : STATES[i.state]}
+          : status === 'approved' && i.state === 'eligible'
+            ? 'Not approved'
+            : STATES[i.state]}
         {why.map((r) => (
           <span key={r} className="block text-xs text-gray-500">
             {labelOf(REASONS, r)}
           </span>
         ))}
+        {i.setAsideBefore && (
+          <span className="block break-words text-xs text-amber-800">
+            Set aside before, on {formatDate(i.setAsideBefore.at)}, by{' '}
+            {i.setAsideBefore.by ? nameOf(i.setAsideBefore.by) : 'a manager'}
+            {i.setAsideBefore.reason && `: ${i.setAsideBefore.reason}`}
+          </span>
+        )}
         {i.setAside && (
           <span className="block break-words text-xs text-gray-500">
             {i.setAside.reason} ({nameOf(i.setAside.by)})

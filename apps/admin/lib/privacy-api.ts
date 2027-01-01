@@ -152,10 +152,14 @@ export interface BatchView {
     setAside: number;
     approved: number;
     skipped: number;
+    /** Of `eligible`: set aside in an earlier run. Only when one run is read. */
+    setAsideBefore?: number;
   }[];
 }
 
 export type ItemState = 'eligible' | 'excluded' | 'set_aside' | 'approved';
+/** `set_aside_before`: the eligible items that were set aside before. */
+export type ItemFilter = ItemState | 'set_aside_before';
 
 interface Subject {
   type: 'claim' | 'user' | 'lead';
@@ -174,6 +178,8 @@ export interface RetentionItem {
   state: ItemState;
   reasons: string[];
   setAside: { reason: string; at: string; by: TaskPerson | null } | null;
+  /** The last time in a run decided before this one was prepared. */
+  setAsideBefore?: { reason: string; at: string; by: TaskPerson | null } | null;
   recheck: { ok: boolean; reasons: string[] } | null;
 }
 
@@ -299,7 +305,7 @@ export const getBatch = async (id: string): Promise<BatchView> =>
 
 export const getBatchItems = (
   id: string,
-  filter: { class?: string; state?: ItemState; page: number }
+  filter: { class?: string; state?: ItemFilter; page: number }
 ): Promise<{
   items: RetentionItem[];
   total: number;

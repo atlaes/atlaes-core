@@ -283,14 +283,26 @@ export function batchState(
 export const eligibleItems = (b: Pick<BatchView, 'classes'>) =>
   b.classes.reduce((n, c) => n + c.eligible, 0);
 
-/** Why the approval is not possible yet; null: it is. */
+/** Of these: items that were set aside in an earlier run. */
+export const setAsideBefore = (b: Pick<BatchView, 'classes'>) =>
+  b.classes.reduce((n, c) => n + (c.setAsideBefore ?? 0), 0);
+
+/**
+ * Why the approval is not possible yet; null: it is. Items that were set
+ * aside before are approved only when they are `confirmed` separately.
+ */
 export function approvalBlock(
-  b: Pick<BatchView, 'classes' | 'status'>
+  b: Pick<BatchView, 'classes' | 'status'>,
+  confirmed = false
 ): string | null {
   if (b.status !== 'prepared') return 'This trial run was already decided.';
   if (!eligibleItems(b)) return 'There is nothing to approve in this run.';
+  const listed = b.classes.filter(
+    (c) => c.eligible > (confirmed ? 0 : (c.setAsideBefore ?? 0))
+  );
+  if (!listed.length)
+    return 'Every item of this run was set aside before. Confirm them separately, or do not use this run.';
   const names = (cs: BatchView['classes']) => cs.map((c) => c.label).join('; ');
-  const listed = b.classes.filter((c) => c.eligible > 0);
   const changed = listed.filter((c) => c.changed);
   if (changed.length)
     return `The period changed since this run: ${names(changed)}. Prepare a new trial run.`;
