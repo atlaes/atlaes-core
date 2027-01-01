@@ -422,6 +422,28 @@ describe('what does not fit the case', () => {
     expect((await decision(further.id)).publishedAt).not.toBeNull();
   });
 
+  it('is not published without the decision date, whatever the reason', async () => {
+    const c = await setup();
+    ocr.details = { ...GOOD, decisionDate: null };
+    const d = await record(c, await clientLetter(c));
+    for (const who of [caseManager, manager])
+      await expect(
+        publish(c, d.id, { conflictReason: 'It is right' }, who)
+      ).rejects.toMatchObject({ status: 409, code: 'decision_date_missing' });
+    expect((await decision(d.id)).publishedAt).toBeNull();
+    await expect(
+      publish(c, d.id, { decisionDate: '2026-13-01' })
+    ).rejects.toThrow('Invalid decisionDate');
+    // A day after the receipt does not fit, as with a recorded date.
+    await expect(
+      publish(c, d.id, { decisionDate: '2026-12-06' })
+    ).rejects.toMatchObject({ code: 'decision_does_not_fit' });
+    await publish(c, d.id, { decisionDate: '2026-12-01' });
+    const row = await decision(d.id);
+    expect(row.publishedAt).not.toBeNull();
+    expect(row.decisionDate).toBe('2026-12-01');
+  });
+
   it('amounts and missing details are shown, but hold nothing', () => {
     const found = decisionFindings({
       claim: {
@@ -447,6 +469,7 @@ describe('what does not fit the case', () => {
     expect(found.map((f) => [f.code, f.blocking])).toEqual([
       ['amount_read', false],
       ['amount_received', false],
+      ['no_date', true],
       ['missing', false],
     ]);
     expect(found[1].text).toContain('€5000.00');

@@ -1,6 +1,9 @@
 /** Rules of the decision check; apps/admin has no test runner. */
 import { expect, it } from 'vitest';
-import { findingsMissing } from '../../../../apps/admin/lib/decision-check-rules';
+import {
+  findingsMissing,
+  openFindings,
+} from '../../../../apps/admin/lib/decision-check-rules';
 
 const f = (blocking: boolean, identity = false) => ({
   text: 'x',
@@ -20,4 +23,14 @@ it('another name or number is for a manager', () => {
     'manager'
   );
   expect(findingsMissing([f(true, true)], 'Checked', true)).toBeNull();
+});
+
+it('a missing decision date has to be entered, a reason does not help', () => {
+  const noDate = { ...f(true), code: 'no_date' };
+  for (const manager of [false, true])
+    expect(findingsMissing([noDate], 'Checked', manager)).toContain(
+      'decision date'
+    );
+  expect(openFindings([noDate, f(false)], '')).toHaveLength(2);
+  expect(openFindings([noDate, f(false)], '2026-12-01')).toEqual([f(false)]);
 });

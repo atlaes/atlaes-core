@@ -33,8 +33,16 @@ import {
   type WaitingDecision,
 } from '@/lib/escrow-payout-api';
 import { DecisionFromFile } from '@/components/DecisionFromFile';
-import { findingsMissing } from '@/lib/decision-check-rules';
-import { isNotADecision, needsDecisionConfirmation } from '@/lib/letters-api';
+import {
+  findingsMissing,
+  NO_DATE,
+  openFindings,
+} from '@/lib/decision-check-rules';
+import {
+  isNotADecision,
+  needsConflictReason,
+  needsDecisionConfirmation,
+} from '@/lib/letters-api';
 import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
@@ -715,6 +723,7 @@ function PublishUpload({
   );
   const [deadline, setDeadline] = useState(upload.objectionDeadline ?? '');
   const [conflictReason, setConflictReason] = useState('');
+  const [decisionDate, setDecisionDate] = useState('');
   const mayOverride = useCan()('decision.override_type');
   const [confirmed, setConfirmed] = useState(false);
   const [override, setOverride] = useState(false);
@@ -724,6 +733,7 @@ function PublishUpload({
     mutationFn: () =>
       publishDecision(claimId, upload.decisionId, {
         receivedAt: receivedAt || null,
+        decisionDate: decisionDate || null,
         atlaesReceivedAt: atlaesReceivedAt || null,
         reviewBy: reviewBy || null,
         recipient,
@@ -740,7 +750,9 @@ function PublishUpload({
       rejectDecisionUpload(claimId, upload.decisionId, rejectReason!.trim()),
     onSuccess: onDone,
   });
-  const held = findingsMissing(upload.findings, conflictReason, mayOverride);
+  const noDate = upload.findings.some((f) => f.code === NO_DATE);
+  const findings = openFindings(upload.findings, decisionDate);
+  const held = findingsMissing(findings, conflictReason, mayOverride);
   const mustConfirm = needsDecisionConfirmation(publish.error);
   const blocked = isNotADecision(publish.error);
   const overridden =
@@ -780,16 +792,33 @@ function PublishUpload({
           ? 'no amount'
           : `€${upload.refundAmountEur.toFixed(2)}`}
       </p>
-      {upload.findings.length > 0 && (
+      {findings.length > 0 && (
         <ul className="list-disc space-y-1 pl-5">
-          {upload.findings.map((f) => (
+          {findings.map((f) => (
             <li key={f.code} className={f.blocking ? 'text-red-700' : ''}>
               {f.text}
             </li>
           ))}
         </ul>
       )}
-      {upload.findings.some((f) => f.blocking) && (
+      {noDate && (
+        <Field
+          label="Decision date (required)"
+          htmlFor={`decision-date-${upload.decisionId}`}
+          hint="As printed on the letter"
+        >
+          <input
+            id={`decision-date-${upload.decisionId}`}
+            type="date"
+            max={today}
+            value={decisionDate}
+            onChange={(e) => setDecisionDate(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+      )}
+      {(findings.some((f) => f.blocking && f.code !== NO_DATE) ||
+        needsConflictReason(publish.error)) && (
         <Field
           label="Why is the file right for this case?"
           htmlFor={`conflict-${upload.decisionId}`}

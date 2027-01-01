@@ -3035,6 +3035,8 @@ export class PayoutFlowService {
     decisionId: string,
     input: {
       receivedAt?: IsoDate | null;
+      /** As printed on the letter, when it was not recorded or read. */
+      decisionDate?: IsoDate | null;
       atlaesReceivedAt?: IsoDate | null;
       reviewBy?: IsoDate | null;
       recipient?: DecisionRecipient | null;
@@ -3083,6 +3085,7 @@ export class PayoutFlowService {
     };
     for (const [k, v] of [
       ['receivedAt', input.receivedAt],
+      ['decisionDate', input.decisionDate],
       ['atlaesReceivedAt', input.atlaesReceivedAt],
       ['reviewBy', input.reviewBy],
     ] as const) {
@@ -3095,9 +3098,12 @@ export class PayoutFlowService {
         set.objectionDeadline = dates.objectionDeadline;
       set.clientReviewBy = dates.clientReviewBy;
     }
-    const verified = verifiedDates(claim, input, actor, d.decisionDate);
+    const decisionDate = input.decisionDate || d.decisionDate;
+    if (input.decisionDate) set.decisionDate = input.decisionDate;
+    const verified = verifiedDates(claim, input, actor, decisionDate);
     // Dates on file from before this was checked.
-    if (!verified && d.notificationDate) refuseStoredDates(claim, d);
+    if (!verified && d.notificationDate)
+      refuseStoredDates(claim, { ...d, decisionDate });
     if (verified) {
       Object.assign(set, verified);
       set.clientReviewBy = capReviewDate(
@@ -3163,6 +3169,7 @@ export class PayoutFlowService {
         claimId,
         {
           decisionId,
+          decisionDate: published.decisionDate,
           reviewBy: published.clientReviewBy,
           atlaesReceivedAt: published.atlaesReceivedAt,
           notificationDate: published.notificationDate,

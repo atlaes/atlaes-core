@@ -393,6 +393,8 @@ export async function publishDecision(
   decisionId: string,
   input: {
     receivedAt: string | null;
+    /** Entered here when the record has none. */
+    decisionDate?: string | null;
     atlaesReceivedAt: string | null;
     reviewBy: string | null;
     recipient: DecisionRecipient | null;

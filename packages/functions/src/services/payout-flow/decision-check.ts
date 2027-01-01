@@ -42,6 +42,7 @@ export type FindingCode =
   | 'date_order'
   | 'amount_read'
   | 'amount_received'
+  | 'no_date'
   | 'missing';
 
 export interface DecisionFinding {
@@ -158,8 +159,13 @@ export function decisionFindings(f: Facts): DecisionFinding[] {
       `The decision awards ${formatEur(amount)}, the funds received are ${formatEur(f.receivedEur)}.`,
       'note'
     );
+  if (!d.decisionDate)
+    add(
+      'no_date',
+      'The decision date is missing. Enter it as printed on the letter.',
+      'blocking'
+    );
   const missing = [
-    !d.decisionDate && 'decision date',
     !d.office && 'pension office',
     amount === null && 'refund amount',
   ].filter(Boolean);
@@ -237,7 +243,10 @@ export async function findingsFor(
   });
 }
 
-/** Throws while something does not fit and nobody wrote down why it is fine. */
+/**
+ * Throws while something does not fit and nobody wrote down why it is fine.
+ * A missing decision date is no matter of reasons: it has to be entered.
+ */
 export async function requireFindingsSettled(
   findings: DecisionFinding[],
   reason: string | null | undefined,
@@ -245,6 +254,9 @@ export async function requireFindingsSettled(
 ): Promise<void> {
   const blocking = findings.filter((f) => f.blocking);
   if (!blocking.length) return;
+  const noDate = blocking.find((f) => f.code === 'no_date');
+  if (noDate)
+    throw new PayoutFlowError(noDate.text, 409, 'decision_date_missing');
   if (!reason?.trim())
     throw new PayoutFlowError(
       `This does not fit the case: ${blocking.map((f) => f.text).join(' ')} Reject the file, or write down why it is right.`,

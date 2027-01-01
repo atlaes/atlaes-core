@@ -295,6 +295,12 @@ export function needsDecisionConfirmation(error: unknown): boolean {
   return e?.response?.data?.code === 'decision_type_unconfirmed';
 }
 
+/** Something does not fit the case: a written reason is asked for. */
+export function needsConflictReason(error: unknown): boolean {
+  const e = error as { response?: { data?: { code?: string } } } | null;
+  return e?.response?.data?.code === 'decision_does_not_fit';
+}
+
 /** The document does not read as a refund decision: blocked by default. */
 export function isNotADecision(error: unknown): boolean {
   const e = error as { response?: { data?: { code?: string } } } | null;
