@@ -36,10 +36,7 @@ import {
 } from '../../drizzle/schema/after-payout';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { claimCase } from '../client-updates/case-columns';
-import {
-  payoutCustomerInputs,
-  payoutReleases,
-} from '../../drizzle/schema/payout';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import {
   payoutEmailLog,
   payoutTasks,
@@ -214,16 +211,6 @@ export class ReviewInvitationService {
         )
       )
       .limit(1);
-    const disputes = await db
-      .select({ id: payoutCustomerInputs.id })
-      .from(payoutCustomerInputs)
-      .where(
-        and(
-          eq(payoutCustomerInputs.claimId, claimId),
-          eq(payoutCustomerInputs.status, 'open')
-        )
-      )
-      .limit(1);
     const thanks = releases.length
       ? await db
           .select({ key: payoutEmailLog.eventKey })
@@ -251,7 +238,6 @@ export class ReviewInvitationService {
       ended:
         claim.status === 'rejected' || (await hasEffectiveWithdrawal(claimId)),
       payoutHold: !!claim.payoutHoldAt,
-      disputeOpen: disputes.length > 0,
       paymentProblem: problems.length > 0,
       releases: releases.map((r) => ({
         id: r.id,
