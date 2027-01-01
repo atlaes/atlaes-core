@@ -537,10 +537,130 @@ describe('a decision the client uploaded', () => {
   });
 });
 
+const setDates = async (id: string, notified: number, until: number) =>
+  w.call('manager', 'PUT', `/admin/rejections/${id}/deadline`, {
+    version: (await rejection(id)).version,
+    notificationDate: inDays(notified),
+    objectionDeadline: inDays(until),
+  });
+const alarm = async (c: any, id: string) =>
+  (await tasksOf(c.id, `objection_deadline:${id}`))[0]?.status;
+const shownDeadline = async (c: any) =>
+  (await w.call('manager', 'GET', `/admin/rejections/claims/${c.id}`)).body
+    .rejections[0];
+
+describe('the deadline after a withdrawal', () => {
+  it('is watched again while it runs, until somebody chooses anew', async () => {
+    const { c, id } = await recorded();
+    expect((await setDates(id, -10, 20)).status).toBe(200);
+    await file(id, inDays(-1));
+    expect(await alarm(c, id)).toBe('done');
+    await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    expect((await shownDeadline(c)).deadline.alert).toBe('monitoring');
+    // The daily check leaves it open.
+    await StaffTaskSources.daily();
+    expect(await alarm(c, id)).toBe('open');
+    await reject(id, 'disposition', {
+      version: (await rejection(id)).version,
+      disposition: 'no_objection',
+      reason: 'The client does not want another one',
+    });
+    expect(await alarm(c, id)).toBe('done');
+  });
+
+  it('a withdrawal entered by mistake, or a new filing, ends it again', async () => {
+    const { c, id } = await recorded();
+    await setDates(id, -10, 20);
+    await file(id, inDays(-1));
+    await outcome(id, 'withdrawn');
+    const back = await call(id, 'POST', '/reopen', {
+      version: (await objection(id)).version,
+      reason: 'Wrong claim',
+    });
+    expect(back.status).toBe(200);
+    expect(await alarm(c, id)).toBe('done');
+    await outcome(id, 'withdrawn');
+    expect(await alarm(c, id)).toBe('open');
+    await file(id, today);
+    expect(await alarm(c, id)).toBe('done');
+  });
+
+  it('stays quiet when the deadline was over, or the office decided', async () => {
+    const over = await recorded();
+    await setDates(over.id, -60, -30);
+    await file(over.id, inDays(-31));
+    await outcome(over.id, 'withdrawn');
+    expect(await alarm(over.c, over.id)).toBe('done');
+    const lost = await recorded();
+    await setDates(lost.id, -10, 20);
+    await file(lost.id, inDays(-1));
+    await outcome(lost.id, 'rejected');
+    expect(await alarm(lost.c, lost.id)).toBe('done');
+  });
+});
+
+describe('an objection filed after the deadline', () => {
+  const late = (c: any) => tasksOf(c.id, 'objection_late:');
+
+  it('is recorded with a warning and one urgent task', async () => {
+    const { c, id } = await recorded();
+    await setDates(id, -60, -30);
+    const shown = await file(id, inDays(-29));
+    expect(shown.disposition).toMatchObject({ late: true });
+    expect(await late(c)).toMatchObject([
+      { status: 'open', priority: 'urgent', dueDate: today },
+    ]);
+    // The day was wrong: nothing is late any more.
+    const again = await file(id, inDays(-30));
+    expect(again.disposition).toMatchObject({ late: false });
+    expect((await late(c)).map((t) => t.status)).toEqual(['done']);
+  });
+
+  it('is found as well when the deadline is corrected later', async () => {
+    const { c, id } = await recorded();
+    await file(id, inDays(-29));
+    expect(await late(c)).toEqual([]);
+    await setDates(id, -60, -30);
+    expect((await late(c)).map((t) => t.status)).toEqual(['open']);
+  });
+});
+
+describe('the dates of a rejection', () => {
+  it('the client is not notified before the decision', async () => {
+    const { c, id, letter } = await recorded();
+    const r = await setDates(id, -201, 20);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/before the date of the decision/);
+    expect((await setDates(id, -200, 20)).status).toBe(200);
+    // Nor by correcting the decision afterwards.
+    const moved = await w.call(
+      'manager',
+      'POST',
+      `/admin/rejections/letters/${letter.id}/record`,
+      {
+        version: (await rejection(id)).version,
+        decisionDate: inDays(-199),
+        filedOn: inDays(-300),
+        reason: 'disputed_entitlement',
+        nextAction: 'refer',
+        ownerId: w.ids.case_manager,
+        nextDate: inDays(7),
+      }
+    );
+    expect(moved.status).toBe(400);
+    expect((await rejection(id)).decisionDate).toBe(inDays(-200));
+    expect(c.id).toBeTruthy();
+  });
+});
+
 describe('a second application', () => {
   it('waits for the review and the objection, not for the outcome', async () => {
     const { c, id } = await recorded();
-    expect(await refilingObjections(c.id)).toHaveLength(0);
+    // Nobody has chosen: like "under review".
+    expect(await refilingObjections(c.id)).toEqual([
+      expect.stringContaining('Nobody has decided yet whether to object'),
+    ]);
     await reject(id, 'disposition', {
       version: (await rejection(id)).version,
       disposition: 'under_review',

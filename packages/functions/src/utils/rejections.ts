@@ -90,12 +90,17 @@ export function deadlineAlert(
     objectionDeadline: IsoDate | null;
     deadlineVerifiedAt: Date | null;
   },
-  today: IsoDate
+  today: IsoDate,
+  /** The day the filed objection was withdrawn (objections/withdrawn.ts). */
+  withdrawn: IsoDate | null = null
 ): DeadlineAlert {
+  if (r.state === 'dismissed' || r.disposition === 'no_objection')
+    return 'closed';
+  const verified = !!r.objectionDeadline && !!r.deadlineVerifiedAt;
+  // Withdrawn while the deadline ran: it is open again until a new choice.
   if (
-    r.state === 'dismissed' ||
-    r.disposition === 'no_objection' ||
-    r.disposition === 'objection_submitted'
+    r.disposition === 'objection_submitted' &&
+    !(withdrawn && (!verified || r.objectionDeadline! >= withdrawn))
   )
     return 'closed';
   if (!r.objectionDeadline || !r.deadlineVerifiedAt) return 'unverified';

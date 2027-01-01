@@ -122,6 +122,8 @@ const rejection = (name: string, over: object = {}) =>
     nextAction: 'refer',
     decisionDate: inDays(-10),
     recordedAt: at(inDays(-8)),
+    // Without a choice nothing is filed again.
+    ...('resubmitFrom' in over ? { disposition: 'no_objection' as const } : {}),
     ...over,
   });
 

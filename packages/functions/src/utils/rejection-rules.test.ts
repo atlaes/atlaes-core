@@ -194,3 +194,14 @@ describe('client texts', () => {
       expect(MESSAGE_TEXTS[k].email).toContain('{button}');
   });
 });
+
+it('warns about an objection filed after the verified deadline', () => {
+  const { lateFiling } = admin;
+  const deadline = { objectionDeadline: '2026-12-10', verifiedAt: 'x' };
+  expect(lateFiling('2026-12-11', deadline)).toMatch(/after the verified/);
+  expect(lateFiling('2026-12-10', deadline)).toBeNull();
+  expect(lateFiling('', deadline)).toBeNull();
+  expect(
+    lateFiling('2026-12-11', { ...deadline, verifiedAt: null })
+  ).toBeNull();
+});

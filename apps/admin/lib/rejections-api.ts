@@ -72,6 +72,8 @@ export interface Rejection {
     by: TaskPerson | null;
     at: string | null;
     filedOn: string | null;
+    /** Filed after the verified deadline. */
+    late: boolean;
     evidenceUrl: string | null;
   } | null;
   message: {

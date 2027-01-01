@@ -32,6 +32,7 @@ import {
   todayBerlin,
   type IsoDate,
 } from '../payout-flow/deadlines';
+import { withdrawnOn } from '../objections/withdrawn';
 import { guarded } from '../staff-tasks/guarded';
 import {
   closeForSource,
@@ -248,7 +249,8 @@ export async function syncRejectionTasks(
     );
 
   const key = objectionDeadlineKey(row.id);
-  const alert = deadlineAlert(row, todayBerlin());
+  const withdrawn = (await withdrawnOn([row.id], tx)).get(row.id) ?? null;
+  const alert = deadlineAlert(row, todayBerlin(), withdrawn);
   if (alert === 'closed') {
     await closeForSource(
       tx,
@@ -333,9 +335,10 @@ export async function rebuildRejectionTasks(): Promise<number> {
     []
   );
   const today = todayBerlin();
+  const withdrawn = await withdrawnOn(rows.map((r) => r.id));
   const wanted = rows.flatMap((r) => [
     ...(r.state === 'possible' ? [[rejectionReviewKey(r.id), r.id]] : []),
-    ...(deadlineAlert(r, today) !== 'closed'
+    ...(deadlineAlert(r, today, withdrawn.get(r.id)) !== 'closed'
       ? [[objectionDeadlineKey(r.id), r.id]]
       : []),
   ]);
