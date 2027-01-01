@@ -258,9 +258,9 @@ const V0901 = {
       reason: 'Checked',
     }),
 };
-/** An office that asks for originals; the pack has crossed-out pages. */
+/** Staff decide whether the office needs originals; crossed-out pages. */
 const ORIGINALS = {
-  claim: { nationality: 'AU', currentCountry: 'AU', vsnr: '28120390S512' },
+  claim: { nationality: 'AU', currentCountry: 'IN', vsnr: '65120390S512' },
   before: async (id: string) => {
     await db
       .insert(paperOriginals)

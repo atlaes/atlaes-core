@@ -14,7 +14,7 @@ import {
   vi,
 } from 'vitest';
 import { Hono } from 'hono';
-import { eq, inArray, like, sql } from 'drizzle-orm';
+import { and, eq, inArray, like, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import * as s3 from '../../utils/s3';
@@ -58,6 +58,8 @@ import { SIGN_AGAIN_TASK } from '../identity-signature-task';
 import * as signing from '../document-signing';
 import { recordOrderSignature } from '../document-signing/store';
 import { syncReleaseTask } from '../a1002-watch';
+import { syncSignatureTask } from '../identity-signature-task';
+import { originalsOf, packFits } from './state';
 import { releaseByPerson } from '../firm-release';
 import { ClaimReviewService } from '../claim-review';
 import { LawFirmService } from '../law-firm';
@@ -262,6 +264,39 @@ const corrected = (id: string, before: string, after: string) =>
     affectedDocuments: [],
     signedDocuments: [],
   });
+
+/** AU, but another office: staff decide either way. */
+const toCheck = {
+  nationality: 'AU',
+  currentCountry: 'IN',
+  vsnr: '65120390S512',
+};
+/** "Not needed" for Oldenburg-Bremen, from when staff could record it. */
+async function recordedBefore(id: string) {
+  const claim = await claimOf(id);
+  const { facts } = (await originalsOf([claim])).get(id)!;
+  const row = {
+    needed: false,
+    source: 'staff' as const,
+    reason: 'Office asked',
+    decidedBy: manager.id,
+    decidedAt: new Date(),
+    decidedFor: facts,
+  };
+  await db
+    .insert(paperOriginals)
+    .values({ claimId: id, ...row })
+    .onConflictDoUpdate({ target: paperOriginals.claimId, set: row });
+  await db
+    .update(staffTasks)
+    .set({ status: 'done' })
+    .where(
+      and(eq(staffTasks.claimId, id), like(staffTasks.title, 'Decide whether%'))
+    );
+  await syncSignatureTask(db, id, manager.id);
+  if (!packFits(claim, false))
+    await LawFirmService.resetSubmissionPack(id, manager.id, 'Not needed');
+}
 
 async function switchOff() {
   await db.delete(opsSettings).where(eq(opsSettings.key, 'paper_originals'));
@@ -851,7 +886,7 @@ describe('a decision is for its office and details', () => {
 
   it('staff get a task when their decision lapsed', async () => {
     const id = await makeClaim();
-    await decide(id, false);
+    await recordedBefore(id);
     await openRequestTasks();
     expect(await tasksOf(id)).toHaveLength(0);
     await change(id, { nationality: 'NZ' });
@@ -1002,12 +1037,12 @@ describe('a decision is for its office and details', () => {
       (await tasksOf(id)).filter(
         (t) => t.status === 'open' && /^Decide whether/.test(t.title)
       );
-    await decide(id, false);
+    await recordedBefore(id);
     for (const nationality of ['NZ', 'AU', 'NZ']) {
       await change(id, { nationality });
       await openRequestTasks();
       expect(await open(), nationality).toHaveLength(1);
-      await decide(id, false);
+      await recordedBefore(id);
       expect(await open(), nationality).toHaveLength(0);
     }
     // The next download writes the rule's answer over the decision.
@@ -1079,8 +1114,8 @@ describe('a decision is for its office and details', () => {
     ['not needed', false],
     ['needed', true],
   ])('"%s" saved while a pack is built is not lost', async (_t, needed) => {
-    const id = await makeClaim();
-    if (needed) await decide(id, false);
+    const id = await makeClaim(toCheck);
+    await decide(id, !needed);
     const real = LawFirmService.buildPack.bind(LawFirmService);
     vi.spyOn(LawFirmService, 'buildPack').mockImplementationOnce(
       async (...args) => {
@@ -1097,7 +1132,8 @@ describe('a decision is for its office and details', () => {
   });
 
   it('a reset that failed is made up for', async () => {
-    const id = await makeClaim();
+    const id = await makeClaim(toCheck);
+    await decide(id, true);
     await download(id);
     vi.spyOn(LawFirmService, 'resetSubmissionPack').mockRejectedValueOnce(
       new Error('down')
@@ -1217,7 +1253,7 @@ describe('after a correction', () => {
     await switchOn();
     expect(await release(c.id)).toMatchObject(blocked);
     // "Not needed" by staff does not count for this office.
-    await decide(c.id, false);
+    await recordedBefore(c.id);
     expect(await release(c.id)).toMatchObject(blocked);
     // On the paper route it goes on; the posting waits for the originals.
     expect((await decide(c.id, true)).status).toBe(200);
@@ -1243,6 +1279,68 @@ describe('after a correction', () => {
     });
   });
 
+  it('"not needed" cannot be recorded for Oldenburg-Bremen, before or after the release', async () => {
+    const c = await releasedByPost();
+    const refused = await decide(c.id, false);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toMatch(/always needs the paper originals/);
+    expect(await rowOf(c.id)).toMatchObject({ needed: true });
+    await download(c.id);
+    expect((await post(c.id)).status).toBe(400);
+    // What was recorded before stays as it was.
+    const old = await makeClaim();
+    await recordedBefore(old);
+    expect((await admin(old)).body.originals).toMatchObject({
+      needed: false,
+      holdsRelease: false,
+    });
+    await download(old);
+    expect((await post(old)).status).toBe(200);
+  });
+
+  it('the release writes the paper route down: switching the flow off changes nothing', async () => {
+    const c = await signed({
+      lawFirmReleasedAt: null,
+      reviewStatus: 'pending',
+    });
+    await approve(c.id);
+    expect(await releaseByPerson(c.id, manager.id)).toMatchObject({
+      released: true,
+    });
+    expect(await rowOf(c.id)).toMatchObject({ needed: true, source: 'rule' });
+    await switchOff();
+    expect((await download(c.id)).status).toBe(200);
+    expect((await claimOf(c.id)).submissionPackManifest).toMatchObject({
+      paperOriginals: true,
+    });
+    expect((await post(c.id)).status).toBe(400);
+  });
+
+  it('a case corrected to Oldenburg-Bremen does not go back without originals', async () => {
+    await switchOff();
+    const c = await signed(elsewhere);
+    await download(c.id);
+    const staff = { id: manager.id, role: 'manager' } as never;
+    await CorrectionHoldsService.open(c.id, { reason: 'Wrong number' }, staff);
+    await change(c.id, {
+      nationality: 'AU',
+      currentCountry: 'AU',
+      vsnr: '28120390S512',
+    });
+    await expect(givenBack(c.id)).rejects.toThrow(/Oldenburg-Bremen/);
+    expect((await claimOf(c.id)).lawFirmStoppedAt).not.toBeNull();
+    expect((await admin(c.id)).body.originals.holdsRelease).toBe(true);
+    // On the paper route it goes back; the posting waits.
+    await switchOn();
+    const holdId = (await CorrectionHoldsService.state(c.id, staff)).open!.id;
+    await CorrectionHoldsService.resume(c.id, { holdId }, staff);
+    expect((await claimOf(c.id)).lawFirmStoppedAt).toBeNull();
+    expect(await rowOf(c.id)).toMatchObject({ needed: true, source: 'rule' });
+    await switchOff();
+    await download(c.id);
+    expect((await post(c.id)).status).toBe(400);
+  });
+
   it('another office, and a case the firm had before, are not held', async () => {
     await switchOff();
     const c = await signed({
@@ -1264,8 +1362,9 @@ describe('after a correction', () => {
   });
 
   /** Corrected and released while the two papers come by post. */
-  const releasedByPost = async () => {
-    const c = await signed({ lawFirmReleasedAt: null });
+  const releasedByPost = async (office: object = {}) => {
+    const c = await signed({ lawFirmReleasedAt: null, ...office });
+    if (office === toCheck) await decide(c.id, true);
     await rename(c);
     await approve(c.id);
     expect(await releaseByPerson(c.id, manager.id)).toMatchObject({
@@ -1313,7 +1412,7 @@ describe('after a correction', () => {
   it.each(['before', 'after'])(
     'the paper route ends by a decision %s the download: nothing goes out unsigned',
     async (when) => {
-      const c = await releasedByPost();
+      const c = await releasedByPost(toCheck);
       if (when === 'after') expect((await download(c.id)).status).toBe(200);
       const key = (await claimOf(c.id)).submissionPackS3Key;
       expect((await decide(c.id, false)).status).toBe(200);
@@ -1438,7 +1537,8 @@ describe('after a correction', () => {
   });
 
   it('by post, released, then no longer by post: refused like the others', async () => {
-    const c = await ordered();
+    const c = await ordered(toCheck);
+    await decide(c.id, true);
     await move(c.id, '2 Example Road');
     await approve(c.id);
     await releaseByPerson(c.id, manager.id);
@@ -1530,6 +1630,8 @@ describe('after a correction', () => {
 
   it('the daily run opens the task, also with the flow switched off', async () => {
     const c = await releasedByPost();
+    // Released before the release wrote the route down.
+    await db.delete(paperOriginals).where(eq(paperOriginals.claimId, c.id));
     await switchOff();
     expect(await signatureTasks(c.id)).toHaveLength(0);
     await openSignatureTasks();
@@ -1543,9 +1645,7 @@ describe('after a correction', () => {
   });
 
   it('decided while the pack is built: the unsigned pack is not kept', async () => {
-    const c = await releasedByPost();
-    await decide(c.id, false);
-    await decide(c.id, true);
+    const c = await releasedByPost(toCheck);
     const real = LawFirmService.buildPack.bind(LawFirmService);
     vi.spyOn(LawFirmService, 'buildPack').mockImplementationOnce(
       async (...args) => {

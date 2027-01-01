@@ -33,6 +33,7 @@ import { endStop, isStopped } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, officeOf, releaseBlockOf } from './law-firm';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { keepOriginalsWithRelease } from './paper-originals';
 import { releaseOriginalsBlock } from './paper-originals/state';
 import { enclosuresNotOnFile } from './survivor-enclosures';
 import { compactNumber } from './survivor-claim';
@@ -286,6 +287,7 @@ export async function releaseByPerson(
           })
           .where(eq(claimsTable.id, claimId));
       }
+      await keepOriginalsWithRelease(tx, row);
       const details = {
         firmId: row.lawFirmId,
         resumed,

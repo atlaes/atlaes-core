@@ -45,7 +45,7 @@ import {
   type Executor,
 } from '../staff-tasks/store';
 import { gprClaims, type LetterRow } from './filing';
-import { isBlank } from './read-facts';
+import { isBlank, isReadable } from './read-facts';
 
 export const originalKey = (letterId: string) => `letter_original:${letterId}`;
 
@@ -179,26 +179,34 @@ export async function originalBlock(
 const DISMISS_CHECK =
   'Read the original, or have a manager or a German reader named under Settings check it, and record the check on the letter. Then it can be dismissed.';
 
+/** No page has a word or number, pictures without text included. */
+const isUnread = (
+  letter: Pick<LetterRow, 'ocrText'>,
+  text: Pick<LetterTextRow, 'pages'> | null
+): boolean =>
+  text?.pages
+    ? !text.pages.some((p) => isReadable(p.text))
+    : !isReadable(letter.ocrText ?? '');
+
 /**
  * Why a letter without a case cannot be dismissed yet; null: it can. What
  * nobody could read stays in the queue, also while the rule above is off:
  * it may be somebody's decision. A letter that was read can be dismissed as
  * unrelated; under the rule it has to be understood first. Pages without
  * text need no confirmation here as long as there is text on another one.
+ * A letter from before texts were kept has no row: `recordOriginalCheck`
+ * makes one when a person read it.
  */
 export async function dismissBlock(letter: LetterRow): Promise<Block | null> {
   const text = await textOf(db, letter.id);
-  // From before texts were kept: no check can be recorded for it.
-  if (!text || text.originalOutcome === 'checked') return null;
+  if (text?.originalOutcome === 'checked') return null;
   if (!(await covered(letter))) return null;
-  const unread = text.pages
-    ? text.pages.every((p) => isBlank(p.text))
-    : !letter.ocrText?.trim();
-  if (unread)
+  if (isUnread(letter, text))
     return {
       message: `No text could be read from this letter, so nobody knows yet whose it is. ${DISMISS_CHECK}`,
       code: 'original_unchecked',
     };
+  if (!text) return null;
   const setting = await OpsSettingsService.letterTranslationIfKnown();
   if (!isCheckRequired(text, setting) || isUnderstood(text)) return null;
   return {
@@ -309,6 +317,17 @@ export async function recordOriginalCheck(
     if (!l || (l.status !== 'needs_review' && l.nextStepStatus !== 'pending'))
       return 'closed';
     const now = new Date();
+    // From before texts were kept, without a case and unread: the check gets
+    // its row here. Given up, so that no reading and no task starts for it.
+    if (!l.claimId && isUnread(l, null) && (await covered(l)))
+      await tx
+        .insert(letterTexts)
+        .values({
+          letterId,
+          translationStatus: 'failed',
+          readAttempts: MAX_READ_ATTEMPTS,
+        })
+        .onConflictDoNothing();
     const [row] = await tx
       .update(letterTexts)
       .set({

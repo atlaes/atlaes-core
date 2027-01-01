@@ -518,7 +518,7 @@ function OriginalCheck({
     open &&
     (!!l.reading?.original ||
       !!l.reading?.blankPages.length ||
-      wantsPersonToRead(review));
+      wantsPersonToRead(review, !!l.case));
   const ready = note.trim().length >= 3 && !check.isPending;
   return (
     <section

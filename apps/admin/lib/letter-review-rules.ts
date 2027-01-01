@@ -153,20 +153,23 @@ export const readAgainLater = (
   !review.pages.length;
 
 /**
- * No text at all, and no reading on its way: a person records that they read
- * the original, rule or not. Without it the letter cannot be dismissed.
+ * No text at all (a picture is none), and no reading on its way: a person
+ * records that they read the original, rule or not. Without it the letter
+ * cannot be dismissed. A letter from before translations (no status) only
+ * while it has no case.
  */
 export const wantsPersonToRead = (
-  review: Pick<LetterReview, 'translation' | 'original' | 'pages'>
+  review: Pick<LetterReview, 'translation' | 'original' | 'pages'>,
+  hasCase: boolean
 ): boolean => {
   const { status } = review.translation;
   if (review.original?.outcome === 'checked') return false;
   if (readAgainLater(review)) return true;
   return (
-    !!status &&
+    (!!status || !hasCase) &&
     status !== 'waiting' &&
     status !== 'running' &&
-    review.pages.every((p) => p.blank)
+    !review.pages.some((p) => p.readable)
   );
 };
 

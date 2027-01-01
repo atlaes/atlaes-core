@@ -270,39 +270,47 @@ describe('pages', () => {
 });
 
 describe('wantsPersonToRead: a letter without any text', () => {
-  const review = (
+  const page = {
+    text: [true, false],
+    blank: [false, true],
+    picture: [false, false],
+  };
+  const wants = (
     status: string | null,
-    pages: boolean[],
-    extra: object = {}
-  ): any => ({
-    translation: { status, error: null },
-    original: null,
-    pages: pages.map((blank) => ({ blank })),
-    ...extra,
+    pages: (keyof typeof page)[],
+    outcome?: string,
+    hasCase = false
+  ) =>
+    wantsPersonToRead(
+      {
+        translation: { status, error: null },
+        original: outcome ? { outcome } : null,
+        pages: pages.map((p) => ({
+          readable: page[p][0],
+          blank: page[p][1],
+        })),
+      } as any,
+      hasCase
+    );
+
+  it('asks for a person when nothing was read, blank pages and pictures included', () => {
+    expect(wants('failed', [])).toBe(true);
+    expect(wants('off', ['blank'])).toBe(true);
+    expect(wants('off', ['picture'])).toBe(true);
+    expect(wants('done', ['blank', 'picture'])).toBe(true);
+    expect(wants('failed', [], 'legible_copy')).toBe(true);
   });
 
-  it('asks for a person when nothing was read, blank pages included', () => {
-    for (const [status, pages] of [
-      ['failed', []],
-      ['off', [true]],
-      ['done', [true, true]],
-    ] as const)
-      expect(wantsPersonToRead(review(status, [...pages])), status).toBe(true);
-    expect(
-      wantsPersonToRead(
-        review('failed', [], { original: { outcome: 'legible_copy' } })
-      )
-    ).toBe(true);
+  it('also for a letter from before translations, while it has no case', () => {
+    expect(wants(null, [])).toBe(true);
+    expect(wants(null, ['picture'])).toBe(true);
+    expect(wants(null, ['text'])).toBe(false);
+    expect(wants(null, [], undefined, true)).toBe(false);
   });
 
   it('not when text was read, while it is read, or once it was checked', () => {
-    expect(wantsPersonToRead(review('off', [false, true]))).toBe(false);
-    expect(wantsPersonToRead(review('waiting', []))).toBe(false);
-    expect(wantsPersonToRead(review(null, []))).toBe(false);
-    expect(
-      wantsPersonToRead(
-        review('failed', [], { original: { outcome: 'checked' } })
-      )
-    ).toBe(false);
+    expect(wants('off', ['text', 'blank'])).toBe(false);
+    expect(wants('waiting', [])).toBe(false);
+    expect(wants('failed', [], 'checked')).toBe(false);
   });
 });

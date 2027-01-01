@@ -85,6 +85,7 @@ import {
   originalsOf,
   packFits,
   packStillFits,
+  releaseOriginalsBlock,
   type ClaimRow,
   type OriginalsFlow,
   type OriginalsView,
@@ -228,6 +229,19 @@ export async function keepOriginalsWithPack(
       'Invalid download: the paper originals of this case changed at the same moment; reload the case and try again'
     );
   if (needed) await ensureRow(tx, claim.id, view!);
+}
+
+/**
+ * With the release, in its transaction: the rule's "needed" is written down,
+ * so that switching the flow off before the firm downloads cannot bring the
+ * pages signed online back.
+ */
+export async function keepOriginalsWithRelease(
+  tx: any,
+  claim: ClaimRow
+): Promise<void> {
+  const view = (await originalsOf([claim], tx)).get(claim.id);
+  if (view?.needed) await ensureRow(tx, claim.id, view);
 }
 
 export const PACK_CHANGED = 'The need for paper originals changed';
@@ -564,6 +578,8 @@ export interface OriginalsAdminState {
   need: OriginalsNeed;
   office: string | null;
   needed: boolean;
+  /** The release, or resuming a stopped case, is refused for want of them. */
+  holdsRelease: boolean;
   /** Null: the rule decides, nobody else did. */
   decision: {
     source: 'rule' | 'staff';
@@ -627,6 +643,7 @@ export async function originalsAdminState(
     need: view.need,
     office: view.office,
     needed: view.needed,
+    holdsRelease: !!(await releaseOriginalsBlock(claim)),
     decision: row && {
       source: row.source,
       needed: row.needed,
@@ -673,6 +690,10 @@ export async function decideOriginals(
     if (!view)
       throw new PaperOriginalsError(
         'Paper originals are only for DRV refunds through the law firm'
+      );
+    if (!input.needed && view.need === 'required')
+      throw new PaperOriginalsError(
+        'DRV Oldenburg-Bremen always needs the paper originals, so “not needed” cannot be recorded. If another office is responsible, correct the insurance number, the nationality or the country of residence.'
       );
     const decision = {
       needed: input.needed,
