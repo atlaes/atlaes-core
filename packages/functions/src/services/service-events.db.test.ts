@@ -34,12 +34,17 @@ async function newUser(): Promise<string> {
   return u.id;
 }
 
-const eventsOf = (userId: string): Promise<any[]> =>
+const allEventsOf = (userId: string): Promise<any[]> =>
   db
     .select()
     .from(serviceEvents)
     .where(eq(serviceEvents.userId, userId))
     .orderBy(asc(serviceEvents.createdAt));
+/** Opportunities apart: an order writes one in the same moment. */
+const eventsOf = async (userId: string) =>
+  (await allEventsOf(userId)).filter((e) => e.event !== 'service_opportunity');
+const opportunitiesOf = async (userId: string) =>
+  (await allEventsOf(userId)).filter((e) => e.event === 'service_opportunity');
 
 // A GPR claim is only ordered with the Service Terms (services/orders.ts).
 const TERMS = { version: 'test', ip: null };
@@ -283,6 +288,74 @@ describe('events of a claim', () => {
     expect(await eventsOf(userId)).toMatchObject([
       { event: 'service_requested', claimId: null },
     ]);
+  });
+});
+
+describe('the opportunity of another pension', () => {
+  const draft = (userId: string, caseType = 'drv_refund') =>
+    service.createClaim(userId, undefined, caseType);
+
+  it('is written with the order of a refund, once, offered or not', async () => {
+    stubSubmission();
+    const userId = await newUser();
+    const claim = await draft(userId);
+    expect(await opportunitiesOf(userId)).toEqual([]);
+    await service.submitClaim(claim.id, userId, TERMS);
+    await service.submitClaim(claim.id, userId, TERMS);
+    const rows = await opportunitiesOf(userId);
+    expect(rows).toHaveLength(1);
+    const [order] = await db
+      .select({ at: claimsTable.submittedAt })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claim.id));
+    expect(rows[0]).toMatchObject({
+      service: 'company_pension',
+      claimId: null,
+      originService: 'gpr',
+      originClaimId: claim.id,
+      occurredAt: order.at,
+      // The key of the offer.
+      dedupeKey: `service_opportunity:other_refunds:${claim.id}`,
+    });
+  });
+
+  it('is not one for the claim of a late spouse or of another service', async () => {
+    stubSubmission();
+    const userId = await newUser();
+    const spouse = await draft(userId);
+    await db
+      .update(claimsTable)
+      .set({ claimType: 'surviving_spouse' })
+      .where(eq(claimsTable.id, spouse.id));
+    await service.submitClaim(spouse.id, userId, TERMS);
+    const other = await newUser();
+    const pension = await draft(other, 'vbl_refund');
+    await service.submitClaim(pension.id, other, TERMS);
+    for (const id of [userId, other]) {
+      expect((await eventsOf(id)).map((e) => e.event)).toContain(
+        'service_agreed'
+      );
+      expect(await opportunitiesOf(id)).toEqual([]);
+    }
+  });
+
+  it('is not one for a client whose company pension we already handle', async () => {
+    stubSubmission();
+    const userId = await newUser();
+    const pension = await draft(userId, 'vbl_refund');
+    const first = await draft(userId);
+    await service.submitClaim(first.id, userId, TERMS);
+    // A draft alone is no order yet.
+    expect(await opportunitiesOf(userId)).toHaveLength(1);
+    await db
+      .update(claimsTable)
+      .set({ status: 'submitted' })
+      .where(eq(claimsTable.id, pension.id));
+    const second = await draft(userId);
+    await service.submitClaim(second.id, userId, TERMS);
+    expect((await opportunitiesOf(userId)).map((r) => r.originClaimId)).toEqual(
+      [first.id]
+    );
   });
 });
 
