@@ -1107,7 +1107,8 @@ export class ClaimReviewService {
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
     await uploadFile(s3Key, buffer, file.type);
-    const { discardPack, tellOpsOfDiscard } = await import('./pack-discard');
+    const { discardPack, packTaken, tellOpsOfDiscard } =
+      await import('./pack-discard');
     const { documentId, pack } = await db.transaction(async (tx: any) => {
       const pack = await discardPack(
         tx,
@@ -1154,7 +1155,7 @@ export class ClaimReviewService {
         actorId: adminUserId,
         reason: `${roleLabel(role)} replaced by ATLAES`,
       });
-      if (pack.kind !== 'none' && resolveCaseType(row) === 'drv_refund')
+      if (packTaken(pack) && resolveCaseType(row) === 'drv_refund')
         await syncSignatureTask(tx, claimId, adminUserId);
       return { documentId: doc.id as string, pack };
     });
@@ -1185,14 +1186,15 @@ export class ClaimReviewService {
     await tellOpsOfDiscard(pack);
     return {
       documentId,
-      packReset: pack.kind !== 'none',
+      packReset: packTaken(pack),
       held: pack.kind === 'held',
     };
   }
 
   /**
    * Ops discard the firm's pack by hand (it is rebuilt on download). One the
-   * firm has already: the case is held until its answer is recorded.
+   * firm has already: the case is held until its answer is recorded. Refused
+   * for a pack that stays on file (pack-discard.ts).
    */
   static async resetPack(
     claimId: string,
@@ -1201,11 +1203,17 @@ export class ClaimReviewService {
   ): Promise<{ reset: boolean; held: boolean }> {
     const row = await this.row(claimId);
     const { LawFirmService } = await import('./law-firm');
-    const result = await LawFirmService.resetSubmissionPack(
+    const { kept, ...result } = await LawFirmService.resetSubmissionPack(
       claimId,
       adminUserId,
       reason.trim() || 'reset by ATLAES'
     );
+    if (kept)
+      throw new Error(
+        kept === 'posted'
+          ? 'Invalid change: the application was already posted, so its pack stays on file'
+          : 'Invalid change: the case has ended and the law firm has the pack, so the pack stays on file'
+      );
     if (result.reset) {
       await db.insert(claimWorkflowStates).values({
         claimId,

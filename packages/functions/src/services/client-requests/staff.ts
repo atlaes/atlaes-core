@@ -697,7 +697,8 @@ export class StaffRequests {
           'filed'
         );
     }
-    const { discardPack, tellOpsOfDiscard } = await import('../pack-discard');
+    const { discardPack, packTaken, tellOpsOfDiscard } =
+      await import('../pack-discard');
     const { replaced, pack } = await db.transaction(async (tx: any) => {
       let pack: DiscardedPack = { kind: 'none' };
       const r = await acceptRequest(
@@ -749,7 +750,7 @@ export class StaffRequests {
             actorId: actor.id,
             reason: 'A file of a request was accepted',
           });
-          if (pack.kind !== 'none' && resolveCaseType(claim) === 'drv_refund')
+          if (packTaken(pack) && resolveCaseType(claim) === 'drv_refund')
             await syncSignatureTask(tx, claim.id, actor.id);
         }
       }
@@ -781,7 +782,8 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<void> {
     const claim = await claimOf((await requestOf(id)).claimId);
-    const { discardPack, tellOpsOfDiscard } = await import('../pack-discard');
+    const { discardPack, packTaken, tellOpsOfDiscard } =
+      await import('../pack-discard');
     const { wasCurrent, pack } = await db.transaction(async (tx: any) => {
       let pack: DiscardedPack = { kind: 'none' };
       const r = await lockRequest(tx, id);
@@ -845,7 +847,7 @@ export class StaffRequests {
           actorId: actor.id,
           reason: input.reason,
         });
-        if (pack.kind !== 'none' && resolveCaseType(claim) === 'drv_refund')
+        if (packTaken(pack) && resolveCaseType(claim) === 'drv_refund')
           await syncSignatureTask(tx, r.claimId, actor.id);
       }
       await tx

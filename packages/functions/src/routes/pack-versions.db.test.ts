@@ -345,8 +345,8 @@ describe('versions', () => {
     expect(stale.body.error).toMatch(/download the submission package before/);
     expect((await claimOf(id)).lawFirmSubmittedAt).toBeNull();
 
-    // Version 2 is of today, so it was not posted before.
-    expect((await post(id, 2, todayBerlin())).status).toBe(200);
+    // Only the Aktenzeichen differs: a date before version 2 is possible.
+    expect((await post(id, 2)).status).toBe(200);
     const rows = await rowsOf(id);
     expect(
       rows.map((r) => [r.version, r.lawFirmRef, r.supersededReason])

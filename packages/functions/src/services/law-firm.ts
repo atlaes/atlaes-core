@@ -17,6 +17,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   ne,
   or,
   sql,
@@ -143,6 +144,7 @@ import {
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
 import { payoutDecisions } from '../drizzle/schema/payout';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
@@ -178,8 +180,10 @@ import { syncSignatureTask } from './identity-signature-task';
 import {
   PACK_RESET_FIELDS,
   discardPack,
+  packTaken,
   tellOpsOfDiscard,
 } from './pack-discard';
+import { closeForSource } from './staff-tasks/store';
 import { addFirmTask } from './firm-task';
 import {
   PACK_CHANGED,
@@ -559,6 +563,29 @@ async function askAboutEarlyPosting(
         error: error instanceof Error ? error.message : String(error),
       })
     );
+}
+
+/** The refused date was a typing error: the firm now gave a possible one. */
+async function closeEarlyPosting(
+  tx: any,
+  claimId: string,
+  date: string
+): Promise<void> {
+  const open: { key: string }[] = await tx
+    .select({ key: staffTasks.dedupeKey })
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.claimId, claimId),
+        eq(staffTasks.status, 'open'),
+        like(staffTasks.dedupeKey, `posting_before_release:${claimId}:%`)
+      )
+    );
+  await closeForSource(
+    tx,
+    { dedupeKeys: open.map((t) => t.key) },
+    { actorId: null, reason: `The firm recorded ${date} as the posting date` }
+  );
 }
 
 /** Release gate input (claim-review-rules) from a claim row or Claim. */
@@ -2094,7 +2121,7 @@ export class LawFirmService {
       const outdated = await this.outdatedStop(claim);
       if (outdated) throw new Error(`Invalid download: ${outdated}`);
       if (await packStillFits(claim)) return claim.submissionPackS3Key;
-      const { held } = await this.resetSubmissionPack(
+      const { held, kept } = await this.resetSubmissionPack(
         claim.id,
         null,
         PACK_CHANGED
@@ -2102,6 +2129,11 @@ export class LawFirmService {
       if (held)
         throw new Error(
           `Invalid download: ${FIRM_BLOCK_TEXT} ATLAES has put this case on hold.`
+        );
+      // Posted or ended since the questions above.
+      if (kept)
+        throw new Error(
+          'Invalid download: the case changed at the same moment; reload it and try again'
         );
     }
     this.refuseNewPackIfPosted(claim);
@@ -3149,21 +3181,26 @@ export class LawFirmService {
   /**
    * Discards the firm's frozen pack, so the next download builds it again.
    * Refused once the firm saved its submission date. A downloaded GPR pack:
-   * the case is held instead (pack-discard.ts).
+   * the case is held instead. `kept`: it was posted, or the case has ended
+   * and the firm has it (pack-discard.ts).
    */
   static async resetSubmissionPack(
     claimId: string,
     actorId: string | null,
     reason: string
-  ): Promise<{ reset: boolean; held: boolean }> {
+  ): Promise<{ reset: boolean; held: boolean; kept?: 'posted' | 'ended' }> {
     const pack = await db.transaction(async (tx: any) => {
       const pack = await discardPack(tx, claimId, reason, actorId);
-      if (pack.kind !== 'none' && resolveCaseType(pack.claim) === 'drv_refund')
+      if (packTaken(pack) && resolveCaseType(pack.claim) === 'drv_refund')
         await syncSignatureTask(tx, claimId, actorId);
       return pack;
     });
     await tellOpsOfDiscard(pack);
-    return { reset: pack.kind !== 'none', held: pack.kind === 'held' };
+    return {
+      reset: packTaken(pack),
+      held: pack.kind === 'held',
+      ...(pack.kind === 'kept' ? { kept: pack.why } : {}),
+    };
   }
 
   /**
@@ -3555,14 +3592,14 @@ export class LawFirmService {
               packVersion: correction?.postedVersion ?? input.packVersion,
             })
           : null;
+      let releasedAt: Date | null = null;
       if (
         input.event === 'submitted' &&
         resolveCaseType(claim) === 'drv_refund'
-      )
-        refusePostingBefore(
-          input.date!,
-          await packReleasedAt(tx, claim, posted)
-        );
+      ) {
+        releasedAt = await packReleasedAt(tx, claim, posted);
+        refusePostingBefore(input.date!, releasedAt);
+      }
       const updated = await tx
         .update(claimsTable)
         .set(patch)
@@ -3588,6 +3625,9 @@ export class LawFirmService {
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
       if (posted) await this.keepPosted(tx, claimId, posted);
+      // On the day of the release it may stand in for an earlier date.
+      if (releasedAt && input.date! > todayBerlin(releasedAt))
+        await closeEarlyPosting(tx, claimId, input.date!);
       if (input.event === 'submitted' && stopped)
         await postedWhileStopped(
           tx,

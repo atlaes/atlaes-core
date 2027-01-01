@@ -3,14 +3,18 @@
  * something in it changed. If the firm has downloaded a pack of a GPR case,
  * the case is held first, so that the old copy is not posted: the portal
  * shows the stop, staff ask the firm, and the case needs a new approval
- * (correction-holds.ts). Otherwise the next download builds it again.
+ * (correction-holds.ts). Otherwise the next download builds it again. A pack
+ * that was posted, or that the firm has of an ended case, stays on file.
  *
  * Every caller is listed in routes/firm-pack-replaced.db.test.ts.
  */
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { auditLogs } from '../drizzle/schema/shared';
 import { claimsTable } from '../drizzle/schema/claims';
+import { endedState, type EndedState } from './claim-ended';
+import { firmHasCopies } from './correction-hold-state';
+import { isPosted } from './document-signing/pack-current';
 import { PackVersionsService } from './pack-versions';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -25,10 +29,33 @@ export const PACK_RESET_FIELDS = {
   lawFirmOverdueWarnedAt: null,
 } as const;
 
-/** The claim as it was before. `none`: there was no pack to discard. */
+/** `claim` is as it was before. */
+type TakenPack = { kind: 'held' | 'reset'; claim: ClaimRow };
+/**
+ * `none`: there was no pack to discard. `kept`: what was posted stays on
+ * file, and so does the pack the firm has of an ended case: it may have
+ * posted it and records the date later.
+ */
 export type DiscardedPack =
-  | { kind: 'held' | 'reset'; claim: ClaimRow }
-  | { kind: 'none' };
+  | TakenPack
+  | { kind: 'none' }
+  | { kind: 'kept'; why: 'posted' | 'ended' };
+
+/** The firm has no current pack any more. */
+export const packTaken = (pack: DiscardedPack): pack is TakenPack =>
+  pack.kind === 'held' || pack.kind === 'reset';
+
+async function whyKept(
+  tx: any,
+  claim: ClaimRow
+): Promise<'posted' | 'ended' | null> {
+  if (await isPosted(claim, tx)) return 'posted';
+  const [row]: { ended: EndedState | null }[] = await tx
+    .select({ ended: sql<EndedState | null>`${endedState}` })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claim.id));
+  return row?.ended && (await firmHasCopies(claim.id, tx)) ? 'ended' : null;
+}
 
 /**
  * In the transaction of the change itself, before it: the claim is locked,
@@ -54,6 +81,9 @@ export async function discardPack(
     throw new Error(
       'Invalid change: the firm already sent this case to the provider'
     );
+  const why = await whyKept(tx, claim);
+  if (why)
+    return claim.submissionPackS3Key ? { kind: 'kept', why } : { kind: 'none' };
   if (await CorrectionHoldsService.holdForNewPack(tx, claimId, reason, actorId))
     return { kind: 'held', claim };
   if (!claim.submissionPackS3Key) return { kind: 'none' };
@@ -79,7 +109,7 @@ export async function discardPack(
 
 /** Internal e-mail, never to the firm; never throws. After the commit. */
 export async function tellOpsOfDiscard(pack: DiscardedPack): Promise<void> {
-  if (pack.kind === 'none') return;
+  if (!packTaken(pack)) return;
   const { claim, kind } = pack;
   if (!claim.lawFirmReleasedAt || !claim.lawFirmId) return;
   const { LawFirmService } = await import('./law-firm');

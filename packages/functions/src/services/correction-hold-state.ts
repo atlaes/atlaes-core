@@ -14,6 +14,8 @@ import {
   isNull,
   lt,
   lte,
+  ne,
+  or,
 } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { whenTableExists } from '../utils/missing-table';
@@ -130,7 +132,8 @@ export async function firmHasCopies(
  * Since when the firm could post this version: the latest of the release of
  * the case, the end of a hold and the day the version before was replaced,
  * as far as they are not after its download (a case released again keeps an
- * older one).
+ * older one). Not the day the firm corrected its own Aktenzeichen: nothing
+ * else in the pack changed, so a posting of the version before is a true one.
  */
 export async function packReleasedAt(
   tx: any,
@@ -145,7 +148,11 @@ export async function packReleasedAt(
     .where(
       and(
         eq(submissionPackVersions.claimId, claim.id),
-        lt(submissionPackVersions.version, version.version)
+        lt(submissionPackVersions.version, version.version),
+        or(
+          isNull(submissionPackVersions.supersededReason),
+          ne(submissionPackVersions.supersededReason, 'reference_changed')
+        )
       )
     )
     .orderBy(desc(submissionPackVersions.version))

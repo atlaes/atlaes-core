@@ -378,7 +378,8 @@ async function takeBack(
   if (locked) throw new ManualApplicationError(locked, 409);
   if (routeOf(claim) === 'direct') return db.transaction(write);
   // Loaded on use: that file imports this folder.
-  const { discardPack, tellOpsOfDiscard } = await import('../pack-discard');
+  const { discardPack, packTaken, tellOpsOfDiscard } =
+    await import('../pack-discard');
   const pack = await db.transaction(async (tx: any) => {
     const pack = await discardPack(
       tx,
@@ -387,7 +388,7 @@ async function takeBack(
       actorId
     );
     await write(tx);
-    if (pack.kind !== 'none') await syncSignatureTask(tx, claimId, actorId);
+    if (packTaken(pack)) await syncSignatureTask(tx, claimId, actorId);
     return pack;
   });
   await tellOpsOfDiscard(pack);

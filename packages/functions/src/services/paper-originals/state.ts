@@ -32,6 +32,7 @@ import {
   type PaperOriginalGuide,
   type PaperOriginalsRow,
 } from '../../drizzle/schema/paper-originals';
+import { isPosted } from '../document-signing/pack-current';
 import { resolveCarrierForPack } from '../drv-pack/resolve-carrier';
 import { vsnrPrefix } from '../drv-pack/register';
 import { signedPapers } from '../identity-correction-rules';
@@ -428,15 +429,21 @@ export async function refusePostingWithoutOriginals(
   const view = (await originalsOf([claim], exec)).get(claimId);
   const needed = view?.needed ?? false;
   if (needed && view!.state !== 'received') throw new Error(ORIGINALS_MISSING);
-  if (!packFits(claim, needed)) throw new Error(PACK_OUT_OF_DATE);
+  if (!packFits(claim, needed) && !(await isPosted(claim, exec)))
+    throw new Error(PACK_OUT_OF_DATE);
 }
 
-/** False: the pack on file was built for the other kind of pages. */
+/**
+ * False: the pack on file was built for the other kind of pages. What was
+ * posted stays as it is, also when staff recorded the posting.
+ */
 export async function packStillFits(
   claim: ClaimRow,
   exec: any = db
 ): Promise<boolean> {
   if (claim.lawFirmSubmittedAt || !claim.submissionPackS3Key) return true;
   const view = (await originalsOf([claim], exec)).get(claim.id);
-  return packFits(claim, view?.needed ?? false);
+  return (
+    packFits(claim, view?.needed ?? false) || (await isPosted(claim, exec))
+  );
 }
