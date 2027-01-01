@@ -210,7 +210,8 @@ const samePages = (a: LetterTextPage[] | null, b: LetterTextPage[]) =>
 /**
  * The letter was read (`pages`) or could not be (null). Only for a letter
  * that expects a text; a failed second reading keeps the first text, and
- * the same text again starts nothing again.
+ * the same text again starts nothing again. Not read: the sweep tries again
+ * (./reading-sweep.ts) until MAX_READ_ATTEMPTS, then it is for a person.
  */
 export function storeText(
   exec: Executor,
@@ -226,11 +227,16 @@ export function storeText(
     if (!row) return;
     const now = new Date();
     if (!pages) {
-      if (!row.pages)
+      if (row.pages) return;
+      // The firm's bulk upload reads before there is a row to count on.
+      const readAttempts = Math.max(row.readAttempts, 1);
+      if (row.translationStatus !== 'failed')
         await tx
           .update(letterTexts)
           .set({
-            translationStatus: 'failed',
+            readAttempts,
+            translationStatus:
+              readAttempts >= MAX_READ_ATTEMPTS ? 'failed' : 'waiting',
             translationError: NOT_READ,
             updatedAt: now,
           })

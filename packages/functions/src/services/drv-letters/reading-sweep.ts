@@ -30,6 +30,7 @@ import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { letterTexts } from '../../drizzle/schema/letter-texts';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { readLetter } from './intake';
+import { missedLetters, takeInMissed } from './transfer';
 import { OpsSettingsService } from '../ops-settings';
 import {
   isRuleActive,
@@ -56,6 +57,8 @@ const claimOfLetter = sql`coalesce(${lawFirmLetters.claimId}, ${lawFirmLetters.k
 const gprOrUnassigned = sql`(${claimsTable.id} is null or ${claimsTable.caseType} = 'drv_refund' or (${claimsTable.caseType} is null and ${claimsTable.pensionType} is distinct from 'private' and ${claimsTable.applicationId} is not null))`;
 
 export interface SweepResult {
+  /** Uploads that had not got into the queue. */
+  takenIn: number;
   /** Letters read (again). */
   read: number;
   translated: number;
@@ -67,7 +70,13 @@ export interface SweepResult {
 export async function sweepLetterReading(
   now = new Date()
 ): Promise<SweepResult> {
-  const result: SweepResult = { read: 0, translated: 0, tasks: 0, failed: 0 };
+  const result: SweepResult = {
+    takenIn: 0,
+    read: 0,
+    translated: 0,
+    tasks: 0,
+    failed: 0,
+  };
   const before = new Date(now.getTime() - STUCK_AFTER_MS);
   const each = async (
     ids: { id: string }[],
@@ -86,7 +95,27 @@ export async function sweepLetterReading(
       }
   };
 
-  // Stored, and never read to the end: a limited number of tries.
+  // Uploaded, and a fault kept it out of the queue: nobody would see it.
+  const missed = new Map(
+    (
+      await missedLetters(now).catch((error) => {
+        // The letters in the queue are still worked on.
+        result.failed += 1;
+        logger.error('Uploads outside the queue not found', toErrorMeta(error));
+        return [];
+      })
+    )
+      .slice(0, PER_RUN)
+      .map((l) => [l.source!.id, l] as const)
+  );
+  await each(
+    [...missed.keys()].map((id) => ({ id })),
+    'takenIn',
+    (id) => takeInMissed(missed.get(id)!)
+  );
+
+  // Stored, and not read yet or not readable so far: a limited number of
+  // tries.
   await each(
     await db
       .select({ id: letterTexts.letterId })

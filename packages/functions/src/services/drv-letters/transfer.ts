@@ -6,9 +6,23 @@
  *
  * What the firm uploaded on a case before there was a queue was worked on
  * the case. It stays there: only entries from the start of the queue on.
+ *
+ * What came in since the queue started and did not get in by a fault needs
+ * no manager: the sweep (./reading-sweep.ts) takes it in by itself.
  */
 
-import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gte,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  sql,
+  type AnyColumn,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { claimCorrespondence, claimsTable } from '../../drizzle/schema/claims';
@@ -34,7 +48,22 @@ const sinceQueueStart = sql`${claimCorrespondence.createdAt} >= (
   where action = 'drv_letter_queue_started'
 )`;
 
-async function waiting(): Promise<LetterIntake[]> {
+/** The exact start: what came in before it stays for a manager. */
+const since = (column: AnyColumn, window?: { from: Date; to: Date }) =>
+  window &&
+  and(
+    gte(column, window.from),
+    lt(column, window.to),
+    sql`${column} >= (
+      select min(created_at) from shared.audit_logs
+      where action = 'drv_letter_queue_started'
+    )`
+  );
+
+async function waiting(window?: {
+  from: Date;
+  to: Date;
+}): Promise<LetterIntake[]> {
   const file = {
     documentId: documents.id,
     name: documents.fileName,
@@ -52,6 +81,7 @@ async function waiting(): Promise<LetterIntake[]> {
       .where(
         and(
           isNull(clientLetters.reviewedAt),
+          since(clientLetters.createdAt, window),
           noLetter('client_letter', clientLetters.id)
         )
       )
@@ -64,6 +94,7 @@ async function waiting(): Promise<LetterIntake[]> {
       .where(
         and(
           decisionWaiting(),
+          since(payoutDecisions.createdAt, window),
           ne(claimsTable.status, 'draft'),
           noLetter('payout_decision', payoutDecisions.id)
         )
@@ -79,6 +110,7 @@ async function waiting(): Promise<LetterIntake[]> {
           eq(claimCorrespondence.source, 'portal_upload'),
           isNotNull(claimCorrespondence.lawFirmId),
           sinceQueueStart,
+          since(claimCorrespondence.createdAt, window),
           noLetter('claim_correspondence', claimCorrespondence.id)
         )
       )
@@ -130,6 +162,26 @@ async function waiting(): Promise<LetterIntake[]> {
   ];
   const gpr = await gprClaims(all.map((l) => l.claimId));
   return all.filter((l) => gpr.has(l.claimId));
+}
+
+/** Longer than an upload takes to put its letter into the queue. */
+const MISSED_AFTER_MS = 15 * 60_000;
+/** After that it is left to a manager ("Add the next letters"). */
+const MISSED_UNTIL_MS = 48 * 3600_000;
+
+/** Uploads of the last two days that should be in the queue and are not. */
+export const missedLetters = (now: Date): Promise<LetterIntake[]> =>
+  waiting({
+    from: new Date(now.getTime() - MISSED_UNTIL_MS),
+    to: new Date(now.getTime() - MISSED_AFTER_MS),
+  }).then((all) => all.map((l) => ({ ...l, missed: true })));
+
+/** Puts one of them in; false: it got in meanwhile. */
+export async function takeInMissed(letter: LetterIntake): Promise<boolean> {
+  const id = await takeIn(letter);
+  if (!id) return false;
+  await readLetter(id);
+  return true;
 }
 
 export const lettersToTransfer = async () => (await waiting()).length;

@@ -19,7 +19,11 @@
 
 import { publishedOn } from '../drv-letters/decision-copies';
 import { originalBlock } from '../drv-letters/original-check';
-import { letterBadges, type LetterBadge } from '../drv-letters/facts';
+import {
+  confirmedLetterDate,
+  letterBadges,
+  type LetterBadge,
+} from '../drv-letters/facts';
 import {
   expectText,
   startTranslation,
@@ -70,6 +74,8 @@ import {
 } from '../law-firm';
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
+import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
+import { earlierContact, LETTER_OF_CONTACT } from './notify-once';
 import { clientLetters } from '../../drizzle/schema/client-updates';
 import { InternalReviewsService } from '../staff-tasks/internal-reviews';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -100,6 +106,8 @@ export { deps };
 export { LETTER_TYPE_LABELS, MATCH_REASON_LABELS } from './extract';
 
 const FILE_URL_TTL_SECONDS = 300;
+/** "We answer from the file": our answer, in days from today. */
+const ANSWER_FROM_FILE_DAYS = 7;
 
 export interface Actor {
   id: string;
@@ -1008,10 +1016,24 @@ export class LawFirmLettersService {
     }
     const notify = async () => {
       if (input.action !== 'notify_client') return;
+      // The last try wrote the draft, and the letter was not closed.
+      const before = await earlierContact(letterId, claimId);
+      if (before) {
+        if (!before.sameAs(input))
+          throw new LetterError(
+            `Invalid: this request was prepared already, only the letter was not closed. Press again with the same entries (${before.entries}). Change the text in the draft on the claim.`,
+            409,
+            'already_prepared'
+          );
+        result = before.result;
+        return;
+      }
       const contact = await ClientUpdatesService.logContact(
         claimId,
         {
-          contactDate: letter.extracted?.letterDate ?? dayOf(new Date()),
+          // Never the date as read: nobody confirmed it.
+          contactDate:
+            (await confirmedLetterDate(letterId)) ?? receivedOn(letter),
           channel: 'written',
           type: 'info_request',
           outcome: `DRV letter received ${
@@ -1026,8 +1048,14 @@ export class LawFirmLettersService {
           infoRequestSource: input.infoRequestSource,
           customerAction: input.customerAction,
           customerActionDue: input.customerActionDue ?? null,
-          // The date to answer by, as confirmed by staff, else as read.
+          // The date to answer by, as confirmed by staff, else as read. The
+          // form says which of the two it is.
           details: {
+            [LETTER_OF_CONTACT]: letterId,
+            // Our own answer: a letter may be worked on long after its date.
+            ...(input.infoRequestSource === 'file'
+              ? { actionDate: addDaysIso(todayBerlin(), ANSWER_FROM_FILE_DAYS) }
+              : {}),
             officeDeadline:
               (await letterBadges([letter])).get(letter.id)?.deadline ?? null,
           },
