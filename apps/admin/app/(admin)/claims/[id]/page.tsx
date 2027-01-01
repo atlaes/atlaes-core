@@ -34,6 +34,7 @@ import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurcharg
 import { PayoutCustomerPanel } from '@/components/payout-customers/PayoutCustomerPanel';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
+import { stoppedInPortal } from '@/lib/correction-hold-rules';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
 import { ManualApplicationCard } from '@/components/ManualApplicationCard';
 import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
@@ -379,7 +380,7 @@ export default function ClaimDetailPage() {
           review_file_from_set: meta.fileFrom ? `Earliest filing date set to ${formatDate(meta.fileFrom)}` : 'Earliest filing date removed',
           review_document_replaced: `Document replaced${meta.fileName ? `: ${meta.fileName}` : ''}`,
           review_file_from_confirm_sent: '“Anything changed?” e-mail sent before the filing date',
-          review_file_from_confirm_missed: `Client not told the filing date${meta.fileFrom ? ` ${formatDate(meta.fileFrom)}` : ''}: the claim was on hold until the day before`,
+          review_file_from_confirm_missed: `Client not told the filing date${meta.fileFrom ? ` ${formatDate(meta.fileFrom)}` : ''}: the claim was on hold or not ready until the day before`,
           firm_pack_reset: 'Firm pack discarded (rebuilt on the next download)',
         } as Record<string, string>)[meta.action] ?? meta.action.replace(/_/g, ' ');
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title, body: meta.note ?? null, actor: entry.triggeredBy };
@@ -445,7 +446,7 @@ export default function ClaimDetailPage() {
             ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
             : 'no, the claim ended before it was filed'
           : claim.lawFirmStoppedAt
-            ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
+            ? stoppedInPortal(!!claim.lawFirmDownloadedAt)
             : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
   // GPR: “Release to the law firm” is in the ATLAES check below.

@@ -24,6 +24,7 @@ import {
   requestsAs,
   type TestClaim,
 } from '../../test/gpr-order';
+import { dateA1002 } from '../../test/review-checks';
 import * as mail from '../email';
 import * as rawMail from '../payout-emails/send';
 import { ClaimReviewService } from '../claim-review';
@@ -362,6 +363,11 @@ it('the two-month mail is only for claims without the waiting step', async () =>
     .mockResolvedValue(true as never);
   const cases = [await g.readyToOrder(), await g.readyToOrder()];
   for (const c of cases) {
+    // All that the release asks for: else this mail waits.
+    await db
+      .update(claimsTable)
+      .set({ vsnr: '65120390S512', currentPostalCode: '411001' })
+      .where(eq(claimsTable.id, c.claimId));
     await g.order(c);
     const [doc] = await db
       .select()
@@ -380,6 +386,7 @@ it('the two-month mail is only for claims without the waiting step', async () =>
         submittedAt: new Date(Date.now() - 60 * 86_400_000),
       })
       .where(eq(claimsTable.id, c.claimId));
+    await dateA1002(c.claimId, new Date());
   }
   await db
     .delete(identityWindows)

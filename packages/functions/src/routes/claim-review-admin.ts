@@ -11,7 +11,9 @@
  *   PUT  /claims/:id/a1002-date          GPR: { certifiedOn: YYYY-MM-DD |
  *                                        null, seen }
  *   POST /claims/:id/approve             { checklist? } → refused while a
- *                                        point is open. GPR then waits for
+ *                                        point is open and, for GPR, while a
+ *                                        correction is with the client. GPR
+ *                                        then waits for
  *                                        POST /api/admin/claims/:id/law-firm/
  *                                        release; others are released now or
  *                                        on the filing date
@@ -19,10 +21,13 @@
  *                                        accepts?, dueDate? }, or several:
  *                                        { items: [...], dueDate? }
  *                                        → client e-mail + account task; a
- *                                        released case is taken back
+ *                                        released case is taken back (GPR:
+ *                                        held in the firm's portal)
  *   POST /claims/:id/close-correction    close the client tasks (sorted
  *                                        another way); back to "to check"
- *   PUT  /claims/:id/file-from           { fileFrom: YYYY-MM-DD | null }
+ *   PUT  /claims/:id/file-from           { fileFrom: YYYY-MM-DD | null }; 403
+ *                                        for a date a manager decided, without
+ *                                        `claims.decide`
  *   GET  /claims/:id/preview-pack        the firm's pack, stamped PREVIEW,
  *                                        built on demand (application/pdf)
  *   POST /claims/:id/documents/replace   multipart: file, role — replaces a
@@ -37,12 +42,15 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import { staffRoleOf } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { logger, toErrorMeta } from '../utils/logger';
+import { can } from '../utils/staff-roles';
 import { ClaimReviewService } from '../services/claim-review';
 import { recheckA1002 } from '../services/a1002-watch';
 import { answerCheck, recordCertificationDate } from '../services/claim-checks';
 import { ClientRequestError, LIMITS } from '../services/client-requests';
+import { StaffTaskError } from '../services/staff-tasks';
 import { verifyUpload } from '../services/unchecked-uploads';
 
 const router = new Hono();
@@ -55,6 +63,12 @@ function fail(c: Context, error: unknown, label: string) {
   const message = error instanceof Error ? error.message : `${label} failed`;
   if (error instanceof ClientRequestError) {
     return c.json({ success: false, error: message }, error.status);
+  }
+  if (error instanceof StaffTaskError) {
+    return c.json(
+      { success: false, error: message, code: error.code },
+      error.status
+    );
   }
   if (message === 'Claim not found') {
     return c.json({ success: false, error: message }, 404);
@@ -201,7 +215,8 @@ router.put('/claims/:id/file-from', validateUuidParams('id'), async (c) => {
     const result = await ClaimReviewService.setFileFrom(
       id(c),
       userId(c),
-      parsed.data.fileFrom
+      parsed.data.fileFrom,
+      { mayChangeDecided: can(await staffRoleOf(c), 'claims.decide') }
     );
     return c.json({ success: true, ...result, review: await state(id(c)) });
   } catch (error) {

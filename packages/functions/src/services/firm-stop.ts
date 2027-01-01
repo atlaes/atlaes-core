@@ -81,6 +81,8 @@ export async function holdBackFromFirm(
         ?.firstDownloadedAt ??
       null)
     : null;
+  // Without a download an open hold does not keep it there: the hold stays
+  // open and the next release ends it (waitsForFirm).
   const stays = !!had || (!!why.keepInPortal && !!claim.lawFirmReleasedAt);
   const since = claim.lawFirmStoppedAt ?? now;
   await tx

@@ -95,9 +95,6 @@ export interface ClientUpdateTask {
   history?: { at: string; because: string; templateKey: string | null; subject: string | null; body: string | null }[];
 }
 
-/** How the client e-mails name the person who reviewed the case. */
-export const REVIEWER_ROLES = ['head of customer service', 'managing director'] as const;
-
 export interface ReviewerChoice {
   reviewerId: string;
   reviewerRole: string;
@@ -148,8 +145,6 @@ export interface ClientUpdateCase {
       status: 'open' | 'done' | 'rescheduled';
     } | null;
     sequenceStoppedAt: string | null;
-    /** Not posted and stopped at the law firm: no date until it resumes. */
-    heldAtFirm?: boolean;
     /** The client withdrew from the contract, not decided yet. */
     withdrawalHeld?: boolean;
     /** News from the office that waits for that decision. */

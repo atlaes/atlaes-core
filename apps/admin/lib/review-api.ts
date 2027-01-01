@@ -76,6 +76,8 @@ export interface ReviewState {
   releasedByPerson: boolean;
   note: string | null;
   fileFrom: string | null;
+  /** After “Eligible later”: only a manager sets, changes or clears it. */
+  fileFromDecided: boolean;
   fileFromConfirmSentAt: string | null;
   /** The e-mail that still follows before that date. */
   fileFromMail: 'confirm' | 'invitation' | 'none';
