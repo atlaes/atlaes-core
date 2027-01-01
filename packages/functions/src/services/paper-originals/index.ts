@@ -643,7 +643,9 @@ export async function originalsAdminState(
     need: view.need,
     office: view.office,
     needed: view.needed,
-    holdsRelease: !!(await releaseOriginalsBlock(claim)),
+    // Posted: it went to the office, whatever the release date says.
+    holdsRelease:
+      !claim.lawFirmSubmittedAt && !!(await releaseOriginalsBlock(claim)),
     decision: row && {
       source: row.source,
       needed: row.needed,

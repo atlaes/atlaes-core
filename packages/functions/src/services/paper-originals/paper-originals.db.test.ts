@@ -1298,6 +1298,20 @@ describe('after a correction', () => {
     expect((await post(old)).status).toBe(200);
   });
 
+  it('a posted claim without a release date does not say that it cannot go to the firm', async () => {
+    await switchOff();
+    const id = await makeClaim({ lawFirmReleasedAt: null });
+    expect((await admin(id)).body.originals.holdsRelease).toBe(true);
+    await db
+      .update(claimsTable)
+      .set({ lawFirmSubmittedAt: new Date() })
+      .where(eq(claimsTable.id, id));
+    expect((await admin(id)).body.originals).toMatchObject({
+      posted: true,
+      holdsRelease: false,
+    });
+  });
+
   it('the release writes the paper route down: switching the flow off changes nothing', async () => {
     const c = await signed({
       lawFirmReleasedAt: null,
