@@ -53,7 +53,12 @@ import {
   type RowSet,
   type Tx,
 } from './erase';
-import { isPartly, keptRecords } from './deletion-log';
+import {
+  isPartly,
+  keptRecords,
+  saysKept,
+  unconfirmedKept,
+} from './deletion-log';
 import { errorName, eraseWaitingFiles, filesWaiting } from './erase-files';
 import { noticeProblem, noticeProof } from './notice-gate';
 import { openMatters } from './open-matters';
@@ -181,6 +186,14 @@ async function setAsideSince(
   return new Set(rows.flatMap((r) => keysOf(r.records)));
 }
 
+/** An item that lists one of these records. */
+const sharesRecord = (records: Records[]) =>
+  sql`exists (select 1
+    from jsonb_array_elements(${retentionBatchItems.records}) r,
+      jsonb_array_elements_text(r->'ids') i
+    where (r->>'table') || ':' || i in (select
+      jsonb_array_elements_text(${JSON.stringify(keysOf(records))}::text::jsonb)))`;
+
 export interface EarlierSetAside {
   reason: string;
   at: Date;
@@ -226,12 +239,7 @@ export async function setAsideBefore(
         ne(retentionBatches.id, batch.id),
         ne(retentionBatches.status, 'prepared'),
         lt(retentionBatches.decidedAt, batch.preparedAt),
-        only &&
-          sql`exists (select 1
-            from jsonb_array_elements(${retentionBatchItems.records}) r,
-              jsonb_array_elements_text(r->'ids') i
-            where (r->>'table') || ':' || i in (select
-              jsonb_array_elements_text(${JSON.stringify(keysOf(only))}::text::jsonb)))`
+        only && sharesRecord(only)
       )
     );
   const found = new Map<string, EarlierSetAside>();
@@ -262,13 +270,14 @@ export const earlierOf = (
     .sort((a, b) => b.at.getTime() - a.at.getTime())[0] ?? null;
 
 /**
- * What an earlier item left behind only because this claim still used it.
- * It goes with the approved item only when the rules list it under exactly
+ * What an earlier item left behind only because this claim still used it,
+ * or what an approved item of any run lists while this claim is the last
+ * one that uses it. It goes with the approved item only when the rules list it under exactly
  * this item now (same class, same claim): what belongs to another class
  * waits for the approval of that one. What was set aside before needs the
  * separate confirmation: the item that left it behind had it, in a run
- * prepared after that decision. `unconfirmed`: something stays for want of
- * it, or because a manager set it aside since.
+ * prepared after that decision. `stays`: what is due but has no approval or
+ * confirmation, or was set aside since.
  */
 async function leftBehind(
   tx: Tx,
@@ -276,8 +285,9 @@ async function leftBehind(
   now: Item | undefined,
   setAside: Set<string>,
   before: Map<string, EarlierSetAside>
-): Promise<{ records: Records[]; unconfirmed: boolean }> {
-  const none = { records: [], unconfirmed: false };
+): Promise<{ records: Records[]; stays: RowSet }> {
+  const stays: RowSet = new Map();
+  const none = { records: [], stays };
   if (item.subjectType !== 'claim' || now?.state !== 'eligible') return none;
   const own = new Set(keysOf(item.records));
   const due = now.records
@@ -303,35 +313,43 @@ async function leftBehind(
       retentionBatches,
       eq(retentionBatches.id, retentionBatchItems.batchId)
     )
-    .innerJoin(
+    .leftJoin(
       retentionDeletions,
       eq(retentionDeletions.itemId, retentionBatchItems.id)
     )
     .where(
       and(
-        eq(retentionDeletions.result, 'deleted'),
-        sql`${retentionDeletions.reasons} ? 'shared_kept'`
+        eq(retentionBatches.status, 'approved'),
+        eq(retentionBatchItems.state, 'approved'),
+        sharesRecord(due),
+        or(
+          and(
+            eq(retentionDeletions.result, 'deleted'),
+            sql`${retentionDeletions.reasons} ? 'shared_kept'`
+          ),
+          eq(retentionBatchItems.class, item.class)
+        )
       )
     );
-  let unconfirmed = false;
   const records = due
     .map((r) => ({
       table: r.table,
       ids: r.ids.filter((id) => {
         const by = left.filter((d) => idsIn(d.records, r.table).includes(id));
-        if (!by.length) return false;
         const key = `${r.table}:${id}`;
         const earlier = before.get(key);
         const may =
           !setAside.has(key) &&
-          (!earlier ||
-            by.some((d) => d.confirmedAt && earlier.decidedAt < d.preparedAt));
-        if (!may) unconfirmed = true;
+          by.some(
+            (d) =>
+              !earlier || (d.confirmedAt && earlier.decidedAt < d.preparedAt)
+          );
+        if (!may) stays.set(r.table, (stays.get(r.table) ?? new Set()).add(id));
         return may;
       }),
     }))
     .filter((r) => r.ids.length);
-  return { records, unconfirmed };
+  return { records, stays };
 }
 
 type Outcome =
@@ -510,9 +528,16 @@ export async function deleteItem(
       // Noted with the item that lists the record: deletion-log.ts says what
       // became of it later.
       const own = new Set(keysOf(item.records));
+      // This claim was the last one to use it, and no other entry says so.
+      const users = left.stays.size
+        ? await usersOf(tx, plan.catalog, left.stays, [])
+        : new Map<string, Set<string>>();
       const kept = [
         ...(plan.shared.some((key) => own.has(key)) ? ['shared_kept'] : []),
-        ...(left.unconfirmed ? ['unconfirmed_kept'] : []),
+        ...[...left.stays]
+          .flatMap(([table, ids]) => [...ids].map((id) => `${table}:${id}`))
+          .filter((key) => !users.has(key))
+          .map(unconfirmedKept),
       ];
       const logId = await writeLog(tx, item, actor, {
         result: 'deleted',
@@ -628,13 +653,13 @@ export class RetentionDeleteService {
         itemId: r.itemId,
         class: r.class,
         result: isPartly(r, kept) ? 'partly' : r.result,
-        reasons: r.reasons.flatMap((reason) =>
-          reason !== 'shared_kept'
-            ? [reason]
-            : kept.has(r.id)
-              ? []
-              : ['shared_gone']
-        ),
+        // What was kept is said by `kept` while it is there.
+        reasons: [
+          ...r.reasons.filter((reason) => !saysKept(reason)),
+          ...(!kept.has(r.id) && r.reasons.some(saysKept)
+            ? ['shared_gone']
+            : []),
+        ],
         kept: kept.has(r.id)
           ? {
               records: kept.get(r.id)!.length,

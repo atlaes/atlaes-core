@@ -312,7 +312,7 @@ async function approved(
           eq(retentionBatchItems.state, 'eligible')
         )
       );
-    let left = 0;
+    const left: string[] = [];
     for (const r of rows)
       if (
         subjectIds.includes(r.subjectId) &&
@@ -320,9 +320,9 @@ async function approved(
           ? classes(r)
           : !classes || classes.includes(r.class))
       )
-        left += 1;
+        left.push(r.id);
       else await RetentionService.setAside(r.id, 'Not in this test', manager);
-    if (!left) continue;
+    if (!left.length) continue;
     // An earlier test may have set aside what this one is about.
     await RetentionService.approve(
       id,
@@ -337,6 +337,9 @@ async function approved(
 /** The items of a run the approval has to name, as the screen gets them. */
 const beforeIds = async (id: string): Promise<string[]> =>
   (await RetentionService.batch(id)).setAsideBefore!.map((i) => i.id);
+
+const eligibleIds = async (id: string): Promise<string[]> =>
+  (await RetentionService.batch(id)).eligibleIds!;
 
 /** 2 months for the short ones, 2 years for the long ones: both rhythms. */
 const confirmPeriods = async (amount: number) => {
@@ -1463,7 +1466,135 @@ describe('what another claim still uses', () => {
       });
       expect(log.find((l) => l.itemId === last.id)).toMatchObject({
         result: 'partly',
-        reasons: ['unconfirmed_kept'],
+        reasons: [],
+        kept: { records: 1, claims: [] },
+      });
+      const stored = await logOf(batches);
+      const code = `unconfirmed_kept:shared.documents:${c.passport.id}`;
+      expect(stored.find((l) => l.itemId === last.id)!.reasons).toEqual([code]);
+
+      // Deleted later, whatever the way: both items follow the facts.
+      await db.delete(documents).where(eq(documents.id, c.passport.id));
+      expect(await RetentionDeleteService.view(batches[0])).toMatchObject({
+        deleted: 2,
+        partly: 0,
+      });
+      expect(await RetentionService.batch(batches[0])).toMatchObject({
+        deleted: 2,
+        deletedPartly: 0,
+      });
+      for (const l of await entries(batches))
+        expect(l).toMatchObject({
+          result: 'deleted',
+          reasons: ['shared_gone'],
+          kept: null,
+        });
+      // The history stays in the log.
+      expect(await logOf(batches)).toEqual(stored);
+    });
+  });
+
+  describe('a passport that only a later run lists', () => {
+    /** Run 1 without the passport, because of a hold; run 2 lists it. */
+    async function runs() {
+      const c = await makeContract();
+      const other = await second(c, {
+        status: 'rejected',
+        submittedAt: old,
+        createdAt: old,
+      });
+      await add(claimDocuments, {
+        claimId: other,
+        documentId: c.passport.id,
+        documentRole: 'passport',
+      });
+      await add(retentionClosures, {
+        claimId: other,
+        kind: 'rejection_final',
+        closedOn: '2001-06-01',
+        evidence: 'Test',
+      });
+      const hold = await RetentionService.placeHold(
+        {
+          subject: { type: 'claim', id: other },
+          kind: 'dispute',
+          reason: 'Test',
+        },
+        manager
+      );
+      const only = ['contract_identity'];
+      const [one] = await approved([c.claimId], only);
+      await RetentionService.releaseHold(hold.id, 'Over', manager);
+      const two = (await RetentionService.prepare('quarterly', manager))!;
+      const items = async (batch: string) =>
+        (
+          await db
+            .select()
+            .from(retentionBatchItems)
+            .where(
+              and(
+                eq(retentionBatchItems.batchId, batch),
+                inArray(retentionBatchItems.subjectId, [c.claimId, other]),
+                eq(retentionBatchItems.class, 'contract_identity')
+              )
+            )
+        ).map((i: { records: unknown }) => ({
+          ...i,
+          lists: JSON.stringify(i.records).includes(c.passport.id),
+        }));
+      const of = (rows: any[], id: string) =>
+        rows.find((i) => i.subjectId === id && i.state !== 'excluded');
+      const first = of(await items(one), c.claimId);
+      const a2 = of(await items(two), c.claimId);
+      const b2 = of(await items(two), other);
+      // The scenario: otherwise this proves nothing.
+      expect([first.lists, a2.lists, b2.lists]).toEqual([false, true, false]);
+      const approve = async () =>
+        RetentionService.approve(
+          two,
+          {
+            expected: await eligibleIds(two),
+            setAsideBefore: await beforeIds(two),
+          },
+          manager
+        );
+      await setLive(true);
+      return { c, two, first, a2, b2, approve };
+    }
+
+    it('goes with the last claim when the item that lists it is approved', async () => {
+      const { c, two, first, b2, approve } = await runs();
+      await approve();
+      expect((await deleteItem(first.id, manager)).state).toBe('deleted');
+      expect(await exists(documents, c.passport.id)).toBe(true);
+      expect((await deleteItem(b2.id, manager)).state).toBe('deleted');
+      expect(await exists(documents, c.passport.id)).toBe(false);
+      const { log } = await RetentionDeleteService.view(two);
+      expect(log.find((l) => l.itemId === b2.id)).toMatchObject({
+        result: 'deleted',
+        reasons: [],
+        kept: null,
+      });
+    });
+
+    it('stays when that item is not approved, and the last item says so', async () => {
+      const { c, two, first, a2, b2, approve } = await runs();
+      await approve();
+      // As if it had been left out of the approval.
+      await db
+        .update(retentionBatchItems)
+        .set({ state: 'eligible' })
+        .where(eq(retentionBatchItems.id, a2.id));
+      expect((await deleteItem(first.id, manager)).state).toBe('deleted');
+      expect(await deleteItem(b2.id, manager)).toMatchObject({
+        state: 'deleted',
+        kept: true,
+      });
+      expect(await exists(documents, c.passport.id)).toBe(true);
+      const view = await RetentionDeleteService.view(two);
+      expect(view.log.find((l) => l.itemId === b2.id)).toMatchObject({
+        result: 'partly',
+        kept: { records: 1, claims: [] },
       });
     });
   });
@@ -1754,7 +1885,7 @@ describe('what another claim still uses', () => {
         RetentionService.approve(
           id,
           {
-            expected: (await eligible(id)).length,
+            expected: await eligibleIds(id),
             setAsideBefore: confirm ? await beforeIds(id) : undefined,
           },
           manager
@@ -1834,6 +1965,62 @@ describe('what another claim still uses', () => {
       }
     );
 
+    it('a swap of plain items after the page was loaded is refused', async () => {
+      const x = await makeContract();
+      const y = await makeContract();
+      // Keeps the run from being empty.
+      await makeContract();
+      const id = (await RetentionService.prepare('quarterly', manager))!;
+      const itemOf = async (claimId: string) =>
+        (
+          await db
+            .select()
+            .from(retentionBatchItems)
+            .where(
+              and(
+                eq(retentionBatchItems.batchId, id),
+                eq(retentionBatchItems.subjectId, claimId),
+                eq(retentionBatchItems.class, 'contract_identity')
+              )
+            )
+        )[0].id as string;
+      const [itemX, itemY] = [await itemOf(x.claimId), await itemOf(y.claimId)];
+      const setAside = (item: string, on: boolean) =>
+        RetentionService.setAside(item, on ? 'Keep this' : null, manager);
+      await setAside(itemY, true);
+      const seen = await eligibleIds(id);
+      expect(seen).toContain(itemX);
+      expect(seen).not.toContain(itemY);
+      const refused = async () =>
+        expect(
+          RetentionService.approve(id, { expected: seen }, manager)
+        ).rejects.toMatchObject({
+          status: 409,
+          code: 'items_changed',
+          message: expect.stringMatching('Load it again'),
+        });
+      // One more, then a swap, then one less.
+      await setAside(itemY, false);
+      await refused();
+      await setAside(itemX, true);
+      expect(await eligibleIds(id)).toHaveLength(seen.length);
+      await refused();
+      await setAside(itemY, true);
+      await refused();
+      await setLive(true);
+      expect(await deleteItem(itemY, manager)).toEqual({
+        state: 'not_approved',
+      });
+      expect(await exists(documents, y.passport.id)).toBe(true);
+
+      await setAside(itemX, false);
+      await RetentionService.approve(id, { expected: seen }, manager);
+      expect((await deleteItem(itemX, manager)).state).toBe('deleted');
+      expect(await deleteItem(itemY, manager)).toEqual({
+        state: 'not_approved',
+      });
+    });
+
     describe('set aside in a run decided before this one', () => {
       async function askedAgain() {
         const c = await makeContract();
@@ -1851,7 +2038,7 @@ describe('what another claim still uses', () => {
         );
         await RetentionService.dismiss(b, 'Not used', manager);
         const a = (await RetentionService.prepare('quarterly', manager))!;
-        const expected = (await eligible(a)).length;
+        const expected = await eligibleIds(a);
         const again = await beforeIds(a);
         return {
           c,
@@ -1896,7 +2083,7 @@ describe('what another claim still uses', () => {
         const view = await RetentionService.approve(a, { expected }, manager);
         const sum = (key: 'approved' | 'eligible' | 'setAsideBefore') =>
           view.classes.reduce((n, k) => n + k[key]!, 0);
-        expect(sum('approved')).toBe(expected - again.length);
+        expect(sum('approved')).toBe(expected.length - again.length);
         expect(sum('eligible')).toBe(again.length);
         expect(sum('setAsideBefore')).toBe(again.length);
         await setLive(true);
@@ -1956,7 +2143,7 @@ describe('what another claim still uses', () => {
         const approve = async (setAsideBefore: string[]) =>
           RetentionService.approve(
             run2,
-            { expected: (await eligible(run2)).length, setAsideBefore },
+            { expected: await eligibleIds(run2), setAsideBefore },
             manager
           );
         const refused = async () => {

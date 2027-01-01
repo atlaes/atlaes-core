@@ -142,6 +142,8 @@ export interface BatchView {
   deletedPartly: number;
   /** All eligible items that were set aside before. Only when one run is read. */
   setAsideBefore?: RetentionItem[];
+  /** All eligible items; the approval names them. As above. */
+  eligibleIds?: string[];
   classes: {
     class: string;
     label: string;

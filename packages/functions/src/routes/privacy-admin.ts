@@ -296,7 +296,8 @@ router.post('/retention/batches/:id/approve', managers, uuid, (c) =>
   answer(
     c,
     z.object({
-      expected: z.number().int().min(0),
+      // All eligible items the manager saw.
+      expected: z.array(z.string().uuid()),
       // The items set aside before that the manager saw and confirmed.
       setAsideBefore: z.array(z.string().uuid()).nullish(),
       note: optional(1000),

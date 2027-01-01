@@ -100,6 +100,8 @@ export interface BatchView {
    * approval has to name. Only when one run is read, not in the list.
    */
   setAsideBefore?: ItemView[];
+  /** All eligible items: what the approval has to name. As above. */
+  eligibleIds?: string[];
   classes: {
     class: RetentionClass;
     label: string;
@@ -204,6 +206,10 @@ const mustBePrepared = (b: RetentionBatchRow) => {
   if (b.status !== 'prepared')
     throw conflict('This trial run was already decided.', 'decided');
 };
+
+/** Exactly these, none more and none less. */
+const sameIds = (seen: Set<string>, now: { id: string }[]) =>
+  seen.size === now.length && now.every((i) => seen.has(i.id));
 
 export class RetentionService {
   // ------------------------------------------------------------ trial runs
@@ -329,6 +335,15 @@ export class RetentionService {
     if (!rows.length) throw new StaffTaskError('Trial run not found', 404);
     const [view] = await this.batchViews(rows);
     const again = await this.askedAgain(db, rows[0]);
+    const eligible: { id: string }[] = await db
+      .select({ id: retentionBatchItems.id })
+      .from(retentionBatchItems)
+      .where(
+        and(
+          eq(retentionBatchItems.batchId, id),
+          eq(retentionBatchItems.state, 'eligible')
+        )
+      );
     const items: RetentionBatchItemRow[] = [];
     for (let i = 0; i < again.length; i += CHUNK)
       items.push(
@@ -345,6 +360,7 @@ export class RetentionService {
     items.sort((a, b) => a.itemKey.localeCompare(b.itemKey));
     return {
       ...view,
+      eligibleIds: eligible.map((e) => e.id),
       setAsideBefore: await this.itemViews(
         items,
         new Map(again.map((i) => [i.id, i.earlier]))
@@ -629,7 +645,8 @@ export class RetentionService {
 
   /**
    * Records that a manager approved the items still eligible in this run.
-   * `expected`: how many the manager saw. Nothing is deleted.
+   * `expected`: the ids of all eligible items
+   * the manager saw. Nothing is deleted.
    *
    * Items with a record that was set aside before need their own
    * confirmation: `setAsideBefore` are the ids of exactly those the manager
@@ -639,7 +656,7 @@ export class RetentionService {
   static async approve(
     id: string,
     input: {
-      expected: number;
+      expected: string[];
       setAsideBefore?: string[] | null;
       note?: string | null;
     },
@@ -662,18 +679,14 @@ export class RetentionService {
         );
       if (!eligible.length)
         throw conflict('There is nothing to approve in this run.', 'empty');
-      if (eligible.length !== input.expected)
+      if (!sameIds(new Set(input.expected), eligible))
         throw conflict(
-          'The items changed in the meantime. Reload the page.',
+          'The list of items in this run changed. Load it again.',
           'items_changed'
         );
       const again = await this.askedAgain(tx, batch);
       const confirmed = new Set(input.setAsideBefore ?? []);
-      if (
-        confirmed.size &&
-        (confirmed.size !== again.length ||
-          again.some((i) => !confirmed.has(i.id)))
-      )
+      if (confirmed.size && !sameIds(confirmed, again))
         throw conflict(
           'The list of items that were set aside before changed. Load it again.',
           'items_changed'

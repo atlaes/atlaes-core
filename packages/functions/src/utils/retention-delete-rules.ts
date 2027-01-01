@@ -36,10 +36,7 @@ export const DELETION_REASONS: Record<string, string> = {
   reference_kept: 'Another record that is kept still refers to it',
   other_claim: 'A record of another claim would go with it',
   shared_kept: 'What another claim still uses was kept',
-  shared_gone:
-    'Something another claim still used was kept at first and is deleted since',
-  unconfirmed_kept:
-    'Kept: a record this claim shared was set aside and not confirmed then',
+  shared_gone: 'Something was kept at first and is deleted since',
   notice_missing: 'The client was not told about the deletion yet',
   notice_waiting: 'The date named to the client is not reached yet',
   notice_failed: 'The notice to the client did not arrive: a person decides',

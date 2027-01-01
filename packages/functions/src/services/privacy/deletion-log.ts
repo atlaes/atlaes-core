@@ -22,33 +22,60 @@ interface Log {
 }
 
 /**
- * Log id → `table:id` of the records of its item that another claim still
- * used when the item went, and that are there to this day. They go with the
- * last claim that uses them; then the entry is left out.
+ * Reason code for a record that is not in the item, and that nothing uses
+ * since the item went: no approval or confirmation covered it. The code
+ * names the record, so that the log can tell when it is gone.
+ */
+const UNCONFIRMED = 'unconfirmed_kept:';
+export const unconfirmedKept = (key: string) => `${UNCONFIRMED}${key}`;
+export const saysKept = (reason: string) =>
+  reason === 'shared_kept' || reason.startsWith(UNCONFIRMED);
+
+/**
+ * Log id → `table:id` of what stayed when the item went and is there to this
+ * day: records of the item that another claim still used, and those of
+ * `unconfirmedKept`. Once all of it is gone, the entry is left out.
  */
 export async function keptRecords(logs: Log[]): Promise<Map<string, string[]>> {
-  const shared = logs.filter(
-    (l) =>
-      l.itemId && l.result === 'deleted' && l.reasons.includes('shared_kept')
+  const some = logs.filter(
+    (l) => l.result === 'deleted' && l.reasons.some(saysKept)
   );
-  if (!shared.length) return new Map();
-  const items: { id: string; records: Records[] }[] = await db
-    .select({
-      id: retentionBatchItems.id,
-      records: retentionBatchItems.records,
-    })
-    .from(retentionBatchItems)
-    .where(
-      inArray(
-        retentionBatchItems.id,
-        shared.map((l) => l.itemId!)
-      )
-    );
+  if (!some.length) return new Map();
+  const shared = some.flatMap((l) =>
+    l.itemId && l.reasons.includes('shared_kept') ? [l.itemId] : []
+  );
+  const items: { id: string; records: Records[] }[] = shared.length
+    ? await db
+        .select({
+          id: retentionBatchItems.id,
+          records: retentionBatchItems.records,
+        })
+        .from(retentionBatchItems)
+        .where(inArray(retentionBatchItems.id, shared))
+    : [];
+  const recordsOf = new Map(items.map((i) => [i.id, i.records]));
+  const stayed = new Map(
+    some.map((l) => [
+      l.id,
+      [
+        ...new Set([
+          ...((l.itemId && recordsOf.get(l.itemId)) || []).flatMap((r) =>
+            r.ids.map((id) => `${r.table}:${id}`)
+          ),
+          ...l.reasons.flatMap((r) =>
+            r.startsWith(UNCONFIRMED) ? [r.slice(UNCONFIRMED.length)] : []
+          ),
+        ]),
+      ],
+    ])
+  );
   const there = new Set<string>();
   for (const [name, table] of Object.entries(SHARED)) {
-    const ids = items.flatMap((i) =>
-      i.records.flatMap((r) => (r.table === name ? r.ids : []))
-    );
+    const ids = [...stayed.values()]
+      .flat()
+      .flatMap((key) =>
+        key.startsWith(`${name}:`) ? [key.slice(name.length + 1)] : []
+      );
     if (!ids.length) continue;
     const rows: { id: string }[] = await db
       .select({ id: table.id })
@@ -56,21 +83,17 @@ export async function keptRecords(logs: Log[]): Promise<Map<string, string[]>> {
       .where(inArray(table.id, ids));
     for (const r of rows) there.add(`${name}:${r.id}`);
   }
-  const recordsOf = new Map(items.map((i) => [i.id, i.records]));
   return new Map(
-    shared.flatMap((l): [string, string[]][] => {
-      const kept = (recordsOf.get(l.itemId!) ?? [])
-        .flatMap((r) => r.ids.map((id) => `${r.table}:${id}`))
-        .filter((key) => there.has(key));
-      return kept.length ? [[l.id, kept]] : [];
+    [...stayed].flatMap(([id, keys]): [string, string[]][] => {
+      const kept = keys.filter((key) => there.has(key));
+      return kept.length ? [[id, kept]] : [];
     })
   );
 }
 
 /** Something of the item, or of its claim, is still there. */
 export const isPartly = (l: Log, kept: Map<string, string[]>): boolean =>
-  l.result === 'deleted' &&
-  (kept.has(l.id) || l.reasons.includes('unconfirmed_kept'));
+  l.result === 'deleted' && kept.has(l.id);
 
 /** How many items of each run are deleted, in full or in part. */
 export async function deletedByBatch(

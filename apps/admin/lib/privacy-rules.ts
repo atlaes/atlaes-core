@@ -288,8 +288,6 @@ export function batchState(
 export const eligibleItems = (b: Pick<BatchView, 'classes'>) =>
   b.classes.reduce((n, c) => n + c.eligible, 0);
 
-/** Of these: items that were set aside in an earlier run. */
-
 /**
  * Why the approval is not possible yet; null: it is. Items that were set
  * aside before are approved only when they are `confirmed` separately.

@@ -725,9 +725,9 @@ describe('trial runs', () => {
       const seen = (
         await call('manager', 'GET', `/privacy/retention/batches/${batch.id}`)
       ).body.batch;
-      const expected = seen.classes.reduce(
-        (n: number, c: any) => n + c.eligible,
-        0
+      const expected = seen.eligibleIds;
+      expect(expected).toHaveLength(
+        seen.classes.reduce((n: number, c: any) => n + c.eligible, 0)
       );
       const approved = await call(
         'manager',
@@ -792,7 +792,7 @@ describe('trial runs', () => {
         'POST',
         `${url}/batches/${id}/approve`,
         {
-          expected: sum(seen, 'eligible'),
+          expected: batch.eligibleIds,
           ...(confirmed && { setAsideBefore: before }),
         }
       );
@@ -1040,21 +1040,16 @@ describe('trial runs', () => {
       )
     ).toMatchObject({ state: 'excluded', reasons: ['hold_dispute'] });
 
-    const [{ n }] = await db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(retentionBatchItems)
-      .where(
-        and(
-          eq(retentionBatchItems.batchId, batch.id),
-          eq(retentionBatchItems.state, 'eligible')
-        )
-      );
     const url = `/privacy/retention/batches/${batch.id}`;
+    const { eligibleIds } = (await call('manager', 'GET', url)).body.batch;
     const stale = await call('manager', 'POST', `${url}/approve`, {
-      expected: n + 1,
+      expected: eligibleIds.slice(1),
     });
+    expect(stale.status).toBe(409);
     expect(stale.body.code).toBe('items_changed');
-    await call('manager', 'POST', `${url}/approve`, { expected: n });
+    await call('manager', 'POST', `${url}/approve`, {
+      expected: eligibleIds,
+    });
     const recheck = async () => {
       await call('manager', 'POST', `${url}/recheck`);
       return (await itemsOf(batch.id, [claimId])).get(key).recheck;
@@ -1091,11 +1086,9 @@ describe('trial runs', () => {
     const url = `/privacy/retention/batches/${batch.id}`;
     const approve = async () => {
       const b = (await call('manager', 'GET', url)).body.batch;
-      const expected = b.classes.reduce(
-        (n: number, c: any) => n + c.eligible,
-        0
-      );
-      return call('manager', 'POST', `${url}/approve`, { expected });
+      return call('manager', 'POST', `${url}/approve`, {
+        expected: b.eligibleIds,
+      });
     };
     expect(await approve()).toMatchObject({
       status: 409,

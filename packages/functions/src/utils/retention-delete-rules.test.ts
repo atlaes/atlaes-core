@@ -188,7 +188,7 @@ describe('the screen', () => {
     // Nothing of it is gone: the word "deleted" does not appear as a result.
     expect(screen.resultText(partly([], {}))).toBe('Kept');
     expect(screen.logText(partly([], {}))).toBe(
-      'Kept: 1 record, not confirmed for deletion; no claim uses it any more'
+      'Kept: 1 record, not approved or confirmed for deletion; no claim uses it any more'
     );
     expect(screen.filesWaitingText(0)).toBeNull();
     expect(screen.filesWaitingText(2)).toMatch('2 stored files');

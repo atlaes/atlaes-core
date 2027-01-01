@@ -26,7 +26,6 @@ import {
   REASONS,
   approvalBlock,
   batchState,
-  eligibleItems,
   isDefault,
   labelOf,
   periodText,
@@ -313,8 +312,8 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
   const shown = again.map((i) => i.id).join();
   const confirmed = before > 0 && ticked === shown;
   const block = approvalBlock(b, confirmed);
-  const expected = eligibleItems(b);
-  const count = expected - (confirmed ? 0 : before);
+  const expected = b.eligibleIds ?? [];
+  const count = expected.length - (confirmed ? 0 : before);
   return (
     <div className="space-y-5">
       {back}
