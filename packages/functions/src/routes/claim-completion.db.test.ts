@@ -568,6 +568,208 @@ describe('"Mark completed" on a GPR claim', () => {
     await completed(two);
   });
 
+  const complete = (who: Staff, id: string, confirmedChanges?: string) =>
+    call(who, 'PUT', `/claims/${id}/status`, {
+      status: 'completed',
+      confirmedChanges,
+    });
+  /** Refused with this list; not a case manager's to confirm; then done. */
+  const confirms = async (id: string, changes: object[]) => {
+    const shown = await complete('manager', id);
+    expect(shown).toMatchObject({
+      status: 409,
+      body: { code: 'changes_to_confirm', changes },
+    });
+    const { key } = shown.body;
+    expect((await complete('manager', id, 'x')).status).toBe(409);
+    expect(await complete('case_manager', id, key)).toMatchObject({
+      status: 403,
+      body: { code: 'role_forbidden' },
+    });
+    expect(await statusOf(id)).toBe('processing');
+    expect((await complete('manager', id, key)).status).toBe(200);
+    const logged = (
+      await db.select().from(auditLogs).where(eq(auditLogs.resourceId, id))
+    ).filter((l) => l.action === 'claim_completion_changes_confirmed');
+    expect(logged).toHaveLength(1);
+    expect(logged[0].userId).toBe(ids.manager);
+    expect(logged[0].details).toEqual({ changes: shown.body.changes });
+  };
+  const by = `completion-case_manager-${tag}@example.com`;
+  const ok = async (res: Response | Promise<Response>) =>
+    expect((await res).status).toBe(200);
+
+  it('a manager confirms an amount a case manager lowered or emptied', async () => {
+    for (const [refundAmountEur, to] of [
+      [2000, 'EUR 2000.00'],
+      [null, 'empty'],
+    ] as const) {
+      const id = await makeClaim();
+      const d = await decide(id);
+      await payout(id, { decisionId: d, amountReceivedEur: '2000.00' });
+      await ok(correct('case_manager', id, d, { refundAmountEur }));
+      await confirms(id, [
+        {
+          decisionId: d,
+          what: 'amount',
+          from: 'EUR 5000.00',
+          to,
+          by,
+          at: expect.any(String),
+        },
+      ]);
+    }
+  });
+
+  it('a list that changed is confirmed again, a manager’s change never', async () => {
+    const id = await makeClaim();
+    const d = await decide(id);
+    await payout(id, { decisionId: d, amountReceivedEur: '2000.00' });
+    await ok(correct('case_manager', id, d, { refundAmountEur: 2000 }));
+    const { key } = (await complete('manager', id)).body;
+    await ok(correct('case_manager', id, d, { refundAmountEur: 1900 }));
+    const again = await complete('manager', id, key);
+    expect(again).toMatchObject({
+      status: 409,
+      body: { code: 'changes_to_confirm' },
+    });
+    expect(again.body.error).toContain('has changed');
+    expect(again.body.changes).toHaveLength(2);
+    // Saved by a manager as it was: still to be confirmed.
+    await ok(correct('manager', id, d, { refundAmountEur: 1900 }));
+    expect((await complete('manager', id)).status).toBe(409);
+    await ok(correct('manager', id, d, { refundAmountEur: 2000 }));
+    await completed(id);
+  });
+
+  it('a value that is back where it was needs no confirmation', async () => {
+    const id = await makeClaim();
+    const d = await decide(id);
+    await payout(id, { decisionId: d });
+    for (const body of [
+      { refundAmountEur: 4000 },
+      { refundAmountEur: 5000 },
+      { decisionDate: addDaysIso(today, -3) },
+      { decisionDate: today },
+      { office: 'Berlin' },
+    ])
+      await ok(correct('case_manager', id, d, body));
+    await completed(id);
+    // Changed before it was published.
+    const draft = await makeClaim();
+    const open = await decide(draft, { publishedAt: null });
+    await ok(correct('case_manager', draft, open, { refundAmountEur: 2000 }));
+    await db
+      .update(payoutDecisions)
+      .set({ publishedAt: new Date() })
+      .where(eq(payoutDecisions.id, open));
+    await payout(draft, { decisionId: open, amountReceivedEur: '2000.00' });
+    await completed(draft);
+  });
+
+  it('a former value that was not logged has to be confirmed', async () => {
+    const id = await makeClaim();
+    const d = await decide(id, { publishedAt: new Date(Date.now() - 1000) });
+    await payout(id, { decisionId: d });
+    await db.insert(auditLogs).values({
+      userId: ids.case_manager,
+      action: 'payout_decision_corrected',
+      resource: 'claim',
+      resourceId: id,
+      details: { decisionId: d, patch: { refundAmountEur: 5000 } },
+    });
+    await confirms(id, [
+      { what: 'amount', from: 'not recorded', to: 'EUR 5000.00' },
+    ]);
+  });
+
+  it('a manager confirms the closing of the missing rest', async () => {
+    const id = await makeClaim();
+    const d = await decide(id);
+    const release = await payout(id, {
+      decisionId: d,
+      amountReceivedEur: '2000.00',
+    });
+    await refused(id, 'then has to check and confirm');
+    await syncMissingRest(db, id, ids.manager, release);
+    await db
+      .update(staffTasks)
+      .set({
+        status: 'done',
+        closedBy: ids.case_manager,
+        closedAt: new Date(),
+        closeReason: 'Nothing more',
+      })
+      .where(eq(staffTasks.dedupeKey, restKey(release)));
+    await confirms(id, [
+      {
+        decisionId: d,
+        what: 'rest',
+        from: 'EUR 3000.00 missing',
+        by,
+        note: 'Nothing more',
+      },
+    ]);
+  });
+
+  it('a lowered first award never pays a further one', async () => {
+    const id = await makeClaim();
+    const first = await decide(id, { decisionDate: addDaysIso(today, -9) });
+    await payout(id, { decisionId: first });
+    const further = await decide(id, {
+      refundAmountEur: '900.00',
+      awardBasis: 'additional',
+      priorAwardEur: '5000.00',
+    });
+    await ok(correct('case_manager', id, first, { refundAmountEur: 4100 }));
+    await refused(id, 'EUR 900.00');
+    await payout(id, { decisionId: further, amountReceivedEur: '900.00' });
+    await confirms(id, [
+      { decisionId: first, from: 'EUR 5000.00', to: 'EUR 4100.00' },
+    ]);
+  });
+
+  it('a manager confirms a changed date and “awarded before”', async () => {
+    const id = await makeClaim();
+    const first = await decide(id, { decisionDate: addDaysIso(today, -9) });
+    await payout(id, { decisionId: first });
+    const total = await decide(id, {
+      decisionDate: addDaysIso(today, -5),
+      refundAmountEur: '5900.00',
+      awardBasis: 'cumulative',
+      priorAwardEur: '5000.00',
+      awardApprovedBy: ids.manager,
+    });
+    await payout(id, { decisionId: total, amountReceivedEur: '900.00' });
+    const late = await decide(id, { refundAmountEur: '700.00' });
+    await refused(id, 'EUR 700.00');
+    const decisionDate = addDaysIso(today, -7);
+    await ok(correct('case_manager', id, late, { decisionDate }));
+    await confirms(id, [
+      { decisionId: late, what: 'date', from: today, to: decisionDate, by },
+    ]);
+
+    const other = await makeClaim();
+    const one = await decide(other, { decisionDate: addDaysIso(today, -9) });
+    await payout(other, { decisionId: one });
+    const more = await decide(other, { refundAmountEur: '5900.00' });
+    await ok(
+      correct('case_manager', other, more, {
+        awardBasis: 'cumulative',
+        priorAwardEur: 5899,
+      })
+    );
+    await payout(other, { decisionId: more, amountReceivedEur: '1.00' });
+    await confirms(other, [
+      {
+        decisionId: more,
+        what: 'award',
+        from: 'not a further award',
+        to: 'revised total, EUR 5899.00 awarded before',
+      },
+    ]);
+  });
+
   it('a refund of the old process pays one award, not a later one', async () => {
     const id = await makeClaim();
     await decide(id, { decisionDate: addDaysIso(today, -9) });

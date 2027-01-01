@@ -2922,6 +2922,12 @@ export class PayoutFlowService {
       changesAward &&
       !mayApprove &&
       awardState(d, await this.releases(claimId)).kind === 'unclear';
+    // Handover v1.2 ch. 07: keep the source and the former values.
+    const former = Object.fromEntries(
+      (Object.keys(set) as (keyof typeof set & keyof DecisionRow)[])
+        .filter((k) => !['correctedBy', 'correctedAt', 'updatedAt'].includes(k))
+        .map((k) => [k, d[k] ?? null])
+    );
     const row: DecisionRow = await db.transaction(async (tx: any) => {
       await this.holdDifferences(
         claim,
@@ -2937,20 +2943,21 @@ export class PayoutFlowService {
         .where(eq(payoutDecisions.id, decisionId))
         .returning();
       await this.holdForNewer(tx, claim, decisionId, actor, d);
+      // With the change, or not at all: completing the claim reads it.
+      await this.audit(
+        actor,
+        'payout_decision_corrected',
+        claimId,
+        {
+          decisionId,
+          source: d.source,
+          documentId: d.documentId,
+          former,
+          patch,
+        },
+        tx
+      );
       return updated;
-    });
-    // Handover v1.2 ch. 07: keep the source and the former values.
-    const former = Object.fromEntries(
-      (Object.keys(set) as (keyof typeof set & keyof DecisionRow)[])
-        .filter((k) => !['correctedBy', 'correctedAt', 'updatedAt'].includes(k))
-        .map((k) => [k, d[k] ?? null])
-    );
-    await this.audit(actor, 'payout_decision_corrected', claimId, {
-      decisionId,
-      source: d.source,
-      documentId: d.documentId,
-      former,
-      patch,
     });
     if (awardTouched || patch.refundAmountEur !== undefined) {
       await syncMissingRest(db, claimId, actor.id);

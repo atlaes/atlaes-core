@@ -9,6 +9,9 @@
  *  - a manager corrected the amount of the replaced decision to 0.00. The
  *    same for one letter that was recorded twice: equal dates and amounts
  *    can also be two awards, so nobody but a person can tell.
+ *
+ * A payout covers the decision it is matched to and no other one: what is
+ * above its award says nothing about the money of another award.
  */
 import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { claimsTable } from '../../drizzle/schema/claims';
@@ -106,7 +109,6 @@ export function missingAwards(
     releases.filter((r) => r.decisionId === d.id && !toSender.has(r.id));
   const awards = awardsOf(decisions);
 
-  let spare = 0;
   for (const a of awards) {
     const credits = own(a.d).sort(
       (x, y) => (x.matchedAt?.getTime() ?? 0) - (y.matchedAt?.getTime() ?? 0)
@@ -115,21 +117,20 @@ export function missingAwards(
     a.got = credits.reduce((sum, r) => sum + cents(r.amountReceivedEur), 0);
     const settled = restSettled.has(credits[credits.length - 1].id);
     if (a.need === null || (settled && a.got < a.need)) a.need = 0;
-    else {
-      spare += Math.max(0, a.got - a.need);
-      a.need = Math.max(0, a.need - a.got);
-    }
+    else a.need = Math.max(0, a.need - a.got);
   }
   // Signed before payouts named their decision (0049): it was the one of
-  // that time. Recorded later, only the money counts.
+  // that time. Recorded later, only the money counts, for one decision.
   for (const r of releases) {
     if (r.decisionId || toSender.has(r.id)) continue;
     const then = [...awards]
       .reverse()
       .find((a) => !r.signedAt || (a.d.createdAt ?? 0) <= r.signedAt);
-    const amount = cents(r.amountReceivedEur);
-    spare += then ? Math.max(0, amount - (then.need ?? amount)) : amount;
-    if (then) then.need = 0;
+    const one = then ?? awards.find(isOpen);
+    if (one)
+      one.need = then
+        ? 0
+        : Math.max(0, (one.need ?? 0) - cents(r.amountReceivedEur));
   }
   for (const o of oldProcess) {
     // Said before the award was known: not about it, if there was another.
@@ -139,21 +140,9 @@ export function missingAwards(
       if (open.length) open[0].need = 0;
       continue;
     }
-    let left = cents(o.amount);
-    const fits = open.find((a) => a.need === left);
-    for (const a of fits ? [fits] : open) {
-      if (left <= 0) break;
-      const used = a.need ?? left;
-      a.need = Math.max(0, used - left);
-      left -= used;
-    }
-  }
-  // One credit can hold the money of two decisions.
-  for (const a of awards) {
-    if (!a.need) continue;
-    const used = Math.min(a.need, spare);
-    a.need -= used;
-    spare -= used;
+    const amount = cents(o.amount);
+    const one = open.find((a) => a.need === amount) ?? open[0];
+    if (one) one.need = Math.max(0, (one.need ?? 0) - amount);
   }
   return awards.filter(isOpen).map((a) => ({
     decisionId: a.d.id,
@@ -167,13 +156,24 @@ export function missingAwards(
   }));
 }
 
-/** From the record. The DRV pays a direct claim to the client itself. */
-export async function missingAwardsOf(
+export interface AwardRecord {
+  decisions: (typeof payoutDecisions.$inferSelect)[];
+  releases: (typeof payoutReleases.$inferSelect)[];
+  oldProcess: OldProcessRefund[];
+  /** Credits whose missing rest a person closed, and who did. */
+  settled: Map<
+    string,
+    { by: string | null; at: Date | null; note: string | null }
+  >;
+}
+
+/** Null: no award to wait for. The DRV pays a direct claim to the client. */
+export async function awardRecord(
   claim: typeof claimsTable.$inferSelect,
   exec: any = db
-): Promise<MissingAward[]> {
-  if (isDirectDrvRefund(claim)) return [];
-  const decisions: (typeof payoutDecisions.$inferSelect)[] = await exec
+): Promise<AwardRecord | null> {
+  if (isDirectDrvRefund(claim)) return null;
+  const decisions: AwardRecord['decisions'] = await exec
     .select()
     .from(payoutDecisions)
     .where(
@@ -183,8 +183,8 @@ export async function missingAwardsOf(
         ne(payoutDecisions.source, UPLOAD_REJECTED)
       )
     );
-  if (!decisions.length) return [];
-  const releases: (typeof payoutReleases.$inferSelect)[] = await exec
+  if (!decisions.length) return null;
+  const releases: AwardRecord['releases'] = await exec
     .select()
     .from(payoutReleases)
     .where(
@@ -193,9 +193,9 @@ export async function missingAwardsOf(
         ne(payoutReleases.status, 'cancelled')
       )
     );
-  const settled: { key: string | null }[] = releases.length
+  const tasks: (typeof staffTasks.$inferSelect)[] = releases.length
     ? await exec
-        .select({ key: staffTasks.dedupeKey })
+        .select()
         .from(staffTasks)
         .where(
           and(
@@ -209,12 +209,35 @@ export async function missingAwardsOf(
           )
         )
     : [];
-  const keys = new Set(settled.map((t) => t.key));
-  return missingAwards(
+  const settled: AwardRecord['settled'] = new Map();
+  for (const r of releases) {
+    const t = tasks.find((x) => x.dedupeKey === restKey(r.id));
+    if (t)
+      settled.set(r.id, {
+        by: t.closedBy,
+        at: t.closedAt,
+        note: t.closeReason,
+      });
+  }
+  return {
     decisions,
     releases,
-    await oldProcessRefunds(exec, claim.id),
-    new Set(releases.filter((r) => keys.has(restKey(r.id))).map((r) => r.id))
+    oldProcess: await oldProcessRefunds(exec, claim.id),
+    settled,
+  };
+}
+
+export async function missingAwardsOf(
+  claim: typeof claimsTable.$inferSelect,
+  exec: any = db
+): Promise<MissingAward[]> {
+  const r = await awardRecord(claim, exec);
+  if (!r) return [];
+  return missingAwards(
+    r.decisions,
+    r.releases,
+    r.oldProcess,
+    new Set(r.settled.keys())
   );
 }
 
@@ -325,10 +348,10 @@ export function missingAwardText(m: MissingAward, others: number): string {
       'If it is a further award, record under “Payout” whether its amount is the additional amount or the revised total.',
     'If the money is still to come, record the payment under “Payout” and match it to this decision.',
     m.partly &&
-      'If nothing more will come, complete the task “Part of the refund has not arrived” with a note (without such a task, start the follow-up under Outstanding documents → Part of the money missing).',
+      'If nothing more will come, complete the task “Part of the refund has not arrived” with a note (without such a task, start the follow-up under Outstanding documents → Part of the money missing). Unless a manager completes that task, the manager who completes the claim then has to check and confirm it.',
     'If it was paid outside the platform, a manager records it under Funds received → Old process and decides that it is the same money.',
     !m.partly &&
-      'If another decision replaced this one, or it is the same letter recorded twice, a manager corrects its amount to 0.00 under “Payout”.',
+      'If another decision replaced this one, if it is the same letter recorded twice, or if its money came with the payout of another decision, a manager corrects its amount to 0.00 under “Payout”.',
   ].filter(Boolean);
   return `EUR ${m.missingEur.toFixed(2)} of ${which} ${m.partly ? 'are missing' : 'are not paid: no payout is completed for it'}. ${ways.join(' ')}${more}`;
 }

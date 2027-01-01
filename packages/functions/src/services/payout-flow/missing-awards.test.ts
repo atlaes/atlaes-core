@@ -73,16 +73,19 @@ describe('money of refund decisions that is missing', () => {
     ]);
   });
 
-  it('accepts one credit for two decisions, and a corrected one', () => {
+  it('never covers another decision with what is above an award', () => {
     const b = decision('b', 5, '900.00', further('additional', '5000.00'));
-    expect(missing([a, b], [credit('r', 'b', '5900.00')])).toEqual([]);
-    // Paid under a, replaced by a lower one.
-    expect(
-      missing(
-        [{ ...a, refundAmountEur: '0.00' }, decision('b', 5, '4500.00')],
-        [credit('r', 'a', '5000.00')]
-      )
-    ).toEqual([]);
+    expect(missing([a, b], [credit('r', 'b', '5900.00')])).toEqual([
+      ['a', 5000],
+    ]);
+    const low = { ...a, refundAmountEur: '4100.00' };
+    expect(missing([low, b], [credit('r', 'a', '5000.00')])).toEqual([
+      ['b', 900],
+    ]);
+    // Signed before both were recorded: one of them.
+    expect(missing([a, b], [credit('r', null, '5900.00', 0)])).toEqual([
+      ['b', 900],
+    ]);
   });
 
   it('never guesses that two equal decisions are one letter', () => {
@@ -93,10 +96,11 @@ describe('money of refund decisions that is missing', () => {
     ]) {
       const paid = [credit('r', id, '5000.00')];
       expect(missing([a, twin], paid)).toEqual([[other, 5000]]);
-      // A manager said that one of them is not an award of its own.
-      expect(missing([a, { ...twin, refundAmountEur: '0.00' }], paid)).toEqual(
-        []
+      // A manager said that the unpaid one is not an award of its own.
+      const said = [a, twin].map((d) =>
+        d.id === other ? { ...d, refundAmountEur: '0.00' } : d
       );
+      expect(missing(said, paid)).toEqual([]);
     }
   });
 
@@ -131,7 +135,9 @@ describe('money of refund decisions that is missing', () => {
     expect(missing([a, b], [], [old(7, { amount: '900.00' })])).toEqual([
       ['a', 5000],
     ]);
-    expect(missing([a, b], [], [old(7, { amount: '5900.00' })])).toEqual([]);
+    expect(missing([a, b], [], [old(7, { amount: '5900.00' })])).toEqual([
+      ['b', 900],
+    ]);
     expect(missing([a], [], [old(2, { amount: '2000.00' })])).toEqual([
       ['a', 3000],
     ]);
