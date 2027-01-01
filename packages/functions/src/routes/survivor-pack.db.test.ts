@@ -35,6 +35,7 @@ import {
 import { packOutOfDate } from '../services/document-signing/pack-current';
 import { recordOrderSignature } from '../services/document-signing/store';
 import { DrvPackDataService } from '../services/drv-pack-data-admin';
+import { OTHER_COUNTRIES_FROM } from '../services/manual-application/rules';
 import { recordManualApplication } from '../services/manual-application';
 import {
   formOpen,
@@ -751,6 +752,7 @@ const people = (client: string, spouse: string, country = 'TR') => ({
   nationality: client,
   currentCountry: country,
   lateSpouse: { ...LATE_SPOUSE, nationality: spouse },
+  submittedAt: OTHER_COUNTRIES_FROM,
 });
 const preview = async (id: string) =>
   LawFirmService.buildPack(await row(id), ids.manager, {

@@ -53,7 +53,11 @@ import {
 } from '../services/document-signing';
 import { recordOrderSignature } from '../services/document-signing/store';
 import { LawFirmService } from '../services/law-firm';
-import { PREPARED_BY_HAND } from '../services/manual-application/rules';
+import { watchReleases } from '../services/a1002-watch';
+import {
+  OTHER_COUNTRIES_FROM,
+  PREPARED_BY_HAND,
+} from '../services/manual-application/rules';
 import {
   formOpen,
   syncManualTasks,
@@ -336,12 +340,50 @@ describe('the stop, on by default', () => {
   });
 
   it('a Turkish citizen in another country waits for the form too', async () => {
-    const id = await approved({ currentCountry: 'CH' });
+    const id = await approved({
+      currentCountry: 'CH',
+      submittedAt: OTHER_COUNTRIES_FROM,
+    });
     expect(await view(id)).toMatchObject({ needed: true, held: true });
     expect((await release(id)).body.released).toBe(false);
     // A manager can still choose the V0901.
     await record(id, { outcome: 'ordinary_form' });
     expect((await release(id)).body.released).toBe(true);
+  });
+
+  describe('another country, submitted before the rule was widened', () => {
+    const before = {
+      currentCountry: 'CH',
+      submittedAt: new Date(OTHER_COUNTRIES_FROM.getTime() - 5 * 86_400_000),
+    };
+    const openTypes = async (id: string) =>
+      (
+        await db
+          .select({ type: staffTasks.type })
+          .from(staffTasks)
+          .where(and(eq(staffTasks.claimId, id), eq(staffTasks.status, 'open')))
+      ).map((t: { type: string }) => t.type);
+
+    it('keeps its release task through the daily runs, and is released', async () => {
+      const id = await approved(before);
+      await watchReleases();
+      expect(await openTypes(id)).toContain('firm_release');
+      await watchReleases();
+      await syncManualTasks();
+      await StaffTaskSources.closeStale();
+      expect(await openTypes(id)).toContain('firm_release');
+      expect(await tasks(id)).toEqual([]);
+      expect(await view(id)).toMatchObject({ needed: false, held: false });
+      expect((await release(id)).body.released).toBe(true);
+    });
+
+    it('released without a pack: the firm still downloads it', async () => {
+      const id = await released(before);
+      expect((await download(id)).status).toBe(200);
+      expect((await form(id))!.label).toBe(
+        'V0901 Antrag auf Beitragserstattung'
+      );
+    });
   });
 
   it('another client is released and gets the V0901 as before', async () => {

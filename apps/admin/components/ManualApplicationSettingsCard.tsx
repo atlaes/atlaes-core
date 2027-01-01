@@ -27,11 +27,13 @@ export function ManualApplicationSettingsCard() {
         Turkish citizens abroad: application by hand (GPR)
       </h2>
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
-        They live outside Germany, in any country, and apply on another form
-        than the V0901. While this is on, no pack is built and no claim is
-        released with the V0901; a manager records the form prepared by hand on
-        the claim. Packs that exist already stay as they are. A recorded form
-        stays in its pack when this is switched off.
+        They live outside Germany and apply on another form than the V0901. For
+        countries other than Türkiye this counts only for claims submitted since
+        the rule was widened; older claims go on with the V0901. While this is
+        on, no pack is built and no claim is released with the V0901; a manager
+        records the form prepared by hand on the claim. Packs that exist already
+        stay as they are. A recorded form stays in its pack when this is
+        switched off.
       </p>
       {settings.isLoading ? (
         <Spinner />

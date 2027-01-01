@@ -13,6 +13,9 @@
  *                     answer does not come onto the claim.
  *   a missing or      never leads to the other form. The pack is refused
  *   unreadable value  anyway while citizenship or residence is unknown.
+ *   another country   than Türkiye: only for claims submitted from
+ *                     OTHER_COUNTRIES_FROM on (Q299). An older claim keeps
+ *                     its release task, its pack and its download.
  *   survivor claim    the applicant's residence, and the citizenship of the
  *                     applicant or of the late spouse, whose insurance it is.
  */
@@ -23,10 +26,19 @@ import { isSurvivorClaim } from '../survivor-claim';
 const TURKIYE = 'TR';
 const GERMANY = 'DE';
 
+/**
+ * Turkish citizens who live in another country than Türkiye need the other
+ * form if they submitted the claim at or after this moment (Berlin). Claims
+ * from before, or without a date, keep the V0901 as they had it. Set it to
+ * the day this goes live; move it again if production follows later.
+ */
+export const OTHER_COUNTRIES_FROM = new Date('2027-01-02T00:00:00+01:00');
+
 export interface FormFacts {
   claimType?: string | null;
   nationality: string | null;
   currentCountry: string | null;
+  submittedAt: Date | null;
   lateSpouse?: { nationality?: string | null } | null;
 }
 
@@ -37,6 +49,11 @@ export interface FormFacts {
 export function needsOtherForm(claim: FormFacts): boolean {
   const home = countryIso(claim.currentCountry);
   if (!home || home === GERMANY) return false;
+  if (
+    home !== TURKIYE &&
+    !(claim.submittedAt && claim.submittedAt >= OTHER_COUNTRIES_FROM)
+  )
+    return false;
   return (
     countryIso(claim.nationality) === TURKIYE ||
     (isSurvivorClaim(claim) &&

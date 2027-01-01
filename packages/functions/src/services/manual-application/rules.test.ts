@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { needsOtherForm } from './rules';
+import { needsOtherForm, OTHER_COUNTRIES_FROM } from './rules';
 
-const claim = (nationality: string | null, currentCountry: string | null) => ({
-  nationality,
-  currentCountry,
-});
+const claim = (
+  nationality: string | null,
+  currentCountry: string | null,
+  submittedAt: Date | null = OTHER_COUNTRIES_FROM
+) => ({ nationality, currentCountry, submittedAt });
 
 describe('who applies on another form than the V0901', () => {
   it.each([
@@ -38,6 +39,17 @@ describe('who applies on another form than the V0901', () => {
     expect(needsOtherForm(claim(n, c))).toBe(false);
   });
 
+  it.each([
+    [
+      'submitted before the wider rule',
+      new Date(OTHER_COUNTRIES_FROM.getTime() - 1),
+    ],
+    ['without a submission date', null],
+  ])('a claim %s: only Türkiye counts', (_, submitted) => {
+    expect(needsOtherForm(claim('TR', 'CH', submitted))).toBe(false);
+    expect(needsOtherForm(claim('TR', 'TR', submitted))).toBe(true);
+  });
+
   it('dual citizenship: the one of the passport on the claim counts', () => {
     expect(needsOtherForm(claim('Turkish', 'Turkey'))).toBe(true);
     expect(needsOtherForm(claim('Serbian', 'Turkey'))).toBe(false);
@@ -48,6 +60,7 @@ describe('who applies on another form than the V0901', () => {
       claimType: 'surviving_spouse',
       nationality: own,
       currentCountry: country,
+      submittedAt: OTHER_COUNTRIES_FROM,
       lateSpouse: late ? { nationality: late } : null,
     });
     it('the citizenship of either spouse is enough', () => {
