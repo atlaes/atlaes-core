@@ -20,6 +20,10 @@ export interface HeldRelease {
 export const NEWER_AMOUNT =
   'A newer decision with another amount was published:';
 
+/** The same when the amount of the matched decision itself was changed. */
+export const CORRECTED_AMOUNT =
+  'The amount of the matched decision was corrected:';
+
 /**
  * Signed for the older decision, and a newer one with another amount came
  * since (newer-decision.ts): held until a manager matches it again.
@@ -31,7 +35,7 @@ export const rematchPending = (
 /** Why a manager has to match the payment again, or null. */
 export const rematchReason = (r: HeldRelease): string | null =>
   (rematchPending(r) || isMatchHeld(r)) &&
-  r.matchHeldReason?.startsWith(NEWER_AMOUNT)
+  [NEWER_AMOUNT, CORRECTED_AMOUNT].some((x) => r.matchHeldReason?.startsWith(x))
     ? r.matchHeldReason
     : null;
 

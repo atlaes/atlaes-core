@@ -48,6 +48,10 @@ export function decisionHoldText(
   return out.length ? out.join(' ') : null;
 }
 
+/** For a signed payout: said, not stopped. */
+export const uncheckedOnSigned = (unchecked: UncheckedDecision): string =>
+  `A newer decision, recorded on ${todayBerlin(unchecked.recordedAt)}, waits for its check. Look at it before you let this signed payout go on.`;
+
 /** The same, read now. In a transaction the caller locks the release. */
 export async function decisionHold(
   claim: typeof claimsTable.$inferSelect,

@@ -493,12 +493,16 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       note?: unknown;
       evidenceDocumentId?: unknown;
+      decisionId?: unknown;
     };
     const evidence = z
       .string()
       .uuid()
       .nullish()
       .safeParse(body.evidenceDocumentId);
+    const decision = z.string().uuid().nullish().safeParse(body.decisionId);
+    if (!decision.success)
+      return bad(c, { decisionId: 'Decision id required' });
     if (!evidence.success)
       return bad(c, { evidenceDocumentId: 'Document id required' });
     await PayoutFlowService.matchRelease(
@@ -506,6 +510,7 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
       {
         note: typeof body.note === 'string' ? body.note : null,
         evidenceDocumentId: evidence.data ?? null,
+        decisionId: decision.data ?? null,
         mayApproveDifference: can(
           await staffRoleOf(c),
           'money.approve_difference'

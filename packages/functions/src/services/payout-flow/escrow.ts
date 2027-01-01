@@ -110,7 +110,8 @@ import {
   UNCHECKED_NOTE,
   UNCHECKED_REASON,
 } from '../unchecked-decisions';
-import { decisionHoldText } from './decision-hold';
+import { decisionHoldText, uncheckedOnSigned } from './decision-hold';
+import { latestFirst, matchChoices, suggestedDecision } from './decision-order';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
@@ -1461,7 +1462,7 @@ export class PayoutEscrowService {
         )
       )
       .orderBy(desc(payoutDecisions.createdAt));
-    const published = decisions.at(0);
+    const published = gated ? latestFirst(decisions).at(0) : decisions.at(0);
     const award = gated && published ? awardState(published, releases) : null;
     const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
     // Every file nobody has checked yet, newest first.
@@ -1804,6 +1805,27 @@ export class PayoutEscrowService {
               r.status === 'open' &&
               !r.invitedAt &&
               arrivedAfterMatch(unchecked, r.matchedAt),
+            // Signed: an unchecked newer decision stops nothing, but the
+            // manager who lets the payout go on should know of it.
+            uncheckedNote:
+              unchecked && r.status === 'signed'
+                ? uncheckedOnSigned(unchecked)
+                : null,
+            // Held, and more than one decision: the manager says which one
+            // the payment belongs to.
+            decisionChoices:
+              gated && r.status === 'open' && !r.matchedAt
+                ? matchChoices(decisions, releases, r.id).map((d) => ({
+                    decisionId: d.id,
+                    decisionDate: d.decisionDate ?? null,
+                    amountEur:
+                      d.refundAmountEur === null
+                        ? null
+                        : Number(d.refundAmountEur),
+                    suggested:
+                      d.id === suggestedDecision(decisions, releases, r)?.id,
+                  }))
+                : [],
             // A newer decision comes first, whatever else is decided here.
             decisionHold: gated ? decisionHoldText(r, unchecked) : null,
             // Why the client is not invited although matched; [] = no such

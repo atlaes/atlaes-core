@@ -49,12 +49,20 @@ import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
 import { forbiddenMessage } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
 import {
+  NEWER_AMOUNT,
   differingReleases,
   isMatchHeld,
   matchHeldNote,
   rematchPending,
 } from './match-hold';
-import { holdForNewerDecision } from './newer-decision';
+import {
+  latestFirst,
+  latestPublished,
+  matchChoices,
+  outdatedMatch,
+  suggestedDecision,
+} from './decision-order';
+import { holdForNewerDecision, newerReason } from './newer-decision';
 import { decisionHold } from './decision-hold';
 import { REPORT_OPEN, clearHeldAt, openTransferReports } from './release-holds';
 import {
@@ -64,7 +72,11 @@ import {
   UNCHECKED_NOTE,
   type UncheckedDecision,
 } from '../unchecked-decisions';
-import { paymentPosition, syncMissingRest } from '../partial-payment';
+import {
+  payableCents,
+  paymentPosition,
+  syncMissingRest,
+} from '../partial-payment';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import {
   claimDocuments,
@@ -1102,11 +1114,30 @@ export class PayoutFlowService {
     return own ?? this.claimForUser(userId);
   }
 
+  /**
+   * GPR: by the date on the decision (decision-order.ts). `byStorage`: the
+   * one recorded last, for what does not decide where a payout belongs and
+   * for payouts signed before they were linked to a decision.
+   */
   private static async latestDecision(
     claimId: string,
-    publishedOnly = false
+    publishedOnly = false,
+    byStorage = false
   ): Promise<DecisionRow | null> {
-    const [d] = await db
+    const rows = await this.decisionsOf(claimId, publishedOnly);
+    if (!byStorage && rows.length > 1)
+      if (readinessGated(await this.getClaim(claimId)))
+        return latestFirst(rows)[0];
+    return rows[0] ?? null;
+  }
+
+  /** Not the rejected ones; recorded last, first. */
+  private static async decisionsOf(
+    claimId: string,
+    publishedOnly = false,
+    exec: any = db
+  ): Promise<DecisionRow[]> {
+    return exec
       .select()
       .from(payoutDecisions)
       .where(
@@ -1116,9 +1147,7 @@ export class PayoutFlowService {
           publishedOnly ? isNotNull(payoutDecisions.publishedAt) : undefined
         )
       )
-      .orderBy(desc(payoutDecisions.createdAt))
-      .limit(1);
-    return d ?? null;
+      .orderBy(desc(payoutDecisions.createdAt));
   }
 
   private static async decisionById(id: string): Promise<DecisionRow | null> {
@@ -1172,8 +1201,9 @@ export class PayoutFlowService {
       .orderBy(desc(payoutDecisions.createdAt));
   }
 
+  /** Recorded last. */
   static async publishedDecision(claimId: string): Promise<DecisionRow | null> {
-    return this.latestDecision(claimId, true);
+    return this.latestDecision(claimId, true, true);
   }
 
   static async releases(claimId: string): Promise<ReleaseRow[]> {
@@ -1238,7 +1268,7 @@ export class PayoutFlowService {
       .from(payoutDecisions)
       .where(eq(payoutDecisions.claimId, claim.id))
       .orderBy(desc(payoutDecisions.createdAt));
-    const decision = decisions.find((d) => d.publishedAt) ?? null;
+    const decision = latestPublished(decisions);
     const differing = differingReleases(
       decision,
       releases,
@@ -1275,6 +1305,55 @@ export class PayoutFlowService {
           run
         );
     }
+  }
+
+  /**
+   * The waiting credit fits an older decision, and a later one names another
+   * amount: held for a manager like a payout whose match was ended by it.
+   */
+  private static async holdOutdated(
+    tx: any,
+    claim: ClaimRow,
+    actor: Actor | null
+  ): Promise<void> {
+    const found = outdatedMatch(
+      await this.decisionsOf(claim.id, true, tx),
+      await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.claimId, claim.id))
+    );
+    if (!found || found.release.matchHeldAt) return;
+    const { release, older, newer } = found;
+    const reason = newerReason(
+      NEWER_AMOUNT,
+      payableCents(newer),
+      payableCents(older),
+      release,
+      'nothing_sent'
+    );
+    await tx
+      .update(payoutReleases)
+      .set({
+        matchHeldAt: new Date(),
+        matchHeldBy: actor?.id ?? null,
+        matchHeldReason: reason,
+        updatedAt: new Date(),
+      })
+      .where(eq(payoutReleases.id, release.id));
+    await this.audit(
+      actor,
+      'payout_match_held',
+      claim.id,
+      {
+        releaseId: release.id,
+        decisionId: newer.id,
+        olderDecisionId: older.id,
+        reason,
+        newerDecision: true,
+      },
+      tx
+    );
   }
 
   /**
@@ -1737,40 +1816,60 @@ export class PayoutFlowService {
   ): Promise<string | null> {
     const claim = await this.getClaim(claimId);
     if (!readinessGated(claim)) return null;
-    await this.holdDifferences(claim, actor);
-    const decision = await this.latestDecision(claimId, true);
-    const target = autoMatchTarget(decision, await this.releases(claimId));
-    if (!decision || !target) return null;
-    if (isMatchHeld(target)) return null;
-    // A newer decision waits for its check: a person decides first.
-    if (await newerUncheckedDecision(claimId)) return null;
-    const [row] = await db
-      .update(payoutReleases)
-      .set({
-        decisionId: decision.id,
-        matchedAt: new Date(),
-        matchedBy: 'auto',
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(payoutReleases.id, target.id),
-          eq(payoutReleases.status, 'open'),
-          isNull(payoutReleases.matchedAt),
-          // Held by another request meanwhile.
-          isNull(payoutReleases.matchHeldAt),
-          isNull(payoutReleases.assignmentStoppedAt),
-          noNewerUnchecked(claimId)
+    // Locked: a decision published at this moment comes before or after.
+    const row: ReleaseRow | null = await db.transaction(async (tx: any) => {
+      await this.lockClaim(tx, claimId);
+      await this.holdOutdated(tx, claim, actor);
+      await this.holdDifferences(claim, actor, tx);
+      const decision = latestPublished(
+        await this.decisionsOf(claimId, true, tx)
+      );
+      const releases: ReleaseRow[] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.claimId, claimId))
+        .orderBy(asc(payoutReleases.createdAt));
+      const target = autoMatchTarget(decision, releases);
+      if (!decision || !target || isMatchHeld(target)) return null;
+      // A further award never takes over the first payout.
+      if (decision.awardApprovedBy && !releases.some(wasInstructed))
+        return null;
+      // A newer decision waits for its check: a person decides first.
+      const [matched] = await tx
+        .update(payoutReleases)
+        .set({
+          decisionId: decision.id,
+          matchedAt: new Date(),
+          matchedBy: 'auto',
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(payoutReleases.id, target.id),
+            eq(payoutReleases.status, 'open'),
+            isNull(payoutReleases.matchedAt),
+            isNull(payoutReleases.matchHeldAt),
+            isNull(payoutReleases.assignmentStoppedAt),
+            noNewerUnchecked(claimId)
+          )
         )
-      )
-      .returning();
-    if (!row) return null;
-    await this.audit(actor, 'payout_release_matched', claimId, {
-      releaseId: row.id,
-      decisionId: decision.id,
-      amountEur: row.amountReceivedEur,
-      matchedBy: 'auto',
+        .returning();
+      if (!matched) return null;
+      await this.audit(
+        actor,
+        'payout_release_matched',
+        claimId,
+        {
+          releaseId: matched.id,
+          decisionId: decision.id,
+          amountEur: matched.amountReceivedEur,
+          matchedBy: 'auto',
+        },
+        tx
+      );
+      return matched;
     });
+    if (!row) return null;
     if (withInvoice) await this.invoiceMatched(row.id, actor);
     return row.id;
   }
@@ -1987,6 +2086,8 @@ export class PayoutFlowService {
       note?: string | null;
       /** A document of the case that supports it. */
       evidenceDocumentId?: string | null;
+      /** The decision it belongs to; else `suggestedDecision`. */
+      decisionId?: string | null;
       /** False: only an exact match; a difference needs a manager. */
       mayApproveDifference?: boolean;
     },
@@ -2010,14 +2111,33 @@ export class PayoutFlowService {
         409,
         'assignment_stopped'
       );
-    const decision = await this.latestDecision(r.claimId, true);
-    if (!decision)
+    const gated = readinessGated(await this.getClaim(r.claimId));
+    const latest = await this.latestDecision(r.claimId, true);
+    if (!latest)
       throw new PayoutFlowError(
         'Publish the decision before matching it to the funds',
         409,
         'decision_missing'
       );
     const releases = await this.releases(r.claimId);
+    let decision = latest;
+    if (gated && !again) {
+      const published = await this.decisionsOf(r.claimId, true);
+      if (input.decisionId) {
+        const picked = matchChoices(published, releases, r.id).find(
+          (d) => d.id === input.decisionId
+        );
+        if (!picked)
+          throw new PayoutFlowError(
+            published.some((d) => d.id === input.decisionId)
+              ? 'This decision is a further award, and nothing was paid out on this case yet. Match the payment to the first decision'
+              : 'Choose a published decision of this claim',
+            409,
+            'decision_not_possible'
+          );
+        decision = picked;
+      } else decision = suggestedDecision(published, releases, r) ?? latest;
+    }
     const gap = readinessGap(decision, r, releases);
     // The client is told the earlier award, the new total and the
     // difference, so a reason alone is not enough here.
@@ -2034,12 +2154,11 @@ export class PayoutFlowService {
         403,
         'role_forbidden'
       );
-    const held = isMatchHeld(r) || again;
+    // Not the latest one: a manager's decision, like a held match.
+    const held = isMatchHeld(r) || again || decision.id !== latest.id;
     if (input.mayApproveDifference === false && held)
       throw new PayoutFlowError(matchHeldNote(r), 403, 'role_forbidden');
-    const unchecked = readinessGated(await this.getClaim(r.claimId))
-      ? await newerUncheckedDecision(r.claimId)
-      : null;
+    const unchecked = gated ? await newerUncheckedDecision(r.claimId) : null;
     if (unchecked && (input.mayApproveDifference === false || !note))
       throw new PayoutFlowError(
         UNCHECKED_NOTE,
@@ -2083,24 +2202,37 @@ export class PayoutFlowService {
       );
       return;
     }
-    const [row] = await db
-      .update(payoutReleases)
-      .set({
-        decisionId: decision.id,
-        matchedAt: new Date(),
-        matchedBy: actor.id,
-        matchNote: note,
-        matchEvidenceDocumentId: evidenceDocumentId,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(payoutReleases.id, releaseId),
-          eq(payoutReleases.status, 'open'),
-          isNull(payoutReleases.matchedAt)
-        )
-      )
-      .returning();
+    const row: ReleaseRow | undefined = await db.transaction(
+      async (tx: any) => {
+        await this.lockClaim(tx, r.claimId);
+        const rows = await this.decisionsOf(r.claimId, true, tx);
+        const [now] = gated ? latestFirst(rows) : rows;
+        if (now?.id !== latest.id)
+          throw new PayoutFlowError(
+            'Another decision was published since; reload the page',
+            409
+          );
+        const [matched] = await tx
+          .update(payoutReleases)
+          .set({
+            decisionId: decision.id,
+            matchedAt: new Date(),
+            matchedBy: actor.id,
+            matchNote: note,
+            matchEvidenceDocumentId: evidenceDocumentId,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(payoutReleases.id, releaseId),
+              eq(payoutReleases.status, 'open'),
+              isNull(payoutReleases.matchedAt)
+            )
+          )
+          .returning();
+        return matched;
+      }
+    );
     if (!row) throw new PayoutFlowError('This release is already matched', 409);
     await this.audit(actor, 'payout_release_matched', r.claimId, {
       releaseId,
@@ -2109,6 +2241,7 @@ export class PayoutFlowService {
       decisionAmountEur: decision.refundAmountEur,
       payableEur: awardState(decision, releases).payableEur,
       gap,
+      ...(decision.id !== latest.id ? { latestDecisionId: latest.id } : {}),
       note,
       evidenceDocumentId,
       matchedBy: 'staff',
@@ -3693,7 +3826,7 @@ export class PayoutFlowService {
     else if (release) {
       decision = release.decisionId
         ? await this.decisionById(release.decisionId)
-        : await this.latestDecision(claim.id, true);
+        : await this.latestDecision(claim.id, true, wasInstructed(release));
     }
     const { DecisionReportService } = await import('./decision-report');
     const report = await DecisionReportService.latest(claim.id);
@@ -4471,7 +4604,7 @@ export class PayoutFlowService {
     if (readinessGated(claim)) {
       const decision = current.decisionId
         ? await this.decisionById(current.decisionId)
-        : await this.latestDecision(claim.id, true);
+        : await this.latestDecision(claim.id, true, wasInstructed(current));
       if (decision && !decision.reviewOutcome)
         throw new PayoutFlowError(
           'Please review your refund decision first',

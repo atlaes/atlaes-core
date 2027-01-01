@@ -100,6 +100,7 @@ describe('before the invitation', () => {
     const {
       c,
       r,
+      first,
       amount: old,
     } = await matched({ contactPausedAt: new Date() });
     const before = invoices;
@@ -137,8 +138,9 @@ describe('before the invitation', () => {
       rematch(r.id, 'manager'),
     ]);
     expect(both.map((x) => x.status).sort()).toEqual([200, 409]);
+    // The amount that arrived is the one of the first decision.
     expect(await release(c.id)).toMatchObject({
-      decisionId: newer.id,
+      decisionId: first.id,
       matchNote: 'The firm confirmed the amount',
     });
     expect(await invited(c.id)).toBe(1);

@@ -46,6 +46,9 @@ export function PayoutWithdrawalHold({
       {r.readiness.decisionHold && (
         <p className="text-xs font-medium">{r.readiness.decisionHold}</p>
       )}
+      {r.readiness.uncheckedNote && (
+        <p className="text-xs font-medium">{r.readiness.uncheckedNote}</p>
+      )}
       <ManagerOnly capability="money.approve_difference">
         <Field label="Why should the payout go on?" htmlFor={id}>
           <textarea

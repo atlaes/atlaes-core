@@ -92,6 +92,7 @@ import {
   REPORTED_HOLD,
   openHolds,
 } from '../payout-flow/release-holds';
+import { clientDecision, latestPublished } from '../payout-flow/decision-order';
 import { freshReviewDate, refreshReviewDate } from '../payout-flow/review-date';
 import {
   renderPayoutEmailHtml,
@@ -209,6 +210,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   confirmation_pending: 'Publish the payment confirmation',
   summary_pending: 'Payment summary not saved',
   award_mismatch: 'Decision and payment do not match',
+  newer_unchecked: 'Newer decision to check: the invitation waits for it',
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
   transfer_over_limit: 'Transfer refused: over the law firm’s daily limit',
@@ -259,6 +261,7 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   'confirmation_pending',
   'summary_pending',
   'bank_change_hold',
+  'newer_unchecked',
   // GPR only, see retireStateTasks.
   'no_signature',
   ...REFUND_TASK_KINDS,
@@ -697,7 +700,10 @@ export class PayoutEmailService {
       .from(payoutDecisions)
       .where(eq(payoutDecisions.claimId, claimId))
       .orderBy(desc(payoutDecisions.createdAt));
-    const published = decisions.find((d) => d.publishedAt) ?? null;
+    const gated = readinessGated(claim);
+    const latest = gated
+      ? latestPublished(decisions)
+      : (decisions.find((d) => d.publishedAt) ?? null);
     const pendingUpload = decisions.some(
       (d) => !d.publishedAt && d.source === 'client_upload'
     );
@@ -711,6 +717,7 @@ export class PayoutEmailService {
       .from(payoutReleases)
       .where(eq(payoutReleases.claimId, claimId))
       .orderBy(asc(payoutReleases.createdAt));
+    const published = gated ? clientDecision(decisions, releases) : latest;
     const lineRows = releases.length
       ? await db
           .select()
@@ -748,8 +755,24 @@ export class PayoutEmailService {
       if (problems.length) figures.set(r.id, problems);
     }
 
-    const gated = readinessGated(claim);
     const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
+    // Opened when the decision came in; then it needs no second task.
+    const uploadTasks = new Set(
+      unchecked
+        ? (
+            await db
+              .select({ key: payoutTasks.dedupeKey })
+              .from(payoutTasks)
+              .where(
+                and(
+                  eq(payoutTasks.claimId, claimId),
+                  eq(payoutTasks.kind, 'decision_upload'),
+                  eq(payoutTasks.status, 'open')
+                )
+              )
+          ).map((t: { key: string }) => t.key)
+        : []
+    );
     const closures = await OpsSettingsService.closures();
     const days = await OpsSettingsService.refundDocuments();
     const refundTasks = gated
@@ -759,7 +782,7 @@ export class PayoutEmailService {
             today,
             closures,
             days,
-            decision: published,
+            decision: latest,
             releases,
             status: claim.status,
             fundsReceivedAt: cc?.fundsReceivedAt ?? null,
@@ -819,6 +842,12 @@ export class PayoutEmailService {
         signable: !!(claim.lawFirmRef && atlaesIban) && calculated(r),
         matched: !!r.matchedAt && !rematchPending(r),
         uncheckedSinceMatch: arrivedAfterMatch(unchecked, r.matchedAt),
+        uncheckedTask:
+          !!unchecked &&
+          !uploadTasks.has(`decision_upload:${unchecked.id}`) &&
+          arrivedAfterMatch(unchecked, r.matchedAt)
+            ? todayBerlin(unchecked.recordedAt)
+            : null,
         decisionId: r.decisionId,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),
@@ -952,6 +981,11 @@ export class PayoutEmailService {
         unchecked: internal
           ? { id: internal.id, formal: formalDeadline(internal, today) }
           : null,
+        // The open payout stays with an older one; this deadline runs too.
+        later:
+          latest && latest.id !== published?.id && !latest.reviewOutcome
+            ? { id: latest.id, formal: formalDeadline(latest, today) }
+            : null,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
         signingPaused: signingPaused || ended.length > 0,

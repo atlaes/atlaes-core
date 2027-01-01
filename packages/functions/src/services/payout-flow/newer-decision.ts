@@ -9,6 +9,8 @@
  *    because the client signed for it, but the release is held. What has
  *    already been sent is never touched.
  *
+ * Changing the payable amount of the matched decision itself does the same.
+ *
  * It goes on only when a manager matches it again, with a reason. GPR only.
  * It runs in the transaction that publishes the decision, so nothing is done
  * about cases from before.
@@ -18,8 +20,9 @@ import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { resolveCaseType, type claimsTable } from '../../drizzle/schema/claims';
 import { wasInstructed } from './additional-award';
+import { latestFirst } from './decision-order';
 import { todayBerlin } from './deadlines';
-import { NEWER_AMOUNT } from './match-hold';
+import { CORRECTED_AMOUNT, NEWER_AMOUNT } from './match-hold';
 import { readinessGated } from './readiness';
 import { executionStage, type ExecutionStage } from './release-holds';
 import { payableCents } from '../partial-payment';
@@ -55,6 +58,46 @@ function stepText(r: ReleaseRow, stage: ExecutionStage): string {
     : 'The client was not invited yet.';
 }
 
+/** Why it is held: starts as `rematchReason` expects. */
+export const newerReason = (
+  prefix: string,
+  now: number | null,
+  then: number | null,
+  r: ReleaseRow,
+  stage: ExecutionStage
+): string =>
+  `${prefix} ${euro(now)} instead of ${euro(then)}. ${stepText(r, stage)}`;
+
+/** What contradicts the payout of `d` after `d` itself was corrected. */
+function ownCorrection(
+  d: DecisionRow,
+  before: DecisionRow | null,
+  r: ReleaseRow,
+  decisions: DecisionRow[]
+): { prefix: string; now: number | null; then: number | null } | null {
+  if (!before?.publishedAt) return null;
+  const now = payableCents(d);
+  const then = payableCents(before);
+  // The missing amount was filled in, and it is what arrived.
+  const filledIn =
+    then === null && now === Math.round(Number(r.amountReceivedEur) * 100);
+  if (now !== then)
+    return filledIn ? null : { prefix: CORRECTED_AMOUNT, now, then };
+  // Its date was corrected, and now another one is the newer one.
+  const newer = decisions.find(
+    (x) =>
+      x.id !== d.id &&
+      x.publishedAt &&
+      !x.awardApprovedBy &&
+      payableCents(x) !== now &&
+      latestFirst([x, d])[0] === x &&
+      latestFirst([x, before])[0] === before
+  );
+  return newer
+    ? { prefix: NEWER_AMOUNT, now: payableCents(newer), then: now }
+    : null;
+}
+
 export interface HeldPayout {
   releaseId: string;
   formerDecisionId: string | null;
@@ -80,8 +123,7 @@ export async function holdForNewerDecision(
     .from(payoutDecisions)
     .where(eq(payoutDecisions.claimId, claim.id));
   const d = decisions.find((x) => x.id === decisionId);
-  // A manager who recorded it as a further award has looked at both.
-  if (!d?.publishedAt || d.awardApprovedBy) return [];
+  if (!d?.publishedAt) return [];
   // Locked: a signature comes before or after.
   const releases: ReleaseRow[] = await tx
     .select()
@@ -91,21 +133,31 @@ export async function holdForNewerDecision(
     .for('update');
   const now = payableCents(d);
   const held: HeldPayout[] = [];
-  for (const r of releases) {
-    if (r.status === 'cancelled' || !r.matchedAt || r.decisionId === d.id)
-      continue;
+  /** Another decision than the one the payout is matched to. */
+  const byNewer = (r: ReleaseRow) => {
+    // A manager who recorded it as a further award has looked at both.
+    if (d.awardApprovedBy) return null;
     const old = decisions.find((x) => x.id === r.decisionId) ?? null;
-    if (old ? !isNewer(d, old) : !(d.createdAt! > r.matchedAt)) continue;
+    if (old ? !isNewer(d, old) : !(d.createdAt! > r.matchedAt!)) return null;
     const then = old
       ? payableCents(old)
       : Math.round(Number(r.amountReceivedEur) * 100);
-    if (now !== null && now === then) continue;
+    if (now !== null && now === then) return null;
     if (
       before?.publishedAt &&
       payableCents(before) === now &&
       (!old || isNewer(before, old))
     )
-      continue;
+      return null;
+    return { prefix: NEWER_AMOUNT, now, then };
+  };
+  for (const r of releases) {
+    if (r.status === 'cancelled' || !r.matchedAt) continue;
+    const found =
+      r.decisionId === d.id
+        ? ownCorrection(d, before, r, decisions)
+        : byNewer(r);
+    if (!found) continue;
     const lines = await tx
       .select()
       .from(payoutLines)
@@ -113,7 +165,7 @@ export async function holdForNewerDecision(
       .for('update');
     const stage = executionStage(r, lines);
     if (stage === 'sent') continue;
-    const reason = `${NEWER_AMOUNT} ${euro(now)} instead of ${euro(then)}. ${stepText(r, stage)}`;
+    const reason = newerReason(found.prefix, found.now, found.then, r, stage);
     // Always after the match it revokes.
     const at = new Date(Math.max(Date.now(), r.matchedAt.getTime() + 1));
     await tx
@@ -124,7 +176,8 @@ export async function holdForNewerDecision(
         matchHeldReason: reason,
         ...(wasInstructed(r)
           ? { heldAt: r.heldAt ?? at }
-          : { matchedAt: null, matchedBy: null, decisionId: null }),
+          : // The decision stays on the row: a manager can keep it.
+            { matchedAt: null, matchedBy: null }),
         updatedAt: at,
       })
       .where(

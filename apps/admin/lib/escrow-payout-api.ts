@@ -206,6 +206,15 @@ export interface EscrowRelease {
     uncheckedSinceMatch?: boolean;
     /** A newer decision has to be checked or matched before anything else. */
     decisionHold?: string | null;
+    /** Signed: a newer decision is unchecked. Said, not stopped. */
+    uncheckedNote?: string | null;
+    /** Decisions the payment can belong to, latest first. */
+    decisionChoices?: {
+      decisionId: string;
+      decisionDate: string | null;
+      amountEur: number | null;
+      suggested: boolean;
+    }[];
     /** Matched, but not invited: a manager has to decide. */
     endedCauses?: ('rejected' | 'withdrawn')[];
     /** Matched by hand with a reason: who (e-mail) and why. */
@@ -692,10 +701,12 @@ export async function clearReleaseReview(
 export async function matchRelease(
   releaseId: string,
   note: string | null,
-  evidenceDocumentId: string | null = null
+  evidenceDocumentId: string | null = null,
+  decisionId: string | null = null
 ) {
   await apiClient.post(`/admin/payout/releases/${releaseId}/match`, {
     note,
+    decisionId,
     evidenceDocumentId,
   });
 }

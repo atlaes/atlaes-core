@@ -41,7 +41,13 @@ import {
 import { formatLongDate } from '../client-updates/schedule';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
 import { awardState } from './additional-award';
-import { isMatchHeld, rematchPending, rematchReason } from './match-hold';
+import { latestPublished } from './decision-order';
+import {
+  CORRECTED_AMOUNT,
+  isMatchHeld,
+  rematchPending,
+  rematchReason,
+} from './match-hold';
 import { amountsMatch, readinessGated } from './readiness';
 import { newerUncheckedOf } from '../unchecked-decisions';
 
@@ -254,10 +260,10 @@ export function refundTask(
     return {
       task: 'award_mismatch',
       title: item.rematch
-        ? `Newer decision, match the payment again · ${reference}`
+        ? `${item.rematch.startsWith(CORRECTED_AMOUNT) ? 'Decision corrected' : 'Newer decision'}, match the payment again · ${reference}`
         : `Reconcile refund · ${reference}`,
       detail: item.rematch
-        ? `${item.rematch} The credit is ${eur(got ?? 0)} of ${on}. Compare both decisions with it. A manager then matches the payment again on the claim under Payout, with a reason. Until then the payout does not go on.`
+        ? `${item.rematch} The credit is ${eur(got ?? 0)} of ${on}. ${item.rematch.startsWith(CORRECTED_AMOUNT) ? 'Compare the decision' : 'Compare both decisions'} with it. A manager then matches the payment again on the claim under Payout, with a reason. Until then the payout does not go on.`
         : item.uncheckedNewer
           ? `${eur(got ?? 0)} was credited on ${on}, and a newer decision waits for its check. Verify and publish it, or reject it; the payment is compared again then. No invoice and no payout message until then.`
           : item.awardUnclear
@@ -475,7 +481,7 @@ export class RefundDocumentsService {
           today,
           closures,
           days,
-          decision: own.find((d) => d.publishedAt) ?? null,
+          decision: latestPublished(own),
           releases: releases.filter((r) => r.claimId === claim.id),
           status: claim.status,
           fundsReceivedAt: claim.fundsReceivedAt,

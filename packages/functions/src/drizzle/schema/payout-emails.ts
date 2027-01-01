@@ -84,6 +84,8 @@ export const PAYOUT_TASK_KINDS = [
   'summary_pending',
   // Spec v1.5 part C: decision and credit are both there, not matched.
   'award_mismatch',
+  // Matched, but a newer decision waits for its check: nobody is invited.
+  'newer_unchecked',
   // Launch handover ch. 08: a bank change after signing waits for staff.
   'bank_change_hold',
   // The law firm marked a stopped or replaced transfer as paid.

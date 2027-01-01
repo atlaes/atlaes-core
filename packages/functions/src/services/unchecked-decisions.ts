@@ -29,7 +29,10 @@ const newerUnchecked = (claim: SQL) => sql`
     select p.created_at, p.decision_date
     from claims.payout_decisions p
     where p.claim_id = d.claim_id and p.published_at is not null
-    order by p.created_at desc limit 1
+    -- As in payout-flow/decision-order.ts.
+    order by coalesce(p.decision_date,
+      (p.created_at at time zone 'Europe/Berlin')::date) desc,
+      p.created_at desc limit 1
   ) latest on true
   where ${claim}
     and coalesce(c.case_type, case

@@ -1190,8 +1190,10 @@ function ReleaseRow({
           claimId={claimId}
           r={r}
           busy={act.isPending}
-          onMatch={(note, evidence) =>
-            act.mutate(() => matchRelease(r.releaseId, note, evidence))
+          onMatch={(note, evidence, decisionId) =>
+            act.mutate(() =>
+              matchRelease(r.releaseId, note, evidence, decisionId)
+            )
           }
           onInvite={(reason) =>
             act.mutate(() => inviteAnyway(r.releaseId, reason))
@@ -1490,12 +1492,23 @@ function Readiness({
   claimId: string;
   r: EscrowRelease;
   busy: boolean;
-  onMatch: (note: string | null, evidenceDocumentId: string | null) => void;
+  onMatch: (
+    note: string | null,
+    evidenceDocumentId: string | null,
+    decisionId: string | null
+  ) => void;
   onInvite: (reason: string) => void;
 }) {
   const x = r.readiness;
   const [note, setNote] = useState('');
   const [evidence, setEvidence] = useState('');
+  const choices = x.decisionChoices ?? [];
+  const [picked, setPicked] = useState('');
+  const belongsTo =
+    (
+      choices.find((d) => d.decisionId === picked) ??
+      choices.find((d) => d.suggested)
+    )?.decisionId ?? null;
   const needsReason = !x.matchedAt && !!(x.gap || x.heldReason);
   const claim = useQuery({
     queryKey: ['admin-claim', claimId],
@@ -1559,10 +1572,11 @@ function Readiness({
     );
   const decision =
     x.decisionAmountEur !== null ? `€${x.decisionAmountEur.toFixed(2)}` : null;
+  const corrected = !!x.rematch?.startsWith('The amount of');
   // Signed for the older decision: no gap of its own, only the hold.
   const signed = r.status === 'signed';
   const text = x.rematch
-    ? `${x.rematch} Compare both decisions with the payment. The payout goes on only when a manager matches it again.${
+    ? `${x.rematch} Compare ${corrected ? 'the decision' : 'both decisions'} with the payment. The payout goes on only when a manager matches it again.${
         x.gap === 'award_unclear'
           ? ' First record on the decision above whether it states the additional amount or the revised total.'
           : ''
@@ -1584,13 +1598,18 @@ function Readiness({
       variant="primary"
       disabled={busy || (needsReason && !note.trim())}
       onClick={() => {
-        if (needsReason) onMatch(note.trim(), evidence || null);
+        if (needsReason)
+          onMatch(
+            note.trim(),
+            evidence || null,
+            choices.length > 1 ? belongsTo : null
+          );
         else if (
           window.confirm(
             'Match the latest published decision to these funds? The client is invited once.'
           )
         )
-          onMatch(null, null);
+          onMatch(null, null, null);
       }}
     >
       {x.rematch ? 'Match again' : 'Match decision to these funds'}
@@ -1600,7 +1619,9 @@ function Readiness({
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
       <p className="font-medium">
         {x.rematch
-          ? 'Newer decision: match the payment again'
+          ? corrected
+            ? 'Decision corrected: match the payment again'
+            : 'Newer decision: match the payment again'
           : 'Not open to the client yet'}
       </p>
       <p className="text-xs">{text}</p>
@@ -1613,12 +1634,37 @@ function Readiness({
           capability="money.approve_difference"
           text="Only a manager can approve this match."
         >
+          {choices.length > 1 && (
+            <Field
+              label="Which decision does this payment belong to?"
+              htmlFor={`match-decision-${r.releaseId}`}
+            >
+              <select
+                id={`match-decision-${r.releaseId}`}
+                value={belongsTo ?? ''}
+                onChange={(e) => setPicked(e.target.value)}
+                className={inputClass}
+              >
+                {choices.map((d, i) => (
+                  <option key={d.decisionId} value={d.decisionId}>
+                    {d.decisionDate
+                      ? `Decision of ${formatDate(d.decisionDate)}`
+                      : 'Decision without a date'}
+                    {d.amountEur === null
+                      ? ', no amount'
+                      : `, €${d.amountEur.toFixed(2)}`}
+                    {i === 0 ? ' (latest)' : ''}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field
             label={
               x.rematch
                 ? signed
                   ? 'Why may the signed payout go on with its amount?'
-                  : 'Why do the newer decision and these funds belong together?'
+                  : 'Why may the payout go on with this amount?'
                 : x.gap === 'decision_paid'
                   ? 'Why does this credit belong to the decision that was already paid out?'
                   : x.gap

@@ -88,6 +88,8 @@ export interface PlannerRelease {
   matched: boolean;
   /** A newer decision came after the match and waits for its check. */
   uncheckedSinceMatch?: boolean;
+  /** The day that one came in, if no other task asks for its check. */
+  uncheckedTask?: IsoDate | null;
   /** The decision it is matched to. */
   decisionId?: string | null;
   route: 'A' | 'B' | 'C' | null;
@@ -193,6 +195,8 @@ export interface PlannerCase {
    * its objection deadline matters: nothing goes to the client.
    */
   unchecked?: { id: string; formal: FormalDeadline | null } | null;
+  /** Published after `decision`, which the open payout stays with. */
+  later?: { id: string; formal: FormalDeadline | null } | null;
   releases: PlannerRelease[];
   payoutHold: boolean;
   /** Nobody can sign (Settings): no e-mail asks for a signature. */
@@ -553,6 +557,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   const deadlines = [
     ...(d && d.reviewOutcome !== 'confirmed' && !paidOut ? [d] : []),
     ...(c.unchecked ? [c.unchecked] : []),
+    ...(c.later ? [c.later] : []),
   ];
   for (const { id, formal } of c.closed ? [] : deadlines) {
     if (!formal) continue;
@@ -616,6 +621,18 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       });
     }
   }
+
+  // The invitation waits for the check of a newer decision: say so, once.
+  if (c.gated && open?.matched && open.uncheckedTask && !open.invitedOn)
+    out.push({
+      kind: 'task',
+      task: 'newer_unchecked',
+      key: `newer_unchecked:${open.id}`,
+      releaseId: open.id,
+      urgent: false,
+      detail: `The payout is matched, but a newer decision, recorded on ${open.uncheckedTask}, waits for its check. The client is not invited until then. Verify and publish it, or reject it. This task closes by itself.`,
+      inAppOnly: true,
+    });
 
   // Gated: working days from the real arrival, with an escalation.
   for (const { escalate, ...x } of c.refundTasks ?? [])
