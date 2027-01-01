@@ -267,11 +267,16 @@ export function workPatch(
 // ---------------------------------------------------------------- retention
 
 export function batchState(
-  b: Pick<BatchView, 'status'> & { deleted?: number }
+  b: Pick<BatchView, 'status'> & { deleted?: number; deletedPartly?: number }
 ): {
   tone: RequestTone;
   text: string;
 } {
+  if (b.deletedPartly)
+    return {
+      tone: 'wait',
+      text: `Approved, ${b.deleted ?? 0} items deleted, ${b.deletedPartly} partly`,
+    };
   if (b.deleted)
     return { tone: 'good', text: `Approved, ${b.deleted} items deleted` };
   if (b.status === 'dismissed') return { tone: 'neutral', text: 'Not used' };
@@ -284,8 +289,6 @@ export const eligibleItems = (b: Pick<BatchView, 'classes'>) =>
   b.classes.reduce((n, c) => n + c.eligible, 0);
 
 /** Of these: items that were set aside in an earlier run. */
-export const setAsideBefore = (b: Pick<BatchView, 'classes'>) =>
-  b.classes.reduce((n, c) => n + (c.setAsideBefore ?? 0), 0);
 
 /**
  * Why the approval is not possible yet; null: it is. Items that were set

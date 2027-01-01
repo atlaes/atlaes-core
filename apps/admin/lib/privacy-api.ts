@@ -137,8 +137,11 @@ export interface BatchView {
   decidedBy: TaskPerson | null;
   decisionNote: string | null;
   recheckedAt: string | null;
-  /** Items deleted for good. */
+  /** Items deleted for good, and those of which something was kept. */
   deleted: number;
+  deletedPartly: number;
+  /** All eligible items that were set aside before. Only when one run is read. */
+  setAsideBefore?: RetentionItem[];
   classes: {
     class: string;
     label: string;

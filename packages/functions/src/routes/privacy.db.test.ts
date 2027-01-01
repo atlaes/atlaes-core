@@ -771,9 +771,11 @@ describe('trial runs', () => {
       const { id } = await prepare('quarterly');
       const sum = (classes: any[], k: string) =>
         classes.reduce((n, c) => n + c[k], 0);
-      const seen = (await call('manager', 'GET', `${url}/batches/${id}`)).body
-        .batch.classes;
-      const before = sum(seen, 'setAsideBefore');
+      const { batch } = (await call('manager', 'GET', `${url}/batches/${id}`))
+        .body;
+      const seen = batch.classes;
+      const before = batch.setAsideBefore.map((i: any) => i.id);
+      expect(before).toHaveLength(sum(seen, 'setAsideBefore'));
       const list = (
         await call(
           'manager',
@@ -781,7 +783,7 @@ describe('trial runs', () => {
           `${url}/batches/${id}/items?state=set_aside_before`
         )
       ).body;
-      expect(list.total).toBe(before);
+      expect(list.total).toBe(before.length);
       expect(
         list.items.find((i: any) => i.subject.id === again).setAsideBefore
       ).toMatchObject({ reason: 'Court case', by: { id: ids.manager } });

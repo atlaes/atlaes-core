@@ -297,8 +297,8 @@ router.post('/retention/batches/:id/approve', managers, uuid, (c) =>
     c,
     z.object({
       expected: z.number().int().min(0),
-      // How many items that were set aside before the manager confirmed.
-      setAsideBefore: z.number().int().min(0).nullish(),
+      // The items set aside before that the manager saw and confirmed.
+      setAsideBefore: z.array(z.string().uuid()).nullish(),
       note: optional(1000),
     }),
     async (data, viewer) => ({

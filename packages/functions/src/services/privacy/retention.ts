@@ -92,8 +92,14 @@ export interface BatchView {
   decidedBy: TaskPerson | null;
   decisionNote: string | null;
   recheckedAt: string | null;
-  /** Items deleted for good (retention-delete.ts). */
+  /** Items deleted for good (retention-delete.ts), and those in part. */
   deleted: number;
+  deletedPartly: number;
+  /**
+   * The eligible items that were set aside before, all of them: what the
+   * approval has to name. Only when one run is read, not in the list.
+   */
+  setAsideBefore?: ItemView[];
   classes: {
     class: RetentionClass;
     label: string;
@@ -113,7 +119,7 @@ export interface BatchView {
     skipped: number;
     /**
      * Of `eligible`: a manager set a record of it aside in a run decided
-     * before this one. Only counted when one run is read, not in the list.
+     * before this one. Like the list `setAsideBefore` above.
      */
     setAsideBefore?: number;
   }[];
@@ -323,8 +329,26 @@ export class RetentionService {
     if (!rows.length) throw new StaffTaskError('Trial run not found', 404);
     const [view] = await this.batchViews(rows);
     const again = await this.askedAgain(db, rows[0]);
+    const items: RetentionBatchItemRow[] = [];
+    for (let i = 0; i < again.length; i += CHUNK)
+      items.push(
+        ...(await db
+          .select()
+          .from(retentionBatchItems)
+          .where(
+            inArray(
+              retentionBatchItems.id,
+              again.slice(i, i + CHUNK).map((a) => a.id)
+            )
+          ))
+      );
+    items.sort((a, b) => a.itemKey.localeCompare(b.itemKey));
     return {
       ...view,
+      setAsideBefore: await this.itemViews(
+        items,
+        new Map(again.map((i) => [i.id, i.earlier]))
+      ),
       classes: view.classes.map((c) => ({
         ...c,
         setAsideBefore: again.filter((i) => i.class === c.class).length,
@@ -401,7 +425,8 @@ export class RetentionService {
       decidedBy: person(r.decidedBy),
       decisionNote: r.decisionNote,
       recheckedAt: r.recheckedAt?.toISOString() ?? null,
-      deleted: deleted.get(r.id) ?? 0,
+      deleted: deleted.get(r.id)?.deleted ?? 0,
+      deletedPartly: deleted.get(r.id)?.partly ?? 0,
       classes: RETENTION_CLASS_KEYS.filter((c) => r.rules[c]).map((c) => {
         const of = (state: string) =>
           counts.find(
@@ -469,8 +494,18 @@ export class RetentionService {
       )
       .limit(PAGE)
       .offset((page - 1) * PAGE);
+    const before = batch
+      ? await setAsideBefore(
+          db,
+          batch,
+          rows.flatMap((r) => r.records)
+        )
+      : new Map<string, EarlierSetAside>();
     return {
-      items: await this.itemViews(rows, batch),
+      items: await this.itemViews(
+        rows,
+        new Map(rows.map((r) => [r.id, earlierOf(r.records, before)]))
+      ),
       total,
       page,
       limit: PAGE,
@@ -479,18 +514,8 @@ export class RetentionService {
 
   private static async itemViews(
     rows: RetentionBatchItemRow[],
-    batch?: RetentionBatchRow
+    earlier?: Map<string, EarlierSetAside | null>
   ): Promise<ItemView[]> {
-    const before = batch
-      ? await setAsideBefore(
-          db,
-          batch,
-          rows.flatMap((r) => r.records)
-        )
-      : new Map<string, EarlierSetAside>();
-    const earlier = new Map(
-      rows.map((r) => [r.id, earlierOf(r.records, before)])
-    );
     const names = await subjectNames(
       rows.map((r) => ({
         type: r.subjectType as SubjectType,
@@ -498,7 +523,7 @@ export class RetentionService {
       }))
     );
     const who = await people(
-      rows.flatMap((r) => [r.setAsideBy, earlier.get(r.id)?.by ?? null])
+      rows.flatMap((r) => [r.setAsideBy, earlier?.get(r.id)?.by ?? null])
     );
     const view = (s: {
       reason: string | null;
@@ -533,7 +558,7 @@ export class RetentionService {
               by: r.setAsideBy,
             })
           : null,
-      ...(batch && {
+      ...(earlier && {
         setAsideBefore: earlier.get(r.id) ? view(earlier.get(r.id)!) : null,
       }),
       recheck: r.recheck,
@@ -607,15 +632,15 @@ export class RetentionService {
    * `expected`: how many the manager saw. Nothing is deleted.
    *
    * Items with a record that was set aside before need their own
-   * confirmation: `setAsideBefore` is how many of them the manager
-   * confirmed. Without it they stay as they are, out of the deletion, and
-   * the rest of the run is approved.
+   * confirmation: `setAsideBefore` are the ids of exactly those the manager
+   * saw and confirmed. Without it they stay as they are, out of the
+   * deletion, and the rest of the run is approved.
    */
   static async approve(
     id: string,
     input: {
       expected: number;
-      setAsideBefore?: number | null;
+      setAsideBefore?: string[] | null;
       note?: string | null;
     },
     actor: TaskViewer
@@ -643,13 +668,19 @@ export class RetentionService {
           'items_changed'
         );
       const again = await this.askedAgain(tx, batch);
-      const confirmed = input.setAsideBefore ?? 0;
-      if (confirmed && confirmed !== again.length)
+      const confirmed = new Set(input.setAsideBefore ?? []);
+      if (
+        confirmed.size &&
+        (confirmed.size !== again.length ||
+          again.some((i) => !confirmed.has(i.id)))
+      )
         throw conflict(
-          'The items changed in the meantime. Reload the page.',
+          'The list of items that were set aside before changed. Load it again.',
           'items_changed'
         );
-      const leftOut = new Set(confirmed ? [] : again.map((i) => i.id));
+      const leftOut = new Set(
+        again.flatMap((i) => (confirmed.has(i.id) ? [] : [i.id]))
+      );
       const going = eligible.filter((e) => !leftOut.has(e.id));
       if (!going.length)
         throw conflict(
@@ -682,7 +713,7 @@ export class RetentionService {
           .where(inArray(retentionBatchItems.id, ids.slice(i, i + CHUNK)));
       // The earlier reason on an approved item is the separate confirmation;
       // the deletion looks for it.
-      if (confirmed)
+      if (confirmed.size)
         for (const { id: itemId, earlier } of again)
           await tx
             .update(retentionBatchItems)
@@ -694,7 +725,7 @@ export class RetentionService {
             .where(eq(retentionBatchItems.id, itemId));
       await this.decide(tx, batch, 'approved', input.note, actor, {
         items: going.length,
-        setAsideBefore: { confirmed, leftOut: leftOut.size },
+        setAsideBefore: { confirmed: [...confirmed], leftOut: [...leftOut] },
       });
     });
     return this.batch(id);

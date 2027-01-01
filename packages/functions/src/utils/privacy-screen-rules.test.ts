@@ -81,11 +81,10 @@ describe('a trial run', () => {
     expect(block([cls(), cls({ eligible: 0, confirmed: false })])).toBeNull();
   });
 
-  it('counts what was set aside before, and asks for it separately', () => {
+  it('asks separately for what was set aside before', () => {
     const again = cls({ setAsideBefore: 2, confirmed: false });
     const block = (classes: object[], confirmed?: boolean) =>
       screen.approvalBlock({ classes, status: 'prepared' } as any, confirmed);
-    expect(screen.setAsideBefore({ classes: [cls(), again] } as any)).toBe(2);
     expect(block([again])).toMatch('set aside before');
     // Left out, it does not stand in the way; confirmed, it counts.
     expect(block([cls(), again])).toBeNull();
@@ -99,6 +98,10 @@ describe('a trial run', () => {
     expect(screen.batchState({ status: 'approved', deleted: 2 }).text).toBe(
       'Approved, 2 items deleted'
     );
+    expect(
+      screen.batchState({ status: 'approved', deleted: 2, deletedPartly: 1 })
+        .text
+    ).toBe('Approved, 2 items deleted, 1 partly');
   });
 
   it('names records and leads to them', () => {

@@ -31,7 +31,6 @@ import {
   labelOf,
   periodText,
   recordsText,
-  setAsideBefore,
   subjectHref,
 } from '@/lib/privacy-rules';
 import { BatchDeletion, DeletionSwitch } from '@/components/RetentionDeletion';
@@ -261,7 +260,8 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
     page: number;
   }>({ page: 1 });
   const [note, setNote] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
+  // The ids behind the tick: it is gone when the list is another one.
+  const [ticked, setTicked] = useState<string | null>(null);
   const batch = useQuery({
     queryKey: [...PRIVACY_KEY, 'batch', id],
     queryFn: () => getBatch(id),
@@ -281,7 +281,12 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
     }) => actOnBatch(id, action, body),
     onSuccess: () => {
       setNote('');
-      setConfirmed(false);
+      setTicked(null);
+      refresh();
+    },
+    // The run may have changed meanwhile: show it as it is now.
+    onError: () => {
+      setTicked(null);
       refresh();
     },
   });
@@ -303,8 +308,11 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
       </div>
     );
   const state = batchState(b);
+  const again = b.setAsideBefore ?? [];
+  const before = again.length;
+  const shown = again.map((i) => i.id).join();
+  const confirmed = before > 0 && ticked === shown;
   const block = approvalBlock(b, confirmed);
-  const before = setAsideBefore(b);
   const expected = eligibleItems(b);
   const count = expected - (confirmed ? 0 : before);
   return (
@@ -396,16 +404,28 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
             />
           </Field>
           {before > 0 && (
+            <ul className="max-h-60 space-y-1 overflow-y-auto border-l border-amber-300 pl-3 text-sm text-gray-800">
+              {again.map((i) => (
+                <li key={i.id} className="break-words">
+                  {i.subject.name ?? i.subject.id.slice(0, 8)}:{' '}
+                  {b.classes.find((c) => c.class === i.class)?.label ?? i.class}{' '}
+                  ({recordsText(i.records)})
+                  <EarlierText item={i} />
+                </li>
+              ))}
+            </ul>
+          )}
+          {before > 0 && (
             <label className="flex items-start gap-2 text-sm text-gray-800">
               <input
                 type="checkbox"
                 className="mt-0.5"
                 checked={confirmed}
                 disabled={act.isPending}
-                onChange={(e) => setConfirmed(e.target.checked)}
+                onChange={(e) => setTicked(e.target.checked ? shown : null)}
               />
-              I checked the {before} {before === 1 ? 'item' : 'items'} set aside
-              before. Approve {before === 1 ? 'it' : 'them'} too. Without this
+              I checked the {before} {before === 1 ? 'item' : 'items'} listed
+              here. Approve {before === 1 ? 'it' : 'them'} too. Without this
               tick {before === 1 ? 'it stays' : 'they stay'} out of the
               deletion.
             </label>
@@ -420,7 +440,7 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
                   action: 'approve',
                   body: {
                     expected,
-                    setAsideBefore: confirmed ? before : 0,
+                    setAsideBefore: confirmed ? again.map((i) => i.id) : null,
                     note: note.trim() || null,
                   },
                 })
@@ -541,6 +561,17 @@ function Batch({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
+function EarlierText({ item: { setAsideBefore: s } }: { item: RetentionItem }) {
+  if (!s) return null;
+  return (
+    <span className="block break-words text-xs text-amber-800">
+      Set aside before, on {formatDate(s.at)}, by{' '}
+      {s.by ? nameOf(s.by) : 'a manager'}
+      {s.reason && `: ${s.reason}`}
+    </span>
+  );
+}
+
 function ItemRow({
   item: i,
   label,
@@ -600,13 +631,7 @@ function ItemRow({
             {labelOf(REASONS, r)}
           </span>
         ))}
-        {i.setAsideBefore && (
-          <span className="block break-words text-xs text-amber-800">
-            Set aside before, on {formatDate(i.setAsideBefore.at)}, by{' '}
-            {i.setAsideBefore.by ? nameOf(i.setAsideBefore.by) : 'a manager'}
-            {i.setAsideBefore.reason && `: ${i.setAsideBefore.reason}`}
-          </span>
-        )}
+        <EarlierText item={i} />
         {i.setAside && (
           <span className="block break-words text-xs text-gray-500">
             {i.setAside.reason} ({nameOf(i.setAside.by)})

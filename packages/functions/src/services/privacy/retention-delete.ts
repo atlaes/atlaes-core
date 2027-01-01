@@ -48,8 +48,12 @@ import {
   erase,
   moneyTables,
   planErase,
+  readCatalog,
+  usersOf,
+  type RowSet,
   type Tx,
 } from './erase';
+import { isPartly, keptRecords } from './deletion-log';
 import { errorName, eraseWaitingFiles, filesWaiting } from './erase-files';
 import { noticeProblem, noticeProof } from './notice-gate';
 import { openMatters } from './open-matters';
@@ -181,6 +185,8 @@ export interface EarlierSetAside {
   reason: string;
   at: Date;
   by: string | null;
+  /** When the last run in which it was set aside was decided. */
+  decidedAt: Date;
 }
 
 /**
@@ -231,9 +237,17 @@ export async function setAsideBefore(
   const found = new Map<string, EarlierSetAside>();
   for (const r of rows) {
     const at = r.at ?? r.decidedAt;
-    for (const key of keysOf(r.records))
-      if (at > (found.get(key)?.at ?? 0))
-        found.set(key, { reason: r.reason ?? '', at, by: r.by });
+    for (const key of keysOf(r.records)) {
+      const known = found.get(key);
+      const decidedAt =
+        known && known.decidedAt > r.decidedAt ? known.decidedAt : r.decidedAt;
+      found.set(
+        key,
+        known && known.at >= at
+          ? { ...known, decidedAt }
+          : { reason: r.reason ?? '', at, by: r.by, decidedAt }
+      );
+    }
   }
   return found;
 }
@@ -251,30 +265,44 @@ export const earlierOf = (
  * What an earlier item left behind only because this claim still used it.
  * It goes with the approved item only when the rules list it under exactly
  * this item now (same class, same claim): what belongs to another class
- * waits for the approval of that one.
+ * waits for the approval of that one. What was set aside before needs the
+ * separate confirmation: the item that left it behind had it, in a run
+ * prepared after that decision. `unconfirmed`: something stays for want of
+ * it, or because a manager set it aside since.
  */
 async function leftBehind(
   tx: Tx,
   item: RetentionBatchItemRow,
   now: Item | undefined,
-  setAside: Set<string>
-): Promise<Records[]> {
-  if (item.subjectType !== 'claim' || now?.state !== 'eligible') return [];
+  setAside: Set<string>,
+  before: Map<string, EarlierSetAside>
+): Promise<{ records: Records[]; unconfirmed: boolean }> {
+  const none = { records: [], unconfirmed: false };
+  if (item.subjectType !== 'claim' || now?.state !== 'eligible') return none;
   const own = new Set(keysOf(item.records));
   const due = now.records
     .filter((r) => UNUSED.includes(r.table))
     .map((r) => ({
       table: r.table,
-      ids: r.ids.filter((id) => {
-        const key = `${r.table}:${id}`;
-        return !own.has(key) && !setAside.has(key);
-      }),
+      ids: r.ids.filter((id) => !own.has(`${r.table}:${id}`)),
     }))
     .filter((r) => r.ids.length);
-  if (!due.length) return [];
-  const left: { records: Records[] }[] = await tx
-    .select({ records: retentionBatchItems.records })
+  if (!due.length) return none;
+  const left: {
+    records: Records[];
+    confirmedAt: Date | null;
+    preparedAt: Date;
+  }[] = await tx
+    .select({
+      records: retentionBatchItems.records,
+      confirmedAt: retentionBatchItems.setAsideAt,
+      preparedAt: retentionBatches.preparedAt,
+    })
     .from(retentionBatchItems)
+    .innerJoin(
+      retentionBatches,
+      eq(retentionBatches.id, retentionBatchItems.batchId)
+    )
     .innerJoin(
       retentionDeletions,
       eq(retentionDeletions.itemId, retentionBatchItems.id)
@@ -285,19 +313,30 @@ async function leftBehind(
         sql`${retentionDeletions.reasons} ? 'shared_kept'`
       )
     );
-  return due
+  let unconfirmed = false;
+  const records = due
     .map((r) => ({
       table: r.table,
-      ids: r.ids.filter((id) =>
-        left.some((d) => idsIn(d.records, r.table).includes(id))
-      ),
+      ids: r.ids.filter((id) => {
+        const by = left.filter((d) => idsIn(d.records, r.table).includes(id));
+        if (!by.length) return false;
+        const key = `${r.table}:${id}`;
+        const earlier = before.get(key);
+        const may =
+          !setAside.has(key) &&
+          (!earlier ||
+            by.some((d) => d.confirmedAt && earlier.decidedAt < d.preparedAt));
+        if (!may) unconfirmed = true;
+        return may;
+      }),
     }))
     .filter((r) => r.ids.length);
+  return { records, unconfirmed };
 }
 
 type Outcome =
   | { state: 'off' | 'not_approved' | 'already' }
-  | { state: DeletionResult; logId: string };
+  | { state: DeletionResult; logId: string; kept?: boolean };
 
 async function writeLog(
   tx: Tx,
@@ -405,15 +444,15 @@ export async function deleteItem(
       // The approval keeps the earlier reason on an item that was confirmed
       // separately; that covers the records listed in it, nothing else.
       const confirmed = new Set(item.setAsideAt ? keysOf(item.records) : []);
-      const records = [
-        ...item.records,
-        ...(await leftBehind(
-          tx,
-          item,
-          strictItems(candidates, periods, asOf).get(item.itemKey),
-          new Set([...setAside, ...before.keys()])
-        )),
-      ];
+      const left = await leftBehind(
+        tx,
+        item,
+        strictItems(candidates, periods, asOf).get(item.itemKey),
+        setAside,
+        before
+      );
+      for (const key of keysOf(left.records)) confirmed.add(key);
+      const records = [...item.records, ...left.records];
       const plan = await planErase(
         tx,
         [
@@ -468,9 +507,16 @@ export async function deleteItem(
       const notice =
         cls === 'account_data' ? await noticeProof(tx, item.id) : null;
       const files = await erase(tx, plan);
+      // Noted with the item that lists the record: deletion-log.ts says what
+      // became of it later.
+      const own = new Set(keysOf(item.records));
+      const kept = [
+        ...(plan.shared.some((key) => own.has(key)) ? ['shared_kept'] : []),
+        ...(left.unconfirmed ? ['unconfirmed_kept'] : []),
+      ];
       const logId = await writeLog(tx, item, actor, {
         result: 'deleted',
-        reasons: plan.shared.length ? ['shared_kept'] : [],
+        reasons: kept,
         counts: countsOf(plan),
         files: files.length,
         notice,
@@ -479,7 +525,7 @@ export async function deleteItem(
         await tx
           .insert(retentionFiles)
           .values(files.map((objectKey) => ({ deletionId: logId, objectKey })));
-      return { state: 'deleted', logId };
+      return { state: 'deleted', logId, kept: kept.length > 0 };
     });
   } catch (error) {
     // The transaction was undone: nothing of the item is gone.
@@ -498,7 +544,10 @@ export async function deleteItem(
 export interface DeletionView {
   /** Approved items, and what became of them. */
   approved: number;
+  /** In full. */
   deleted: number;
+  /** Something of it was kept, see `kept`. */
+  partly: number;
   skipped: number;
   failed: number;
   open: number;
@@ -506,8 +555,13 @@ export interface DeletionView {
   log: {
     itemId: string | null;
     class: string | null;
-    result: DeletionResult;
+    result: DeletionResult | 'partly';
     reasons: string[];
+    /**
+     * Records of the item that are still there, and the claims that use
+     * them. None uses them: they were not confirmed for deletion.
+     */
+    kept: { records: number; claims: string[] } | null;
     counts: Record<string, number>;
     files: number;
     /** Accounts: when and how the client was told. */
@@ -517,6 +571,15 @@ export interface DeletionView {
     by: TaskPerson | null;
   }[];
 }
+
+const rowsIn = (kept: Map<string, string[]>): RowSet => {
+  const rows: RowSet = new Map();
+  for (const key of [...kept.values()].flat()) {
+    const [table, id] = key.split(':');
+    rows.set(table, (rows.get(table) ?? new Set<string>()).add(id));
+  }
+  return rows;
+};
 
 export class RetentionDeleteService {
   static async view(batchId: string): Promise<DeletionView> {
@@ -545,9 +608,15 @@ export class RetentionDeleteService {
     const who = await people(rows.map((r) => r.actorId));
     const n = (result: DeletionResult) =>
       rows.filter((r) => r.result === result).length;
+    const kept = await keptRecords(rows);
+    const partly = rows.filter((r) => isPartly(r, kept)).length;
+    const users = kept.size
+      ? await usersOf(db, await readCatalog(db), rowsIn(kept), [])
+      : new Map<string, Set<string>>();
     return {
       approved,
-      deleted: n('deleted'),
+      deleted: n('deleted') - partly,
+      partly,
       skipped: n('skipped'),
       failed: n('failed'),
       open: approved - rows.length,
@@ -558,8 +627,24 @@ export class RetentionDeleteService {
       log: rows.slice(0, 200).map((r) => ({
         itemId: r.itemId,
         class: r.class,
-        result: r.result,
-        reasons: r.reasons,
+        result: isPartly(r, kept) ? 'partly' : r.result,
+        reasons: r.reasons.flatMap((reason) =>
+          reason !== 'shared_kept'
+            ? [reason]
+            : kept.has(r.id)
+              ? []
+              : ['shared_gone']
+        ),
+        kept: kept.has(r.id)
+          ? {
+              records: kept.get(r.id)!.length,
+              claims: [
+                ...new Set(
+                  kept.get(r.id)!.flatMap((key) => [...(users.get(key) ?? [])])
+                ),
+              ].sort(),
+            }
+          : null,
         counts: r.counts,
         files: r.files,
         notice: r.notice,
@@ -616,7 +701,8 @@ export class RetentionDeleteService {
       )
       .limit(ITEMS_PER_REQUEST);
     const gone: string[] = [];
-    const tally = { deleted: 0, skipped: 0, failed: 0 };
+    // `kept`: of the deleted ones, those that left something behind then.
+    const tally = { deleted: 0, skipped: 0, failed: 0, kept: 0 };
     let off = false;
     for (const { id } of items) {
       const outcome = await deleteItem(id, actor, asOf);
@@ -626,6 +712,7 @@ export class RetentionDeleteService {
       }
       if ('logId' in outcome) {
         tally[outcome.state] += 1;
+        if (outcome.kept) tally.kept += 1;
         if (outcome.state === 'deleted') gone.push(outcome.logId);
       }
     }

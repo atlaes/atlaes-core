@@ -118,12 +118,27 @@ describe('the screen', () => {
   });
 
   it('says why nothing can be deleted, and what happened', () => {
-    const d = { approved: 3, deleted: 1 };
+    const d = { approved: 3, deleted: 1, partly: 0 };
     expect(screen.deletionBlock(false, d)).toMatch('turned off');
     expect(screen.deletionBlock(true, d)).toBeNull();
-    expect(screen.deletionBlock(true, { approved: 1, deleted: 1 })).toMatch(
-      'Every approved item'
-    );
+    expect(
+      screen.deletionBlock(true, { approved: 1, deleted: 1, partly: 0 })
+    ).toMatch('Every approved item of this run is deleted');
+    expect(
+      screen.deletionBlock(true, { approved: 2, deleted: 1, partly: 1 })
+    ).toMatch('Something was kept');
+    expect(
+      screen.deletionSummary({
+        approved: 2,
+        deleted: 1,
+        partly: 1,
+        skipped: 0,
+        failed: 0,
+        filesWaiting: 0,
+        open: 0,
+        log: [],
+      })
+    ).toBe('1 of 2 approved items deleted, 1 partly deleted');
     expect(
       screen.deletionSummary({
         ...d,
@@ -156,6 +171,24 @@ describe('the screen', () => {
       } as any)
     ).toBe(
       '3 records, 1 file; What another claim still uses was kept; Client told on 2027-01-01, for 2027-01-31'
+    );
+    const partly = (claims: string[], counts: object) =>
+      ({
+        result: 'partly',
+        reasons: [],
+        kept: { records: 1, claims },
+        counts,
+        files: 0,
+      }) as any;
+    const claim = '12345678-0000-4000-8000-000000000000';
+    expect(screen.logText(partly([claim], { a: 1 }))).toBe(
+      'Kept: 1 record, still used by claim 12345678; Deleted: 1 record, 0 files'
+    );
+    expect(screen.resultText(partly([claim], { a: 1 }))).toBe('Partly deleted');
+    // Nothing of it is gone: the word "deleted" does not appear as a result.
+    expect(screen.resultText(partly([], {}))).toBe('Kept');
+    expect(screen.logText(partly([], {}))).toBe(
+      'Kept: 1 record, not confirmed for deletion; no claim uses it any more'
     );
     expect(screen.filesWaitingText(0)).toBeNull();
     expect(screen.filesWaitingText(2)).toMatch('2 stored files');
