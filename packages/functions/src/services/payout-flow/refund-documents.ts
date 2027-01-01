@@ -41,7 +41,7 @@ import {
 import { formatLongDate } from '../client-updates/schedule';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
 import { awardState } from './additional-award';
-import { latestPublished } from './decision-order';
+import { latestPublished, settledByChoice } from './decision-order';
 import {
   CORRECTED_AMOUNT,
   isMatchHeld,
@@ -98,6 +98,8 @@ export interface RefundCase {
     awardUnclear?: boolean;
     /** A newer one waits for its check (unchecked-decisions.ts). */
     uncheckedNewer?: boolean;
+    /** A person matched the money to another one (`settledByChoice`). */
+    settled?: boolean;
     receivedOn: IsoDate;
   } | null;
   releases: {
@@ -208,7 +210,7 @@ export function refundItems(c: RefundCase): RefundItem[] {
           )
     );
   // A decision that awards nothing has no payment to wait for.
-  if (free && amount(free.refundAmountEur) !== 0)
+  if (free && !free.settled && amount(free.refundAmountEur) !== 0)
     return [
       build(
         'payment',
@@ -333,6 +335,7 @@ export function refundCase(input: {
               : (award?.payableEur ?? null),
           awardUnclear: award?.kind === 'unclear',
           uncheckedNewer: !!input.uncheckedNewer,
+          settled: settledByChoice(d, input.releases),
           receivedOn: d.atlaesReceivedAt ?? d.receivedAt,
         }
       : null,

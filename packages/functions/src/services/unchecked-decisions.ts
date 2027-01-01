@@ -19,7 +19,8 @@ export const UNCHECKED_REASON = 'A newer decision waits for its check.';
 export const UNCHECKED_NOTE = `${UNCHECKED_REASON} Verify and publish it, or reject it: the payment is compared again then. Until that is done only a manager can match the older decision to these funds, with a reason.`;
 
 /**
- * Newer: recorded after the published one, or dated later. An upload that
+ * Newer: recorded after the published one, or dated later, or nobody can
+ * tell because one of them has no date. An upload that
  * staff closed in the letter queue as a copy is no decision of its own.
  */
 const newerUnchecked = (claim: SQL) => sql`
@@ -42,7 +43,8 @@ const newerUnchecked = (claim: SQL) => sql`
     and d.published_at is null
     and d.source <> ${UPLOAD_REJECTED}
     and (d.created_at > latest.created_at
-      or d.decision_date > latest.decision_date)
+      or d.decision_date > latest.decision_date
+      or d.decision_date is null or latest.decision_date is null)
     and not (d.source = 'client_upload' and exists (
       select 1 from claims.law_firm_letters l
       where l.claim_id = d.claim_id

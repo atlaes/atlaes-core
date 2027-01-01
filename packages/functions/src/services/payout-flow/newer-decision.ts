@@ -9,7 +9,8 @@
  *    because the client signed for it, but the release is held. What has
  *    already been sent is never touched.
  *
- * Changing the payable amount of the matched decision itself does the same.
+ * Changing the payable amount of the matched decision itself does the same,
+ * and so does a corrected date that turns the order of two decisions.
  *
  * It goes on only when a manager matches it again, with a reason. GPR only.
  * It runs in the transaction that publishes the decision, so nothing is done
@@ -20,7 +21,7 @@ import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { resolveCaseType, type claimsTable } from '../../drizzle/schema/claims';
 import { wasInstructed } from './additional-award';
-import { latestFirst } from './decision-order';
+import { isNewer, orderTurned } from './decision-order';
 import { todayBerlin } from './deadlines';
 import { CORRECTED_AMOUNT, NEWER_AMOUNT } from './match-hold';
 import { readinessGated } from './readiness';
@@ -29,16 +30,6 @@ import { payableCents } from '../partial-payment';
 
 type DecisionRow = typeof payoutDecisions.$inferSelect;
 type ReleaseRow = typeof payoutReleases.$inferSelect;
-
-/** Recorded later, or dated later. */
-const isNewer = (
-  d: Pick<DecisionRow, 'createdAt' | 'decisionDate'>,
-  than: Pick<DecisionRow, 'createdAt' | 'decisionDate'>
-): boolean =>
-  (d.createdAt && than.createdAt ? d.createdAt > than.createdAt : false) ||
-  (!!d.decisionDate &&
-    !!than.decisionDate &&
-    d.decisionDate > than.decisionDate);
 
 const euro = (c: number | null) =>
   c === null ? 'no amount on file' : `EUR ${(c / 100).toFixed(2)}`;
@@ -90,8 +81,7 @@ function ownCorrection(
       x.publishedAt &&
       !x.awardApprovedBy &&
       payableCents(x) !== now &&
-      latestFirst([x, d])[0] === x &&
-      latestFirst([x, before])[0] === before
+      orderTurned({ a: before, b: x }, { a: d, b: x })
   );
   return newer
     ? { prefix: NEWER_AMOUNT, now: payableCents(newer), then: now }
@@ -146,7 +136,9 @@ export async function holdForNewerDecision(
     if (
       before?.publishedAt &&
       payableCents(before) === now &&
-      (!old || isNewer(before, old))
+      (!old || isNewer(before, old)) &&
+      // Recorded later, but only the corrected date makes it the later one.
+      !(old && orderTurned({ a: old, b: before }, { a: old, b: d }))
     )
       return null;
     return { prefix: NEWER_AMOUNT, now, then };

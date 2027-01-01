@@ -3,7 +3,7 @@
  * are on file, and what a corrected or unchecked one does to it.
  */
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
@@ -18,10 +18,16 @@ import { PayoutEmailService } from '../payout-emails';
 import { FundsService } from '../payout-queue/funds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
 import { StatementImportService } from '../statement-import';
-import { clientDecision, latestFirst, matchChoices } from './decision-order';
+import {
+  clientDecision,
+  latestFirst,
+  matchChoices,
+  settledByChoice,
+} from './decision-order';
 import { todayBerlin } from './deadlines';
 import { PayoutEscrowService } from './escrow';
 import { PayoutFlowService } from './index';
+import { RefundDocumentsService } from './refund-documents';
 
 const w = moneyWorld();
 const OLD = '2026-12-01';
@@ -172,13 +178,12 @@ describe('a later-dated decision that was stored first', () => {
     await expectHeld(x.c.id);
   });
 
-  it('the credit of the later one is matched to it by itself', async () => {
+  it('the credit of the later one waits too: the other was recorded last', async () => {
     const x = await both(true);
-    await pay(x.c, x.amount - 5000);
-    expect(await release(x.c.id)).toMatchObject({
-      matchedBy: 'auto',
-      decisionId: x.later.id,
-    });
+    const r = await pay(x.c, x.amount - 5000);
+    await expectHeld(x.c.id);
+    expect((await match(r.id)).status).toBe(200);
+    expect(await release(x.c.id)).toMatchObject({ decisionId: x.later.id });
   });
 
   it('signed: the transfer is held, the payout keeps its decision', async () => {
@@ -215,6 +220,168 @@ describe('a later-dated decision that was stored first', () => {
           )
         )
     ).toHaveLength(1);
+  });
+});
+
+describe('a wrong or missing decision date', () => {
+  const WRONG_YEAR = '2026-01-05';
+  const redate = (claimId: string, id: string, decisionDate: string) =>
+    PayoutFlowService.updateDecision(
+      claimId,
+      id,
+      { decisionDate },
+      w.actor('case_manager')
+    );
+  /** The newer decision got the old year; the older one's credit comes. */
+  const wrongYear = async () => {
+    const c = await w.newCase();
+    amount += 10;
+    const old = await w.decide(c.id, amount, { decisionDate: OLD });
+    const newer = await w.decide(c.id, amount - 5000, {
+      decisionDate: WRONG_YEAR,
+      conflictReason: 'Checked',
+    });
+    const r = await pay(c, amount);
+    return { c, old, newer, r };
+  };
+  const expectWaits = async (claimId: string) => {
+    expect(await release(claimId)).toMatchObject({
+      matchedAt: null,
+      invitedAt: null,
+      matchHeldReason: expect.stringContaining('A newer decision'),
+    });
+    expect(await invited(claimId)).toBe(0);
+    expect(
+      await db.select().from(invoices).where(eq(invoices.claimId, claimId))
+    ).toHaveLength(0);
+    expect(await tasks(claimId)).toHaveLength(1);
+  };
+
+  it('the year is wrong: the credit waits for a manager', async () => {
+    const { c } = await wrongYear();
+    await expectWaits(c.id);
+    await daily(c.id);
+    await expectWaits(c.id);
+  });
+
+  it('the older one has no date: the same', async () => {
+    const c = await w.newCase();
+    amount += 10;
+    await w.decide(c.id, amount, {
+      decisionDate: undefined,
+      conflictReason: 'No date on it',
+    });
+    await w.decide(c.id, amount - 5000, { decisionDate: LATER });
+    await pay(c, amount);
+    await expectWaits(c.id);
+  });
+
+  it('the date is corrected after the match: held again, once', async () => {
+    const { c, old, newer, r } = await wrongYear();
+    expect((await match(r.id, { note: 'x', decisionId: old.id })).status).toBe(
+      200
+    );
+    expect(await invited(c.id)).toBe(1);
+    // Still the earlier one of the two: nothing changes.
+    await redate(c.id, newer.id, '2026-01-06');
+    expect((await release(c.id)).matchedAt).not.toBeNull();
+    await redate(c.id, newer.id, LATER);
+    expect(await release(c.id)).toMatchObject({
+      matchedAt: null,
+      matchHeldReason: expect.stringContaining('A newer decision'),
+    });
+    expect(await tasks(c.id)).toHaveLength(1);
+    expect((await match(r.id, undefined, 'case_manager')).status).toBe(403);
+    expect((await match(r.id, { note: ' ' })).status).toBe(400);
+    expect((await match(r.id, { note: 'x', decisionId: old.id })).status).toBe(
+      200
+    );
+    await redate(c.id, newer.id, '2026-12-21');
+    expect((await release(c.id)).matchedAt).not.toBeNull();
+    expect(await tasks(c.id)).toHaveLength(0);
+  });
+
+  it('signed: the transfer is held; money that was sent is left alone', async () => {
+    for (const sent of [false, true]) {
+      const { c, old, newer, r } = await wrongYear();
+      await match(r.id, { note: 'x', decisionId: old.id });
+      await w.sign(c, r.id);
+      expect(await held(r.id)).toBe(false);
+      if (sent)
+        await db
+          .update(payoutLines)
+          .set({ status: 'paid', paidOn: '2026-12-30' })
+          .where(eq(payoutLines.payoutReleaseId, r.id));
+      await redate(c.id, newer.id, LATER);
+      expect(!!(await release(c.id)).heldAt).toBe(!sent);
+      expect(await tasks(c.id)).toHaveLength(sent ? 0 : 1);
+      if (sent) continue;
+      expect(await held(r.id)).toBe(true);
+      expect((await match(r.id)).status).toBe(200);
+      expect(await held(r.id)).toBe(false);
+      expect(await release(c.id)).toMatchObject({ decisionId: old.id });
+    }
+  });
+});
+
+describe('the decision a person picked', () => {
+  it('the one that fits is preselected, and every check follows it', async () => {
+    const c = await w.newCase();
+    amount += 10;
+    const later = await w.decide(c.id, amount - 5000, { decisionDate: LATER });
+    const r = await pay(c, amount);
+    expect(r.matchHeldReason).toContain('The decision said');
+    const old = await w.decide(c.id, amount, { decisionDate: OLD });
+    expect((await view(c.id)).readiness.decisionChoices).toMatchObject([
+      { decisionId: later.id, suggested: false },
+      { decisionId: old.id, suggested: true },
+    ]);
+    expect((await match(r.id)).status).toBe(200);
+    expect(await release(c.id)).toMatchObject({ decisionId: old.id });
+    const month = new Date(Date.now() + 30 * 86400_000);
+    const none = async () => {
+      await PayoutEmailService.run(c.id, month, true);
+      expect(await tasks(c.id, 'missing_funds')).toHaveLength(0);
+      const { items } = await RefundDocumentsService.list(month, c.id);
+      expect(items).toHaveLength(0);
+    };
+    await none();
+    await PayoutFlowService.confirmDecision(c.userId, old.id);
+    await none();
+    // `sign` confirms the decision itself.
+    await db
+      .update(payoutDecisions)
+      .set({ reviewOutcome: null })
+      .where(eq(payoutDecisions.id, old.id));
+    await w.sign(c, r.id);
+    await none();
+  });
+
+  it('corrected at the same moment: the match is refused', async () => {
+    const c = await w.newCase();
+    amount += 10;
+    const first = await w.decide(c.id, amount, { decisionDate: OLD });
+    await w.decide(c.id, amount - 5000, { decisionDate: LATER });
+    const r = await pay(c, amount);
+    const service = PayoutFlowService as unknown as {
+      lockClaim: (tx: any, id: string) => Promise<void>;
+    };
+    // The correction was saved just before the match gets the lock.
+    const spy = vi
+      .spyOn(service, 'lockClaim')
+      .mockImplementationOnce(async (tx) => {
+        await tx
+          .update(payoutDecisions)
+          .set({ refundAmountEur: (amount - 300).toFixed(2) })
+          .where(eq(payoutDecisions.id, first.id));
+      });
+    const res = await match(r.id, { note: 'x', decisionId: first.id });
+    spy.mockRestore();
+    expect(res.status).toBe(409);
+    expect((await release(c.id)).matchedAt).toBeNull();
+    expect(
+      (await match(r.id, { note: 'x', decisionId: first.id })).status
+    ).toBe(200);
   });
 });
 
@@ -394,10 +561,6 @@ describe('the amount of the matched decision is corrected', () => {
     amount += 10;
     await w.decide(c.id, amount - 700, { decisionDate: '2026-12-10' });
     const last = await w.decide(c.id, amount, { decisionDate: LATER });
-    await db
-      .update(payoutDecisions)
-      .set({ createdAt: new Date(Date.now() - 86400_000) })
-      .where(eq(payoutDecisions.id, last.id));
     const r = await pay(c, amount);
     expect(r.decisionId).toBe(last.id);
     await PayoutFlowService.updateDecision(
@@ -450,17 +613,18 @@ describe('the order', () => {
         matchHeldReason: null,
         ...over,
       }) as never;
-    // As before for a payout no newer decision ever stopped.
-    expect(clientDecision(list, [r()])).toMatchObject({ id: 'b' });
-    expect(
-      clientDecision(list, [
-        r({
-          matchHeldAt: new Date('2026-12-22'),
-          matchHeldReason:
-            'A newer decision with another amount was published: x',
-        }),
-      ])
-    ).toMatchObject({ id: 'a' });
+    for (const matchedBy of ['auto', 'backfill', null])
+      expect(clientDecision(list, [r({ matchedBy })])).toMatchObject({
+        id: 'b',
+      });
+    const byHand = r({ matchedBy: 'someone' });
+    expect(clientDecision(list, [byHand])).toMatchObject({ id: 'a' });
+    expect(settledByChoice(list[1], [byHand])).toBe(true);
+    // A further award has a payment of its own.
+    const award = d('b', LATER, '2026-12-21T10:00:00Z', {
+      awardBasis: 'additional',
+    });
+    expect(settledByChoice(award, [byHand])).toBe(false);
     expect(ids(matchChoices(list, [r()], 'r'))).toEqual(['b', 'a']);
   });
 });

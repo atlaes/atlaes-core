@@ -137,6 +137,27 @@ describe('a newer decision waits for its check', () => {
     expect(task.detail).toContain('a newer decision waits for its check');
   });
 
+  it('recorded first, and one of the two has no date: waits too', async () => {
+    for (const undated of ['unchecked', 'published'] as const) {
+      const c = await w.newCase();
+      amount += 10;
+      const none = { decisionDate: undefined, conflictReason: 'No date' };
+      const waits = await w.decide(c.id, amount + 2000, {
+        publish: false,
+        ...(undated === 'unchecked' ? none : { decisionDate: '2026-12-01' }),
+      });
+      await w.decide(c.id, amount, undated === 'published' ? none : {});
+      await w.credits([[c.text, amount]]);
+      invoices = [];
+      await recheck();
+      await PayoutEmailService.run(c.id);
+      expect((await w.releases(c.id))[0].matchedAt).toBeNull();
+      expect(invoices).toHaveLength(0);
+      expect(await mails(c.id)).not.toContain('E1R');
+      expect((await newerUncheckedDecision(c.id))?.id).toBe(waits.id);
+    }
+  });
+
   it('only a manager matches the older one, with a reason, once', async () => {
     const { c, newer } = await waiting('other');
     const [r] = await w.releases(c.id);

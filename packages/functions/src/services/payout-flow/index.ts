@@ -2120,9 +2120,9 @@ export class PayoutFlowService {
         'decision_missing'
       );
     const releases = await this.releases(r.claimId);
-    let decision = latest;
+    const published = await this.decisionsOf(r.claimId, true);
+    let decision = published.find((d) => d.id === latest.id) ?? latest;
     if (gated && !again) {
-      const published = await this.decisionsOf(r.claimId, true);
       if (input.decisionId) {
         const picked = matchChoices(published, releases, r.id).find(
           (d) => d.id === input.decisionId
@@ -2205,11 +2205,22 @@ export class PayoutFlowService {
     const row: ReleaseRow | undefined = await db.transaction(
       async (tx: any) => {
         await this.lockClaim(tx, r.claimId);
-        const rows = await this.decisionsOf(r.claimId, true, tx);
-        const [now] = gated ? latestFirst(rows) : rows;
-        if (now?.id !== latest.id)
+        // All the choice was based on, read again under the lock.
+        const facts = (rows: DecisionRow[]) =>
+          JSON.stringify(
+            rows.map((d) => [
+              d.id,
+              payableCents(d),
+              d.decisionDate,
+              d.awardApprovedBy,
+            ])
+          );
+        if (
+          facts(await this.decisionsOf(r.claimId, true, tx)) !==
+          facts(published)
+        )
           throw new PayoutFlowError(
-            'Another decision was published since; reload the page',
+            'A decision was published or corrected since; reload the page',
             409
           );
         const [matched] = await tx
