@@ -2620,11 +2620,7 @@ export class ClientUpdatesService {
       documents: d.documents ?? null,
       // The date the client has to act by; never the letter's own date.
       customerActionDate:
-        fmt(input.customerActionDue) ??
-        fmt(d.customerActionDate) ??
-        (input.type === 'info_request' && input.infoRequestSource !== 'file'
-          ? fmt(d.date)
-          : null),
+        fmt(input.customerActionDue) ?? fmt(d.customerActionDate),
       requestedItems: d.requestedItems ?? input.customerAction ?? null,
       oldOffice:
         row.pensionOffice &&

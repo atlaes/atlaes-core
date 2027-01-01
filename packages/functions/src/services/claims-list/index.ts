@@ -71,6 +71,7 @@ import {
   type LIST_ONLY_FILTERS,
 } from './filters';
 import {
+  A1002_PAPER,
   CLAIM_VIEWS,
   isIntake,
   placeClaim,
@@ -147,7 +148,7 @@ const SENT_BY_HAND_HOLD: ClaimSubmissionHold = 'manual_submission_required';
 
 const berlin = (d: Date | null | undefined) => (d ? todayBerlin(d) : null);
 const PAPER_LABELS: Record<string, string> = {
-  certified_id_form: 'A1002 (identity confirmation)',
+  certified_id_form: A1002_PAPER,
 };
 
 const groupBy = <T>(rows: T[], key: (r: T) => string | null) => {

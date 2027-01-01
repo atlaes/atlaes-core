@@ -13,6 +13,7 @@ import {
   magicLinkVerifySchema,
   REFRESH_TOKEN_TYPE,
 } from '../utils/auth';
+import { verifyAppleIdToken } from '../utils/apple-id-token';
 import { UserService } from '../services/user';
 import {
   authMiddleware,
@@ -1147,38 +1148,12 @@ auth.post(
 
       const { idToken, user: appleUserData } = c.req.valid('json');
 
-      // Decode the JWT to extract claims (Apple ID tokens are JWTs)
-      // In production, you should verify the token with Apple's public keys
-      const tokenParts = idToken.split('.');
-      if (tokenParts.length !== 3) {
-        return c.json({ error: 'Invalid token format' }, 400);
-      }
-
-      // Decode payload (base64url)
-      const payload = JSON.parse(
-        Buffer.from(tokenParts[1], 'base64url').toString('utf8')
+      // Signature, issuer, audience, expiry and a verified address. Never
+      // the address of the request body: anybody can write that.
+      const { email, appleId } = await verifyAppleIdToken(
+        idToken,
+        env.APPLE_CLIENT_ID!
       );
-
-      // Verify issuer and audience
-      if (payload.iss !== 'https://appleid.apple.com') {
-        return c.json({ error: 'Invalid token issuer' }, 400);
-      }
-
-      if (payload.aud !== env.APPLE_CLIENT_ID) {
-        return c.json({ error: 'Invalid token audience' }, 400);
-      }
-
-      // Check expiration
-      if (payload.exp && payload.exp < Date.now() / 1000) {
-        return c.json({ error: 'Token expired' }, 400);
-      }
-
-      const email = payload.email || appleUserData?.email;
-      const appleId = payload.sub;
-
-      if (!email) {
-        return c.json({ error: 'Email not provided by Apple' }, 400);
-      }
 
       // Apple only sends user info on first sign-in, so we use it if available
       const firstName = appleUserData?.name?.firstName || '';

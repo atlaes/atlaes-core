@@ -91,6 +91,7 @@ import { BavRecipientEditor, SubmissionHoldBanner, WithdrawalBanner } from '@/co
 import { ClosedCaseBanner } from '@/components/ClosedCaseBanner';
 import { ClosedCaseLock, ClosedCaseProvider } from '@/components/ClosedCaseLock';
 import { closedCaseBlock } from '@/lib/closed-case-controls';
+import { statusBlock } from '@/lib/claim-status-rules';
 import { useCan } from '@/contexts/AuthContext';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
 import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
@@ -255,7 +256,8 @@ function TimelineList({ items }: { items: TimelineItem[] }) {
 export default function ClaimDetailPage() {
   const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
-  const manager = useCan()('closed_cases.manage');
+  const can = useCan();
+  const manager = can('closed_cases.manage');
 
   const [pendingStatus, setPendingStatus] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState('');
@@ -481,7 +483,7 @@ export default function ClaimDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             {isDrv && <ViewAsCustomerButton claimId={claim.id} />}
             {nextStatuses.filter((s) => !(isDrv && s === 'rejected')).map((s) => (
-              <Button key={s} disabled={!!blockedStatus} title={blockedStatus ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
+              <Button key={s} disabled={!!(blockedStatus ?? statusBlock(claim.caseType, s, can('claims.decide')))} title={blockedStatus ?? statusBlock(claim.caseType, s, can('claims.decide')) ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
                 {s === 'processing' ? 'Move to processing' : s === 'completed' ? 'Mark completed' : 'Reject'}
               </Button>
             ))}

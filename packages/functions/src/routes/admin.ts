@@ -17,6 +17,10 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import { CLAIM_HOLDS, ClaimsListService } from '../services/claims-list';
 import { LIST_ONLY_FILTERS } from '../services/claims-list/filters';
 import { CLAIM_VIEWS, CLOSED_KINDS } from '../services/claims-list/rule';
+import {
+  ClaimCompletionError,
+  completeGprClaim,
+} from '../services/claim-completion';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
   CLAIM_CASE_TYPES,
@@ -445,10 +449,13 @@ admin.put(
       const claimId = c.req.param('id');
       const { status, note } = c.req.valid('json');
 
-      if (status === 'rejected') {
+      let gprCompletion = false;
+      if (status !== 'processing') {
         // GPR: closed with a reason, by whom may decide it.
         const target = await ClaimsApplicationService.getClaimAsAdmin(claimId);
-        if (target?.caseType === 'drv_refund')
+        gprCompletion =
+          target?.caseType === 'drv_refund' && status === 'completed';
+        if (target?.caseType === 'drv_refund' && status === 'rejected')
           return c.json(
             {
               success: false,
@@ -460,15 +467,27 @@ admin.put(
           );
       }
 
-      const claim = await ClaimsApplicationService.updateClaimStatus(
-        claimId,
-        status,
-        user.id,
-        note
-      );
+      if (gprCompletion) {
+        const denied = await denyWithout(c, 'claims.decide');
+        if (denied) return denied;
+      }
+
+      const claim = gprCompletion
+        ? await completeGprClaim(claimId, user.id, note)
+        : await ClaimsApplicationService.updateClaimStatus(
+            claimId,
+            status,
+            user.id,
+            note
+          );
 
       return c.json({ success: true, claim: withMaskedClaimBank(claim) });
     } catch (error) {
+      if (error instanceof ClaimCompletionError)
+        return c.json(
+          { success: false, error: error.message, code: error.code },
+          error.status
+        );
       logger.error('Admin status update error:', error);
       const message =
         error instanceof Error ? error.message : 'Failed to update status';
@@ -1107,23 +1126,27 @@ admin.post(
 
 // Year-end settlement list: small-refund cases where no law-firm fee was
 // deducted. `year` defaults to the current year.
-admin.get('/bav/settlement-list', async (c) => {
-  try {
-    const yearRaw = parseInt(c.req.query('year') || '', 10);
-    const year =
-      Number.isInteger(yearRaw) && yearRaw >= 2000 && yearRaw <= 2100
-        ? yearRaw
-        : new Date().getFullYear();
-    const list = await ClaimsApplicationService.getBavSettlementList(year);
-    return c.json({ success: true, ...list });
-  } catch (error) {
-    logger.error('Admin settlement list error:', error);
-    return c.json(
-      { success: false, error: 'Failed to load settlement list' },
-      500
-    );
+admin.get(
+  '/bav/settlement-list',
+  requireCapability('finance.view'),
+  async (c) => {
+    try {
+      const yearRaw = parseInt(c.req.query('year') || '', 10);
+      const year =
+        Number.isInteger(yearRaw) && yearRaw >= 2000 && yearRaw <= 2100
+          ? yearRaw
+          : new Date().getFullYear();
+      const list = await ClaimsApplicationService.getBavSettlementList(year);
+      return c.json({ success: true, ...list });
+    } catch (error) {
+      logger.error('Admin settlement list error:', error);
+      return c.json(
+        { success: false, error: 'Failed to load settlement list' },
+        500
+      );
+    }
   }
-});
+);
 
 // ============================================================
 // bAV provider matrix (client answer item 7)

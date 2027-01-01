@@ -1,0 +1,392 @@
+/**
+ * "Mark completed", the settlement list and the client's date in the draft
+ * of an information request, against PostgreSQL.
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { SESClient } from '@aws-sdk/client-ses';
+import { Hono } from 'hono';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { db } from '../utils/db';
+import { AuthService } from '../utils/auth';
+import { auditLogs, users } from '../drizzle/schema/shared';
+import {
+  claimsTable,
+  claimWorkflowStates,
+  contractWithdrawals,
+} from '../drizzle/schema/claims';
+import { clientUpdateTasks } from '../drizzle/schema/client-updates';
+import { payoutReleases } from '../drizzle/schema/payout';
+import {
+  payoutReleaseHolds,
+  payoutReturns,
+  payoutTransferReports,
+} from '../drizzle/schema/payout-holds';
+import { payoutLines } from '../drizzle/schema/payout-queue';
+import { staffRoles } from '../drizzle/schema/staff-roles';
+import { ClientUpdatesService } from '../services/client-updates';
+import { TransferReportService } from '../services/payout-flow/transfer-reports';
+import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import admin from './admin';
+
+const tag = Math.random().toString(36).slice(2, 8);
+const app = new Hono();
+app.route('/api/admin', admin);
+
+type Staff = 'manager' | 'case_manager';
+const ids = {} as Record<Staff | 'client', string>;
+const tokens = {} as Record<Staff, string>;
+const today = todayBerlin();
+
+async function makeClaim(
+  over: Partial<typeof claimsTable.$inferInsert> = {}
+): Promise<string> {
+  const [row] = await db
+    .insert(claimsTable)
+    .values({
+      userId: ids.client,
+      caseType: 'drv_refund',
+      handlingRoute: 'law_firm',
+      status: 'processing',
+      workflowState: 'processing',
+      firstName: 'Mei',
+      lastName: 'Specimen',
+      submittedAt: new Date(),
+      ...over,
+    })
+    .returning();
+  return row.id;
+}
+
+async function payout(
+  claimId: string,
+  over: Partial<typeof payoutReleases.$inferInsert> = {},
+  line: Partial<typeof payoutLines.$inferInsert> | null = {
+    status: 'paid',
+    paidOn: today,
+  }
+): Promise<string> {
+  const [r] = await db
+    .insert(payoutReleases)
+    .values({
+      claimId,
+      amountReceivedEur: '5000.00',
+      valueDate: today,
+      feeEur: '500.00',
+      lawFirmFeeEur: '100.00',
+      atlaesShareEur: '400.00',
+      clientAmountEur: '4500.00',
+      status: 'signed',
+      signedAt: new Date(),
+      matchedAt: new Date(),
+      route: 'A',
+      ...over,
+    } as typeof payoutReleases.$inferInsert)
+    .returning();
+  if (line)
+    await db.insert(payoutLines).values({
+      claimId,
+      payoutReleaseId: r.id,
+      kind: 'client',
+      route: 'A',
+      recipient: 'Specimen',
+      amount: '4500.00',
+      account: 'TEST',
+      transferMethod: 'SEPA',
+      reference: 'Test',
+      ...line,
+    });
+  return r.id;
+}
+
+async function call(who: Staff, method: string, path: string, body?: object) {
+  const res = await app.request(`/api/admin${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${tokens[who]}`,
+      'Content-Type': 'application/json',
+    },
+    body: body && JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+const setStatus = (who: Staff, id: string, status = 'completed') =>
+  call(who, 'PUT', `/claims/${id}/status`, { status });
+const statusOf = async (id: string) =>
+  (await db.select().from(claimsTable).where(eq(claimsTable.id, id)))[0].status;
+
+beforeAll(async () => {
+  vi.spyOn(SESClient.prototype, 'send').mockImplementation(
+    (async () => ({})) as any
+  );
+  for (const who of ['manager', 'case_manager', 'client'] as const) {
+    const role = who === 'client' ? 'user' : 'admin';
+    const [u] = await db
+      .insert(users)
+      .values({
+        email: `completion-${who}-${tag}@example.com`,
+        emailVerified: true,
+        role,
+      })
+      .returning();
+    ids[who] = u.id;
+    if (who === 'client') continue;
+    await db.insert(staffRoles).values({ userId: u.id, role: who });
+    tokens[who] = AuthService.generateTokens({
+      userId: u.id,
+      email: u.email,
+      emailVerified: true,
+      role,
+    }).accessToken;
+  }
+});
+
+afterAll(async () => {
+  vi.restoreAllMocks();
+  const all = Object.values(ids);
+  const mine = (
+    await db
+      .select({ id: claimsTable.id })
+      .from(claimsTable)
+      .where(eq(claimsTable.userId, ids.client))
+  ).map((c) => c.id);
+  await db.delete(payoutLines).where(inArray(payoutLines.claimId, mine));
+  await db.delete(claimsTable).where(inArray(claimsTable.id, mine));
+  await db.delete(auditLogs).where(inArray(auditLogs.userId, all));
+  await db.delete(users).where(inArray(users.id, all));
+});
+
+describe('"Mark completed" on a GPR claim', () => {
+  it('is a manager’s, and leaves the other steps to everybody', async () => {
+    const id = await makeClaim({ status: 'submitted' });
+    expect((await setStatus('case_manager', id, 'processing')).status).toBe(
+      200
+    );
+    expect(await setStatus('case_manager', id)).toMatchObject({
+      status: 403,
+      body: { code: 'role_forbidden', capability: 'claims.decide' },
+    });
+    expect(await statusOf(id)).toBe('processing');
+    const done = await setStatus('manager', id);
+    expect(done.status).toBe(200);
+    expect(done.body.claim.status).toBe('completed');
+    // The same again: done, and nothing is written twice.
+    const again = await setStatus('manager', id);
+    expect(again.status).toBe(200);
+    expect(again.body.claim.status).toBe('completed');
+    expect(await completions(id)).toEqual({ states: 1, audits: 1 });
+  });
+
+  const completions = async (id: string) => {
+    const states = await db
+      .select()
+      .from(claimWorkflowStates)
+      .where(eq(claimWorkflowStates.claimId, id));
+    const audits = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, id));
+    return {
+      states: states.filter((s) => s.state === 'completed').length,
+      audits: audits.filter(
+        (a) =>
+          a.action === 'claim_status_updated' &&
+          (a.details as { newStatus?: string }).newStatus === 'completed'
+      ).length,
+    };
+  };
+
+  it('four requests at once complete it once', async () => {
+    const id = await makeClaim();
+    const all = await Promise.all(
+      [1, 2, 3, 4].map(() => setStatus('manager', id))
+    );
+    expect(all.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+    expect(await completions(id)).toEqual({ states: 1, audits: 1 });
+  });
+
+  it('never overwrites a claim rejected in the meantime', async () => {
+    const id = await makeClaim();
+    let waiting!: ReturnType<typeof setStatus>;
+    await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, id))
+        .for('update');
+      waiting = setStatus('manager', id);
+      // Until the request has read the claim and waits for the lock.
+      await vi.waitFor(
+        async () => {
+          const rows = await tx.execute(
+            sql`select 1 from pg_locks where not granted`
+          );
+          expect(rows.length).toBeGreaterThan(0);
+        },
+        { timeout: 10_000, interval: 50 }
+      );
+      await tx
+        .update(claimsTable)
+        .set({ status: 'rejected' })
+        .where(eq(claimsTable.id, id));
+    });
+    const res = await waiting;
+    expect(res).toMatchObject({ status: 409, body: { code: 'not_open' } });
+    expect(res.body.error).toContain('rejected');
+    expect(await statusOf(id)).toBe('rejected');
+    expect(await completions(id)).toEqual({ states: 0, audits: 0 });
+  });
+
+  it('is refused on a withdrawn claim', async () => {
+    const id = await makeClaim();
+    await db
+      .insert(contractWithdrawals)
+      .values({
+        claimId: id,
+        userId: ids.client,
+        policyVersion: 'test',
+        declarationText: 'x',
+      } as typeof contractWithdrawals.$inferInsert);
+    expect(await setStatus('manager', id)).toMatchObject({
+      status: 409,
+      body: { code: 'not_open' },
+    });
+    expect(await statusOf(id)).toBe('processing');
+  });
+
+  const refused = async (id: string, text: string) => {
+    const res = await setStatus('manager', id);
+    expect(res).toMatchObject({ status: 409, body: { code: 'payout_open' } });
+    expect(res.body.error).toContain(text);
+    expect(await statusOf(id)).toBe('processing');
+  };
+
+  it('is refused while a payout is not paid', async () => {
+    const unsigned = await makeClaim();
+    await payout(unsigned, { status: 'open', signedAt: null }, null);
+    await refused(unsigned, 'not fully paid');
+    const signed = await makeClaim();
+    await payout(signed, {}, { status: 'open' });
+    await refused(signed, 'not fully paid');
+    // Another payout that is done does not help.
+    const second = await makeClaim();
+    await payout(second);
+    await payout(second, {}, { status: 'open' });
+    await refused(second, 'not fully paid');
+    // SummitFX has the money, the client does not.
+    const fx = await makeClaim();
+    await payout(fx, { route: 'B' });
+    await refused(fx, 'not fully paid');
+  });
+
+  it('is refused while one is held, returned or did not arrive', async () => {
+    const caseHold = await makeClaim({ payoutHoldAt: new Date() });
+    await refused(caseHold, 'on hold');
+    const held = await makeClaim();
+    const heldRelease = await payout(held);
+    await db.insert(payoutReleaseHolds).values({
+      claimId: held,
+      releaseId: heldRelease,
+      kind: 'bank_change',
+      reason: 'x',
+    });
+    await refused(held, 'on hold');
+    const back = await makeClaim();
+    await db.insert(payoutReturns).values({
+      claimId: back,
+      releaseId: await payout(back),
+      leg: 'line',
+      instructionVersion: 1,
+      sentEur: '4500.00',
+      source: 'staff',
+      reason: 'x',
+    });
+    await refused(back, 'came back');
+    const missing = await makeClaim();
+    await payout(missing, { receiptStatus: 'not_received' });
+    await refused(missing, 'did not arrive');
+  });
+
+  it('is refused until a manager has answered a report of the firm', async () => {
+    const id = await makeClaim();
+    // The new transfer is out, so the report placed no hold.
+    const releaseId = await payout(id);
+    const lineId = crypto.randomUUID();
+    await db.insert(payoutTransferReports).values({
+      claimId: id,
+      releaseId,
+      lineId,
+      replaced: true,
+      kind: 'client',
+      part: 1,
+      parts: 1,
+      amount: '4500.00',
+      paidOn: today,
+    });
+    await refused(id, 'the law firm reported a transfer');
+    await TransferReportService.close(
+      [lineId],
+      { outcome: 'not_sent', note: 'Asked the firm' },
+      ids.manager
+    );
+    expect((await setStatus('manager', id)).status).toBe(200);
+  });
+
+  it('goes through once paid; a cancelled payout does not count', async () => {
+    const id = await makeClaim();
+    await payout(id);
+    await payout(id, { status: 'cancelled' }, null);
+    expect((await setStatus('manager', id)).status).toBe(200);
+    const fx = await makeClaim();
+    await payout(fx, { route: 'B', onwardTransferDate: today });
+    expect((await setStatus('manager', fx)).status).toBe(200);
+  });
+});
+
+it('CompanyPension claims are completed as before', async () => {
+  const id = await makeClaim({ caseType: 'bav_cashout' });
+  await payout(id, {}, { status: 'open' });
+  expect((await setStatus('case_manager', id)).status).toBe(200);
+});
+
+it('the settlement list is for those who see the finances', async () => {
+  const path = '/bav/settlement-list';
+  expect(await call('case_manager', 'GET', path)).toMatchObject({
+    status: 403,
+    body: { capability: 'finance.view' },
+  });
+  expect((await call('manager', 'GET', path)).status).toBe(200);
+});
+
+it('a request without a client date never names the letter’s date', async () => {
+  const letterDate = addDaysIso(today, 20);
+  const draft = async (over: object) => {
+    const claimId = await makeClaim({
+      lawFirmSubmittedAt: new Date(`${addDaysIso(today, -40)}T12:00:00Z`),
+    });
+    const { taskId } = await ClientUpdatesService.logContact(
+      claimId,
+      {
+        contactDate: today,
+        channel: 'written',
+        type: 'info_request',
+        outcome: 'Letter',
+        updateWarranted: true,
+        infoRequestSource: 'customer',
+        customerAction: 'Payslip',
+        details: { date: letterDate },
+        ...over,
+      } as never,
+      { id: ids.manager, email: `completion-manager-${tag}@example.com` }
+    );
+    const [task] = await db
+      .select()
+      .from(clientUpdateTasks)
+      .where(eq(clientUpdateTasks.id, taskId!));
+    return task;
+  };
+  const without = await draft({});
+  expect(without.variables?.customerActionDate ?? null).toBeNull();
+  expect(without.draftBody).toContain('[customer action date]');
+  const given = await draft({ customerActionDue: addDaysIso(today, 10) });
+  expect(given.draftBody).not.toContain('[customer action date]');
+});

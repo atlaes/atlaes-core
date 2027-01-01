@@ -1,6 +1,7 @@
 /** The rule that puts a claim in one view of the Claims list. */
 import { describe, expect, it } from 'vitest';
 import {
+  A1002_PAPER,
   placeClaim,
   type ClaimFacts,
   type MoneyFacts,
@@ -104,6 +105,22 @@ describe('Preparation', () => {
       'Correction requested',
       'client',
     ]);
+    // Only the A1002, with its step open: the words of the handover.
+    for (const identity of ['open', null] as const)
+      expect(
+        placeClaim(facts({ missingPapers: [A1002_PAPER], identity }))
+      ).toMatchObject({
+        view: 'preparation',
+        stage: 'Identity confirmation pending',
+        reason: A1002_PAPER,
+        waitingOn: 'client',
+      });
+    expect(
+      at({
+        missingPapers: [A1002_PAPER],
+        requests: [{ title: 'Passport', state: 'open' }],
+      })[1]
+    ).toBe('Documents needed');
     expect(at({ eligibility: 'requested' })[1]).toBe(
       'Eligibility being reviewed'
     );
@@ -140,11 +157,15 @@ describe('Waiting for eligibility', () => {
       'client',
     ]);
     expect(at({ fileFrom, identity: 'review' })[2]).toBe('atlaes');
-    expect(at({ fileFrom, missingPapers: ['A1002'] })).toEqual([
+    expect(at({ fileFrom, missingPapers: [A1002_PAPER] })).toEqual([
       'eligibility',
-      'Documents needed',
+      'Identity confirmation pending',
       'client',
     ]);
+    // Ordered early, the step still closed.
+    expect(
+      at({ fileFrom, missingPapers: [A1002_PAPER], identity: 'waiting' })[1]
+    ).toBe('Waiting for the filing date');
   });
 
   it('ends on the filing date itself', () => {
