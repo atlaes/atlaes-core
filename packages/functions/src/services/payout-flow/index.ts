@@ -183,6 +183,7 @@ import {
 } from './release-methods';
 import { normaliseCurrency } from './currency-routing';
 import { OpsSettingsService } from '../ops-settings';
+import { sinceUpdate, updateStart } from '../update-start';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { isRejectionDocument } from '../drv-rejections/lookup';
 import {
@@ -1740,7 +1741,9 @@ export class PayoutFlowService {
    * answer can hold one release for about two minutes. Cases that staff
    * have to look at first (closed, withdrawn, number typed by hand) are
    * only listed for ops: no invoice, no invitation. A payout hold stops the
-   * invitation and the payout, not the invoice.
+   * invitation and the payout, not the invoice. Matched before the update:
+   * left to staff as it was (services/move-check lists them), because an
+   * invoice made here would also invite the client.
    */
   static async sweepMissingInvoices(
     opts: { now?: Date; timeLeftMs?: () => number } = {}
@@ -1751,6 +1754,7 @@ export class PayoutFlowService {
       .select({
         id: payoutReleases.id,
         claimId: payoutReleases.claimId,
+        matchedAt: payoutReleases.matchedAt,
         fee: fundsReceipts.fee,
         atlaesShare: fundsReceipts.atlaesShare,
         valueDate: fundsReceipts.valueDate,
@@ -1788,10 +1792,14 @@ export class PayoutFlowService {
       // Not always the same ones first when the time does not suffice.
       .orderBy(sql`random()`);
     const cfg = invoicingConfig();
+    const start = await updateStart();
     const due = new Map(
       rows
         .filter(
           (r) =>
+            // Unknown moment: no invoice, since it would invite the client.
+            !!start &&
+            sinceUpdate(start, r.matchedAt) &&
             invoiceAmount(
               {
                 fee: Number(r.fee),

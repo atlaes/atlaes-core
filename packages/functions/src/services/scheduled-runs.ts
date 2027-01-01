@@ -13,6 +13,7 @@ import { and, desc, eq, isNull } from 'drizzle-orm';
 import { noticesStartOn } from './privacy/deletion-settings';
 import { OpsSettingsService } from './ops-settings';
 import { db } from '../utils/db';
+import { databaseBehind } from '../utils/database-version';
 import { logger, toErrorMeta } from '../utils/logger';
 import {
   scheduledRuns,
@@ -93,7 +94,10 @@ export type NoteProblem = (what: string, error: unknown) => void;
 export type NoteWarning = (text: string) => void;
 
 /**
- * Runs a job's handler and records it. Failed: it threw, answered 500 or
+ * Runs a job's handler and records it. Not run, and recorded as failed:
+ * migrations of this version are missing in the database, as between a
+ * deploy and its migrations or after migrations that failed. The job would
+ * work with half of what it needs. Failed: it threw, answered 500 or
  * noted a problem. Finished, but with items that failed: 'ok' with those in
  * `error`. The answer and the error are passed on unchanged.
  */
@@ -125,6 +129,21 @@ export async function recordRun<T extends { statusCode: number; body: string }>(
       result,
     });
   };
+  const behind = await databaseBehind();
+  if (behind) {
+    logger.error('Scheduled job not run: migrations are missing', {
+      job,
+      ...behind,
+    });
+    problems.push(
+      `Not run: the database does not have migration ${behind.expected} yet`
+    );
+    await finish(false, null);
+    return {
+      statusCode: 503,
+      body: JSON.stringify({ skipped: true, ...behind }),
+    } as T;
+  }
   await save(run);
   let response: T;
   try {

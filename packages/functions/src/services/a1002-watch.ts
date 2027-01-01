@@ -29,6 +29,7 @@ import { checksOf, type A1002View } from './claim-checks';
 import { postedByDate } from './document-signing/pack-current';
 import { endedState, type EndedState } from './claim-ended';
 import { addCalendarMonths, todayIso } from './client-updates/schedule';
+import { sinceUpdate, updateStart } from './update-start';
 import { formStateOf, held } from './manual-application/state';
 import { OWN_FORM_WARNING } from './drv-pack/pack';
 import { OpsSettingsService } from './ops-settings';
@@ -145,6 +146,33 @@ export const A1002_RAN_OUT =
   'the certification of the A1002 is too old; ATLAES has been informed';
 
 /**
+ * No case from before the update has a recorded date, because nobody asked
+ * for it then: the daily job does not raise them all at once. They are listed
+ * for a manager (services/move-check), who can have the tasks opened. A case
+ * that has such a task already keeps it.
+ */
+async function fromBefore(
+  tx: Executor,
+  claim: ClaimRow,
+  finding: Finding
+): Promise<boolean> {
+  if (!finding.key.startsWith(`${KEY}:${claim.id}:missing:`)) return false;
+  if (
+    sinceUpdate(
+      await updateStart(tx),
+      claim.lawFirmReleasedAt,
+      claim.reviewStatusAt
+    )
+  )
+    return false;
+  const [task] = await tx
+    .select({ id: staffTasks.id })
+    .from(staffTasks)
+    .where(eq(staffTasks.dedupeKey, finding.key));
+  return !task;
+}
+
+/**
  * One task per case: a case that can be released has "Release to the law
  * firm", with the finding in it. Others get a task of the finding, for the
  * owner and with the target of that one (Settings).
@@ -153,7 +181,7 @@ async function settle(
   tx: Executor,
   claim: ClaimRow,
   now: Date,
-  opts: { postedOn?: string; daily?: boolean } = {}
+  opts: { postedOn?: string; daily?: boolean; history?: boolean } = {}
 ): Promise<{ ready: boolean }> {
   const { postedOn } = opts;
   const withFirm = !!claim.lawFirmReleasedAt && !claim.lawFirmStoppedAt;
@@ -208,7 +236,10 @@ async function settle(
         .filter(Boolean)
         .join(' ') || null
     );
-  const own = ready ? null : finding;
+  const own =
+    ready || (finding && opts.history && (await fromBefore(tx, claim, finding)))
+      ? null
+      : finding;
   const old: { key: string | null }[] = await tx
     .select({ key: staffTasks.dedupeKey })
     .from(staffTasks)
@@ -257,12 +288,9 @@ async function settle(
   return { ready };
 }
 
-/**
- * Daily job: the release tasks and the findings about the A1002. Returns
- * how many claims wait for a person to release them.
- */
-export async function watchReleases(now = new Date()): Promise<number> {
-  const claims: ClaimRow[] = await db
+/** Approved or with the firm, and not posted. */
+async function watched(): Promise<ClaimRow[]> {
+  const rows: ClaimRow[] = await db
     .select()
     .from(claimsTable)
     .where(
@@ -283,13 +311,41 @@ export async function watchReleases(now = new Date()): Promise<number> {
         )
       )
     );
+  return rows.filter(
+    (c) =>
+      resolveCaseType(c) === 'drv_refund' &&
+      // Not those filed by ATLAES or the client.
+      (!c.handlingRoute || c.handlingRoute === 'law_firm')
+  );
+}
+
+/** The ids of those whose A1002 has no recorded date; changes nothing. */
+export async function withoutA1002Date(now = new Date()): Promise<string[]> {
+  const ids: string[] = [];
+  for (const claim of await watched()) {
+    const { a1002 } = await checksOf(claim, db, now);
+    if (a1002.version && !a1002.basis) ids.push(claim.id);
+  }
+  return ids;
+}
+
+/**
+ * Daily job: the release tasks and the findings about the A1002. Returns
+ * how many claims wait for a person to release them. `older`: also the
+ * missing dates of cases from before the update, when a manager asks.
+ */
+export async function watchReleases(
+  now = new Date(),
+  { older = false } = {}
+): Promise<number> {
+  const claims = await watched();
   let waiting = 0;
   for (const claim of claims) {
-    if (resolveCaseType(claim) !== 'drv_refund') continue;
-    // Filed by ATLAES or the client, not through the firm.
-    if (claim.handlingRoute && claim.handlingRoute !== 'law_firm') continue;
     await guarded(db, 'release', { claimId: claim.id }, async (tx) => {
-      if ((await settle(tx, claim, now, { daily: true })).ready) waiting += 1;
+      if (
+        (await settle(tx, claim, now, { daily: true, history: !older })).ready
+      )
+        waiting += 1;
     });
   }
   return waiting;

@@ -17,6 +17,7 @@ import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
 import { ObjectionSettingsCard } from '@/components/ObjectionSettingsCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
+import { AfterUpdateCard } from '@/components/AfterUpdateCard';
 import { ApplicationRemindersCard } from '@/components/ApplicationRemindersCard';
 import { IdentityWindowSettingsCard } from '@/components/IdentityWindowSettingsCard';
 import { DocumentRemindersSettingsCard } from '@/components/DocumentRemindersSettingsCard';
@@ -69,6 +70,7 @@ const COMPONENTS: Record<SettingsSectionId, ComponentType> = {
   objections: ObjectionSettingsCard,
   'law-firm-monitor': LawFirmMonitorSettingsCard,
   'scheduled-runs': ScheduledRunsCard,
+  'after-update': AfterUpdateCard,
   'application-reminders': ApplicationRemindersCard,
   'identity-window': IdentityWindowSettingsCard,
   'document-reminders': DocumentRemindersSettingsCard,
