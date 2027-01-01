@@ -2188,7 +2188,7 @@ test.describe('Onboarding Full Flow', () => {
     ).toBeVisible({ timeout: 10_000 });
 
     await expect(page.getByText('Continue with Google')).toBeVisible();
-    await expect(page.getByText('Continue with Apple')).toBeVisible();
+    await expect(page.getByText('Continue with Apple')).toHaveCount(0);
   });
 
   // ============================================================
