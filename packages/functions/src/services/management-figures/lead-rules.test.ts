@@ -133,6 +133,24 @@ describe('sources', () => {
     );
   });
 
+  it.each([
+    ['gclid', 'google'],
+    ['gbraid', 'google'],
+    ['wbraid', 'google'],
+    ['msclkid', 'microsoft'],
+  ])('a click marked only with %s is a paid one of %s', (mark, platform) => {
+    const label = `${platform} · campaign not recorded · keyword not recorded`;
+    expect(sourceOf({ [mark]: 'x' })).toMatchObject({
+      kind: 'paid',
+      detailKey: JSON.stringify([platform, '', '']),
+      detailLabel: label,
+    });
+    expect(sourceOf({ [mark]: 'x', utmMedium: 'social' }).kind).toBe('paid');
+    // A partner stays the source, and an empty mark says nothing.
+    expect(sourceOf({ [mark]: 'x', partner: 'creet' }).kind).toBe('affiliate');
+    expect(sourceOf({ [mark]: ' ' }).kind).toBe('unknown');
+  });
+
   it('keeps unknown sources and does not name our own site', () => {
     expect(sourceOf({}).kind).toBe('unknown');
     expect(sourceOf({ referrer: 'new.germanypensionrefund.com' }).kind).toBe(

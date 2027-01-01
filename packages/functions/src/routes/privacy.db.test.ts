@@ -725,9 +725,9 @@ describe('trial runs', () => {
       const seen = (
         await call('manager', 'GET', `/privacy/retention/batches/${batch.id}`)
       ).body.batch;
-      const expected = seen.classes.reduce(
-        (n: number, c: any) => n + c.eligible,
-        0
+      const expected = seen.eligibleIds;
+      expect(expected).toHaveLength(
+        seen.classes.reduce((n: number, c: any) => n + c.eligible, 0)
       );
       const approved = await call(
         'manager',
@@ -746,6 +746,63 @@ describe('trial runs', () => {
       expect((await itemsOf(batch.id, [claimId])).size).toBeGreaterThan(0);
     }
     expect(await clientData()).toEqual(before);
+  });
+
+  it('asks separately for what was set aside before', async () => {
+    const url = '/privacy/retention';
+    for (const key of [
+      'prospect_email',
+      'account_uploads',
+      'contract_identity',
+    ])
+      await confirm(key, 12);
+    const again = await makeLead('again');
+    const plain = await makeLead('plain');
+    const key = (id: string) => `prospect_email:lead:${id}`;
+    const first = await prepare('quarterly');
+    const item = (await itemsOf(first.id, [again])).get(key(again));
+    await call('manager', 'POST', `${url}/items/${item.id}/set-aside`, {
+      reason: 'Court case',
+    });
+    await call('manager', 'POST', `${url}/batches/${first.id}/dismiss`, {
+      reason: 'Not used',
+    });
+    for (const confirmed of [false, true]) {
+      const { id } = await prepare('quarterly');
+      const sum = (classes: any[], k: string) =>
+        classes.reduce((n, c) => n + c[k], 0);
+      const { batch } = (await call('manager', 'GET', `${url}/batches/${id}`))
+        .body;
+      const seen = batch.classes;
+      const before = batch.setAsideBefore.map((i: any) => i.id);
+      expect(before).toHaveLength(sum(seen, 'setAsideBefore'));
+      const list = (
+        await call(
+          'manager',
+          'GET',
+          `${url}/batches/${id}/items?state=set_aside_before`
+        )
+      ).body;
+      expect(list.total).toBe(before.length);
+      expect(
+        list.items.find((i: any) => i.subject.id === again).setAsideBefore
+      ).toMatchObject({ reason: 'Court case', by: { id: ids.manager } });
+      const done = await call(
+        'manager',
+        'POST',
+        `${url}/batches/${id}/approve`,
+        {
+          expected: batch.eligibleIds,
+          ...(confirmed && { setAsideBefore: before }),
+        }
+      );
+      expect(done.body.batch.status).toBe('approved');
+      const items = await itemsOf(id, [again, plain]);
+      expect(items.get(key(plain)).state).toBe('approved');
+      expect(items.get(key(again)).state).toBe(
+        confirmed ? 'approved' : 'eligible'
+      );
+    }
   });
 
   it('PostgreSQL refuses a write while the rules are read', async () => {
@@ -983,21 +1040,16 @@ describe('trial runs', () => {
       )
     ).toMatchObject({ state: 'excluded', reasons: ['hold_dispute'] });
 
-    const [{ n }] = await db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(retentionBatchItems)
-      .where(
-        and(
-          eq(retentionBatchItems.batchId, batch.id),
-          eq(retentionBatchItems.state, 'eligible')
-        )
-      );
     const url = `/privacy/retention/batches/${batch.id}`;
+    const { eligibleIds } = (await call('manager', 'GET', url)).body.batch;
     const stale = await call('manager', 'POST', `${url}/approve`, {
-      expected: n + 1,
+      expected: eligibleIds.slice(1),
     });
+    expect(stale.status).toBe(409);
     expect(stale.body.code).toBe('items_changed');
-    await call('manager', 'POST', `${url}/approve`, { expected: n });
+    await call('manager', 'POST', `${url}/approve`, {
+      expected: eligibleIds,
+    });
     const recheck = async () => {
       await call('manager', 'POST', `${url}/recheck`);
       return (await itemsOf(batch.id, [claimId])).get(key).recheck;
@@ -1034,11 +1086,9 @@ describe('trial runs', () => {
     const url = `/privacy/retention/batches/${batch.id}`;
     const approve = async () => {
       const b = (await call('manager', 'GET', url)).body.batch;
-      const expected = b.classes.reduce(
-        (n: number, c: any) => n + c.eligible,
-        0
-      );
-      return call('manager', 'POST', `${url}/approve`, { expected });
+      return call('manager', 'POST', `${url}/approve`, {
+        expected: b.eligibleIds,
+      });
     };
     expect(await approve()).toMatchObject({
       status: 409,

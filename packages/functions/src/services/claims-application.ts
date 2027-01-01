@@ -51,6 +51,7 @@ import {
   recordClaimEvent,
   type ClaimEntry,
 } from './service-events';
+import { recordOpportunity } from './service-checks/opportunity';
 import { employerPatch, employersOf } from '../utils/employers';
 import { closeRequests } from './client-requests/store';
 import {
@@ -1968,6 +1969,7 @@ export class ClaimsApplicationService {
           },
           tx
         );
+        await recordOpportunity(updatedClaim, submittedAt, tx);
 
         if (current.caseType === 'drv_refund') {
           await syncUploadTask(tx, claimId, {

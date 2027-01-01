@@ -15,6 +15,8 @@ export interface LiveDeletion {
 export interface DeletionView {
   approved: number;
   deleted: number;
+  /** Something of the item was kept. */
+  partly: number;
   skipped: number;
   failed: number;
   open: number;
@@ -22,8 +24,10 @@ export interface DeletionView {
   log: {
     itemId: string | null;
     class: string | null;
-    result: 'deleted' | 'skipped' | 'failed';
+    result: 'deleted' | 'partly' | 'skipped' | 'failed';
     reasons: string[];
+    /** What is still there, and the claims that use it. */
+    kept: { records: number; claims: string[] } | null;
     counts: Record<string, number>;
     files: number;
     /** Accounts: when and how the client was told. */

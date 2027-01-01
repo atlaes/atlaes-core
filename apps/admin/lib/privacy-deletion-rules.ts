@@ -44,10 +44,13 @@ export const DELETION_REASONS: Record<string, string> = {
   period_changed: 'The period changed since the approval',
   records_kept: 'Records that are still kept would go with it',
   set_aside:
-    'A manager set it aside in this run, in one that is still open, or later',
+    'A manager set it aside in this run, in one that was open when this run was prepared, or later',
+  set_aside_before:
+    'A manager set it aside before this run, and it was not confirmed separately',
   reference_kept: 'Another record that is kept still refers to it',
   other_claim: 'A record of another claim would go with it',
   shared_kept: 'What another claim still uses was kept',
+  shared_gone: 'Something was kept at first and is deleted since',
   notice_missing: 'The client was not told about the deletion yet',
   notice_waiting: 'The date named to the client is not reached yet',
   notice_failed: 'The notice to the client did not arrive: a person decides',
@@ -59,18 +62,21 @@ export const DELETION_REASONS: Record<string, string> = {
 /** Why nothing can be deleted now; null: a manager can start. */
 export function deletionBlock(
   live: boolean,
-  d: Pick<DeletionView, 'approved' | 'deleted'>
+  d: Pick<DeletionView, 'approved' | 'deleted' | 'partly'>
 ): string | null {
   if (!live)
     return 'Live deletion is turned off. Nothing is deleted, also not after an approval.';
-  if (d.deleted >= d.approved)
-    return 'Every approved item of this run is deleted.';
+  if (d.deleted + d.partly >= d.approved)
+    return d.partly
+      ? 'Every approved item of this run is done. Something was kept, see the list.'
+      : 'Every approved item of this run is deleted.';
   return null;
 }
 
 export function deletionSummary(d: DeletionView): string {
   const parts = [
     `${d.deleted} of ${d.approved} approved items deleted`,
+    ...(d.partly ? [`${d.partly} partly deleted`] : []),
     ...(d.skipped ? [`${d.skipped} skipped`] : []),
     ...(d.failed ? [`${d.failed} failed`] : []),
     ...(d.filesWaiting ? [`${d.filesWaiting} files still to be deleted`] : []),
@@ -78,15 +84,43 @@ export function deletionSummary(d: DeletionView): string {
   return parts.join(', ');
 }
 
+/** What of an item is still there, and why. */
+export function keptText(
+  kept: DeletionView['log'][number]['kept']
+): string | null {
+  if (!kept) return null;
+  const what = `${kept.records} ${kept.records === 1 ? 'record' : 'records'}`;
+  return kept.claims.length
+    ? `Kept: ${what}, still used by claim ${kept.claims.map((id) => id.slice(0, 8)).join(', ')}`
+    : `Kept: ${what}, not approved or confirmed for deletion; no claim uses it any more`;
+}
+
+/** "Deleted" only when nothing of the item is left. */
+export function resultText(
+  l: Pick<DeletionView['log'][number], 'result' | 'counts'>
+): string {
+  if (l.result === 'deleted') return 'Deleted';
+  if (l.result === 'failed') return 'Failed';
+  if (l.result === 'skipped') return 'Skipped';
+  return Object.values(l.counts).some((n) => n > 0) ? 'Partly deleted' : 'Kept';
+}
+
 export function logText(
   l: DeletionView['log'][number],
   date: (d: string | null) => string = (d) => d ?? ''
 ): string {
   const reasons = l.reasons.map((r) => labelOf(DELETION_REASONS, r));
-  if (l.result !== 'deleted') return reasons.join('; ');
+  if (l.result === 'skipped' || l.result === 'failed')
+    return reasons.join('; ');
+  const kept = keptText(l.kept);
   const rows = Object.values(l.counts).reduce((a, b) => a + b, 0);
   return [
-    `${rows} ${rows === 1 ? 'record' : 'records'}, ${l.files} ${l.files === 1 ? 'file' : 'files'}`,
+    ...(kept ? [kept] : []),
+    ...(l.result === 'partly' && !rows
+      ? []
+      : [
+          `${l.result === 'partly' ? 'Deleted: ' : ''}${rows} ${rows === 1 ? 'record' : 'records'}, ${l.files} ${l.files === 1 ? 'file' : 'files'}`,
+        ]),
     ...reasons,
     ...(l.notice
       ? [

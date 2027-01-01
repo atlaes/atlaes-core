@@ -247,6 +247,42 @@ describe('search, filters and tabs', () => {
     expect([...counts].sort((a, b) => b - a)).toEqual(counts);
   });
 
+  it('knows every mark of a paid click, as the figures do', async () => {
+    const marks = ['gbraid', 'wbraid', 'msclkid'] as const;
+    const added = [
+      // As one visit, and as a list of visits.
+      ...(await Promise.all(
+        marks.map((m) =>
+          addLead(`ad-${m}`, {
+            type: 'gpr-elig-reminder',
+            attribution: { [m]: 'abc' },
+          })
+        )
+      )),
+      await addLead('ad-first', {
+        type: 'gpr-elig-reminder',
+        attribution: { touches: [{ gbraid: 'abc' }, { msclkid: 'later' }] },
+      }),
+      await addLead('ad-later', {
+        type: 'gpr-elig-reminder',
+        attribution: { touches: [{}, { msclkid: 'later' }] },
+      }),
+    ];
+    const of = async (source: string) =>
+      names(await list({ source, type: 'reminder' }));
+    expect((await of('click:google')).sort()).toEqual(
+      ['ad-first', 'ad-gbraid', 'ad-wbraid', 'rem-wait'].sort()
+    );
+    expect(await of('click:microsoft')).toEqual(['ad-msclkid']);
+    expect(await of('none')).toContain('ad-later');
+    const { leads: found } = await list({
+      source: 'click:microsoft',
+      type: 'reminder',
+    });
+    expect(found[0].source.label).toBe('Microsoft ad click');
+    for (const l of added) await db.delete(leads).where(eq(leads.id, l.id));
+  });
+
   it('filters by status; the counts still cover every status', async () => {
     const open = await list({ status: 'open' });
     // A record without a status is open.

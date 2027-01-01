@@ -342,25 +342,38 @@ const foreign = (owner: SQL, claims: string[]) =>
     : sql`true`;
 
 /** Files, signatures and applications in the plan that another claim uses. */
-async function usedByOthers(
+const usedByOthers = async (
   tx: Tx,
   catalog: Catalog,
   rows: RowSet,
   claims: string[]
-): Promise<string[]> {
-  const used = new Set<string>();
+): Promise<string[]> =>
+  [...(await usersOf(tx, catalog, rows, claims)).keys()].sort();
+
+/** `table:id` → the claims that use it, but for `claims`. */
+export async function usersOf(
+  tx: Tx,
+  catalog: Catalog,
+  rows: RowSet,
+  claims: string[]
+): Promise<Map<string, Set<string>>> {
+  const used = new Map<string, Set<string>>();
   for (const parent of UNUSED)
     for (const part of chunks(rows.get(parent) ?? [])) {
       const note = (found: unknown) => {
-        for (const { id } of rowsOf<{ id: string }>(found))
-          used.add(`${parent}:${id}`);
+        for (const r of rowsOf<{ id: string; claim: string | null }>(found)) {
+          const key = `${parent}:${r.id}`;
+          const by = used.get(key) ?? new Set<string>();
+          used.set(key, r.claim ? by.add(r.claim) : by);
+        }
       };
       for (const r of catalog.references.filter((x) => x.parent === parent)) {
         const o = ownerOf(catalog, r.child);
         if (o)
           note(
             await tx.execute(
-              sql`select distinct t0.${column(r.column)}::text as id from ${o.from}
+              sql`select distinct t0.${column(r.column)}::text as id,
+                    ${o.owner}::text as claim from ${o.from}
                   where t0.${column(r.column)} in ${list(part)}
                     and ${foreign(o.owner, claims)}`
             )
@@ -371,7 +384,7 @@ async function usedByOthers(
         const o = ownerOf(catalog, t)!;
         note(
           await tx.execute(
-            sql`select distinct v.id from ${o.from}
+            sql`select distinct v.id, ${o.owner}::text as claim from ${o.from}
                 join (values ${sql.join(
                   part.map((id) => sql`(${id}::text)`),
                   sql`, `
@@ -381,7 +394,7 @@ async function usedByOthers(
         );
       }
     }
-  return [...used].sort();
+  return used;
 }
 
 /** Tables of which a row in the plan belongs to another claim. */

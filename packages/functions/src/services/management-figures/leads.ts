@@ -130,6 +130,16 @@ export function accountFinder<T extends { id: string; email: string }>(
   return { accountOf, addressOf };
 }
 
+/** An enquiry has no columns for these; its first visit keeps them. */
+function paidClicks(attribution: unknown): SourceFacts {
+  const [first] = touchesOf(attribution) as SourceFacts[];
+  return {
+    gbraid: first?.gbraid,
+    wbraid: first?.wbraid,
+    msclkid: first?.msclkid,
+  };
+}
+
 export async function loadContacts(): Promise<Contact[]> {
   const [accounts, former, enquiries, claims, introductions] =
     await Promise.all([
@@ -153,6 +163,7 @@ export async function loadContacts(): Promise<Contact[]> {
           utmTerm: leads.utmTerm,
           gclid: leads.gclid,
           fbclid: leads.fbclid,
+          attribution: leads.attribution,
           result: leads.result,
           verdict: leads.verdict,
           fileFrom: leads.fileFrom,
@@ -223,7 +234,7 @@ export async function loadContacts(): Promise<Contact[]> {
       accountEmail: known?.email ?? null,
       userId: l.userId ?? known?.id ?? null,
       name: fullName(l.firstName, l.lastName),
-      source: l,
+      source: { ...l, ...paidClicks(l.attribution) },
       eligibility: eligibilityOf(l),
       corrected: known && correctionOf(known),
     });

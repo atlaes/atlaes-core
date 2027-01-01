@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../../utils/db';
 import { leads } from '../../drizzle/schema/leads';
 import { users } from '../../drizzle/schema/shared';
+import { PAID_CLICKS } from '../../utils/paid-clicks';
 import { partnerDef } from '../partner-attribution';
 import { orderedCondition } from '../orders';
 import {
@@ -104,6 +105,28 @@ const referrerHost = sql.raw(
   `regexp_replace(regexp_replace(regexp_replace(lower("leads"."referrer"), '^[a-z]+://', ''), '[/?#:].*$', ''), '^www\\.', '')`
 );
 
+/** What the first visit was marked with; only `gclid` has a column too. */
+const firstTouch = sql`(case
+  when jsonb_typeof(${leads.attribution}->'touches') = 'array'
+    and jsonb_array_length(${leads.attribution}->'touches') > 0
+    then ${leads.attribution}->'touches'->0
+  else ${leads.attribution} end)`;
+const paidClick = sql.join(
+  PAID_CLICKS.map(([mark, platform]) => {
+    const value =
+      mark === 'gclid'
+        ? leads.gclid
+        : sql`${firstTouch}->>${sql.raw(`'${mark}'`)}`;
+    return sql`when btrim(${value}) <> '' then ${sql.raw(`'click:${platform}'`)}`;
+  }),
+  sql` `
+);
+const CLICK_LABELS: Record<string, string> = {
+  google: 'Google ad click',
+  microsoft: 'Microsoft ad click',
+  facebook: 'Facebook ad click',
+};
+
 /**
  * One source per lead, the most reliable evidence first: credited partner,
  * campaign tag, ad click id, `via` tag, else the referring website.
@@ -111,7 +134,7 @@ const referrerHost = sql.raw(
 const sourceKey = sql<string>`case
   when ${leads.partner} <> '' then 'partner:' || ${leads.partner}
   when ${leads.utmSource} <> '' then 'utm:' || lower(${leads.utmSource})
-  when ${leads.gclid} <> '' then 'click:google'
+  ${paidClick}
   when ${leads.fbclid} <> '' then 'click:facebook'
   when ${leads.via} <> '' then 'via:' || lower(${leads.via})
   when ${referrerHost} <> '' and ${referrerHost} !~ '(^|\\.)(germanypensionrefund\\.com|atlaes\\.de|companypension\\.de|localhost)$' then 'site:' || ${referrerHost}
@@ -126,7 +149,7 @@ export function sourceLabel(key: string): string {
     case 'utm':
       return `Campaign: ${value}`;
     case 'click':
-      return value === 'google' ? 'Google ad click' : 'Facebook ad click';
+      return CLICK_LABELS[value] ?? `Ad click: ${value}`;
     case 'via':
       return `Via: ${value}`;
     case 'site':
