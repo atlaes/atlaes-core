@@ -611,6 +611,16 @@ export class ContractWithdrawalService {
         ...toErrorMeta(error),
       });
     }
+    // The client updates were only held: nothing to undo.
+    try {
+      const { ClientUpdatesService } = await import('./client-updates');
+      await ClientUpdatesService.onWithdrawalNotEffective(claimId, actor);
+    } catch (error) {
+      logger.error('First client update not drafted after a withdrawal', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
     // What waited for this alone goes on now: the release to the firm and
     // the payout. The daily runs repeat both, so a failure is only logged.
     try {

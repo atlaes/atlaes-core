@@ -236,7 +236,7 @@ export const M6B: EmailTemplate = {
   subject: 'Your refund application — our plan from here',
   paragraphs: [
     'Hi {{firstName}},',
-    "You've been waiting six months, so {{reviewerName}}, our {{reviewerRole}}, has reviewed your application and the follow-up so far. Here's where things stand.",
+    "You've been waiting {{waitLength}}, so {{reviewerName}}, our {{reviewerRole}}, has reviewed your application and the follow-up so far. Here's where things stand.",
     '{{reviewOutcome}}',
     "We're continuing to follow up, and you'll now hear from me at least every two weeks while we wait for the decision.",
     "There's nothing you need to do at the moment. Your next update will arrive by {{date}}, or sooner if there's a development.",

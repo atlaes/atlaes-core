@@ -18,6 +18,7 @@ import { db } from '../../utils/db';
 import {
   claimCase,
   heldAtFirm,
+  openWithdrawalOf,
   OFFICE_REJECTION_STOP,
 } from '../client-updates/case-columns';
 import { complaintCallsOf } from '../complaints/calls';
@@ -134,6 +135,7 @@ export async function callItems(
         clientUpdateStopReason: claimCase.clientUpdateStopReason,
         lawFirmStoppedAt: claimCase.lawFirmStoppedAt,
         lawFirmSubmittedAt: claimCase.lawFirmSubmittedAt,
+        withdrawalOpen: openWithdrawalOf(claimCase.id),
       })
       .from(claimCase)
       .where(inArray(claimCase.id, ids)),
@@ -197,7 +199,8 @@ export async function callItems(
         // What was promised stays due while a rejection is worked on.
         (c.clientUpdateStoppedAt &&
           c.clientUpdateStopReason !== OFFICE_REJECTION_STOP) ||
-        heldAtFirm(c)
+        heldAtFirm(c) ||
+        c.withdrawalOpen
           ? null
           : c.nextClientUpdateDue,
       lastResult: last

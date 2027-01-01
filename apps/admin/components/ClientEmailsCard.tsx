@@ -37,7 +37,7 @@ import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
 import { RejectionDraftRows, useRejectionDrafts } from '@/components/RejectionDraftRows';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
-import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
+import { emptyPromise, promiseAfterLoad, promiseView, updateHold } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { FollowUpOverride, NewsBox } from '@/components/SendAnswers';
@@ -346,7 +346,7 @@ function DraftTask({
       />
       <NewsBox tick={news} text={body} onChange={setNews} />
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate(undefined)}>
+        <Button variant="primary" size="sm" disabled={send.isPending || !!data.case.withdrawalHeld || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate(undefined)}>
           <Send className="h-3.5 w-3.5" />
           {send.isPending ? 'Sending…' : 'Send to client'}
         </Button>
@@ -461,7 +461,7 @@ export function ClientEmailsCard({
       ) : data ? (
         <>
           <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-            <div><dt className="inline text-gray-500">Next update due </dt><dd className="inline text-gray-900">{data.case.heldAtFirm ? HELD_AT_FIRM : formatDate(data.case.nextClientUpdateDue)}</dd></div>
+            <div><dt className="inline text-gray-500">Next update due </dt><dd className="inline text-gray-900">{updateHold(data.case) ?? formatDate(data.case.nextClientUpdateDue)}</dd></div>
             <div><dt className="inline text-gray-500">Last update sent </dt><dd className="inline text-gray-900">{formatDate(data.case.lastClientUpdateSent)}</dd></div>
             <div><dt className="inline text-gray-500">Owner </dt><dd className="inline text-gray-900">{data.case.communicationOwner}</dd></div>
             {data.case.sequenceStoppedAt && (
@@ -492,7 +492,7 @@ export function ClientEmailsCard({
                   t.kind === 'senior_review' ? (
                     <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} decided={!!data.case.decisionReceivedAt} onChanged={refreshCase} />
                   ) : (
-                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt || !!data.case.heldAtFirm }} onChanged={refreshCase} />
+                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt || !!updateHold(data.case) }} onChanged={refreshCase} />
                   )
                 )}
               </ul>

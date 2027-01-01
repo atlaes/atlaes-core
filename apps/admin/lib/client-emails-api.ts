@@ -145,6 +145,8 @@ export interface ClientUpdateCase {
     sequenceStoppedAt: string | null;
     /** Not posted and stopped at the law firm: no date until it resumes. */
     heldAtFirm?: boolean;
+    /** The client withdrew from the contract, not decided yet. */
+    withdrawalHeld?: boolean;
     sequenceStopReason: string | null;
   };
   warnings: { kind: string; since: string; detail: string }[];

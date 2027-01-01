@@ -47,6 +47,10 @@ export interface DispatchCheckInput {
   promisedUpdateDate?: IsoDate | null;
   /** The text names another follow-up than the planned one. */
   followUpProblem?: string | null;
+  /** From six months: the text names no next step with its date. */
+  nextStepProblem?: string | null;
+  /** The text counts other months than the client has waited. */
+  waitProblem?: string | null;
 }
 
 const NAMES_REVIEWER: ClientUpdateTemplate[] = ['M5', 'M6B'];
@@ -168,6 +172,8 @@ export function dispatchProblems(i: DispatchCheckInput): string[] {
     problems.push(
       `${i.followUpProblem} Correct the date in the text, or the planned step, then send it`
     );
+  if (i.nextStepProblem) problems.push(i.nextStepProblem);
+  if (i.waitProblem) problems.push(i.waitProblem);
   if (i.decisionOnFile && saysWaiting(body))
     problems.push(
       'The text says we are waiting for the decision, but one is on file: correct the text, then send it'
