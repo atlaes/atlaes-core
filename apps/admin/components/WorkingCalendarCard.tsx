@@ -21,7 +21,8 @@ const QUERY_KEY = ['admin-ops-settings'];
 
 /**
  * Settings → Working calendar. Days the team, the law firm or the banks
- * are closed; payout day counts and the law firm's transfer plan skip them.
+ * are closed; payout day counts, the law firm's transfer plan, due dates and
+ * overdue alerts of staff tasks and suggested office calls skip them.
  */
 export function WorkingCalendarCard() {
   const queryClient = useQueryClient();
@@ -47,9 +48,10 @@ export function WorkingCalendarCard() {
     <section className="rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-gray-900">Working calendar</h2>
       <p className="mt-0.5 text-xs text-gray-500">
-        Closed days besides weekends. Payout follow-ups and the law firm’s
-        transfer plan skip them. Add regional holidays and closures of the law
-        firm here.
+        Closed days besides weekends. Payouts, refund documents, the law firm’s
+        transfer plan, due dates and overdue alerts of staff tasks, and
+        suggested office calls skip them. Add regional holidays and closures of
+        the law firm here.
       </p>
       {settings.isLoading ? (
         <Spinner />

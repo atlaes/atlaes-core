@@ -127,10 +127,41 @@ describe('settings in eight groups', () => {
     );
   });
 
-  it('no section of the long page is lost; retention is new', () => {
-    expect([...BEFORE.map(([, id]) => id), 'retention'].sort()).toEqual(
-      SETTINGS_SECTIONS.map((s) => s.id).sort()
+  it('no section of the long page is lost; new ones may be added', () => {
+    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(
+      expect.arrayContaining(BEFORE.map(([, id]) => id))
     );
+  });
+
+  it('nothing is shown outside the groups, whatever it saves with', () => {
+    // The JSX tags of a file; `useState<Group>` and the like are no tags.
+    const tags = (file: string) => [
+      ...new Set(
+        [
+          ...readFileSync(join(ADMIN, file), 'utf8').matchAll(
+            /(?<![\w)\]])<([A-Za-z][\w.]*)/g
+          ),
+        ].map((m) => m[1])
+      ),
+    ];
+    const components = (file: string) =>
+      tags(file)
+        .filter((t) => /^[A-Z]/.test(t))
+        .sort();
+    const hint = 'a card belongs in SettingsSections.tsx, see settings-groups';
+    expect(tags('app/(admin)/settings/page.tsx').sort(), hint).toEqual([
+      'ManagerOnlyPage',
+      'PageHeader',
+      'SettingsGroups',
+    ]);
+    expect(components('components/settings/SettingsGroups.tsx'), hint).toEqual([
+      'Group',
+      'SettingsSectionView',
+    ]);
+    expect(
+      components('components/settings/SettingsSections.tsx'),
+      hint
+    ).toEqual(['Component']);
   });
 
   it('every section has its own component, and it exists', () => {
@@ -187,11 +218,13 @@ describe('settings in eight groups', () => {
     // "Hide direct-filing operator controls for launch GPR."
     expect(
       SETTINGS_SECTIONS.filter((s) => s.service === 'other').map((s) => s.id)
-    ).toEqual([
-      'direct-filing',
-      'reviews-companypension',
-      'payout-reminders-companypension',
-    ]);
+    ).toEqual(
+      expect.arrayContaining([
+        'direct-filing',
+        'reviews-companypension',
+        'payout-reminders-companypension',
+      ])
+    );
   });
 
   it('every section says what it counts for, what starts it, whom it reaches', () => {

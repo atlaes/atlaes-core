@@ -4,8 +4,11 @@
  * what sets it off and who gets or sees the result. Tested in
  * packages/functions/src/utils/settings-groups.test.ts.
  *
- * A new setting: one entry here and its component in
- * components/settings/SettingsSections.tsx. The id is the #… of its link.
+ * A new section, also one that only shows or links something: one entry here
+ * and its own component, imported from '@/components/…', in
+ * components/settings/SettingsSections.tsx. Nothing else, and never a card
+ * on the page itself. The id is the #… of its link. `keys` only for saved
+ * settings it edits.
  */
 
 export const SETTINGS_GROUPS = [
@@ -96,8 +99,10 @@ const SECTIONS = [
     id: 'working-calendar',
     group: 'tasks',
     service: 'all',
-    trigger: 'Working days of a payout or of the transfer plan are counted',
-    recipient: 'Nobody is written to',
+    trigger:
+      'Working days are counted: for payouts, refund documents and the transfer plan, for due dates and overdue alerts of staff tasks, and for suggested office calls',
+    recipient:
+      'Staff, whose dates and alerts move; a closed day sends nothing by itself',
     keys: ['working_calendar'],
   },
   {
