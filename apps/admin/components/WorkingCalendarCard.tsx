@@ -50,8 +50,8 @@ export function WorkingCalendarCard() {
       <p className="mt-0.5 text-xs text-gray-500">
         Closed days besides weekends. Payouts, refund documents, the law firm’s
         transfer plan, due dates and overdue alerts of staff tasks, and
-        suggested office calls skip them. Add regional holidays and closures of
-        the law firm here.
+        suggested office calls skip them. Add holidays of other states and
+        closures of the law firm here.
       </p>
       {settings.isLoading ? (
         <Spinner />
@@ -102,7 +102,7 @@ export function WorkingCalendarCard() {
                   save.mutate({ closures: [...closures, ...missing.days] })
                 }
               >
-                Add the nationwide holidays of {missing.year}
+                Add the public holidays of {missing.year}
               </Button>
             </div>
           )}
