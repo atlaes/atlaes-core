@@ -15,6 +15,7 @@ import {
   SUBMISSION_HOLD_LABELS,
   REVIEW_STATUS_LABELS,
 } from '@/lib/admin-api';
+import { quickStatuses } from '@/lib/claim-status-rules';
 import {
   CLAIM_TABS,
   CLOSED_OPTIONS,
@@ -404,13 +405,13 @@ function PeekPanel({ id, work, onClose, onChanged }: { id: string; work?: ClaimW
           <Spinner />
         ) : (
           <>
-            {(c.status === 'submitted' || c.status === 'processing') && (
+            {quickStatuses(c).length > 0 && (
               <div className="rounded-md bg-gray-50 p-3">
                 <p className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Quick action</p>
                 <div className="flex flex-wrap gap-2">
-                  {c.status === 'submitted' && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('processing')}>Move to processing</Button>}
-                  {c.status === 'processing' && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('completed')}>Mark completed</Button>}
-                  {c.status === 'processing' && c.caseType !== 'drv_refund' && <Button variant="danger" size="sm" disabled={move.isPending} onClick={() => move.mutate('rejected')}>Reject</Button>}
+                  {quickStatuses(c).includes('processing') && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('processing')}>Move to processing</Button>}
+                  {quickStatuses(c).includes('completed') && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('completed')}>Mark completed</Button>}
+                  {quickStatuses(c).includes('rejected') && <Button variant="danger" size="sm" disabled={move.isPending} onClick={() => move.mutate('rejected')}>Reject</Button>}
                 </div>
                 {move.isError && <div className="mt-2"><ErrorText error={move.error} fallback="Could not update" /></div>}
               </div>

@@ -457,7 +457,11 @@ describe('the views', () => {
       'Passport page',
       'client',
     ]);
-    expect((await said('NoA1002'))[1]).toContain('A1002');
+    expect(await said('NoA1002')).toEqual([
+      'Identity confirmation pending',
+      'A1002 (identity confirmation)',
+      'client',
+    ]);
     expect(await said('Held')).toEqual([
       'On hold for a correction',
       'Name is wrong · The law firm has to say whether it was posted',
