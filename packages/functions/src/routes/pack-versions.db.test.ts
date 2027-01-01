@@ -128,7 +128,7 @@ async function makeClaim(
       lawFirmRef: 'AZ-1',
       reviewStatus: 'approved',
       lawFirmAssignedAt: new Date(),
-      lawFirmReleasedAt: new Date(),
+      lawFirmReleasedAt: new Date('2026-08-20T10:00:00Z'),
       submittedAt: new Date(),
       ...extra,
     })
@@ -373,7 +373,7 @@ describe('versions', () => {
     );
     await download(id);
     await LawFirmService.withdrawRelease(id, managerId, 'correction asked');
-    await patch(id, { lawFirmReleasedAt: new Date() });
+    await patch(id, { lawFirmReleasedAt: new Date('2026-08-21T10:00:00Z') });
     await download(id);
     await ClaimsApplicationService.setHandlingRoute(id, managerId, {
       handlingRoute: 'law_firm',

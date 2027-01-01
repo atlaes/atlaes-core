@@ -1384,7 +1384,9 @@ describe('a signature only stands on what the client signed', () => {
         await LawFirmService.listClaimsForFirm(firmId, { limit: 100 })
       ).claims.find((c) => c.id === id)!;
     const downloaded = async () => {
-      const id = await makeClaim({ lawFirmReleasedAt: new Date() });
+      const id = await makeClaim({
+        lawFirmReleasedAt: new Date('2026-12-10T10:00:00Z'),
+      });
       expect((await download(id))!.downloadUrl).toBeTruthy();
       return { id, key: (await claimOf(id)).submissionPackS3Key! };
     };
