@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { Hono } from 'hono';
@@ -33,6 +41,7 @@ import { lawFirmPayouts } from './law-firm-payouts';
 import admin from './admin';
 import { listOwnDocuments } from '../services/own-documents';
 import { AuthService } from '../utils/auth';
+import { addDaysIso } from '../services/payout-flow/deadlines';
 import {
   confirmLayout,
   trustFiles,
@@ -332,6 +341,28 @@ describe('law firm rights per person', () => {
       await db
         .delete(lawFirmMembers)
         .where(eq(lawFirmMembers.id, who.member.id));
+    }
+  });
+
+  it('the payout export is named after the day in Berlin', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    vi.useFakeTimers({ now: new Date(`${day}T23:30:00Z`), toFake: ['Date'] });
+    try {
+      const who = await makeMember('export', ['payouts']);
+      const res = await request(
+        'GET',
+        '/api/law-firm/payouts/export.csv',
+        who.token
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Disposition')).toContain(
+        `Uebersicht_Ueberweisungen_${addDaysIso(day, 1)}.csv`
+      );
+      await db
+        .delete(lawFirmMembers)
+        .where(eq(lawFirmMembers.id, who.member.id));
+    } finally {
+      vi.useRealTimers();
     }
   });
 

@@ -112,6 +112,7 @@ import {
 } from '../unchecked-decisions';
 import { decisionHoldText, uncheckedOnSigned } from './decision-hold';
 import { latestFirst, matchChoices, suggestedDecision } from './decision-order';
+import { missingAwardsOf, zeroedAwardsOf } from './missing-awards';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
@@ -1464,6 +1465,19 @@ export class PayoutEscrowService {
       .orderBy(desc(payoutDecisions.createdAt));
     const published = gated ? latestFirst(decisions).at(0) : decisions.at(0);
     const award = gated && published ? awardState(published, releases) : null;
+    const awardOf = (d: (typeof decisions)[number]) => {
+      const own = gated ? awardState(d, releases) : null;
+      return own && own.kind !== 'first'
+        ? {
+            state: own.kind,
+            basis: (d.awardBasis as AwardBasis | null) ?? null,
+            priorAwardEur:
+              d.priorAwardEur !== null ? Number(d.priorAwardEur) : null,
+            suggestedPriorEur: suggestedPriorAward(decisions, releases),
+            figures: awardFigures(d),
+          }
+        : null;
+    };
     const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
     // Every file nobody has checked yet, newest first.
     const pending = (await waitingDecisions(claimId)).filter(
@@ -1574,6 +1588,31 @@ export class PayoutEscrowService {
       pendingUpload: pendingUploads[0] ?? null,
       // DRV: a decision can be recorded from a file of the case.
       decisionFiles: mustBeChecked(claim) ? await caseFiles(claimId) : [],
+      // Seen by the manager who completes: awards somebody set to 0.00.
+      zeroedAwards: gated ? await zeroedAwardsOf(claimId) : [],
+      // Earlier decisions whose money is missing; the latest is below.
+      openAwards:
+        gated && claim.status === 'processing'
+          ? (await missingAwardsOf(claim)).flatMap((m) => {
+              const d = decisions.find(
+                (x: { id: string }) => x.id === m.decisionId
+              );
+              return d && d.id !== published?.id
+                ? [
+                    {
+                      decisionId: d.id,
+                      decisionDate: d.decisionDate,
+                      missingEur: m.missingEur,
+                      refundAmountEur:
+                        d.refundAmountEur === null
+                          ? null
+                          : Number(d.refundAmountEur),
+                      award: awardOf(d),
+                    },
+                  ]
+                : [];
+            })
+          : [],
       // The published decision and its verified deadline (editable).
       decision: published
         ? {
@@ -1603,19 +1642,7 @@ export class PayoutEscrowService {
             documentUrl: await urlOf(published.documentId),
             refundAmountEur: publishedAmount,
             // Further decision on a case already paid out (spec v1.5).
-            award:
-              published && award && award.kind !== 'first'
-                ? {
-                    state: award.kind,
-                    basis: (published.awardBasis as AwardBasis | null) ?? null,
-                    priorAwardEur:
-                      published.priorAwardEur !== null
-                        ? Number(published.priorAwardEur)
-                        : null,
-                    suggestedPriorEur: suggestedPriorAward(decisions, releases),
-                    figures: awardFigures(published),
-                  }
-                : null,
+            award: awardOf(published),
             periods: published.periods ?? [],
             // Not 'ok': the client sees no table (spec v1.5, screen 1).
             periodsCheck: checkPeriods(

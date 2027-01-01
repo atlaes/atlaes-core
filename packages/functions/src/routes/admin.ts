@@ -437,6 +437,8 @@ admin.get('/claims/:id/workflow', validateUuidParams('id'), async (c) => {
 const updateStatusSchema = z.object({
   status: z.enum(['processing', 'completed', 'rejected']),
   note: z.string().max(1000).optional(),
+  // GPR: the key of the list of changes the manager checked.
+  confirmedChanges: z.string().max(64).optional(),
 });
 
 admin.put(
@@ -447,7 +449,7 @@ admin.put(
     try {
       const user = c.get('user');
       const claimId = c.req.param('id');
-      const { status, note } = c.req.valid('json');
+      const { status, note, confirmedChanges } = c.req.valid('json');
 
       let gprCompletion = false;
       if (status !== 'processing') {
@@ -473,7 +475,7 @@ admin.put(
       }
 
       const claim = gprCompletion
-        ? await completeGprClaim(claimId, user.id, note)
+        ? await completeGprClaim(claimId, user.id, note, confirmedChanges)
         : await ClaimsApplicationService.updateClaimStatus(
             claimId,
             status,
@@ -485,7 +487,12 @@ admin.put(
     } catch (error) {
       if (error instanceof ClaimCompletionError)
         return c.json(
-          { success: false, error: error.message, code: error.code },
+          {
+            success: false,
+            error: error.message,
+            code: error.code,
+            ...error.confirm,
+          },
           error.status
         );
       logger.error('Admin status update error:', error);

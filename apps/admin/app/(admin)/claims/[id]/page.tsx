@@ -87,6 +87,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { StatusError } from '@/components/StatusError';
 import { DocumentViewer, ViewerDoc } from '@/components/DocumentViewer';
 import { BavRecipientEditor, SubmissionHoldBanner, WithdrawalBanner } from '@/components/claim-hold';
 import { ClosedCaseBanner } from '@/components/ClosedCaseBanner';
@@ -290,7 +291,7 @@ export default function ClaimDetailPage() {
   };
 
   const statusMutation = useMutation({
-    mutationFn: ({ status, note }: { status: string; note?: string }) => updateClaimStatus(id, status, note),
+    mutationFn: ({ status, note, confirmed }: { status: string; note?: string; confirmed?: string }) => updateClaimStatus(id, status, note, confirmed),
     onSuccess: () => { setPendingStatus(null); setStatusNote(''); invalidate(); },
   });
   const noteMutation = useMutation({
@@ -524,7 +525,7 @@ export default function ClaimDetailPage() {
             </div>
             <Button variant="primary" disabled={statusMutation.isPending} onClick={() => statusMutation.mutate({ status: pendingStatus, note: statusNote || undefined })}>{statusMutation.isPending ? 'Saving…' : 'Confirm'}</Button>
             <Button variant="ghost" onClick={() => { setPendingStatus(null); setStatusNote(''); }}>Cancel</Button>
-            {statusMutation.isError && <div className="w-full"><ErrorText error={statusMutation.error} fallback="Could not update" /></div>}
+            {statusMutation.isError && <div className="w-full"><StatusError error={statusMutation.error} pending={statusMutation.isPending} onConfirm={(confirmed) => statusMutation.mutate({ status: 'completed', note: statusNote || undefined, confirmed })} /></div>}
           </div>
         )}
         {postingForm && !blockedPosting && (

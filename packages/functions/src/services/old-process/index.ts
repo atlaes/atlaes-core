@@ -524,7 +524,10 @@ export class OldProcessService {
         handoffNote: 'Paid by the old process',
       },
       actor.id,
-      { recordedReason: `${list(h.entry.id)}: paid by the old process` }
+      {
+        recordedReason: `${list(h.entry.id)}: paid by the old process`,
+        duplicateEvidence: `${list(h.entry.id)}: paid by the old process`,
+      }
     );
   }
 
@@ -764,7 +767,10 @@ export class OldProcessService {
           handoffNote: text,
         },
         actor.id,
-        { recordedReason: `${list(h.entry.id)}: ${text}` }
+        {
+          recordedReason: `${list(h.entry.id)}: ${text}`,
+          duplicateEvidence: `${list(h.entry.id)}: ${text}`,
+        }
       ).catch(async (error: unknown) => {
         // Somebody else was faster with the same decision.
         if ((await read())?.status !== 'outside') throw error;

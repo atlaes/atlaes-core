@@ -612,6 +612,8 @@ router.get('/claims/:id/escrow', validateUuidParams('id'), async (c) => {
 
 const publishSchema = z.object({
   receivedAt: isoDate.nullish(),
+  // GPR: required, here or on the record.
+  decisionDate: isoDate.nullish(),
   atlaesReceivedAt: isoDate.nullish(),
   reviewBy: isoDate.nullish(),
   recipient: z.enum(DECISION_RECIPIENTS).nullish(),

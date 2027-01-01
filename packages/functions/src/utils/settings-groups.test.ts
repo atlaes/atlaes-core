@@ -12,7 +12,7 @@ import {
 } from '../../../../apps/admin/lib/settings-groups';
 import {
   holidaysToAdd,
-  nationalHolidays,
+  publicHolidays,
 } from '../../../../apps/admin/lib/public-holidays';
 import {
   timerFields,
@@ -303,14 +303,12 @@ describe('payout days, one service at a time', () => {
 });
 
 describe('public holidays for the working calendar', () => {
-  it('are the nationwide ones, for any year', () => {
+  it('are the ones in Berlin, for any year', () => {
     for (const year of [2026, 2027, 2028, 2030, 2038])
-      expect(nationalHolidays(year).map((d) => d.date)).toEqual(
-        berlinHolidays(year)
-          .filter((d) => !d.endsWith('-03-08'))
-          .sort()
+      expect(publicHolidays(year).map((d) => d.date)).toEqual(
+        berlinHolidays(year).sort()
       );
-    expect(nationalHolidays(2027)).toEqual(
+    expect(publicHolidays(2027)).toEqual(
       DEFAULT_WORKING_CALENDAR.closures.filter((c) => c.date.startsWith('2027'))
     );
   });
@@ -319,6 +317,7 @@ describe('public holidays for the working calendar', () => {
     const next = holidaysToAdd(DEFAULT_WORKING_CALENDAR.closures, 2027)!;
     expect(next.year).toBe(2028);
     expect(next.days.map((d) => d.date)).toEqual([
+      '2028-03-08',
       '2028-04-14',
       '2028-04-17',
       '2028-05-01',
@@ -330,9 +329,22 @@ describe('public holidays for the working calendar', () => {
     ]);
   });
 
+  it('still offers a year of which only 8 March was added by hand', () => {
+    const byHand = { date: '2028-03-08', label: 'By hand' };
+    const next = holidaysToAdd(
+      [...DEFAULT_WORKING_CALENDAR.closures, byHand],
+      2027
+    )!;
+    expect(next.year).toBe(2028);
+    expect(next.days.map((d) => d.date)).not.toContain('2028-03-08');
+    // A saved calendar of this year without it is left as it is.
+    const saved = publicHolidays(2027).filter((d) => d.date !== '2027-03-08');
+    expect(holidaysToAdd(saved, 2027)!.year).toBe(2028);
+  });
+
   it('does not bring back a holiday that was taken out', () => {
     const closures = [2027, 2028, 2029]
-      .flatMap(nationalHolidays)
+      .flatMap(publicHolidays)
       .filter((d) => d.date !== '2027-05-06');
     expect(holidaysToAdd(closures, 2027)).toBeNull();
   });

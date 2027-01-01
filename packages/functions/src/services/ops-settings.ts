@@ -290,12 +290,13 @@ export type WorkingCalendarSetting = z.output<
   typeof workingCalendarSettingSchema
 >;
 
-/** Holidays in every federal state; regional ones are ops' to add. */
+/** Public holidays in Berlin; those of other states are ops' to add. */
 export const DEFAULT_WORKING_CALENDAR: WorkingCalendarSetting = {
   closures: [
     ['2026-12-25', 'Christmas Day'],
     ['2026-12-26', 'Second day of Christmas'],
     ['2027-01-01', 'New Year'],
+    ['2027-03-08', 'International Women’s Day (Berlin)'],
     ['2027-03-26', 'Good Friday'],
     ['2027-03-29', 'Easter Monday'],
     ['2027-05-01', 'Labour Day'],

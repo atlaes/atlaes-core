@@ -120,6 +120,7 @@ const outsideInput = z
 /** Payments: a manager says why it is not the money recorded by hand. */
 const recordedInput = z.object({
   recordedReason: z.string().trim().min(3).max(2000).optional(),
+  duplicateEvidence: z.string().trim().min(3).max(1000).optional(),
 });
 const noteInput = z.object({ note: text('A note', 2000) });
 const reasonInput = z.object({ reason: text('A reason', 2000) });
@@ -327,7 +328,7 @@ outsidePayments.post(
   run('Failed to save', async (c) => {
     const body = await json(c);
     const input = outsideInput.parse(body);
-    const { recordedReason } = recordedInput.parse(body);
+    const { recordedReason, duplicateEvidence } = recordedInput.parse(body);
     // Money that was booked before is a manager's, as for assigning it.
     const denied = await denyWithout(c, 'money.reassign');
     if (denied && (await StatementImportService.wasBookedBefore(id(c))))
@@ -339,7 +340,7 @@ outsidePayments.post(
           id(c),
           input,
           me(c),
-          { recordedReason: denied ? null : recordedReason }
+          { recordedReason: denied ? null : recordedReason, duplicateEvidence }
         ),
       };
     } catch (error) {

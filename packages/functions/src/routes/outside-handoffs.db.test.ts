@@ -355,12 +355,16 @@ describe('payments', () => {
       'konto6.csv'
     );
     const outside = first.lines[0].id;
-    const mark = (id: string, who: 'case_manager' | 'manager') =>
+    const mark = (
+      id: string,
+      who: 'case_manager' | 'manager',
+      over: object = {}
+    ) =>
       call(
         who,
         'POST',
         `/admin/payouts/reconciliation/${id}/outside`,
-        handoff()
+        handoff(over)
       );
     expect((await mark(outside, 'case_manager')).status).toBe(200);
     // Clearly its case, but the same amount as the payment outside.
@@ -377,7 +381,14 @@ describe('payments', () => {
     expect((await taskOf(key)).status).toBe('open');
     // Only a manager decides on one, also with this step; the task follows.
     expect((await mark(id, 'case_manager')).status).toBe(403);
-    expect((await mark(id, 'manager')).status).toBe(200);
+    // And says what shows that it is another payment.
+    expect(await mark(id, 'manager')).toMatchObject({
+      status: 409,
+      body: { code: 'possible_duplicate' },
+    });
+    expect((await lineOf(id)).status).toBe('unmatched');
+    const duplicateEvidence = 'Two credits on the bank statement';
+    expect((await mark(id, 'manager', { duplicateEvidence })).status).toBe(200);
     expect((await taskOf(key)).status).toBe('done');
     const reverse = (line: string) =>
       call(

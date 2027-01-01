@@ -2800,6 +2800,32 @@ export class PayoutFlowService {
     if (!d) throw new PayoutFlowError('Decision not found', 404);
     if (d.source === UPLOAD_REJECTED)
       throw new PayoutFlowError('This upload was rejected', 409);
+    if (
+      patch.decisionDate === null &&
+      d.decisionDate &&
+      d.publishedAt &&
+      hasFormalDeadline(claim)
+    )
+      throw new PayoutFlowError(
+        'The decision is published and needs its date: enter the date on the decision',
+        409,
+        'decision_date_missing'
+      );
+    // Nothing is awaited for such an award any more: the claim can be
+    // completed without its money (missing-awards.ts).
+    if (
+      d.publishedAt &&
+      hasFormalDeadline(claim) &&
+      patch.refundAmountEur != null &&
+      Number(patch.refundAmountEur.toFixed(2)) === 0 &&
+      (d.refundAmountEur === null || Number(d.refundAmountEur) !== 0) &&
+      !(await StaffRolesService.staffCan(actor.id, 'money.approve_difference'))
+    )
+      throw new PayoutFlowError(
+        `Setting the amount of a published decision to 0.00 ends the wait for its money. ${forbiddenMessage('money.approve_difference')}`,
+        403,
+        'role_forbidden'
+      );
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       correctedBy: actor.id,
       correctedAt: new Date(),
@@ -2896,6 +2922,12 @@ export class PayoutFlowService {
       changesAward &&
       !mayApprove &&
       awardState(d, await this.releases(claimId)).kind === 'unclear';
+    // Handover v1.2 ch. 07: keep the source and the former values.
+    const former = Object.fromEntries(
+      (Object.keys(set) as (keyof typeof set & keyof DecisionRow)[])
+        .filter((k) => !['correctedBy', 'correctedAt', 'updatedAt'].includes(k))
+        .map((k) => [k, d[k] ?? null])
+    );
     const row: DecisionRow = await db.transaction(async (tx: any) => {
       await this.holdDifferences(
         claim,
@@ -2911,20 +2943,21 @@ export class PayoutFlowService {
         .where(eq(payoutDecisions.id, decisionId))
         .returning();
       await this.holdForNewer(tx, claim, decisionId, actor, d);
+      // With the change, or not at all: completing the claim reads it.
+      await this.audit(
+        actor,
+        'payout_decision_corrected',
+        claimId,
+        {
+          decisionId,
+          source: d.source,
+          documentId: d.documentId,
+          former,
+          patch,
+        },
+        tx
+      );
       return updated;
-    });
-    // Handover v1.2 ch. 07: keep the source and the former values.
-    const former = Object.fromEntries(
-      (Object.keys(set) as (keyof typeof set & keyof DecisionRow)[])
-        .filter((k) => !['correctedBy', 'correctedAt', 'updatedAt'].includes(k))
-        .map((k) => [k, d[k] ?? null])
-    );
-    await this.audit(actor, 'payout_decision_corrected', claimId, {
-      decisionId,
-      source: d.source,
-      documentId: d.documentId,
-      former,
-      patch,
     });
     if (awardTouched || patch.refundAmountEur !== undefined) {
       await syncMissingRest(db, claimId, actor.id);
@@ -3035,6 +3068,8 @@ export class PayoutFlowService {
     decisionId: string,
     input: {
       receivedAt?: IsoDate | null;
+      /** As printed on the letter, when it was not recorded or read. */
+      decisionDate?: IsoDate | null;
       atlaesReceivedAt?: IsoDate | null;
       reviewBy?: IsoDate | null;
       recipient?: DecisionRecipient | null;
@@ -3083,6 +3118,7 @@ export class PayoutFlowService {
     };
     for (const [k, v] of [
       ['receivedAt', input.receivedAt],
+      ['decisionDate', input.decisionDate],
       ['atlaesReceivedAt', input.atlaesReceivedAt],
       ['reviewBy', input.reviewBy],
     ] as const) {
@@ -3095,9 +3131,12 @@ export class PayoutFlowService {
         set.objectionDeadline = dates.objectionDeadline;
       set.clientReviewBy = dates.clientReviewBy;
     }
-    const verified = verifiedDates(claim, input, actor, d.decisionDate);
+    const decisionDate = input.decisionDate || d.decisionDate;
+    if (input.decisionDate) set.decisionDate = input.decisionDate;
+    const verified = verifiedDates(claim, input, actor, decisionDate);
     // Dates on file from before this was checked.
-    if (!verified && d.notificationDate) refuseStoredDates(claim, d);
+    if (!verified && d.notificationDate)
+      refuseStoredDates(claim, { ...d, decisionDate });
     if (verified) {
       Object.assign(set, verified);
       set.clientReviewBy = capReviewDate(
@@ -3163,6 +3202,7 @@ export class PayoutFlowService {
         claimId,
         {
           decisionId,
+          decisionDate: published.decisionDate,
           reviewBy: published.clientReviewBy,
           atlaesReceivedAt: published.atlaesReceivedAt,
           notificationDate: published.notificationDate,

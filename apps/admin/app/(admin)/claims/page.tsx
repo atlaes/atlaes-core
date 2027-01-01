@@ -57,6 +57,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { StatusError } from '@/components/StatusError';
 
 const CASE_STATE_LABELS: Record<string, string> = {
   new: 'new',
@@ -364,7 +365,7 @@ export default function ClaimsPage() {
 function PeekPanel({ id, work, onClose, onChanged }: { id: string; work?: ClaimWork; onClose: () => void; onChanged: () => void }) {
   const detail = useQuery({ queryKey: ['admin-claim', id], queryFn: () => getClaimDetail(id) });
   const move = useMutation({
-    mutationFn: (status: string) => updateClaimStatus(id, status),
+    mutationFn: ({ status, confirmed }: { status: string; confirmed?: string }) => updateClaimStatus(id, status, undefined, confirmed),
     onSuccess: () => {
       detail.refetch();
       onChanged();
@@ -409,11 +410,11 @@ function PeekPanel({ id, work, onClose, onChanged }: { id: string; work?: ClaimW
               <div className="rounded-md bg-gray-50 p-3">
                 <p className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Quick action</p>
                 <div className="flex flex-wrap gap-2">
-                  {quickStatuses(c).includes('processing') && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('processing')}>Move to processing</Button>}
-                  {quickStatuses(c).includes('completed') && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('completed')}>Mark completed</Button>}
-                  {quickStatuses(c).includes('rejected') && <Button variant="danger" size="sm" disabled={move.isPending} onClick={() => move.mutate('rejected')}>Reject</Button>}
+                  {quickStatuses(c).includes('processing') && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate({ status: 'processing' })}>Move to processing</Button>}
+                  {quickStatuses(c).includes('completed') && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate({ status: 'completed' })}>Mark completed</Button>}
+                  {quickStatuses(c).includes('rejected') && <Button variant="danger" size="sm" disabled={move.isPending} onClick={() => move.mutate({ status: 'rejected' })}>Reject</Button>}
                 </div>
-                {move.isError && <div className="mt-2"><ErrorText error={move.error} fallback="Could not update" /></div>}
+                {move.isError && <div className="mt-2"><StatusError error={move.error} pending={move.isPending} onConfirm={(confirmed) => move.mutate({ status: 'completed', confirmed })} /></div>}
               </div>
             )}
             {work && (

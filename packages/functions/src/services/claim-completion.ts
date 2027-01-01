@@ -5,6 +5,7 @@
  */
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { claimsTable, type Claim } from '../drizzle/schema/claims';
+import { auditLogs } from '../drizzle/schema/shared';
 import { payoutReleases } from '../drizzle/schema/payout';
 import {
   payoutReleaseHolds,
@@ -16,12 +17,25 @@ import { endedState, type EndedState } from './claim-ended';
 import { ClaimsApplicationService } from './claims-application';
 import { releaseFacts } from './claims-list';
 import type { ReleaseFacts } from './claims-list/rule';
+import {
+  changesKey,
+  changesToConfirm,
+  type AwardChange,
+} from './payout-flow/award-changes';
+import {
+  missingAwardsOf,
+  missingAwardText,
+  zeroedAwardsOf,
+  zeroedText,
+} from './payout-flow/missing-awards';
 
 export class ClaimCompletionError extends Error {
   readonly status = 409;
   constructor(
     message: string,
-    readonly code: 'payout_open' | 'not_open'
+    readonly code: 'payout_open' | 'not_open' | 'changes_to_confirm',
+    /** What the manager has to check, and the key that confirms it. */
+    readonly confirm?: { changes: AwardChange[]; key: string }
   ) {
     super(message);
   }
@@ -48,10 +62,55 @@ const refuse = (reason: string) =>
   );
 
 /**
+ * Every published decision has to be paid: by completed payouts, or, as a
+ * manager decided, by the old process. The payouts were checked before.
+ * What other staff changed so that less is missing, and an award paid with
+ * the payout of another one, the manager confirms.
+ */
+async function refuseMissingMoney(
+  tx: any,
+  claimId: string,
+  actorId: string,
+  confirmed?: string
+): Promise<void> {
+  const [claim]: (typeof claimsTable.$inferSelect)[] = await tx
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  const [first, ...others] = await missingAwardsOf(claim, tx);
+  if (first)
+    throw new ClaimCompletionError(
+      `The claim cannot be completed: ${missingAwardText(first, others.length)}${zeroedText(await zeroedAwardsOf(claimId, tx))}`,
+      'payout_open'
+    );
+  const changes = await changesToConfirm(claim, tx);
+  if (!changes.length) return;
+  const key = changesKey(changes);
+  if (confirmed !== key)
+    throw new ClaimCompletionError(
+      `The claim is not completed yet: a manager has to check and confirm ${changes.length === 1 ? 'one point' : `${changes.length} points`} about the money of its refund decisions first.${confirmed ? ' The list has changed since it was shown.' : ''}`,
+      'changes_to_confirm',
+      { changes, key }
+    );
+  await tx.insert(auditLogs).values({
+    userId: actorId,
+    action: 'claim_completion_changes_confirmed',
+    resource: 'claim',
+    resourceId: claimId,
+    details: { changes },
+  });
+}
+
+/**
  * Inside the transaction; the lock keeps new money and other decisions out
  * until it is saved. What was read before the lock may be old.
  */
-async function lockAndCheck(tx: any, claimId: string): Promise<void> {
+async function lockAndCheck(
+  tx: any,
+  claimId: string,
+  actorId: string,
+  confirmed?: string
+): Promise<void> {
   const [claim] = await tx
     .select({
       status: claimsTable.status,
@@ -92,7 +151,8 @@ async function lockAndCheck(tx: any, claimId: string): Promise<void> {
         ne(payoutReleases.status, 'cancelled')
       )
     );
-  if (!releases.length) return;
+  if (!releases.length)
+    return refuseMissingMoney(tx, claimId, actorId, confirmed);
   const ids = releases.map((r) => r.id);
   const lines: (typeof payoutLines.$inferSelect)[] = await tx
     .select()
@@ -131,6 +191,7 @@ async function lockAndCheck(tx: any, claimId: string): Promise<void> {
     const reason = openPayoutReason(releaseFacts(r, rest));
     if (reason) throw refuse(reason);
   }
+  await refuseMissingMoney(tx, claimId, actorId, confirmed);
 }
 
 /**
@@ -140,7 +201,9 @@ async function lockAndCheck(tx: any, claimId: string): Promise<void> {
 export async function completeGprClaim(
   claimId: string,
   actorId: string,
-  note?: string
+  note?: string,
+  /** The key of the list of changes the manager checked. */
+  confirmed?: string
 ): Promise<Claim> {
   try {
     return await ClaimsApplicationService.updateClaimStatus(
@@ -151,7 +214,7 @@ export async function completeGprClaim(
       {
         from: ['processing', 'completed'],
         metadata: {},
-        before: (tx) => lockAndCheck(tx, claimId),
+        before: (tx) => lockAndCheck(tx, claimId, actorId, confirmed),
       }
     );
   } catch (error) {
