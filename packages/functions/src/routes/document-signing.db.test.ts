@@ -1456,7 +1456,7 @@ describe('a signature only stands on what the client signed', () => {
       await ClaimReviewService.approve(id, who.manager.id);
       await CorrectionHoldsService.resume(id, { holdId }, staff);
       expect((await download(id))!.downloadUrl).toBeTruthy();
-      expect((await posted(id)).caseState).toBe('submitted');
+      expect((await posted(id, todayBerlin())).caseState).toBe('submitted');
     });
 
     it('a changed detail that only the unsigned pages print', async () => {

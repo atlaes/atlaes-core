@@ -1908,20 +1908,6 @@ export class LawFirmService {
       ipAddress: ip?.slice(0, 45) ?? null,
     });
 
-    if (
-      kind === 'package' &&
-      ((claim.lawFirmCaseState ?? 'new') === 'new' ||
-        !claim.lawFirmDownloadedAt)
-    ) {
-      await this.recordCaseEvent(firmId, claimId, userId, {
-        event: 'downloaded',
-      }).catch((error) =>
-        logger.warn('Auto download event failed', {
-          claimId,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      );
-    }
     if (kind === 'package') {
       // Ended, on hold, replaced or taken back while the pack was built: do
       // not hand it out.
@@ -1940,7 +1926,30 @@ export class LawFirmService {
           .for('update');
         if (now?.key !== key) throw new PackFilesChanged();
         await PackVersionsService.markDownloaded(tx, claimId, key);
+        await tx
+          .update(claimsTable)
+          .set({ lawFirmDownloadedAt: new Date() })
+          .where(
+            and(
+              eq(claimsTable.id, claimId),
+              isNull(claimsTable.lawFirmDownloadedAt)
+            )
+          );
       });
+    }
+    if (
+      kind === 'package' &&
+      ((claim.lawFirmCaseState ?? 'new') === 'new' ||
+        !claim.lawFirmDownloadedAt)
+    ) {
+      await this.recordCaseEvent(firmId, claimId, userId, {
+        event: 'downloaded',
+      }).catch((error) =>
+        logger.warn('Auto download event failed', {
+          claimId,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
     }
 
     return { downloadUrl, fileName };

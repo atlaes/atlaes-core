@@ -581,6 +581,22 @@ describe('a file is replaced while the pack is built', () => {
     await download(id);
   });
 
+  it('replaced before the pack is handed out: refused, not "downloaded"', async () => {
+    const id = await makeClaim();
+    vi.mocked(s3.getPresignedUrl).mockImplementationOnce(async () => {
+      await replacePassport(id);
+      return 'https://example.com/old';
+    });
+    expect((await firm(id, '/package')).status).toBe(400);
+    expect(await claimOf(id)).toMatchObject({
+      lawFirmDownloadedAt: null,
+      lawFirmCaseState: 'new',
+    });
+    // The firm got nothing, so another change has nothing to hold.
+    expect(await replacePassport(id)).toMatchObject({ held: false });
+    await download(id);
+  });
+
   it('both at once: the new file in the pack, or a hold', async () => {
     for (const wait of [0, 5, 15, 30, 60, 120, 250, 400]) {
       vi.mocked(s3.downloadFile).mockClear();
