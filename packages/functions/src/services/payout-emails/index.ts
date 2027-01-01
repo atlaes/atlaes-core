@@ -115,6 +115,10 @@ import {
   reviewInvitationKey,
 } from './review-invitation';
 import { senderIdentity } from './signers';
+import {
+  arrivedAfterMatch,
+  newerUncheckedDecision,
+} from '../unchecked-decisions';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -704,6 +708,7 @@ export class PayoutEmailService {
     }
 
     const gated = readinessGated(claim);
+    const unchecked = gated ? await newerUncheckedDecision(claimId) : null;
     const closures = await OpsSettingsService.closures();
     const days = await OpsSettingsService.refundDocuments();
     const refundTasks =
@@ -719,6 +724,7 @@ export class PayoutEmailService {
               status: claim.status,
               fundsReceivedAt: cc?.fundsReceivedAt ?? null,
               decisionReceivedAt: cc?.decisionReceivedAt ?? null,
+              uncheckedNewer: !!unchecked,
             })
           ).flatMap((item) => {
             const task = refundTask(item, caseReference(claim), days);
@@ -766,6 +772,7 @@ export class PayoutEmailService {
         invitedOn: berlinDate(r.reopenedAt ?? r.invitedAt),
         signable: !!(claim.lawFirmRef && atlaesIban) && calculated(r),
         matched: !!r.matchedAt,
+        uncheckedSinceMatch: arrivedAfterMatch(unchecked, r.matchedAt),
         decisionId: r.decisionId,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),

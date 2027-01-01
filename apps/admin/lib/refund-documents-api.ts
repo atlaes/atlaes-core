@@ -30,6 +30,8 @@ export interface OutstandingRefund {
   escalateOn: string;
   owner: string | null;
   unverifiedUpload: boolean;
+  /** A newer decision than the published one waits for its check. */
+  uncheckedNewer?: boolean;
   lastFollowUp: RefundFollowUp | null;
   nextFollowUpOn: string | null;
   dueToday: boolean;

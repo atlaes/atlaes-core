@@ -86,6 +86,8 @@ export interface PlannerRelease {
   signable: boolean;
   /** Spec v1.5: the published decision is matched to these funds. */
   matched: boolean;
+  /** A newer decision came after the match and waits for its check. */
+  uncheckedSinceMatch?: boolean;
   /** The decision it is matched to. */
   decisionId?: string | null;
   route: 'A' | 'B' | 'C' | null;
@@ -565,7 +567,8 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     !c.signingPaused &&
     open.signable &&
     !c.contactPaused &&
-    (!c.gated || open.matched)
+    (!c.gated || open.matched) &&
+    !open.uncheckedSinceMatch
   ) {
     const key = `E1:${open.id}`;
     // Signed before: the client was told to continue when it was reopened.

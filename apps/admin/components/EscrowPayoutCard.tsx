@@ -1529,9 +1529,11 @@ function Readiness({
         {x.matchedBy
           ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})`
           : ''}.{' '}
-        {waitsForInvoice(r)
-          ? 'The client can open the payout; the invitation goes out once the invoice is there.'
-          : 'The client can open the payout; the invitation goes out once.'}
+        {x.uncheckedSinceMatch
+          ? 'A newer decision arrived since and waits for its check. The invitation goes out once it is verified and published, or rejected.'
+          : waitsForInvoice(r)
+            ? 'The client can open the payout; the invitation goes out once the invoice is there.'
+            : 'The client can open the payout; the invitation goes out once.'}
       </p>
     );
   const decision =

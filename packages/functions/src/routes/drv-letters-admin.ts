@@ -40,6 +40,7 @@ import {
   OutsideHandoffService,
 } from '../services/outside-handoffs';
 import { StatementImportService } from '../services/statement-import';
+import { PayoutFlowService } from '../services/payout-flow';
 
 type Result = Record<string, unknown>;
 
@@ -192,7 +193,11 @@ letterQueue.post(
         'This is not an open copy of a refund decision. Please reload.',
         409
       );
-    return { letter: await LawFirmLettersService.getAdmin(id(c)) };
+    const letter = await LawFirmLettersService.getAdmin(id(c));
+    // Funds that waited only for this check are compared again.
+    if (letter?.claimId)
+      await PayoutFlowService.uncheckedSettled(letter.claimId, { id: me(c) });
+    return { letter };
   })
 );
 

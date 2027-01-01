@@ -49,6 +49,12 @@ import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
 import { forbiddenMessage } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
 import { differingReleases, isMatchHeld, matchHeldNote } from './match-hold';
+import {
+  arrivedAfterMatch,
+  newerUncheckedDecision,
+  noNewerUnchecked,
+  UNCHECKED_NOTE,
+} from '../unchecked-decisions';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import {
   claimDocuments,
@@ -1153,6 +1159,8 @@ export class PayoutFlowService {
       await this.latestDecision(claimId, true),
       await this.releases(claimId)
     );
+    if (target && (await newerUncheckedDecision(claimId)))
+      return UNCHECKED_NOTE;
     return target && isMatchHeld(target) ? matchHeldNote(target) : null;
   }
 
@@ -1669,6 +1677,8 @@ export class PayoutFlowService {
     const target = autoMatchTarget(decision, await this.releases(claimId));
     if (!decision || !target) return null;
     if (isMatchHeld(target)) return null;
+    // A newer decision waits for its check: a person decides first.
+    if (await newerUncheckedDecision(claimId)) return null;
     const [row] = await db
       .update(payoutReleases)
       .set({
@@ -1684,7 +1694,8 @@ export class PayoutFlowService {
           isNull(payoutReleases.matchedAt),
           // Held by another request meanwhile.
           isNull(payoutReleases.matchHeldAt),
-          isNull(payoutReleases.assignmentStoppedAt)
+          isNull(payoutReleases.assignmentStoppedAt),
+          noNewerUnchecked(claimId)
         )
       )
       .returning();
@@ -1861,6 +1872,7 @@ export class PayoutFlowService {
   private static async invoiceForStaff(r: {
     id: string;
     claimId: string;
+    matchedAt: Date | null;
   }): Promise<string | null> {
     const claim = await this.getClaim(r.claimId);
     if (claim.status === 'completed')
@@ -1868,6 +1880,9 @@ export class PayoutFlowService {
     const ended = await endedCauses(claim, r.id);
     if (ended.length)
       return `Needs a decision: ${endedText(ended)}, but a matched payout is still open.`;
+    const unchecked = await newerUncheckedDecision(r.claimId);
+    if (arrivedAfterMatch(unchecked, r.matchedAt))
+      return 'Needs a decision: a newer refund decision arrived after the match and waits for its check.';
     const { InvoicingService } = await import('../invoicing');
     const typed = await InvoicingService.handTypedNumber(r.id);
     return typed ? InvoicingService.handTypedNote(typed) : null;
@@ -1886,7 +1901,11 @@ export class PayoutFlowService {
     );
     if (!open) return;
     await this.matchReleases(claimId, actor);
-    await this.invoiceMatched(open.id, actor, { onlyFirst: true });
+    const unchecked = readinessGated(await this.getClaim(claimId))
+      ? await newerUncheckedDecision(claimId)
+      : null;
+    if (!arrivedAfterMatch(unchecked, open.matchedAt))
+      await this.invoiceMatched(open.id, actor, { onlyFirst: true });
     await PayoutEmailService.run(claimId);
   }
 
@@ -1950,6 +1969,17 @@ export class PayoutFlowService {
       );
     if (input.mayApproveDifference === false && isMatchHeld(r))
       throw new PayoutFlowError(matchHeldNote(r), 403, 'role_forbidden');
+    const unchecked = readinessGated(await this.getClaim(r.claimId))
+      ? await newerUncheckedDecision(r.claimId)
+      : null;
+    if (unchecked && (input.mayApproveDifference === false || !note))
+      throw new PayoutFlowError(
+        UNCHECKED_NOTE,
+        input.mayApproveDifference === false ? 403 : 400,
+        input.mayApproveDifference === false
+          ? 'role_forbidden'
+          : 'reason_required'
+      );
     if ((gap || isMatchHeld(r)) && !note)
       throw new PayoutFlowError(
         gap
@@ -2005,6 +2035,7 @@ export class PayoutFlowService {
       evidenceDocumentId,
       matchedBy: 'staff',
       ...(isMatchHeld(r) ? { heldFor: r.matchHeldReason } : {}),
+      ...(unchecked ? { uncheckedDecisionId: unchecked.id } : {}),
     });
     await this.invoiceMatched(releaseId, actor);
     await PayoutEmailService.run(r.claimId);
@@ -2876,8 +2907,29 @@ export class PayoutFlowService {
       );
     });
     await this.settleUploadTask(claimId, actor);
+    await this.uncheckedSettled(claimId, actor);
     // A deadline alert of what is no decision ends with it.
     await PayoutEmailService.run(claimId);
+  }
+
+  /**
+   * A decision that waited for its check is gone (rejected, or a copy):
+   * funds that waited for that alone are compared again. Never throws.
+   */
+  static async uncheckedSettled(
+    claimId: string,
+    actor: Actor | null
+  ): Promise<void> {
+    try {
+      if (!readinessGated(await this.getClaim(claimId))) return;
+      await this.recheckOpenRelease(claimId, actor);
+    } catch (error) {
+      logger.error('Payout: release match failed', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+    await this.recheckCredits(claimId, actor);
   }
 
   /** After the commit; a failure here must not stop the steps that follow. */

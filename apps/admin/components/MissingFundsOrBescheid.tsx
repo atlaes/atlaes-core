@@ -68,6 +68,8 @@ function Status({ i }: { i: OutstandingRefund }) {
 }
 
 function help(i: OutstandingRefund): string {
+  if (i.kind === 'reconcile' && i.uncheckedNewer)
+    return 'A newer decision waits for its check. Verify and publish it, or reject it, on the case; the payment is compared again then.';
   if (i.kind === 'reconcile')
     return i.otherAmountEur === null
       ? 'The decision is on file without a refund amount. Enter it on the case, or confirm the match there.'

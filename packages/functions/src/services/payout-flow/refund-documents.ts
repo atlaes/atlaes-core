@@ -43,6 +43,7 @@ import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
 import { awardState } from './additional-award';
 import { isMatchHeld } from './match-hold';
 import { amountsMatch, readinessGated } from './readiness';
+import { newerUncheckedOf } from '../unchecked-decisions';
 
 export type RefundItemKind = 'decision' | 'payment' | 'reconcile';
 export type RefundItemPhase = 'waiting' | 'due' | 'escalated' | 'reconcile';
@@ -65,6 +66,8 @@ export interface RefundItem {
   otherAmountEur: number | null;
   /** Reconciliation: additional amount or revised total is still open. */
   awardUnclear: boolean;
+  /** Reconciliation: a newer decision waits for its check. */
+  uncheckedNewer: boolean;
   /** The amounts agree now, but a manager has to match them: the reason. */
   managerReason: string | null;
   workingDay: number;
@@ -85,6 +88,8 @@ export interface RefundCase {
     refundAmountEur: string | number | null;
     /** Further decision: staff have not said what its amount stands for. */
     awardUnclear?: boolean;
+    /** A newer one waits for its check (unchecked-decisions.ts). */
+    uncheckedNewer?: boolean;
     receivedOn: IsoDate;
   } | null;
   releases: {
@@ -146,6 +151,7 @@ export function refundItems(c: RefundCase): RefundItem[] {
       amountEur,
       otherAmountEur,
       awardUnclear: kind === 'reconcile' && !!d?.awardUnclear,
+      uncheckedNewer: kind === 'reconcile' && !!d?.uncheckedNewer,
       managerReason:
         otherAmountEur !== null && amountsMatch(otherAmountEur, amountEur ?? 0)
           ? managerReason
@@ -239,15 +245,17 @@ export function refundTask(
     return {
       task: 'award_mismatch',
       title: `Reconcile refund · ${reference}`,
-      detail: item.awardUnclear
-        ? `A further decision is on file for the ${eur(got ?? 0)} credited on ${on}. Record whether it states the additional amount or the revised total. No payout message goes to the client until then.`
-        : award === null
-          ? `The decision for the ${eur(got ?? 0)} credited on ${on} is on file without a refund amount. Enter the amount from the decision or confirm the match. No payout message goes to the client until then.`
-          : item.managerReason
-            ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree now, but not before the decision was corrected or replaced. ${item.managerReason} A manager has to approve the match. No payout message goes to the client until then.`
-            : amountsMatch(award, got ?? 0)
-              ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree, but it is unclear which payment they belong to. Confirm the match. No payout message goes to the client until then.`
-              : `The decision awards ${eur(award)}, but ${eur(got ?? 0)} was credited on ${on}. Check both and confirm the match or correct the record. No payout message goes to the client until then.`,
+      detail: item.uncheckedNewer
+        ? `${eur(got ?? 0)} was credited on ${on}, and a newer decision waits for its check. Verify and publish it, or reject it; the payment is compared again then. No invoice and no payout message until then.`
+        : item.awardUnclear
+          ? `A further decision is on file for the ${eur(got ?? 0)} credited on ${on}. Record whether it states the additional amount or the revised total. No payout message goes to the client until then.`
+          : award === null
+            ? `The decision for the ${eur(got ?? 0)} credited on ${on} is on file without a refund amount. Enter the amount from the decision or confirm the match. No payout message goes to the client until then.`
+            : item.managerReason
+              ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree now, but not before the decision was corrected or replaced. ${item.managerReason} A manager has to approve the match. No payout message goes to the client until then.`
+              : amountsMatch(award, got ?? 0)
+                ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree, but it is unclear which payment they belong to. Confirm the match. No payout message goes to the client until then.`
+                : `The decision awards ${eur(award)}, but ${eur(got ?? 0)} was credited on ${on}. Check both and confirm the match or correct the record. No payout message goes to the client until then.`,
       escalate: false,
     };
   }
@@ -283,6 +291,7 @@ export function refundCase(input: {
   status: string | null;
   fundsReceivedAt: Date | null;
   decisionReceivedAt: Date | null;
+  uncheckedNewer?: boolean;
 }): RefundCase {
   // A finished case without a recorded credit was paid out elsewhere.
   const paidElsewhere =
@@ -304,6 +313,7 @@ export function refundCase(input: {
               ? d.refundAmountEur
               : (award?.payableEur ?? null),
           awardUnclear: award?.kind === 'unclear',
+          uncheckedNewer: !!input.uncheckedNewer,
           receivedOn: d.atlaesReceivedAt ?? d.receivedAt,
         }
       : null,
@@ -441,6 +451,7 @@ export class RefundDocumentsService {
       OpsSettingsService.closures(),
     ]);
 
+    const unchecked = await newerUncheckedOf(ids);
     const items: OutstandingRefund[] = [];
     for (const claim of claims) {
       const own = decisions.filter((d) => d.claimId === claim.id);
@@ -455,6 +466,7 @@ export class RefundDocumentsService {
           status: claim.status,
           fundsReceivedAt: claim.fundsReceivedAt,
           decisionReceivedAt: claim.decisionReceivedAt,
+          uncheckedNewer: unchecked.has(claim.id),
         })
       )) {
         const history = entries
@@ -478,8 +490,9 @@ export class RefundDocumentsService {
           reference: caseReference(claim),
           owner: history.find((h) => h.owner)?.owner ?? claim.owner ?? null,
           unverifiedUpload:
-            item.kind === 'decision' &&
-            own.some((d) => !d.publishedAt && d.source !== UPLOAD_REJECTED),
+            item.uncheckedNewer ||
+            (item.kind === 'decision' &&
+              own.some((d) => !d.publishedAt && d.source !== UPLOAD_REJECTED)),
           lastFollowUp: last,
           nextFollowUpOn: next,
           dueToday: item.phase !== 'waiting' && (!next || next <= today),

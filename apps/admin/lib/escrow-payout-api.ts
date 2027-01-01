@@ -189,6 +189,8 @@ export interface EscrowRelease {
     heldReason?: string | null;
     /** Set while only a manager may match, with the reason. */
     managerNote?: string | null;
+    /** Matched, but a newer decision came since and waits for its check. */
+    uncheckedSinceMatch?: boolean;
     /** Matched, but not invited: a manager has to decide. */
     endedCauses?: ('rejected' | 'withdrawn')[];
     /** Matched by hand with a reason: who (e-mail) and why. */
