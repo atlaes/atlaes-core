@@ -50,7 +50,11 @@ import {
   lockRequest,
 } from '../client-requests/store';
 import { ClientUpdatesService } from '../client-updates';
-import { claimCase, noNextUpdate } from '../client-updates/case-columns';
+import {
+  claimCase,
+  heldByWithdrawal,
+  noNextUpdate,
+} from '../client-updates/case-columns';
 import {
   NO_NEXT_UPDATE,
   SENT_FROM_FILE,
@@ -704,10 +708,13 @@ export class DocumentDispatchesService {
       ...(allFromClient(input.items) ? {} : { [SENT_FROM_FILE]: 'true' }),
       ...(noNextUpdate(row) ? { [NO_NEXT_UPDATE]: 'true' } : {}),
     };
-    const draft = await ClientUpdatesService.forwardingDraft(row, {
-      contactDate: input.forwardedOn,
-      details,
-    });
+    // No update is prepared while a contract withdrawal is undecided.
+    const draft = heldByWithdrawal(row)
+      ? null
+      : await ClientUpdatesService.forwardingDraft(row, {
+          contactDate: input.forwardedOn,
+          details,
+        });
 
     const saved = await db.transaction(async (tx: any) => {
       // One after the other per claim: a repeated call finds the first one.
@@ -758,14 +765,18 @@ export class DocumentDispatchesService {
           templateKey: 'E3',
         })
         .returning({ id: clientContactLog.id });
-      const [task] = await tx
-        .insert(clientUpdateTasks)
-        .values({ ...draft, contactLogId: contact.id })
-        .returning({ id: clientUpdateTasks.id });
-      await tx
-        .update(clientContactLog)
-        .set({ draftTaskId: task.id })
-        .where(eq(clientContactLog.id, contact.id));
+      const [task] = draft
+        ? await tx
+            .insert(clientUpdateTasks)
+            .values({ ...draft, contactLogId: contact.id })
+            .returning({ id: clientUpdateTasks.id })
+        : [];
+      const taskId: string | null = task?.id ?? null;
+      if (taskId)
+        await tx
+          .update(clientContactLog)
+          .set({ draftTaskId: taskId })
+          .where(eq(clientContactLog.id, contact.id));
       const [dispatch] = await tx
         .insert(documentDispatches)
         .values({
@@ -781,7 +792,7 @@ export class DocumentDispatchesService {
           notes: input.notes?.trim() || null,
           accessCodeExpiresOn: input.accessCodeExpiresOn,
           contactLogId: contact.id,
-          draftTaskId: task.id,
+          draftTaskId: taskId,
           recordedBy: actor.id,
         })
         .returning({ id: documentDispatches.id });
@@ -830,11 +841,11 @@ export class DocumentDispatchesService {
         details: {
           dispatchId: dispatch.id,
           contactId: contact.id,
-          taskId: task.id,
+          taskId,
           items: chosen.length,
         },
       });
-      return { dispatchId: dispatch.id, taskId: task.id, repeated: false };
+      return { dispatchId: dispatch.id, taskId, repeated: false };
     });
     if (saved.taskId)
       await ClientUpdatesService.forwardingDraftReady(saved.taskId);

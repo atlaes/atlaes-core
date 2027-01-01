@@ -11,7 +11,7 @@ import { join } from 'path';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import {
   clientRequestEvents,
   clientRequests,
@@ -246,6 +246,27 @@ describe('Mark as forwarded', () => {
     expect(results.map((x) => x.status).sort()).toEqual([200, 409]);
     expect(await forwardings(c.id)).toHaveLength(1);
     expect(await drafts(c.id)).toHaveLength(1);
+  });
+
+  it('prepares no update while the client’s withdrawal is undecided', async () => {
+    const c = await filed();
+    const r = await ask(c.id);
+    await upload(c, r);
+    const items = itemsOf(await get(c.id), r);
+    await db.insert(contractWithdrawals).values({
+      claimId: c.id,
+      userId: c.userId,
+      policyVersion: 'test',
+      declarationText: 'I withdraw from the contract.',
+    });
+    const { status } = await mark(
+      c.id,
+      input({ items, proofIds: [await proofFor(c.id)] }),
+      'manager'
+    );
+    expect(status).toBe(200);
+    expect(await forwardings(c.id)).toHaveLength(1);
+    expect(await drafts(c.id)).toEqual([]);
   });
 
   it('dates only what was sent, and keeps the request with staff', async () => {
