@@ -31,7 +31,7 @@ export function FaqToggle({
   }, [id]);
 
   return (
-    <div className="mk-faq-item" data-open={open}>
+    <div className="mk-faqs-item" data-open={open}>
       <h3 id={id} className="mk-faqs-h3">
         <button
           type="button"

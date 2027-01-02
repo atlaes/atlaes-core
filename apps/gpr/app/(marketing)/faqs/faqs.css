@@ -35,8 +35,18 @@
   margin-bottom: 12px;
 }
 
-/* question rows: the toggle button sits inside the H3; look as FaqItem */
-.mk-faqs .mk-faq-item > .mk-faqs-h3 {
+/* question rows: the toggle button sits inside the H3; look as FaqItem.
+ * Own row class on purpose: faq-accordion.css marks every `.mk-faq-item`
+ * without an `open` attribute as closed, and Next.js keeps that stylesheet
+ * loaded when a visitor comes here from a page with the old rows. */
+.mk-faqs-item {
+  border-top: 1px solid var(--mk-stroke);
+  padding-bottom: 28px;
+}
+.mk-faqs-item:first-child {
+  border-top: 0;
+}
+.mk-faqs-h3 {
   margin: 0;
   padding: 0;
 }
@@ -59,11 +69,19 @@
   outline-offset: 4px;
   border-radius: 4px;
 }
-.mk-faqs .mk-faq-item[data-open='false'] {
+.mk-faqs-item[data-open='false'] {
   padding-bottom: 8px;
+}
+.mk-faqs-answer > .mk-p {
+  margin: 0 0 12px;
 }
 .mk-faqs-answer > .mk-p:last-child {
   margin-bottom: 0;
+}
+@media (min-width: 768px) {
+  .mk-faqs-answer {
+    padding-right: 64px;
+  }
 }
 @media print {
   .mk-faqs .mk-faqs-answer[hidden] {

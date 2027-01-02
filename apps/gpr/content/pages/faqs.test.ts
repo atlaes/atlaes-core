@@ -3,6 +3,7 @@
  * checks (test.mjs of the package) on the real page, plus links, anchors,
  * figures and claim marks.
  */
+import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -136,6 +137,26 @@ describe('/faqs page', () => {
     expect(
       all(page, /<h3 id="[^"]+"[^>]*><button type="button"/g)
     ).toHaveLength(25);
+  });
+
+  it('rows stay clear of the old accordion styles, which stay loaded after navigation', () => {
+    expect(all(page, /class="mk-faqs-item" data-open="true"/g)).toHaveLength(4);
+    expect(all(page, /class="mk-faqs-item" data-open="false"/g)).toHaveLength(
+      21
+    );
+    // faq-accordion.css only reaches rows with this class
+    expect(page).not.toMatch(/mk-faq-item|mk-faq-summary|mk-faq-body/);
+    const css = readFileSync(
+      new URL(
+        '../../components/marketing/ui/faq-accordion.css',
+        import.meta.url
+      ),
+      'utf8'
+    ).replace(/\/\*.*?\*\//gs, '');
+    all(css, /content:|(?<!-)padding-bottom: \d/g).forEach((m) => {
+      const rule = css.slice(0, m.index).split('}').pop()!;
+      expect(rule).toContain('.mk-faq-item');
+    });
   });
 
   it('opens with the button, the guide link and the jump row, closes after the last answer', () => {
@@ -273,6 +294,12 @@ describe('/faqs figures', () => {
   /** Until the next release, the filled slots read exactly as supplied. */
   it('the central figures give the wording of the handover', () => {
     expect(FAQS_SECTIONS).toEqual(content.sections);
+  });
+
+  it('both spellings of the 90-day share come from the same count', () => {
+    const share = (100 * Number(t('M-12.count'))) / Number(t('M-12.total'));
+    expect(t('M-12.pct')).toBe(share.toFixed(1) + '%');
+    expect(t('M-12.pctShort')).toBe(t('M-12.pct').replace('.0%', '%'));
   });
 
   it('carries the approved values and no retired ones', () => {
