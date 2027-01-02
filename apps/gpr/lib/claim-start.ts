@@ -131,10 +131,10 @@ export function readClick(
       kind: marked || (control.closest(WIDGETS) ? 'widget' : 'button'),
       placement:
         name(
-          control
-            .closest('[data-placement]')
-            ?.getAttribute('data-placement')
-        ) || where + (id ? '#' + id : '') || undefined,
+          control.closest('[data-placement]')?.getAttribute('data-placement')
+        ) ||
+        where + (id ? '#' + id : '') ||
+        undefined,
     },
     sure: !!marked || isClaimEntry(linkPath(control, page.origin) || ''),
   };

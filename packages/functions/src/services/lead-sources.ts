@@ -80,10 +80,7 @@ export type ClaimStart = NonNullable<z.infer<typeof claimStartField>>;
 
 /** The result of the check behind a lead; null when it had none. */
 export function outcomeOf(
-  l: Pick<
-    Lead,
-    'type' | 'result' | 'verdict' | 'blockReason' | 'canApplyFrom'
-  >
+  l: Pick<Lead, 'type' | 'result' | 'verdict' | 'blockReason' | 'canApplyFrom'>
 ): LeadOutcome | null {
   // The service does not take the case at all, so nothing is reviewed.
   if (l.blockReason === 'service-excluded') return 'ineligible';

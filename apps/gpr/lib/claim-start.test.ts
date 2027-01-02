@@ -173,9 +173,9 @@ describe('what was clicked', () => {
   });
 
   it('other links and plain text start nothing', () => {
-    expect(
-      readClick(link(section({}), { href: '/pricing' }), page)?.sure
-    ).toBe(false);
+    expect(readClick(link(section({}), { href: '/pricing' }), page)?.sure).toBe(
+      false
+    );
     expect(
       readClick(link(section({}), { href: 'https://x.test/check' }), page)?.sure
     ).toBe(false);
@@ -193,10 +193,8 @@ describe('what was clicked', () => {
     expect(contentPage('/x/a%40b.test')).toBeUndefined();
     expect(contentPage('/india?email=x#y')).toBe('/india');
     expect(
-      readClick(
-        link(section({ 'data-placement': 'my salary is 5' })),
-        page
-      )?.start.placement
+      readClick(link(section({ 'data-placement': 'my salary is 5' })), page)
+        ?.start.placement
     ).toBe('/india');
   });
 });
@@ -279,7 +277,10 @@ describe('entry routes, with consent', () => {
     onClaimClick(link(section({ id: 'fees' })));
     b.go('/check/3-step');
     const a = getAttribution()!;
-    expect(a).toMatchObject({ landingPage: '/post/brexit', referrer: 'bing.com' });
+    expect(a).toMatchObject({
+      landingPage: '/post/brexit',
+      referrer: 'bing.com',
+    });
     expect(a.utmSource).toBeUndefined();
     expect(a.touches).toHaveLength(2);
     expect(a.claimStart).toMatchObject({
@@ -352,7 +353,11 @@ describe('entry routes, with consent', () => {
     const b = browser();
     b.decide(ACCEPT);
     b.load('/');
-    const card = new El('form', { class: 'mk-flow-card' }, section({ id: 'top' }));
+    const card = new El(
+      'form',
+      { class: 'mk-flow-card' },
+      section({ id: 'top' })
+    );
     onClaimClick(new El('button', { type: 'submit' }, card));
     expect(getAttribution()?.claimStart).toBeUndefined();
     b.go('/check/3-step');
