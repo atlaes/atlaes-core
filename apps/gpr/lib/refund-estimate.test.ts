@@ -166,7 +166,7 @@ describe('estimateRefund — rules around the table', () => {
     expect(monthSpan(ym(2024, 6), ym(2024, 5))).toBe(0);
   });
 
-  it('the table is contiguous from 1975 to 2026', () => {
+  it('the table is contiguous from 1975 to 2027', () => {
     for (let i = 1; i < PERIODS.length; i++) {
       const prev = PERIODS[i - 1];
       const cur = PERIODS[i];
@@ -175,7 +175,7 @@ describe('estimateRefund — rules around the table', () => {
       expect(curStart - prevEnd).toBe(1);
     }
     expect(PERIODS[0].slice(0, 2)).toEqual([1975, 1]);
-    expect(PERIODS[PERIODS.length - 1].slice(2, 4)).toEqual([2026, 12]);
+    expect(PERIODS[PERIODS.length - 1].slice(2, 4)).toEqual([2027, 12]);
   });
 });
 
@@ -233,5 +233,21 @@ describe('estimateRefund — months after the last year of the table', () => {
     const e = run(ym(lastYear, 1), ym(lastYear, 12));
     expect(e.estimatedYears).toEqual([]);
     expect(lateNotes(e)).toEqual([]);
+  });
+});
+
+describe('the ceiling of 2027 (calculator handover, 30 December 2026)', () => {
+  const share = (year: number, month: number, region: 'west' | 'east') =>
+    estimateRefund({
+      first: { year, month },
+      last: { year, month },
+      months: 1,
+      region,
+      salary: 20000,
+    }).total;
+
+  it.each(['west', 'east'] as const)('%s: applies from January 2027', (r) => {
+    expect(share(2026, 12, r)).toBeCloseTo(785.85, 2);
+    expect(share(2027, 1, r)).toBeCloseTo(823.05, 2);
   });
 });

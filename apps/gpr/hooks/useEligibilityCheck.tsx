@@ -178,7 +178,9 @@ interface EligibilityContextType {
 }
 
 /** Exported for the tests, which render a step with a given state. */
-export const EligibilityContext = createContext<EligibilityContextType | null>(null);
+export const EligibilityContext = createContext<EligibilityContextType | null>(
+  null
+);
 
 export const MONTHS = [
   'January',

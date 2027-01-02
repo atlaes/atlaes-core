@@ -213,12 +213,12 @@ describe('connected pages', () => {
 
   it('calculator: 21 country links, then the directory link', () => {
     const blocks = CALC_RULES.sections[0].blocks;
-    expect(blocks[0]).toMatchObject({
-      x: 'Your citizenship and where you live can affect whether you qualify. These guides explain the rules for each country.',
+    expect(blocks[1]).toMatchObject({
+      x: 'Select your country of citizenship below to check the rules that apply to you.',
     });
-    expect(blocks[1].t === 'p' && blocks[1].sp).toHaveLength(21);
-    expect(blocks[2]).toMatchObject({
-      x: 'View all country guides (A–Z)',
+    expect(blocks[2].t === 'p' && blocks[2].sp).toHaveLength(21);
+    expect(blocks[3]).toMatchObject({
+      x: 'All country guides (A–Z)',
       sp: [{ href: '/rules-by-country' }],
     });
   });
