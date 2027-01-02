@@ -11,7 +11,11 @@
  * sheet. That is the only place to change. Until then the months of the new
  * year count with the last row's values, and the small print says so.
  */
-import { monthIndex, type YearMonth } from '@/lib/eligibility-rules';
+import {
+  monthIndex,
+  type EligibilityDecision,
+  type YearMonth,
+} from '@/lib/eligibility-rules';
 
 export const DEM_PER_EUR = 1.95583;
 
@@ -85,6 +89,7 @@ export const PERIODS: readonly PeriodRow[] = [
   [2024, 1, 2024, 12, 0.093, 7550, 7450, 'EUR'],
   [2025, 1, 2025, 12, 0.093, 8050, null, 'EUR'],
   [2026, 1, 2026, 12, 0.093, 8450, null, 'EUR'],
+  [2027, 1, 2027, 12, 0.093, 8850, null, 'EUR'],
 ];
 
 /** First year the First-month select offers (brief § 3). */
@@ -202,6 +207,25 @@ export function estimateRefund(input: EstimateInput): Estimate {
     dmEntry,
     incomeEur,
   };
+}
+
+/** Every month entered lies in East Germany up to June 1990. */
+export function noRefundableMonths(e: Estimate): boolean {
+  return e.span > 0 && e.skippedEast === e.span;
+}
+
+/**
+ * The calculator's result: the rule engine's decision, replaced as a whole
+ * when no month of the period can be refunded (handover 30 Dec 2026). The
+ * check without an estimate never comes here.
+ */
+export function calculatorDecision(
+  d: EligibilityDecision,
+  e: Estimate | null
+): EligibilityDecision {
+  return e && noRefundableMonths(e)
+    ? { ...d, result: 'NOT_NOW', blockReason: 'no-refundable-months' }
+    : d;
 }
 
 /** `€13,392`: whole euros, € in front, comma thousands separator. */

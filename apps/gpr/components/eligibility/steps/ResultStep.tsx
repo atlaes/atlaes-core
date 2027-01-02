@@ -17,8 +17,8 @@ import { FriendCodeInput } from '@/components/FriendCodeInput';
 import { countryLabel } from '@/lib/country-search';
 import {
   RESULT_COPY,
-  formatMonth,
-  identityContactDate,
+  filingDateIsNear,
+  formatFirstDay,
   reasonLine,
 } from '@/lib/eligibility-rules';
 import { estimateNotes, formatEuro } from '@/lib/refund-estimate';
@@ -59,6 +59,14 @@ function useCalcMode() {
   return flowType === 'calc' && !!estimate;
 }
 
+/** What started the claim, for the lead source (`data-claim-start`). */
+function useClaimStart() {
+  const { flowType } = useEligibilityCheck();
+  return flowType === 'calc' || flowType === 'calculator'
+    ? 'calculator'
+    : 'eligibility';
+}
+
 /** DP-01: the check runs in the browser; storing starts with the submit. */
 export const STORAGE_NOTE =
   'The check itself runs in your browser. Nothing is stored until you submit.';
@@ -74,6 +82,7 @@ function EditLink() {
 
 function Proceed() {
   const { goToAccount } = useEligibilityCheck();
+  const claimStart = useClaimStart();
   const calcMode = useCalcMode();
   const c = RESULT_COPY.proceed;
   return (
@@ -98,6 +107,7 @@ function Proceed() {
       <button
         type="button"
         className="eligibility-btn-next"
+        data-claim-start={claimStart}
         onClick={goToAccount}
       >
         {c.button}
@@ -121,10 +131,12 @@ function ProceedFromDate() {
   const [state, setState] = useState<'idle' | 'sending' | 'done' | 'error'>(
     'idle'
   );
+  const claimStart = useClaimStart();
   const calcMode = useCalcMode();
   if (!decision || !decision.fileFrom) return null;
   const c = RESULT_COPY.proceedFromDate;
-  const m = formatMonth(decision.fileFrom);
+  const date = formatFirstDay(decision.fileFrom);
+  const near = filingDateIsNear(decision.fileFrom);
   const valid = EMAIL_RE.test(email.trim()) && optIn;
 
   async function onSend(e: FormEvent) {
@@ -153,19 +165,21 @@ function ProceedFromDate() {
           'eligibility-result-title' + (calcMode ? ' elig-status-title' : '')
         }
       >
-        {c.title(m)}
+        {c.title(date)}
       </h2>
       <p className="eligibility-result-description">
-        {c.intro(m)}
+        {c.beforeDate}
+        <strong>{date}</strong>
+        {c.afterDate}
         {decision.effectiveFromLocal
           ? ' ' + c.laterContributions(countryLabel(formData.residence))
-          : ''}{' '}
-        {c.outro(identityContactDate(decision.fileFrom))}
+          : ''}
       </p>
       <div className="elig-result-actions">
         <button
           type="button"
           className="eligibility-btn-next"
+          data-claim-start={claimStart}
           onClick={goToAccount}
         >
           {c.primary}
@@ -174,6 +188,7 @@ function ProceedFromDate() {
           <button
             type="button"
             className="eligibility-btn-secondary"
+            data-claim-start={claimStart}
             onClick={() => setOpen(true)}
             aria-expanded={false}
           >
@@ -184,7 +199,7 @@ function ProceedFromDate() {
 
       {state === 'done' ? (
         <p className="elig-confirm" role="status">
-          {c.done(m)}
+          {c.done(date, near)}
         </p>
       ) : open ? (
         <form className="elig-inline-form" onSubmit={onSend} noValidate>
@@ -205,7 +220,7 @@ function ProceedFromDate() {
               checked={optIn}
               onChange={(e) => setOptIn(e.target.checked)}
             />
-            <span>{c.optIn(m)}</span>
+            <span>{c.optIn(date, near)}</span>
           </label>
           <FriendCodeInput id="reminder-friend-code" />
           {state === 'error' ? (
@@ -216,6 +231,7 @@ function ProceedFromDate() {
           <button
             type="submit"
             className="eligibility-btn-next"
+            data-claim-start={claimStart}
             disabled={!valid || state === 'sending'}
           >
             {state === 'sending' ? 'Sending…' : c.send}
@@ -284,8 +300,10 @@ function NotNow() {
   const [state, setState] = useState<'idle' | 'sending' | 'done' | 'error'>(
     'idle'
   );
+  const claimStart = useClaimStart();
   if (!decision || !decision.blockReason) return null;
   const c = RESULT_COPY.notNow;
+  const noMonths = decision.blockReason === 'no-refundable-months';
   const reason = reasonLine(
     decision.blockReason,
     { residence: formData.residence, sixtyCountry: decision.sixtyCountry },
@@ -319,7 +337,9 @@ function NotNow() {
       <div className="eligibility-result-icon neutral" aria-hidden="true">
         <Info className="w-8 h-8" />
       </div>
-      <h2 className="eligibility-result-title">{c.title}</h2>
+      <h2 className="eligibility-result-title">
+        {noMonths ? RESULT_COPY.noRefundableMonths.title : c.title}
+      </h2>
       <p className="eligibility-result-description">{reason}</p>
 
       {state === 'done' ? (
@@ -328,19 +348,33 @@ function NotNow() {
         </p>
       ) : (
         <>
-          <p className="elig-closing">
-            {open ? (
-              c.closing
-            ) : (
+          {noMonths ? (
+            open ? null : (
               <button
                 type="button"
-                className="elig-text-link"
+                className="eligibility-btn-next"
+                data-claim-start={claimStart}
                 onClick={() => setOpen(true)}
               >
-                {c.closing}
+                {RESULT_COPY.noRefundableMonths.review}
               </button>
-            )}
-          </p>
+            )
+          ) : (
+            <p className="elig-closing">
+              {open ? (
+                c.closing
+              ) : (
+                <button
+                  type="button"
+                  className="elig-text-link"
+                  data-claim-start={claimStart}
+                  onClick={() => setOpen(true)}
+                >
+                  {c.closing}
+                </button>
+              )}
+            </p>
+          )}
           {open ? (
             <form className="elig-inline-form" onSubmit={onSend} noValidate>
               <div className="eligibility-date-row">
@@ -412,6 +446,7 @@ function NotNow() {
               <button
                 type="submit"
                 className="eligibility-btn-next"
+                data-claim-start={claimStart}
                 disabled={!valid || state === 'sending'}
               >
                 {state === 'sending' ? 'Sending…' : 'Ask for a free review'}

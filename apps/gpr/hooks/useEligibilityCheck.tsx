@@ -43,6 +43,7 @@ import {
   checkAnswers,
   estimateFieldsOf,
   toYearMonth,
+  withAnswers,
 } from '@/lib/check-answers';
 import {
   confirmedMonths,
@@ -59,6 +60,7 @@ import {
 } from '@/lib/service-exclusions';
 import {
   FIRST_TABLE_YEAR,
+  calculatorDecision,
   estimateRefund,
   type Estimate,
   type Region,
@@ -66,8 +68,10 @@ import {
 import {
   RULE_SET_ID,
   countryBlock,
+  currentMonth,
   decide,
   isComplete,
+  monthIndex,
   toFirstDayIso,
   toMonthString,
   type EligibilityAnswers,
@@ -173,7 +177,8 @@ interface EligibilityContextType {
   submitReview: (input: ReviewInput) => Promise<void>;
 }
 
-const EligibilityContext = createContext<EligibilityContextType | null>(null);
+/** Exported for the tests, which render a step with a given state. */
+export const EligibilityContext = createContext<EligibilityContextType | null>(null);
 
 export const MONTHS = [
   'January',
@@ -191,7 +196,7 @@ export const MONTHS = [
 ];
 
 export function getYears(): string[] {
-  const currentYear = new Date().getFullYear();
+  const currentYear = currentMonth().year;
   const years: string[] = [];
   for (let year = currentYear; year >= 1950; year--) {
     years.push(year.toString());
@@ -220,8 +225,7 @@ const initialFormData: EligibilityFormData = {
 
 /** A month after the current one cannot be a past contribution month. */
 export function isFutureMonth(ym: YearMonth | null, now = new Date()) {
-  if (!ym) return false;
-  return ym.year * 12 + ym.month > now.getFullYear() * 12 + now.getMonth() + 1;
+  return !!ym && monthIndex(ym) > monthIndex(currentMonth(now));
 }
 
 /** Years for the First-month select: the rate table starts in 1975. */
@@ -355,7 +359,7 @@ export function EligibilityProvider({
 
   const updateFormData = useCallback(
     (data: Partial<EligibilityFormData>) => {
-      setFormData((prev) => ({ ...prev, ...data }));
+      setFormData((prev) => withAnswers(prev, data));
       // A changed answer outdates the result; the next "Next" decides again.
       if (stepRef.current < resultIndex) setDecision(null);
     },
@@ -398,8 +402,11 @@ export function EligibilityProvider({
   // Re-render once the configured exclusion list is in.
   useServiceExclusions();
 
-  // Count every check that ends on a service exclusion (anonymous).
+  // Count every check that ends on a service exclusion (anonymous). Not in
+  // the calculator: its page says that the inputs are not sent to us before
+  // a request is submitted.
   useEffect(() => {
+    if (isEstimateMode) return;
     if (!decision || decision.blockReason !== 'service-excluded') return;
     recordServiceExclusion({
       citizenship: formData.citizenship,
@@ -544,7 +551,7 @@ export function EligibilityProvider({
       return;
     }
     if (step === 'estimate') {
-      setDecision(decide(answers));
+      setDecision(calculatorDecision(decide(answers), estimate));
       setResultFrom(steps.indexOf('estimate'));
       setCurrentStep(resultIndex);
       return;
@@ -554,6 +561,7 @@ export function EligibilityProvider({
     canProceed,
     step,
     answers,
+    estimate,
     screen2Answers,
     isCalc,
     isEstimateMode,

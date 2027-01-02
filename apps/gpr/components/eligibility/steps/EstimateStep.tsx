@@ -11,6 +11,7 @@ import {
   getFirstMonthYears,
   useEligibilityCheck,
 } from '@/hooks/useEligibilityCheck';
+import { salaryInDm } from '@/lib/refund-estimate';
 import StepCard from '../StepCard';
 import { MonthYearField } from './fields';
 
@@ -29,6 +30,9 @@ export const ESTIMATE_COPY = {
     'Average monthly gross (Brutto) during your German employment — anything above the official ceiling is capped automatically.',
   salaryHintDm:
     'Your whole period was before 2002, so enter Deutsche Mark — we convert automatically.',
+  /** The period starts before January 2002 and ends after it. */
+  salaryHintMixed:
+    'Convert any pay you received in Deutsche Mark to euros before working out your average. Divide the DM amount by 1.95583.',
   button: 'Calculate my refund →',
 } as const;
 
@@ -133,6 +137,9 @@ export default function EstimateStep() {
           >
             {ESTIMATE_COPY.salaryHint}
             {f.salaryDm ? ' ' + ESTIMATE_COPY.salaryHintDm : ''}
+            {f.span > 0 && !f.salaryDm && f.first && salaryInDm(f.first)
+              ? ' ' + ESTIMATE_COPY.salaryHintMixed
+              : ''}
           </p>
           <input
             id="average-salary"

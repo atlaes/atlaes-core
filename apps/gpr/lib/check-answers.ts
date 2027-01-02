@@ -27,6 +27,27 @@ export function toYearMonth(month: string, year: string): YearMonth | null {
   return { year: y, month: m };
 }
 
+const salaryIsDm = (f: EligibilityFormData): boolean => {
+  const last = toYearMonth(f.lastContributionMonth, f.lastContributionYear);
+  return !!last && salaryInDm(last);
+};
+
+/**
+ * The form after a changed answer. A salary typed in one currency is not one
+ * in the other: when the dates turn the field from euros to Deutsche Mark or
+ * back, it is emptied (handover 30 Dec 2026), also while the dates do not
+ * fit together yet.
+ */
+export function withAnswers(
+  prev: EligibilityFormData,
+  data: Partial<EligibilityFormData>
+): EligibilityFormData {
+  const next = { ...prev, ...data };
+  return data.salary === undefined && salaryIsDm(prev) !== salaryIsDm(next)
+    ? { ...next, salary: '' }
+    : next;
+}
+
 /** Brief § 3: the Months field and its validation. */
 export function estimateFieldsOf(
   f: EligibilityFormData,
