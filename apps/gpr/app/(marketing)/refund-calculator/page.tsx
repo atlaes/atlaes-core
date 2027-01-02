@@ -50,7 +50,7 @@ function FormulaSection() {
   return (
     <section id={CALC_FORMULA.id} className="mk-hs mk-tone-plain">
       <div className="mk-container">
-        <div className="mk-core-w960 mk-calc-formula">
+        <div className="mk-calc-formula">
           <h2 className="mk-h2">{CALC_FORMULA.h2}</h2>
           <Blocks blocks={CALC_FORMULA.intro} />
           <p className="mk-p">

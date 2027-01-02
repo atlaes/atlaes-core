@@ -64,6 +64,9 @@
 }
 
 /* salary examples: three columns on every width, no sideways scrolling */
+.mk-calc-formula {
+  max-width: 960px;
+}
 .mk-calc-formula > :last-child > :last-child {
   margin-bottom: 0;
 }

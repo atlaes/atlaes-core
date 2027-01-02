@@ -8,6 +8,7 @@ vi.stubGlobal('React', React);
 import RefundCalculatorRoute, {
   metadata,
 } from '@/app/(marketing)/refund-calculator/page';
+import { t } from '@/content/tokens';
 import { calculatorGraph } from '@/lib/jsonld-calculator';
 import { CALC_FORMULA } from '@/content/pages/refund-calculator';
 import { estimateRefund, formatEuro } from '@/lib/refund-estimate';
@@ -137,6 +138,12 @@ describe('examples agree with the calculator', () => {
     expect(west(2023, 2023, 8000, 12).total / 12).toBeCloseTo(678.9, 2);
     expect(west(2024, 2024, 8000, 12).total / 12).toBeCloseTo(702.15, 2);
   });
+});
+
+it('the rating bar: the approved sentence', () => {
+  expect(t('M-15.sentence.bar')).toBe(
+    'Over 4.9/5 on ProvenExpert from more than 1,380 reviews'
+  );
 });
 
 describe('structured data', () => {
