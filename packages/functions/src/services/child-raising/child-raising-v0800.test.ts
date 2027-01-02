@@ -28,7 +28,7 @@ import {
 import { branchesOf } from './supplements';
 
 const TODAY = '2027-01-10';
-const APPLICANT = {
+const APPLICANT: Applicant = {
   ...(Object.fromEntries(KNOWN_FIELDS.map(([k]) => [k, null])) as Applicant),
   lastName: 'Specimen',
   firstName: 'Asha',
