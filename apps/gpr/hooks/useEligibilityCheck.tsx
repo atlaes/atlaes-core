@@ -43,6 +43,7 @@ import {
   checkAnswers,
   estimateFieldsOf,
   toYearMonth,
+  withAnswers,
 } from '@/lib/check-answers';
 import {
   confirmedMonths,
@@ -59,6 +60,7 @@ import {
 } from '@/lib/service-exclusions';
 import {
   FIRST_TABLE_YEAR,
+  calculatorDecision,
   estimateRefund,
   type Estimate,
   type Region,
@@ -66,8 +68,10 @@ import {
 import {
   RULE_SET_ID,
   countryBlock,
+  currentMonth,
   decide,
   isComplete,
+  monthIndex,
   toFirstDayIso,
   toMonthString,
   type EligibilityAnswers,
@@ -173,7 +177,10 @@ interface EligibilityContextType {
   submitReview: (input: ReviewInput) => Promise<void>;
 }
 
-const EligibilityContext = createContext<EligibilityContextType | null>(null);
+/** Exported for the tests, which render a step with a given state. */
+export const EligibilityContext = createContext<EligibilityContextType | null>(
+  null
+);
 
 export const MONTHS = [
   'January',
@@ -191,7 +198,7 @@ export const MONTHS = [
 ];
 
 export function getYears(): string[] {
-  const currentYear = new Date().getFullYear();
+  const currentYear = currentMonth().year;
   const years: string[] = [];
   for (let year = currentYear; year >= 1950; year--) {
     years.push(year.toString());
@@ -220,8 +227,7 @@ const initialFormData: EligibilityFormData = {
 
 /** A month after the current one cannot be a past contribution month. */
 export function isFutureMonth(ym: YearMonth | null, now = new Date()) {
-  if (!ym) return false;
-  return ym.year * 12 + ym.month > now.getFullYear() * 12 + now.getMonth() + 1;
+  return !!ym && monthIndex(ym) > monthIndex(currentMonth(now));
 }
 
 /** Years for the First-month select: the rate table starts in 1975. */
@@ -263,12 +269,15 @@ function attributionFields(a: Attribution | null, search = '') {
  * step is its own entry, so the browser's Back and Forward move through
  * the steps instead of leaving the page. `depth` counts the flow entries
  * below this one; the page's own entry is depth 0. `path` keeps a pop on
- * another page's entry from moving this flow.
+ * another page's entry from moving this flow. `shortcuts` counts the entries
+ * that same-page links (`#…`) put on top of this step: the on-page Back
+ * passes over them.
  */
 interface FlowEntry {
   gprCheckStep: number;
   gprCheckDepth: number;
   gprCheckPath: string;
+  gprCheckShortcuts: number;
 }
 
 /**
@@ -280,7 +289,8 @@ interface FlowEntry {
 function flowEntry(
   path: string,
   step: number,
-  depth: number
+  depth: number,
+  shortcuts = 0
 ): Record<string, unknown> & FlowEntry {
   const current = window.history.state;
   return {
@@ -288,6 +298,7 @@ function flowEntry(
     gprCheckStep: step,
     gprCheckDepth: depth,
     gprCheckPath: path,
+    gprCheckShortcuts: shortcuts,
   };
 }
 
@@ -307,6 +318,8 @@ function readFlowEntry(state: unknown, path: string): FlowEntry | null {
     gprCheckStep: s.gprCheckStep,
     gprCheckDepth: typeof s.gprCheckDepth === 'number' ? s.gprCheckDepth : 0,
     gprCheckPath: path,
+    gprCheckShortcuts:
+      typeof s.gprCheckShortcuts === 'number' ? s.gprCheckShortcuts : 0,
   };
 }
 
@@ -355,7 +368,7 @@ export function EligibilityProvider({
 
   const updateFormData = useCallback(
     (data: Partial<EligibilityFormData>) => {
-      setFormData((prev) => ({ ...prev, ...data }));
+      setFormData((prev) => withAnswers(prev, data));
       // A changed answer outdates the result; the next "Next" decides again.
       if (stepRef.current < resultIndex) setDecision(null);
     },
@@ -398,8 +411,11 @@ export function EligibilityProvider({
   // Re-render once the configured exclusion list is in.
   useServiceExclusions();
 
-  // Count every check that ends on a service exclusion (anonymous).
+  // Count every check that ends on a service exclusion (anonymous). Not in
+  // the calculator: its page says that the inputs are not sent to us before
+  // a request is submitted.
   useEffect(() => {
+    if (isEstimateMode) return;
     if (!decision || decision.blockReason !== 'service-excluded') return;
     recordServiceExclusion({
       citizenship: formData.citizenship,
@@ -544,7 +560,7 @@ export function EligibilityProvider({
       return;
     }
     if (step === 'estimate') {
-      setDecision(decide(answers));
+      setDecision(calculatorDecision(decide(answers), estimate));
       setResultFrom(steps.indexOf('estimate'));
       setCurrentStep(resultIndex);
       return;
@@ -554,6 +570,7 @@ export function EligibilityProvider({
     canProceed,
     step,
     answers,
+    estimate,
     screen2Answers,
     isCalc,
     isEstimateMode,
@@ -575,6 +592,46 @@ export function EligibilityProvider({
   const pendingPop = useRef<number | null>(null);
   const historyReady = useRef(false);
   const pathRef = useRef('');
+  // The flow's entry the browser was last on, and the fragment it had.
+  const lastRef = useRef<{ entry: FlowEntry; hash: string } | null>(null);
+
+  /** Write the current entry of the history. */
+  const stampEntry = useCallback(
+    (
+      how: 'pushState' | 'replaceState',
+      step: number,
+      depth: number,
+      shortcuts = 0,
+      address?: string
+    ) => {
+      const state = flowEntry(pathRef.current, step, depth, shortcuts);
+      window.history[how](state, '', address);
+      lastRef.current = { entry: state, hash: window.location.hash };
+    },
+    []
+  );
+
+  /**
+   * The flow's state of the current entry. A same-page link (`#…`) makes an
+   * entry without it, on which Back would do nothing: it gets the step the
+   * visitor was on. A link to the fragment already in the address replaces
+   * the entry instead of adding one.
+   */
+  const ownEntry = useCallback((): FlowEntry | null => {
+    const entry = readFlowEntry(window.history.state, pathRef.current);
+    const last = lastRef.current;
+    if (entry || !last || window.location.pathname !== pathRef.current) {
+      return entry;
+    }
+    const added = window.location.hash === last.hash ? 0 : 1;
+    stampEntry(
+      'replaceState',
+      last.entry.gprCheckStep,
+      last.entry.gprCheckDepth + added,
+      last.entry.gprCheckShortcuts + added
+    );
+    return lastRef.current!.entry;
+  }, [stampEntry]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -584,33 +641,32 @@ export function EligibilityProvider({
       // answers leave the address here.
       historyReady.current = true;
       pathRef.current = window.location.pathname;
-      window.history.replaceState(
-        flowEntry(pathRef.current, currentStep, 0),
-        '',
-        cleanAddress()
-      );
+      stampEntry('replaceState', currentStep, 0, 0, cleanAddress());
       return;
     }
     if (pendingPop.current !== null) return;
-    const entry = readFlowEntry(window.history.state, pathRef.current);
+    const entry = ownEntry();
     if (entry && entry.gprCheckStep === currentStep) return;
-    window.history.pushState(
-      flowEntry(
-        pathRef.current,
-        currentStep,
-        entry ? entry.gprCheckDepth + 1 : 0
-      ),
-      '',
+    stampEntry(
+      'pushState',
+      currentStep,
+      entry ? entry.gprCheckDepth + 1 : 0,
+      0,
       cleanAddress()
     );
-  }, [currentStep]);
+  }, [currentStep, ownEntry, stampEntry]);
 
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
       const pending = pendingPop.current;
       pendingPop.current = null;
       const entry = readFlowEntry(e.state, pathRef.current);
-      if (!entry) return;
+      if (!entry) {
+        // A same-page link was clicked: the step stays.
+        ownEntry();
+        return;
+      }
+      lastRef.current = { entry, hash: window.location.hash };
       let target = Math.min(entry.gprCheckStep, steps.length - 1);
       if (pending !== null) {
         target = pending;
@@ -622,31 +678,37 @@ export function EligibilityProvider({
         target = Math.min(stepRef.current, resultIndex - 1);
       }
       if (target !== entry.gprCheckStep) {
-        window.history.replaceState(
-          flowEntry(pathRef.current, target, entry.gprCheckDepth),
-          ''
+        stampEntry(
+          'replaceState',
+          target,
+          entry.gprCheckDepth,
+          entry.gprCheckShortcuts
         );
       }
       setCurrentStep(target);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, [steps.length, resultIndex]);
+  }, [steps.length, resultIndex, ownEntry, stampEntry]);
 
-  /** Go to `target` by `back` entries of history when there are that many. */
-  const rewindTo = useCallback((target: number, back: number) => {
-    const entry =
-      typeof window === 'undefined'
-        ? null
-        : readFlowEntry(window.history.state, pathRef.current);
-    const n = back < 0 && entry ? entry.gprCheckDepth : back;
-    if (entry && n > 0 && entry.gprCheckDepth >= n) {
-      pendingPop.current = target;
-      window.history.go(-n);
-      return;
-    }
-    setCurrentStep(target);
-  }, []);
+  /** Go to `target`, `back` steps of history away, when it has that many. */
+  const rewindTo = useCallback(
+    (target: number, back: number) => {
+      const entry = typeof window === 'undefined' ? null : ownEntry();
+      const n = entry
+        ? back < 0
+          ? entry.gprCheckDepth
+          : back + entry.gprCheckShortcuts
+        : back;
+      if (entry && n > 0 && entry.gprCheckDepth >= n) {
+        pendingPop.current = target;
+        window.history.go(-n);
+        return;
+      }
+      setCurrentStep(target);
+    },
+    [ownEntry]
+  );
 
   const goToPreviousStep = useCallback(() => {
     if (step === 'result') {

@@ -13,7 +13,7 @@ const CTA_LABEL = 'Claim Refund';
  * and a "×" that hides it without client JS (checkbox + label).
  */
 function TopBar() {
-  const sentence = t('M-15.sentence');
+  const sentence = t('M-15.sentence.bar');
   const idx = sentence.indexOf('ProvenExpert');
   const before = idx === -1 ? sentence : sentence.slice(0, idx);
   const after = idx === -1 ? '' : sentence.slice(idx + 'ProvenExpert'.length);
@@ -31,7 +31,11 @@ function TopBar() {
             <span aria-hidden="true">⭐ </span>
             {before}
             {idx !== -1 ? (
-              <a href={EXTERNAL.provenExpert} target="_blank" rel="noopener">
+              <a
+                href={EXTERNAL.provenExpert}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
                 ProvenExpert
               </a>
             ) : null}

@@ -41,25 +41,80 @@ export interface EligibilityReminderInput {
   senderName: string;
 }
 
+/**
+ * The day "about two months before" (the 1st, two months ahead) has passed
+ * in Berlin: the visitor asked later than that and gets the mail at the next
+ * daily run. Same rule as the page (`filingDateIsNear` in apps/gpr).
+ */
+function filingDateIsNear(fileFromLabel: string, now: Date): boolean {
+  const [month, year] = fileFromLabel.split(' ');
+  const [y, m, d] = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Berlin',
+  })
+    .format(now)
+    .split('-')
+    .map(Number);
+  const left = (Number(year) - y) * 12 + MONTHS_EN.indexOf(month) + 1 - m;
+  return left < 2 || (left === 2 && d > 1);
+}
+
+/**
+ * The opening for a near filing date: the client's own result text
+ * (calculator handover, 30 Dec 2026). No lead time and no filing day are
+ * promised.
+ */
+const nearOpening = (date: string) => ({
+  title: `You can start now and apply from ${date}.`,
+  before: 'Based on your answers, your earliest filing date is ',
+  after:
+    ', assuming no later compulsory insurance restarted the waiting period. You can create your account now so we can prepare your application. We’ll confirm that nothing has changed before submitting it.',
+});
+
 export function renderEligibilityReminderEmail(
-  input: EligibilityReminderInput
+  input: EligibilityReminderInput,
+  now: Date = new Date()
 ): RenderedEmail {
   const P = '<p style="margin:0 0 14px">';
   const greeting = input.firstName ? `Hi ${input.firstName},` : 'Hello,';
   const subject = `Your German pension refund can be filed from ${input.fileFromLabel}`;
+
+  const date = `1 ${input.fileFromLabel}`;
+  const near = filingDateIsNear(input.fileFromLabel, now)
+    ? nearOpening(date)
+    : null;
+
+  const openingHtml = near
+    ? P +
+      escHtml(near.title) +
+      '</p>' +
+      P +
+      near.before +
+      '<b>' +
+      escHtml(date) +
+      '</b>' +
+      near.after +
+      '</p>'
+    : P +
+      'You asked us to write to you about two months before <b>' +
+      escHtml(input.fileFromLabel) +
+      '</b>, the first date a refund application can be filed for you.</p>' +
+      P +
+      'If nothing has changed since your check (no new German contributions and no new contributions to a pension scheme in your country), ' +
+      'create your account now and we prepare everything, so your application is filed on that date.</p>';
+  const openingText = near
+    ? `${near.title}\n\n${near.before}${date}${near.after}\n\n`
+    : 'You asked us to write to you about two months before ' +
+      input.fileFromLabel +
+      ', the first date a refund application can be filed for you.\n\n' +
+      'If nothing has changed since your check (no new German contributions and no new contributions to a pension scheme in your country), ' +
+      'create your account now and we prepare everything, so your application is filed on that date.\n\n';
 
   const html =
     '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#202124;max-width:640px">' +
     P +
     escHtml(greeting) +
     '</p>' +
-    P +
-    'You asked us to write to you about two months before <b>' +
-    escHtml(input.fileFromLabel) +
-    '</b>, the first date a refund application can be filed for you.</p>' +
-    P +
-    'If nothing has changed since your check (no new German contributions and no new contributions to a pension scheme in your country), ' +
-    'create your account now and we prepare everything, so your application is filed on that date.</p>' +
+    openingHtml +
     '<p style="margin:0 0 20px">' +
     '<a href="' +
     escHtml(input.checkUrl) +
@@ -82,11 +137,7 @@ export function renderEligibilityReminderEmail(
   const text =
     greeting +
     '\n\n' +
-    'You asked us to write to you about two months before ' +
-    input.fileFromLabel +
-    ', the first date a refund application can be filed for you.\n\n' +
-    'If nothing has changed since your check (no new German contributions and no new contributions to a pension scheme in your country), ' +
-    'create your account now and we prepare everything, so your application is filed on that date.\n\n' +
+    openingText +
     'Create your account: ' +
     input.checkUrl +
     '\n\n' +
@@ -110,6 +161,7 @@ export const ELIGIBILITY_BLOCK_REASON_LABELS: Record<string, string> = {
   'residence-exyu': 'Residence in a former Yugoslav state',
   'local-insurance': 'Local pension insurance',
   'sixty-months': '60+ German contribution months',
+  'no-refundable-months': 'East Germany up to June 1990 only',
 };
 
 const line = (label: string, value: unknown) =>

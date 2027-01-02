@@ -71,8 +71,9 @@ const AUG25_STALE =
   /(?:calculat|dated|analysis|dataset|GPR-(?:PTS|RFS)|check|ProvenExpert)[^.]{0,60}25 August 2026/i;
 
 /**
- * The homepage amount FAQ and /faqs state the range as "under €200 to over
- * €77,000" (handovers of 30 December 2026). Every other page keeps
+ * The homepage amount FAQ, /faqs, the calculator and /india state the range
+ * as "under €200 to over €77,000" (handovers of 30 December 2026). Every
+ * other page keeps
  * "€112 to over €77,000", so the old lower bound stays stale there.
  */
 const HOME_RANGE = 'under €200 to over €77,000';
@@ -97,7 +98,13 @@ const rendered = Object.entries(modules)
       .map((s) => resolveTokens(s))
       .join('\n')
       .replace(ALLOWED_HISTORY, '')
-      .split(/(home\/home-content|pages\/faqs)\.ts$/.test(path) ? HOME_RANGE : '\0')
+      .split(
+        /(home\/home-content|pages\/faqs|pages\/refund-calculator|countries\/(?:india|index))\.ts$/.test(
+          path
+        )
+          ? HOME_RANGE
+          : '\0'
+      )
       .join(''),
   }));
 

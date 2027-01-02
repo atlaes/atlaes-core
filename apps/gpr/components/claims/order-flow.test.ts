@@ -19,7 +19,7 @@ import {
   identityStepOpen,
   missingBeforeConfirmation,
 } from './form-state';
-import { identityContactDate, RESULT_COPY } from '@/lib/eligibility-rules';
+import { RESULT_COPY } from '@/lib/eligibility-rules';
 import {
   changesInput,
   waitingNothing,
@@ -231,12 +231,6 @@ describe('an order that waits for its filing date', () => {
       '15 February 2027 — Identity confirmation',
       '1 April 2027 — Earliest filing date',
     ]);
-    expect(
-      identityContactDate({ year: 2027, month: 4 }, new Date('2026-12-31'))
-    ).toBe('15 February 2027');
-    expect(
-      identityContactDate({ year: 2027, month: 4 }, new Date('2027-02-16'))
-    ).toBeNull();
   });
 
   it('promises an e-mail only when one is sent', () => {
@@ -256,8 +250,7 @@ describe('an order that waits for its filing date', () => {
     expect(screen(false)).toContain(
       'Please come back to your account from 15 February 2027.'
     );
-    const outro = RESULT_COPY.proceedFromDate.outro('15 February 2027');
-    expect(outro).not.toMatch(/contact you/);
+    expect(RESULT_COPY.proceedFromDate.afterDate).not.toMatch(/contact you/);
   });
 
   it('is not asked for the certificate, and says that it waits', () => {
