@@ -56,7 +56,8 @@ describe('wave 14: the lanes agree', () => {
         const re = new RegExp(`${GUIDE}#([A-Za-z0-9_-]+)`, 'g');
         for (const m of text.matchAll(re)) {
           found.push(m[1]);
-          if (!ids.has(m[1])) missing.push(`${file.slice(root.length)} #${m[1]}`);
+          if (!ids.has(m[1]))
+            missing.push(`${file.slice(root.length)} #${m[1]}`);
         }
       }
     }
