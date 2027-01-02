@@ -67,28 +67,28 @@
 .mk-calc-formula > :last-child > :last-child {
   margin-bottom: 0;
 }
-.mk-calc-table {
+.mk-table.mk-calc-table {
   min-width: 0;
 }
-.mk-calc-table th,
-.mk-calc-table td {
+.mk-table.mk-calc-table th,
+.mk-table.mk-calc-table td {
   text-align: right;
 }
-.mk-calc-table tbody th {
+.mk-table.mk-calc-table tbody th {
   width: auto;
 }
-.mk-calc-table td strong {
+.mk-table.mk-calc-table td strong {
   color: var(--mk-ink);
 }
 .mk-calc-th-short {
   display: none;
 }
 @media (max-width: 767px) {
-  .mk-calc-table th,
-  .mk-calc-table td {
+  .mk-table.mk-calc-table th,
+  .mk-table.mk-calc-table td {
     padding: 12px 10px;
   }
-  .mk-calc-table thead th {
+  .mk-table.mk-calc-table thead th {
     letter-spacing: 0;
     text-transform: none;
   }
