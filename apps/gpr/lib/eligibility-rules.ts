@@ -121,7 +121,9 @@ export type BlockReason =
   | 'residence-exyu'
   | 'local-insurance'
   | 'sixty-months'
-  | 'service-excluded';
+  | 'service-excluded'
+  /** Calculator only: every month lies in East Germany up to June 1990. */
+  | 'no-refundable-months';
 
 export type EligibilityOutcome = 'PROCEED' | 'PROCEED_FROM_DATE' | 'NOT_NOW';
 
@@ -208,22 +210,9 @@ export function formatMonth(ym: YearMonth): string {
   return MONTH_NAMES[ym.month - 1] + ' ' + ym.year;
 }
 
-/** Days before the filing date on which the identity step opens. */
-export const IDENTITY_CONTACT_DAYS = 45;
-
-/**
- * "15 February 2027" for a claim that can be filed from April 2027. Null
- * when that day has come: the identity step then follows the order at once.
- */
-export function identityContactDate(
-  fileFrom: YearMonth,
-  now: Date = new Date()
-): string | null {
-  const day = new Date(
-    Date.UTC(fileFrom.year, fileFrom.month - 1, 1 - IDENTITY_CONTACT_DAYS)
-  );
-  if (day.getTime() <= now.getTime()) return null;
-  return `${day.getUTCDate()} ${MONTH_NAMES[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
+/** "1 April 2027": the first day of a filing month, as shown to visitors. */
+export function formatFirstDay(ym: YearMonth): string {
+  return '1 ' + formatMonth(ym);
 }
 
 /** "2027-04" */
@@ -236,8 +225,38 @@ export function toFirstDayIso(ym: YearMonth): string {
   return toMonthString(ym) + '-01';
 }
 
+const BERLIN_DAY = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Europe/Berlin',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+});
+
+/** The calendar day in Berlin, where the applications are filed. */
+function berlinDay(now: Date): YearMonth & { day: number } {
+  const part = (type: string) =>
+    Number(BERLIN_DAY.formatToParts(now).find((p) => p.type === type)?.value);
+  return { year: part('year'), month: part('month'), day: part('day') };
+}
+
+/** The calendar month in Berlin, whatever the visitor's time zone. */
 export function currentMonth(now: Date = new Date()): YearMonth {
-  return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  const { year, month } = berlinDay(now);
+  return { year, month };
+}
+
+/**
+ * The filing date is less than two months away, so the day of the reminder
+ * (the 1st of the month two months before it) has passed: a message "about
+ * two months before" cannot be promised any more.
+ */
+export function filingDateIsNear(
+  fileFrom: YearMonth,
+  now: Date = new Date()
+): boolean {
+  const today = berlinDay(now);
+  const left = monthIndex(fileFrom) - monthIndex(today);
+  return left < 2 || (left === 2 && today.day > 1);
 }
 
 /** Question P is asked for every resident of TR / ex-YU (any citizenship). */
@@ -445,24 +464,33 @@ export const RESULT_COPY = {
     body: 'Based on your answers, your case fits our standard filing criteria. Create your account to continue — we review every case individually before anything is filed.',
     button: 'Create my account',
   },
+  /** Calculator handover, 30 Dec 2026. `d` = "1 April 2027". */
   proceedFromDate: {
-    title: (m: string) => `Proceed to your refund claim — filing from ${m}`,
-    intro: (m: string) =>
-      `A refund application can be filed 24 full calendar months after your last mandatory contribution — in your case from ${m}.`,
+    title: (d: string) => `You can start now and apply from ${d}`,
+    /** Before and after the filing date, which is set in bold. */
+    beforeDate: 'Based on your answers, your earliest filing date is ',
+    afterDate:
+      ', assuming no later compulsory insurance restarted the waiting period. You can create your account now so we can prepare your application. We’ll confirm that nothing has changed before submitting it. You can also ask us to remind you closer to the date.',
     laterContributions: (r: string) =>
       `Your later contributions in ${r} count for this date.`,
-    // The date of the identity step (handover v1.2 ch. 03), without a promise
-    // to write on it: the invitation e-mail may be off. `contact` is null when
-    // that day is not ahead.
-    outro: (contact: string | null) =>
-      contact
-        ? `You can create your account now — we prepare everything, you confirm your identity from ${contact}, and we file on the first possible date. Or let us remind you when the date is near.`
-        : 'You can create your account now — we prepare everything and file on the first possible date. Or let us remind you when the date is near.',
     primary: 'Create my account now',
     secondary: 'Remind me, no account yet',
-    optIn: (m: string) => `Email me about two months before ${m}`,
+    /** `near`: see filingDateIsNear(); no lead time is promised then. */
+    optIn: (d: string, near: boolean) =>
+      near
+        ? `Email me a reminder for ${d}`
+        : `Email me about two months before ${d}`,
     send: 'Send',
-    done: (m: string) => `Done — we write to you about two months before ${m}.`,
+    done: (d: string, near: boolean) =>
+      near
+        ? `Done — we’ll email you a reminder for ${d}.`
+        : `Done — we write to you about two months before ${d}.`,
+  },
+  /** Calculator only (handover 30 Dec 2026): no amount, no sign-up. */
+  noRefundableMonths: {
+    title: 'No refundable months in this period',
+    body: 'German pension contributions for work in East Germany up to and including June 1990 can’t be refunded. All the months you entered fall within that period. If you also worked in Germany after June 1990, add those months and calculate again.',
+    review: 'Ask us to review your case for free',
   },
   /** Service exclusion (Johannes, 16 Dec 2026): no sign-up, no review. */
   serviceExcluded: {
@@ -502,6 +530,8 @@ export function reasonLine(
       return `We do not file while you pay into the state pension system of ${countryName(d.residence)}. The 24-month period starts when those contributions end — check again then.`;
     case 'service-excluded':
       return RESULT_COPY.serviceExcluded.body[0];
+    case 'no-refundable-months':
+      return RESULT_COPY.noRefundableMonths.body;
     case 'sixty-months':
       return `With 60 or more German contribution months, citizens of ${countryName(d.sixtyCountry || '')} keep their German pension entitlement for retirement age; we do not file contribution refunds in this case.`;
   }

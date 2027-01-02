@@ -1,4 +1,5 @@
 import { countryPageGraph } from '@/lib/jsonld';
+import { countryWebPageGraph } from '@/lib/jsonld-india';
 import { countryCrumbs } from '@/content/registries/countries';
 import { t } from '@/content/tokens';
 import type {
@@ -15,6 +16,8 @@ import { JsonLd } from '../ui/JsonLd';
 import { Pill } from '../ui/Pill';
 import { Section, type SectionTone } from '../ui/Section';
 import { CountryHero, CountryJumpBar, CtaCard } from './CountryHero';
+import { CountryOpening } from './CountryOpening';
+import { CountryReviews } from './CountryReviews';
 import './country.css';
 
 /** Jump-menu labels (README build rule 2), in menu order. */
@@ -84,7 +87,7 @@ function CountrySectionView({
   index: number;
   faq: FaqItem[];
 }) {
-  const label = RAIL_LABELS[section.kind];
+  const label = section.label || RAIL_LABELS[section.kind];
   const tone = toneAt(index);
   if (section.kind === 'faq') {
     // August pages: the FAQ H2 sits where the handoff put it.
@@ -125,6 +128,7 @@ function CountrySectionView({
       tone={tone}
     >
       <Blocks blocks={section.blocks} />
+      {section.reviews ? <CountryReviews {...section.reviews} /> : null}
     </Section>
   );
 }
@@ -157,20 +161,40 @@ export function CountryPage({ page }: { page: CountryPageData }) {
   const faqIndex = page.sections.length + 1;
   const lastIndex = showTrailingFaq ? faqIndex : page.sections.length;
 
-  return (
-    <article className="mk-country">
-      <JsonLd graph={countryPageGraph(page)} />
+  const crumbs = countryCrumbs(page.slug, page.h1);
 
-      <CountryHero
-        crumbs={countryCrumbs(page.slug, page.h1)}
-        eyebrow="Country guide"
-        h1={page.h1}
-        hero={page.hero}
-        actions={<CtaPills />}
-        glance={{ label: 'At a glance', trust, bullets: page.bullets }}
-        jump={jump}
-        jumpOutside={jump.length > 0}
+  return (
+    <article className={'mk-country' + (page.opening ? ' mk-country-rev' : '')}>
+      <JsonLd
+        graph={
+          page.schema.graph === 'webpage'
+            ? countryWebPageGraph(page)
+            : countryPageGraph(page)
+        }
       />
+
+      {page.opening ? (
+        <CountryOpening
+          crumbs={crumbs}
+          eyebrow="Country guide"
+          h1={page.h1}
+          hero={page.hero}
+          glanceLabel="At a glance"
+          opening={page.opening}
+          placement={page.slug + '-hero'}
+        />
+      ) : (
+        <CountryHero
+          crumbs={crumbs}
+          eyebrow="Country guide"
+          h1={page.h1}
+          hero={page.hero}
+          actions={<CtaPills />}
+          glance={{ label: 'At a glance', trust, bullets: page.bullets }}
+          jump={jump}
+          jumpOutside={jump.length > 0}
+        />
+      )}
       {jump.length > 0 ? <CountryJumpBar items={jump} /> : null}
 
       {page.sections.map((s, i) => (

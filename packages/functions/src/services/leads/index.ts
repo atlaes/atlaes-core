@@ -5,6 +5,7 @@ import { getPresignedUrl } from '../../utils/s3';
 import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
 import { creditFor } from '../partners';
 import { referrerWithoutQuery } from '../partner-attribution';
+import { recordLeadSource, type ClaimStart } from '../lead-sources';
 import {
   leadsConfig,
   guideKeyForType,
@@ -69,6 +70,8 @@ export interface CreateLeadInput {
   wbraid?: string | null;
   msclkid?: string | null;
   touches?: unknown[];
+  /** What started the claim (services/lead-sources.ts). */
+  claimStart?: ClaimStart | null;
   consentPrivacy?: boolean;
   consentMarketing?: boolean;
   submittedAt?: string | null; // ISO, client clock
@@ -177,6 +180,7 @@ export async function createLead(
   };
 
   const [lead] = await db.insert(leads).values(row).returning();
+  await recordLeadSource(lead, input.claimStart);
   logger.info('Lead stored', { id: lead.id, type: lead.type, widget });
 
   const delivered = guide

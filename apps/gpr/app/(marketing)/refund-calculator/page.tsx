@@ -1,47 +1,29 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { AttributionCapture } from '@/lib/attribution';
 import { pageAlternates } from '@/lib/hreflang';
-import {
-  absoluteUrl,
-  breadcrumbNode,
-  faqPageNode,
-  graph,
-  organizationStub,
-  ORGANIZATION_ID,
-  WEBSITE_ID,
-} from '@/lib/jsonld';
+import { calculatorGraph } from '@/lib/jsonld-calculator';
 import { Blocks } from '@/components/marketing/ui/Blocks';
 import { FaqList } from '@/components/marketing/ui/FaqList';
-import { Inline } from '@/components/marketing/ui/Inline';
 import { JsonLd } from '@/components/marketing/ui/JsonLd';
-import { Pill } from '@/components/marketing/ui/Pill';
 import { Section } from '@/components/marketing/ui/Section';
+import { SmartLink } from '@/components/marketing/ui/SmartLink';
 import { resolveTokens } from '@/content/tokens';
-import type { Block, RichText } from '@/content/types';
-import {
-  STAT_MICROCOPY,
-  STAT_TILES,
-} from '@/components/marketing/home/home-content';
 import { CalculatorEmbed } from './CalculatorEmbed';
-import {
-  CoreCta,
-  CoreHero,
-  CoreRail,
-  CoreSplit,
-  CoreStats,
-} from '../_core/CoreHero';
+import { SalaryTable } from './SalaryTable';
+import { CoreCta, CoreHero, CoreRail, CoreSplit } from '../_core/CoreHero';
 import '../_core/core.css';
 import './refund-calculator.css';
 import {
   CALC_CLOSE,
   CALC_FAQ,
   CALC_FAQ_H2,
+  CALC_FORMULA,
   CALC_HERO,
   CALC_HOW_TO,
   CALC_META,
   CALC_REFUNDS,
   CALC_RULES,
-  CALC_SCHEMA,
   PATH,
 } from '@/content/pages/refund-calculator';
 
@@ -62,115 +44,81 @@ export const metadata: Metadata = {
   },
 };
 
-/** Appendix B v3: WebPage + BreadcrumbList + WebApplication + Service + FAQPage. */
-function calculatorGraph() {
-  const url = absoluteUrl(PATH);
-  return graph([
-    organizationStub(),
-    {
-      '@type': 'WebPage',
-      '@id': url + '#webpage',
-      url,
-      name: CALC_SCHEMA.webPageName,
-      description: CALC_SCHEMA.webPageDescription,
-      inLanguage: 'en',
-      isPartOf: { '@id': WEBSITE_ID },
-      publisher: { '@id': ORGANIZATION_ID },
-      breadcrumb: { '@id': url + '#breadcrumbs' },
-      mainEntity: { '@id': url + '#calculator' },
-    },
-    breadcrumbNode(url + '#breadcrumbs', [
-      { name: 'Home', path: '/' },
-      { name: 'Refund Calculator', path: PATH },
-    ]),
-    {
-      '@type': 'WebApplication',
-      '@id': url + '#calculator',
-      name: CALC_SCHEMA.appName,
-      url,
-      applicationCategory: 'FinanceApplication',
-      operatingSystem: 'Web browser',
-      offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR' },
-      description: CALC_SCHEMA.appDescription,
-      provider: { '@id': ORGANIZATION_ID },
-    },
-    {
-      '@type': 'Service',
-      '@id': url + '#service',
-      name: CALC_SCHEMA.serviceName,
-      serviceType: 'German pension contribution refund service',
-      url,
-      areaServed: 'Worldwide',
-      description: CALC_SCHEMA.serviceDescription,
-      provider: { '@id': ORGANIZATION_ID },
-    },
-    faqPageNode(url + '#faq', CALC_FAQ),
-  ]);
-}
-
-/** Ordered how-to steps → [bold lead, rest of the sentence]. */
-function howToSteps(blocks: Block[]): Array<[string, string]> {
-  const ol = blocks.find((b) => b.t === 'ol');
-  const items: RichText[] = ol && ol.t === 'ol' ? ol.items : [];
-  return items.map((it) => {
-    const b = it.sp ? it.sp.find((sp) => sp.k === 'b') : undefined;
-    const lead = b ? b.x : '';
-    const rest =
-      lead && it.x.indexOf(lead) === 0 ? it.x.slice(lead.length) : it.x;
-    return [lead, rest.trim()];
-  });
+/** "How do I calculate my German pension refund?" */
+function FormulaSection() {
+  const { ceiling, salary, year, check } = CALC_FORMULA;
+  return (
+    <section id={CALC_FORMULA.id} className="mk-hs mk-tone-plain">
+      <div className="mk-container">
+        <div className="mk-calc-formula">
+          <h2 className="mk-h2">{CALC_FORMULA.h2}</h2>
+          <Blocks blocks={CALC_FORMULA.intro} />
+          <p className="mk-p">
+            {ceiling.before}
+            <strong>{ceiling.term}</strong> (
+            <a
+              className="mk-link"
+              href={ceiling.link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {ceiling.link.label}
+            </a>
+            ). {ceiling.after}
+          </p>
+          <Blocks blocks={CALC_FORMULA.formula} />
+          <h3 id={salary.id} className="mk-h3">
+            {salary.h3}
+          </h3>
+          <p className="mk-p">{salary.intro}</p>
+          <SalaryTable
+            labelledBy={salary.id}
+            head={salary.head}
+            rows={salary.rows}
+          />
+          {[year, check].map((s) => (
+            <div key={s.id}>
+              <h3 id={s.id} className="mk-h3">
+                {s.h3}
+              </h3>
+              <Blocks blocks={s.blocks} />
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
 }
 
 export default function RefundCalculatorRoute() {
-  const steps = howToSteps(CALC_HOW_TO.blocks);
-  const howAfter = CALC_HOW_TO.blocks.filter((b) => b.t !== 'ol');
+  const { fee } = CALC_CLOSE;
   return (
     <article className="mk-refund-calculator mk-core">
       <JsonLd graph={calculatorGraph()} />
       <AttributionCapture />
 
-      {/* Hero (257:427): white split, navy steps card, stat strip */}
+      {/* The calculator stands in the hero; on phones it follows the intro. */}
       <CoreHero
         size={60}
+        layout="half"
         crumbs={[{ label: 'Home', href: '/' }, { label: 'Refund Calculator' }]}
         eyebrow="Free tool · Refund calculator"
         title={CALC_HERO.h1}
         aside={
-          <ol className="mk-core-navy-card mk-calc-answers" aria-hidden="true">
-            {steps.map(([lead], i) => (
-              <li key={lead}>
-                <span className="mk-calc-answer-n">{i + 1}</span>
-                <span className="mk-calc-answer-t">{lead}</span>
-              </li>
-            ))}
-          </ol>
-        }
-        after={
-          <div className="mk-calc-stats">
-            <CoreStats
-              tiles={STAT_TILES.map((tile) => ({
-                figure: resolveTokens(tile.figure),
-                caption: <Inline x={tile.caption.x} sp={tile.caption.sp} />,
-              }))}
-            />
-            <p className="mk-calc-stats-note">
-              <Inline x={STAT_MICROCOPY.x} sp={STAT_MICROCOPY.sp} />
-            </p>
-          </div>
+          <section id="calculator" data-placement="refund-calculator">
+            <div className="mk-calc-embed mk-calc-embed-narrow">
+              <CalculatorEmbed />
+            </div>
+            <p className="mk-note mk-calc-privacy">{CALC_HERO.privacy}</p>
+          </section>
         }
       >
-        <p className="mk-core-lead">{CALC_HERO.intro}</p>
+        {CALC_HERO.intro.map((p) => (
+          <p key={p} className="mk-core-lead">
+            {p}
+          </p>
+        ))}
       </CoreHero>
-
-      {/* Calculator (725:11301): the existing widget, container only */}
-      <section id="calculator" className="mk-hs mk-tone-plain mk-calc-widget">
-        <div className="mk-container">
-          <div className="mk-calc-embed">
-            <CalculatorEmbed />
-          </div>
-          <p className="mk-note mk-calc-privacy">{CALC_HERO.privacy}</p>
-        </div>
-      </section>
 
       {/* How to use (725:11248): horizontal numbered timeline */}
       <section
@@ -183,7 +131,7 @@ export default function RefundCalculatorRoute() {
             <h2 className="mk-h2 mk-h2-flush">{CALC_HOW_TO.h2}</h2>
           </div>
           <ol className="mk-calc-steps">
-            {steps.map(([lead, rest], i) => (
+            {CALC_HOW_TO.steps.map(([lead, rest], i) => (
               <li key={lead}>
                 <span className="mk-calc-step-n" aria-hidden="true">
                   {i + 1}
@@ -193,11 +141,10 @@ export default function RefundCalculatorRoute() {
               </li>
             ))}
           </ol>
-          <div className="mk-calc-how-foot">
-            <Blocks blocks={howAfter} />
-          </div>
         </div>
       </section>
+
+      <FormulaSection />
 
       {/* Rules (744:11370): dark, numbered stacked cards */}
       <section
@@ -248,19 +195,40 @@ export default function RefundCalculatorRoute() {
       </CoreSplit>
 
       {/* Closing CTA (750:11440) */}
-      <CoreCta
-        id="claim-your-german-pension-refund-today"
-        title={CALC_CLOSE.h2}
-        cta={
-          <Pill href={CALC_CLOSE.cta.href} size="lg">
-            {CALC_CLOSE.cta.label}
-          </Pill>
-        }
-      >
-        <p className="mk-p">
-          <Inline x={CALC_CLOSE.text.x} sp={CALC_CLOSE.text.sp} />
-        </p>
-      </CoreCta>
+      <div data-placement="refund-calculator-closing">
+        <CoreCta
+          id="claim-your-german-pension-refund-today"
+          title={CALC_CLOSE.h2}
+          cta={
+            <Link
+              href={CALC_CLOSE.cta.href}
+              className="mk-pill mk-pill-primary mk-pill-lg"
+              data-claim-start="button"
+            >
+              {CALC_CLOSE.cta.label}
+            </Link>
+          }
+        >
+          <p className="mk-p">{CALC_CLOSE.apply}</p>
+          <p className="mk-p">
+            {fee.before}
+            <SmartLink href={fee.link.href} className="mk-link">
+              <strong>{resolveTokens(fee.link.label)}</strong>
+            </SmartLink>
+            {fee.between}
+            <strong>{resolveTokens(fee.cap)}</strong>
+            {fee.after}
+          </p>
+          <p className="mk-p">
+            <strong>{CALC_CLOSE.promise}</strong>
+          </p>
+          <p className="mk-p">
+            <SmartLink href={CALC_CLOSE.times.href} className="mk-link">
+              {CALC_CLOSE.times.label}
+            </SmartLink>
+          </p>
+        </CoreCta>
+      </div>
     </article>
   );
 }

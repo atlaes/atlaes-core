@@ -159,6 +159,7 @@ export const BLOCK_REASON_LABELS: Record<string, string> = {
   'local-insurance': 'Local pension insurance',
   'sixty-months': '60+ German contribution months',
   'service-excluded': 'Country we do not serve',
+  'no-refundable-months': 'East Germany up to June 1990 only',
 };
 
 export const RESULT_LABELS: Record<string, string> = {

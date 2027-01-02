@@ -1,15 +1,12 @@
 /**
- * /refund-calculator copy — verbatim from the Refund Calculator Page
- * Content Handoff (26 Aug 2026): H1 + intro, the privacy sentence under the
- * widget, How to Use, The Rules Behind the Verdict, What Refunds Actually
- * Look Like (M-04 / M-17), the Appendix B FAQ (rendered visibly so the
- * FAQPage node mirrors page content), closing CTA (TM-01 / M-12).
- * Country links use the registry slugs (South Korea is `/southkorea`; the
- * ex-Yugoslav entries resolve through `countryHref`).
- * Schema: WebPage + BreadcrumbList + WebApplication + Service + FAQPage.
+ * /refund-calculator copy: GPR-Calculator-Karl handover, 30 December 2026.
+ * The texts are the client's; the amounts of the salary table and of the two
+ * worked examples are fixed examples, checked against the calculator in
+ * `lib/calculator-page.test.ts`. Statistics come from the
+ * token store. Parts the handover does not mention (country list, "Where You
+ * Live", the 60-month rules) are kept from the August 2026 handoff.
  */
-import type { Block, FaqItem, RichText, Span } from '@/content/types';
-import { FUNNEL_ENTRY } from '@/content/registries/links';
+import type { Block, FaqItem, Span } from '@/content/types';
 import {
   COUNTRY_DIRECTORY,
   countryHref,
@@ -19,58 +16,186 @@ import {
 export const PATH = '/refund-calculator';
 
 const PROCESSING_TIME = '/german-pension-refund-processing-time';
+const WAITING_PERIOD = '/post/german-pension-refund-waiting-period';
 const GUIDE = '/post/how-to-get-a-german-pension-refund';
 
 export const CALC_META = {
-  title: 'German Pension Refund Calculator & Eligibility Check (2026)',
+  title: 'German Pension Refund Calculator & Eligibility Check',
   description:
-    'Free calculator with exact yearly rates and ceilings since 1975, plus an instant eligibility check. Estimate your German pension refund in 60 seconds.',
+    'Check if you may qualify for a German pension refund. Estimate your refund before fees using your contribution dates and gross salary. Free, no sign-up.',
 };
 
 export const CALC_HERO = {
   h1: 'German Pension Refund Calculator',
-  intro:
-    'Two answers in about a minute: whether the standard rules appear to fit your case, and roughly how much of your German pension contributions could come back. The calculator applies the exact statutory rates and ceilings for every year since 1975 — no flat percentages — and the result is a preliminary indication, free, with no sign-up.',
-  /** DP-01 two-part privacy sentence, directly under the widget. */
+  intro: [
+    'Check whether you may qualify for a German pension refund and estimate how much you could get back. Our free calculator uses the pension contribution rates and earnings ceilings for the actual years you worked in Germany, including historical differences between East and West Germany.',
+    'Have your employment dates and average gross monthly salary ready. No sign-up or email address required.',
+  ],
+  /**
+   * Once, under the calculator. True because the rules and the estimate run
+   * in the browser and the calculator sends no answers before a submit
+   * (`hooks/useEligibilityCheck.tsx`); keep it that way or remove this.
+   */
   privacy:
-    "The calculation itself runs in your browser — your inputs aren't sent to us just because you calculate. If you submit the form to start your refund, we receive and store the contact and calculation details needed to handle and follow up your request.",
-  /** Shown only when the calculator is opened on its own route. */
-  fallbackCta: { label: 'Open the calculator', href: '/calculator' },
+    'The calculation runs in your browser. Your inputs aren’t sent to us just because you calculate. If you submit a request, we receive and store the contact and calculation details we need to handle it.',
 };
 
+/** [bold lead, rest] of the three numbered steps. */
 export const CALC_HOW_TO = {
   h2: 'How to Use the Calculator',
-  blocks: [
+  steps: [
+    [
+      'Check your eligibility.',
+      'Choose your citizenship and where you live now. Enter the last month you paid compulsory pension contributions in Germany. Add a second citizenship if you have one and answer any follow-up questions.',
+    ],
+    [
+      'Estimate your refund.',
+      'Enter the first month you contributed. Check the number of contribution months and subtract any full months when you paid no contributions. Select East or West Germany and enter your average gross monthly salary (Brutto) in the currency shown.',
+    ],
+    [
+      'Read your result.',
+      'For a regular employee, the estimate shows your share of German pension contributions before any service fee. Your employer’s share is excluded. Deutsche Rentenversicherung (DRV) decides whether you qualify and calculates the actual refund from your official insurance record (Versicherungsverlauf).',
+    ],
+  ] as Array<[string, string]>,
+};
+
+const b = (x: string): Span => ({ k: 'b', x });
+
+/** "How do I calculate my German pension refund?" (after section 02). */
+export const CALC_FORMULA = {
+  id: 'how-do-i-calculate-my-german-pension-refund',
+  h2: 'How do I calculate my German pension refund?',
+  intro: [
     {
-      t: 'ol',
-      items: [
-        {
-          x: "Check your eligibility first. Select your citizenship, the country you live in now, and the first and last month you worked in Germany. If you live in Türkiye or a former Yugoslav country, we'll also ask whether you currently pay into the local state pension — this affects your eligibility.",
-          sp: [{ k: 'b', x: 'Check your eligibility first.' }],
-        },
-        {
-          x: 'Estimate your refund. Enter your period of work, your average gross monthly salary (Brutto) and whether you worked in West or East Germany. The calculator applies the exact statutory employee contribution rate and monthly contribution ceiling (Beitragsbemessungsgrenze) for every year from 1975 to today — not a flat percentage — so older working periods are calculated correctly, including Deutsche Mark years.',
-          sp: [{ k: 'b', x: 'Estimate your refund.' }],
-        },
-        {
-          x: 'Read your result. The amount shown is your own (employee) contributions — the part that gets refunded. Employer contributions are not refundable. The eligibility verdict is a preliminary indication of whether the standard rules appear to fit your case — not an individual legal decision — and your exact refund is determined by your official insurance record (Versicherungsverlauf): we obtain and review the relevant account information during the managed process where required.',
-          sp: [{ k: 'b', x: 'Read your result.' }],
-        },
+      t: 'p',
+      x: 'If you worked in Germany as a regular employee, your potential refund generally corresponds to the pension contributions deducted from your gross salary. Your employer’s contributions are excluded.',
+    },
+    {
+      t: 'p',
+      x: 'Since 2018, the standard employee contribution rate has been 9.3% of your gross salary, up to a certain monthly limit.',
+      sp: [b('9.3% of your gross salary')],
+    },
+  ] as Block[],
+  /** One paragraph with an external link (new tab, no referrer). */
+  ceiling: {
+    before:
+      'Germany sets a maximum amount of your salary on which pension contributions are calculated. This is called the ',
+    term: 'pension contribution ceiling',
+    link: {
+      label: 'Beitragsbemessungsgrenze',
+      href: 'https://rvrecht.deutsche-rentenversicherung.de/SharedDocs/rvRecht/07_AktuelleWerte/A-C/awert_bybmgz.html',
+    },
+    after:
+      'If you earn more than this amount, you pay no additional pension contributions on the income above it.',
+  },
+  formula: [
+    {
+      t: 'p',
+      x: 'The ceiling is adjusted regularly. Until the end of 2024, it also differed between East and West Germany.',
+    },
+    {
+      t: 'p',
+      x: 'If your pay stayed below the ceiling each month and you paid the standard employee rate from 2018 onwards, you can use this simple formula.',
+    },
+    {
+      t: 'p',
+      x: 'Average gross monthly salary × 9.3% × months of contributions = estimated refund',
+      sp: [
+        b(
+          'Average gross monthly salary × 9.3% × months of contributions = estimated refund'
+        ),
       ],
     },
     {
       t: 'p',
-      x: 'Want every rule behind these results? Read the complete 2026 guide to the German pension refund.',
-      sp: [
-        { k: 'b', x: 'Want every rule behind these results?' },
-        {
-          k: 'a',
-          x: 'complete 2026 guide to the German pension refund',
-          href: GUIDE,
-        },
-      ],
+      x: 'For example, if you earned €4,000 gross per month and contributed for two years, your estimated refund would be €4,000 × 9.3% × 24 months = €8,928.',
+      sp: [b('€4,000 × 9.3% × 24 months = €8,928')],
     },
   ] as Block[],
+  salary: {
+    id: 'german-pension-refund-examples-by-salary',
+    h3: 'German pension refund examples by salary',
+    intro:
+      'The following examples assume regular employment throughout 2022 and 2023 at the standard employee contribution rate of 9.3%. All refund amounts are shown before any service fee.',
+    /** [heading, short heading on phones] */
+    head: [
+      ['Gross monthly salary', 'Gross pay per month'],
+      ['Monthly employee contribution', 'Your share per month'],
+      ['Refund after 24 months', '24-month estimate'],
+    ] as Array<[string, string]>,
+    rows: [
+      ['€3,000', '€279', '€6,696'],
+      ['€4,000', '€372', '€8,928'],
+      ['€5,000', '€465', '€11,160'],
+      ['€6,000', '€558', '€13,392'],
+    ] as Array<[string, string, string]>,
+  },
+  year: {
+    id: 'why-does-the-year-i-worked-in-germany-matter',
+    h3: 'Why does the year I worked in Germany matter?',
+    blocks: [
+      {
+        t: 'p',
+        x: 'Imagine you earned €8,000 gross per month in Munich throughout 2023 and 2024. Your salary stayed the same, but the pension contribution ceiling increased.',
+      },
+      {
+        t: 'ul',
+        items: [
+          {
+            x: '2023 — You paid 9.3% on the first €7,300 of your monthly salary, resulting in a monthly contribution of €678.90.',
+            sp: [b('2023')],
+          },
+          {
+            x: '2024 — The ceiling increased to €7,550, raising your monthly contribution to €702.15.',
+            sp: [b('2024')],
+          },
+        ],
+      },
+      {
+        t: 'p',
+        x: 'Over those 24 months, your total employee contributions amounted to €16,572.60. The calculator rounds this to €16,573.',
+        sp: [b('€16,572.60'), b('€16,573')],
+      },
+      {
+        t: 'p',
+        x: 'Simply multiplying your full salary by 9.3% would have given you an estimate of €17,856 — more than €1,280 too high.',
+      },
+      {
+        t: 'p',
+        x: 'Our German pension refund calculator automatically applies the contribution rates and ceilings for each year you worked in Germany, including historical East and West German differences and employment periods dating back to 1975.',
+      },
+    ] as Block[],
+  },
+  check: {
+    id: 'can-i-check-my-pension-contributions-myself',
+    h3: 'Can I check my pension contributions myself?',
+    blocks: [
+      {
+        t: 'p',
+        x: 'Yes. If you have your German annual wage tax certificates (Lohnsteuerbescheinigungen), look for box 23a. It shows your employee contributions to the German statutory pension insurance system. Box 22a shows your employer’s contributions.',
+        sp: [b('box 23a')],
+      },
+      {
+        t: 'p',
+        x: 'Add up the amounts in box 23a for each year you worked in Germany to get an indication of your potential refund.',
+      },
+      {
+        t: 'p',
+        x: 'Deutsche Rentenversicherung (DRV) determines your actual refund based on your official pension insurance record (Versicherungsverlauf).',
+      },
+      {
+        t: 'p',
+        x: 'Read the complete German pension refund guide',
+        sp: [
+          {
+            k: 'a',
+            x: 'Read the complete German pension refund guide',
+            href: GUIDE,
+          },
+        ],
+      },
+    ] as Block[],
+  },
 };
 
 /** Contracting states in handoff order: [link text, registry slug]. */
@@ -110,7 +235,7 @@ export interface CalcRuleSection {
 }
 
 export const CALC_RULES = {
-  h2: 'The Rules Behind the Verdict',
+  h2: 'Who can claim a German pension refund?',
   sections: [
     {
       id: 'nationality',
@@ -118,7 +243,11 @@ export const CALC_RULES = {
       blocks: [
         {
           t: 'p',
-          x: 'Your citizenship and where you live can affect whether you qualify. These guides explain the rules for each country.',
+          x: 'Your eligibility for a German pension refund depends on your citizenship, where you live, how long you contributed to the German pension system and when your compulsory pension insurance ended.',
+        },
+        {
+          t: 'p',
+          x: 'Select your country of citizenship below to check the rules that apply to you.',
         },
         {
           t: 'p',
@@ -127,11 +256,11 @@ export const CALC_RULES = {
         },
         {
           t: 'p',
-          x: 'View all country guides (A–Z)',
+          x: 'All country guides (A–Z)',
           sp: [
             {
               k: 'a',
-              x: 'View all country guides (A–Z)',
+              x: 'All country guides (A–Z)',
               href: COUNTRY_DIRECTORY.path,
             },
           ],
@@ -154,7 +283,7 @@ export const CALC_RULES = {
     },
     {
       id: 'duration-of-work',
-      h3: 'Duration of Work in Germany',
+      h3: 'How many months did you contribute in Germany?',
       blocks: [
         {
           t: 'p',
@@ -164,15 +293,48 @@ export const CALC_RULES = {
           t: 'p',
           x: 'Japanese citizens face the 5-year limit only while living in Japan — outside Japan, no limit applies. Israeli citizens can claim at any contribution count while living outside Israel. Citizens of Bosnia and Herzegovina, Kosovo, Montenegro and Serbia have no contribution limit once outside the four states — and neither do citizens of Türkiye, Chile, Morocco or Tunisia, anywhere outside the EU, the UK and India.',
         },
+        {
+          t: 'p',
+          x: 'The number of contribution months can differ from the length of your employment. Even one day of insured employment can make a calendar month count in full. Certain additional periods, including recognised child-raising periods, can also count towards the 60-month limit.',
+        },
+        {
+          t: 'p',
+          x: 'Your official German pension insurance record (Versicherungsverlauf) shows which periods have been recorded.',
+        },
       ],
     },
     {
       id: 'waiting-period',
-      h3: 'Time Since Your Last Pension Contribution',
+      h3: 'When can I apply for a German pension refund?',
       blocks: [
         {
           t: 'p',
-          x: "You can apply for a refund 24 full calendar months after your last mandatory pension contribution in Germany, the EU, the UK, Türkiye or an ex-Yugoslav country. The clock runs from the last month of employment, receipt of unemployment benefits, or parental leave — the date of deregistration is not relevant — and new mandatory insurance in a listed country restarts the count from its end. Eligibility is checked at the date of your application: once validly filed, a claim isn't undone by a later return to Europe.",
+          x: 'For a standard refund before retirement age, you must wait 24 full calendar months after your last month of compulsory pension insurance that counts towards the waiting period.',
+          sp: [b('24 full calendar months')],
+        },
+        {
+          t: 'p',
+          x: 'This can include compulsory pension insurance in Germany, another EU country, the UK, Türkiye, Bosnia and Herzegovina, Kosovo, Montenegro, North Macedonia or Serbia.',
+        },
+        {
+          t: 'p',
+          x: 'Your deregistration date doesn’t start the clock. A new period of relevant compulsory pension insurance can restart the waiting period.',
+        },
+        {
+          t: 'p',
+          x: 'For example, if December 2024 was your last month of relevant compulsory pension insurance and nothing restarted the waiting period, you can apply from 1 January 2027, provided you meet the other eligibility requirements.',
+          sp: [b('1 January 2027')],
+        },
+        {
+          t: 'p',
+          x: 'Check my earliest filing date',
+          sp: [
+            {
+              k: 'a',
+              x: 'Check my earliest filing date',
+              href: WAITING_PERIOD,
+            },
+          ],
         },
       ],
     },
@@ -180,66 +342,74 @@ export const CALC_RULES = {
 };
 
 export const CALC_REFUNDS = {
-  h2: 'What Refunds Actually Look Like',
+  h2: 'What is the average German pension refund?',
   blocks: [
     {
       t: 'p',
-      x: 'Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and those 2026 payouts ranged from {{M-17.low2026}} to {{M-17.max2026Rounded}}. Where your estimate lands depends on your salary, your years, and the ceilings of the time — which is exactly what the calculator above works out.',
+      x: 'In {{M-04.reviewMonth}}, we reviewed the refunds paid into our German partner law firm’s escrow account for our clients that year.',
+    },
+    {
+      t: 'p',
+      x: 'The average gross pension refund was {{M-04.meanShort}}, with a median of {{M-04.medianShort}}.',
+      sp: [b('{{M-04.meanShort}}'), b('{{M-04.medianShort}}')],
+    },
+    {
+      t: 'p',
+      x: 'Across all nationalities, our records include completed refunds ranging from {{M-17.rangeHome}}.',
+    },
+    {
+      t: 'p',
+      x: 'Your own refund may be higher or lower. It depends on your gross earnings, the number of months you contributed and the contribution rates and earnings ceilings that applied during your employment in Germany.',
     },
   ] as Block[],
 };
 
 export const CALC_FAQ_H2 = 'Frequently asked questions';
 
-/** Appendix B FAQ, rendered visibly and mirrored in the FAQPage node. */
+/** Visible only: this page puts out no FAQPage (markup addendum, 30 Dec). */
 export const CALC_FAQ: FaqItem[] = [
   {
-    q: 'How can I manually calculate my German pension refund?',
-    a: 'The most reliable way is to use your monthly payslips: add up the pension contributions shown on your December payslips for each year, plus the last month you worked in Germany. Alternatively, use your annual wage tax statements (Lohnsteuerbescheinigung) — section 23.a shows your employee contribution share — or multiply the Entgelt amounts in your insurance record (Versicherungsverlauf) by the contribution rate of each year (9.3% since 2018).',
-  },
-  {
     q: 'Does the calculator guarantee a refund?',
-    a: 'No. The calculator estimates how much you have contributed over the years and gives a preliminary eligibility indication — not an individual legal decision or guarantee. Your actual refund is determined by your official insurance record and the applicable legal requirements.',
+    a: 'No. The calculator gives you an estimate based on your answers. Deutsche Rentenversicherung checks your insurance record and decides whether you qualify and how much can be refunded.',
   },
   {
-    q: 'Am I eligible for a German pension refund?',
-    a: 'Eligibility depends on your nationality, your current country of residence, how long you contributed in Germany, and the time since your last contribution. In general: German, EU, EEA, Swiss and UK citizens cannot claim before retirement age, and no one can claim while living in the EU or the UK; living in India blocks every nationality except Indian citizens. Citizens of the USA, India, Australia, Canada, Brazil, Albania, Moldova, North Macedonia, the Philippines, South Korea and Uruguay can only claim with fewer than 60 monthly contributions. Japanese citizens face the 60-month limit only while living in Japan; Israeli citizens must live outside Israel; citizens of Bosnia and Herzegovina, Kosovo, Montenegro and Serbia must live outside those four states. For most other nationalities, including Türkiye, Chile, Morocco and Tunisia, no contribution limit applies.',
-  },
-  {
-    q: 'When can I apply for a German pension refund?',
-    a: '24 full calendar months after your last mandatory pension contribution in Germany, the EU, the UK, Türkiye or an ex-Yugoslav country — counted from your last month of employment, unemployment benefits, or parental leave, not from the date of deregistration. New mandatory insurance in a listed country restarts the count; eligibility is checked at the date of your application.',
-  },
-  {
-    q: 'Is my calculator data stored?',
-    a: 'The calculation itself runs in your browser — inputs are not sent to us just because you calculate. If you submit the form to start your refund, we receive and store the contact and calculation details needed to handle and follow up your request.',
+    q: 'Can I use the calculator without my payslips?',
+    a: 'Yes. You can use your approximate gross monthly salary and the dates you paid German pension contributions. If you find your annual wage tax certificates later, you can compare the estimate with your contributions in box 23a.',
   },
 ];
 
 export const CALC_CLOSE = {
-  h2: 'Claim Your German Pension Refund Today',
-  text: {
-    x: "The calculator's estimate is step zero; the managed claim is the rest, and it's built to be easy, fast and secure: {{TM-01.share}} of our {{TM-01.population}} reached the client escrow account {{TM-01.window}} — {{M-12.count}} of {{M-12.total}} ({{M-12.pct}}) within {{M-12.days}} days of complete submission — see the full data and methodology. Individual processing times vary. You pay only on success: 9.75% of the refunded amount, capped at €2,500 including VAT, with nothing upfront — no refund, no fee. Starting your claim takes less than one minute.",
-    sp: [
-      {
-        k: 'a',
-        x: 'see the full data and methodology',
-        href: PROCESSING_TIME,
-      },
-      { k: 'a', x: '9.75% of the refunded amount', href: '/pricing' },
-    ],
-  } as RichText,
-  cta: { label: 'Make Your Claim Today', href: FUNNEL_ENTRY },
+  h2: 'Ready to claim your German pension refund?',
+  apply:
+    'You can apply directly to Deutsche Rentenversicherung for free. If you’d like us to manage your claim, we prepare your documents, our German partner law firm reviews and submits your application, and we handle correspondence with the pension office.',
+  fee: {
+    before: 'Our service fee is ',
+    link: {
+      label: '{{FEE-01.rate}} of the refund you receive',
+      href: '/pricing',
+    },
+    between: ', capped at ',
+    cap: '{{FEE-01.cap}} including VAT',
+    after: '. There’s no minimum fee and nothing to pay upfront.',
+  },
+  promise: 'No refund, no service fee.',
+  times: {
+    label: 'See our processing times and methodology',
+    href: PROCESSING_TIME,
+  },
+  /** The header's claim entry. */
+  cta: { label: 'Start My Claim', href: '/get-your-refund' },
 };
 
-/** Appendix B (v3). */
+/** Structured-data texts (`lib/jsonld-calculator.ts`). */
 export const CALC_SCHEMA = {
   webPageName: 'German Pension Refund Calculator',
   webPageDescription:
-    'Check your eligibility for a German pension refund and calculate your refund amount based on nationality, residence, and work history. Free, no sign-up required.',
+    'Check whether you may qualify for a German pension refund and estimate your employee contributions before fees. Free to use, with no sign-up required.',
   appName: 'German Pension Refund Calculator',
   appDescription:
-    'Free online tool that checks eligibility for a German pension contribution refund (citizenship, country of residence, work period, and local pension contributions where relevant) and estimates the refund amount. Unlike flat-percentage calculators, it applies the exact statutory employee contribution rate and monthly contribution ceiling (Beitragsbemessungsgrenze) for every year from 1975 to today, including Deutsche Mark periods and East/West differences. The result is a preliminary indication, not an individual legal decision.',
+    'A free preliminary eligibility check and estimate of German statutory pension contributions for employees claiming their own contributions before retirement age. The estimate uses the contribution months, average gross monthly pay and region entered, with historical rates and earnings ceilings. Deutsche Rentenversicherung determines eligibility and the final amount.',
   serviceName: 'German Pension Refund Service',
   serviceDescription:
-    "Managed handling of German pension refund claims for former residents of Germany: eligibility review, application preparation, correspondence with Deutsche Rentenversicherung within the agreed scope, and payout via the partner law firm's escrow account. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT.",
+    'Germany Pension Refund helps clients prepare their refund claim. Its German partner law firm reviews and submits the application. The service fee is {{FEE-01.rate}} of the refund, capped at {{FEE-01.cap}} including VAT. No upfront payment and no minimum fee. No refund, no service fee.',
 };

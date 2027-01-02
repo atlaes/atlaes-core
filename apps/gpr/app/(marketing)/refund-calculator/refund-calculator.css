@@ -30,53 +30,77 @@
 
 /* ---- /refund-calculator page (Figma 257:403) ---- */
 
-/* hero: navy steps card (1001:5158) */
-.mk-calc-answers {
-  list-style: none;
-  margin: 0;
+/* hero: the form is the right-hand column. The country list hangs over the
+   form's edge and the e-mail dialog is fixed to the window, so this hero
+   neither clips nor opens its own stacking context; the decorative glyph
+   needs both and is left out here. */
+.mk-refund-calculator .mk-core-hero {
+  overflow: visible;
+  isolation: auto;
 }
-.mk-calc-answers li {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 22px 20px;
-  border-radius: 18px;
+.mk-refund-calculator .mk-core-deco-hero {
+  display: none;
 }
-.mk-calc-answers li:nth-child(even) {
-  background: rgba(255, 255, 255, 0.08);
+/* half a page wide: the three steps wrap, the button row may too */
+.mk-calc-embed-narrow .eligibility-progress {
+  padding: 1rem 1.5rem;
 }
-.mk-calc-answer-n {
-  flex: 0 0 36px;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: #fff;
-  color: var(--mk-navy);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  font-weight: 800;
+.mk-calc-embed-narrow .eligibility-progress-container {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 0.5rem 1.25rem;
 }
-.mk-calc-answer-t {
-  font-size: 20px;
-  font-weight: 800;
-  line-height: 1.15;
-  color: #fff;
+.mk-calc-embed-narrow .eligibility-progress-line {
+  display: none;
 }
-.mk-calc-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.mk-calc-embed-narrow .eligibility-card-content,
+.mk-calc-embed-narrow .eligibility-card-footer {
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
 }
-.mk-calc-stats-note {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--mk-muted);
+.mk-calc-embed-narrow .eligibility-card-footer {
+  flex-wrap: wrap;
+  gap: 0.75rem;
 }
-.mk-calc-stats-note a {
-  color: var(--mk-navy);
+
+/* salary examples: three columns on every width, no sideways scrolling */
+.mk-calc-formula {
+  max-width: 960px;
+}
+.mk-calc-formula > :last-child > :last-child {
+  margin-bottom: 0;
+}
+.mk-table.mk-calc-table {
+  min-width: 0;
+}
+.mk-table.mk-calc-table th,
+.mk-table.mk-calc-table td {
+  text-align: right;
+}
+.mk-table.mk-calc-table tbody th {
+  width: auto;
+}
+.mk-table.mk-calc-table td strong {
+  color: var(--mk-ink);
+}
+.mk-calc-th-short {
+  display: none;
+}
+@media (max-width: 767px) {
+  .mk-table.mk-calc-table th,
+  .mk-table.mk-calc-table td {
+    padding: 12px 10px;
+  }
+  .mk-table.mk-calc-table thead th {
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .mk-calc-th-long {
+    display: none;
+  }
+  .mk-calc-th-short {
+    display: inline;
+  }
 }
 
 /* widget band */
@@ -128,14 +152,6 @@
 }
 .mk-calc-steps .mk-p {
   margin: 0;
-}
-.mk-calc-how-foot {
-  padding-top: 24px;
-  border-top: 1px solid var(--mk-stroke);
-}
-.mk-calc-how-foot .mk-p {
-  margin: 0;
-  color: var(--mk-ink);
 }
 @media (min-width: 900px) {
   .mk-calc-steps {
@@ -220,4 +236,10 @@
   font-size: 18px;
   line-height: 1.55;
   color: var(--mk-ink);
+}
+
+/* inline links are underlined on this page (handover 30 Dec 2026) */
+.mk-refund-calculator a.mk-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

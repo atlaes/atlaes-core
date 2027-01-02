@@ -42,6 +42,7 @@ import {
   type IntroductionView,
 } from './refund-introductions';
 import { milestonesView, type MilestoneView } from './refund-milestones';
+import { linkLeadSources } from './lead-sources';
 
 /**
  * Referral partners: storage side of services/partner-attribution.ts
@@ -374,6 +375,7 @@ export async function inheritPartnerFromLeads(
         )
       );
     await linkSignupsToAccount(db, userId, email);
+    await linkLeadSources(userId, [email]);
   } catch (error) {
     logger.warn('Could not tag the account with its partner', {
       error: error instanceof Error ? error.message : String(error),

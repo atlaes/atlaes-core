@@ -1,0 +1,901 @@
+{
+  "heading": "German Pension Refund FAQ",
+  "description": "Can you claim a German pension refund? Check the 24-month wait, the 60-month rule, documents, fees and how to apply from abroad.",
+  "sections": [
+    {
+      "id": "eligibility",
+      "heading": "Eligibility",
+      "items": [
+        {
+          "id": "eligibility-rules",
+          "question": "Who is eligible for a German pension refund?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "For a refund of your own contributions before Germany’s standard retirement age, you generally need to meet three conditions."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Citizenship.",
+                  "bold": true
+                },
+                {
+                  "text": " You aren’t a citizen of Germany, another EU or EEA country, Switzerland or the UK. Every citizenship counts."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Residence.",
+                  "bold": true
+                },
+                {
+                  "text": " You live outside the EU and the UK. If you live in India, only Indian citizens generally qualify. Israeli citizens living in Israel and citizens of "
+                },
+                {
+                  "text": "Bosnia and Herzegovina, Kosovo, Montenegro or Serbia",
+                  "href": "/former-yugoslavia"
+                },
+                {
+                  "text": " living in any of those four countries generally cannot claim under this rule."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Insurance.",
+                  "bold": true
+                },
+                {
+                  "text": " At least 24 full calendar months have passed since your last period of relevant compulsory pension insurance, and you have no right to pay voluntary German contributions. Having that right can rule out a refund even if you’ve never used it."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "For some nationalities, the number of German contribution months also matters. "
+                },
+                {
+                  "text": "Check the rules for your country",
+                  "href": "/post/how-to-get-a-german-pension-refund#71ql429222"
+                },
+                {
+                  "text": " or read the next answer."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sixty-month-limit",
+          "question": "Who needs fewer than 60 German contribution months?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "For the standard refund before retirement age, citizens of "
+                },
+                {
+                  "text": "the USA",
+                  "href": "/usa"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "India",
+                  "href": "/india"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "Canada",
+                  "href": "/canada"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "Australia",
+                  "href": "/australia"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "Brazil",
+                  "href": "/brazil"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "South Korea",
+                  "href": "/southkorea"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "the Philippines",
+                  "href": "/thephilippines"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "Albania",
+                  "href": "/albania"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "Moldova",
+                  "href": "/moldova"
+                },
+                {
+                  "text": ", "
+                },
+                {
+                  "text": "North Macedonia",
+                  "href": "/north-macedonia"
+                },
+                {
+                  "text": " and "
+                },
+                {
+                  "text": "Uruguay",
+                  "href": "/uruguay"
+                },
+                {
+                  "text": " generally need "
+                },
+                {
+                  "text": "fewer than 60 German contribution months",
+                  "bold": true
+                },
+                {
+                  "text": ". The same limit applies to Japanese citizens while living in "
+                },
+                {
+                  "text": "Japan",
+                  "href": "/japan"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If this rule applies to you, you may qualify with 59 months. At 60 months, you generally gain the right to pay voluntary German contributions, which rules out this refund."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If you previously paid voluntary German contributions, are a recognised refugee or are stateless, "
+                },
+                {
+                  "text": "ask for an individual check",
+                  "href": "/contact-us"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "count-months",
+          "question": "How do I count my German contribution months?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "A single day of insured work can make the whole calendar month count. Working from 31 January to 1 February, for example, can count as "
+                },
+                {
+                  "text": "two contribution months",
+                  "bold": true
+                },
+                {
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Check your German pension insurance record ("
+                },
+                {
+                  "text": "Versicherungsverlauf",
+                  "italic": true
+                },
+                {
+                  "text": "). Recognised child-raising periods and some periods of unemployment with compulsory contributions can count too. Count overlapping months only once."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "after-sixty-months",
+          "question": "Can I get a refund after 60 months or more?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Possibly.",
+                  "bold": true
+                },
+                {
+                  "text": " If the 60-month limit above doesn’t apply to you, five years of German contributions alone won’t rule out a refund. You still need to meet the other conditions."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "For a German old-age pension, the usual five-year qualifying period is a separate test. Qualifying periods in other countries may count under an agreement. Before choosing a refund, check what pension rights you would give up."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "dual-citizenship",
+          "question": "Can dual citizens or EEA residents claim a refund?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "If you hold more than one citizenship, all of them count. German, EU, other EEA, Swiss or UK citizenship generally rules out a standard refund before retirement age, even if you never use that passport."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Living in the EU or the UK also generally rules it out. Residence in Iceland, Liechtenstein, Norway or Switzerland alone doesn’t necessarily prevent a refund. Check your citizenship and insurance history too."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "brexit",
+          "question": "Can UK citizens or residents get a German refund after Brexit?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Generally no, for a standard claim before retirement age. This applies to UK citizens wherever they live and to people living in the UK. At German standard retirement age, a separate refund route may be available if you haven’t met the pension qualifying period. See "
+                },
+                {
+                  "text": "Brexit and your German pension",
+                  "href": "/post/brexit"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "process-timing",
+      "heading": "Process & Timing",
+      "items": [
+        {
+          "id": "processing-time",
+          "question": "How long does the refund process take?",
+          "paragraphs": [
+            {
+              "slot": "timing",
+              "runs": [
+                {
+                  "text": "In our "
+                },
+                {
+                  "text": "November 2026 review of 300 completed refunds",
+                  "href": "/german-pension-refund-processing-time"
+                },
+                {
+                  "text": ", the median time from complete submission to receipt in our partner law firm’s escrow account was "
+                },
+                {
+                  "text": "35 days",
+                  "bold": true
+                },
+                {
+                  "text": ". Of those 300 refunds, "
+                },
+                {
+                  "text": "234 (78%)",
+                  "bold": true
+                },
+                {
+                  "text": " reached escrow within 90 days."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "The 24-month waiting period comes before submission. The transfer to your bank comes after escrow. Individual processing times vary."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "apply-yourself",
+          "question": "Can I apply for a German pension refund myself for free?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Yes. Deutsche Rentenversicherung (DRV), Germany’s statutory pension insurer, charges no application fee. If you live abroad, you’ll usually need "
+                },
+                {
+                  "text": "form V0901",
+                  "href": "https://www.deutsche-rentenversicherung.de/SharedDocs/Formulare/DE/_pdf/V0901_englisch.html"
+                },
+                {
+                  "text": ". You may still have costs for certification, postage or bank transfers."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "See "
+                },
+                {
+                  "text": "which forms you need",
+                  "href": "/download"
+                },
+                {
+                  "text": " and follow the "
+                },
+                {
+                  "text": "step-by-step application guide",
+                  "href": "/post/how-to-get-a-german-pension-refund#i26kv8953"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "documents",
+          "question": "What documents do I need to apply?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "To get started with us, have your valid passport, German pension insurance number ("
+                },
+                {
+                  "text": "Versicherungsnummer",
+                  "italic": true
+                },
+                {
+                  "text": ") and, if available, your deregistration certificate ("
+                },
+                {
+                  "text": "Abmeldebestätigung",
+                  "italic": true
+                },
+                {
+                  "text": ") handy. A German payslip can help if your number is missing."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If you can’t find your number, we can help look for it. If it can’t be recovered, your application can still be filed using details such as your full name, date of birth and last registered address in Germany. This can take longer."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "start-early",
+          "question": "Can I apply before my 24-month waiting period is over?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "You can start your claim with us today.",
+                  "bold": true,
+                  "href": "/get-your-refund"
+                },
+                {
+                  "text": " We can collect your documents and prepare your application while you wait. Once the waiting period has ended and you meet the other conditions, our German partner law firm can submit it to DRV."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If you file with DRV too early, you may have to apply again."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "waiting-period",
+          "question": "When does the 24-month waiting period start?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Count 24 full calendar months from the month after your last relevant compulsory pension insurance ended. Your deregistration date doesn’t start the clock."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If your last insured month was "
+                },
+                {
+                  "text": "December 2024",
+                  "bold": true
+                },
+                {
+                  "text": ", the 24 months run from January 2025 through December 2026. You can file from "
+                },
+                {
+                  "text": "1 January 2027",
+                  "bold": true
+                },
+                {
+                  "text": " if nothing restarts the wait and you meet the other conditions."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "New compulsory pension insurance in Germany or qualifying coverage in another EU country, the UK, Türkiye, Bosnia and Herzegovina, Kosovo, Montenegro, North Macedonia or Serbia can restart the wait. "
+                },
+                {
+                  "text": "Check which insurance periods count",
+                  "href": "/post/german-pension-refund-waiting-period"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "longer-wait",
+          "question": "My claim is taking longer than most — is something wrong?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "A longer wait alone doesn’t mean there’s a problem. Ask which office has your file and whether it needs any documents. If you have a case manager, forward any letters as soon as you receive them."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If we’re managing your claim, we update you at least every four weeks after submission, even when there’s no news. We follow up with the pension office and monitor known response deadlines."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "no-response",
+          "question": "I filed on my own and never heard back. What can I do?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Check your proof of delivery. Write to the pension office with your insurance number, the date you applied and your current address. Ask whether it received your application, which office is handling it and whether anything is missing."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If you’d like help, we can "
+                },
+                {
+                  "text": "take over an existing claim",
+                  "href": "/contact-us"
+                },
+                {
+                  "text": " once the necessary authorisation is in place."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "delayed-decision",
+          "question": "What can I do if DRV hasn’t decided after six months?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Ask DRV in writing what is holding up the decision. If more than six months have passed since you applied and the delay has no sufficient reason, an action for failure to decide ("
+                },
+                {
+                  "text": "Untätigkeitsklage",
+                  "italic": true
+                },
+                {
+                  "text": ") may be possible under "
+                },
+                {
+                  "text": "§ 88 SGG",
+                  "href": "https://www.gesetze-im-internet.de/sgg/__88.html"
+                },
+                {
+                  "text": ". It can require a decision without guaranteeing approval."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Separate rules apply to interest. Under "
+                },
+                {
+                  "text": "§ 44 SGB I",
+                  "href": "https://www.gesetze-im-internet.de/sgb_1/__44.html"
+                },
+                {
+                  "text": ", interest of 4% a year may be due, starting at the earliest after six full calendar months following receipt of your complete application by the responsible authority."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "switch-agent",
+          "question": "I already started my claim with a different agent. Can I switch?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Yes. Your new power of attorney includes a clause revoking any previously submitted power of attorney when you sign. The change takes effect for DRV when it receives the revocation."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Check the cancellation terms of your existing service contract separately. Changing representatives doesn’t cancel that contract. In our experience, competing authorisations can delay a claim."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "pension-number",
+          "question": "Where do I find my German pension number (Versicherungsnummer)?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "On your old payslips, your annual pension information letters, or your social security ID card (Sozialversicherungsausweis). Can't find it anywhere? We can help recover it as part of your claim. Everything about the number: "
+                },
+                {
+                  "text": "our German social security number guide",
+                  "href": "/post/german-social-security-number"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "paperless",
+          "question": "Is the German pension refund process fully digital or paperless?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "You can usually complete most steps online. Your identity and signature still need to be confirmed. Depending on your case, you may be able to do this digitally or need a notary or another authority accepted by the pension office."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If DRV Oldenburg-Bremen handles your claim, we’ll ask you to send the signed originals of your power of attorney and payment declaration. We’ll tell you which documents to send and where. Local certification and postage costs are generally yours to pay."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "money",
+      "heading": "Money",
+      "items": [
+        {
+          "id": "refund-amount",
+          "question": "How much will my refund be?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "For a standard employee, start with the German statutory pension contributions deducted from your pay. Your employer’s share is excluded. DRV determines the final amount from your insurance record."
+                }
+              ]
+            },
+            {
+              "slot": "amounts",
+              "runs": [
+                {
+                  "text": "Our November 2026 review covered refunds paid into escrow for our clients from the start of that year through the review date. The "
+                },
+                {
+                  "text": "average was €11,351",
+                  "bold": true
+                },
+                {
+                  "text": " and the "
+                },
+                {
+                  "text": "median was €9,602",
+                  "bold": true
+                },
+                {
+                  "text": ", before service fees."
+                }
+              ]
+            },
+            {
+              "slot": "historicalRange",
+              "runs": [
+                {
+                  "text": "Across all years, our records include refunds from under €200 to over €77,000. "
+                },
+                {
+                  "text": "Estimate your refund using your own salary and work dates",
+                  "href": "/refund-calculator"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "bank-account",
+          "question": "Do I need a German bank account? Where will my refund be paid?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "No. If you apply directly, DRV can pay an eligible account outside Germany. If we manage your claim, DRV pays your refund into our German partner law firm’s escrow account. After the agreed fee is deducted, the law firm transfers the balance to your nominated account."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "Bank and currency conversion charges may apply. A third-party account requires an account-holder declaration and compliance checks. Bank restrictions and sanctions can limit which accounts and currencies are available."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "fees",
+          "question": "What costs are involved?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Our "
+                },
+                {
+                  "text": "service fee",
+                  "href": "/pricing"
+                },
+                {
+                  "text": " is "
+                },
+                {
+                  "text": "9.75% of your refund, capped at €2,500 including VAT",
+                  "bold": true
+                },
+                {
+                  "text": ". There’s no upfront payment or minimum fee. The fee is deducted after the refund reaches escrow. No refund, no service fee."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "For example, on a €10,000 refund, the fee is €975. That leaves "
+                },
+                {
+                  "text": "€9,025",
+                  "bold": true
+                },
+                {
+                  "text": " before any bank or currency conversion charges."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "The fee covers escrow processing and our partner law firm’s support within the agreed scope. If you need help deregistering your German address, we offer that separately for €50 including VAT. Certification, postage and certified translations may cost extra. Separate representation in an objection, appeal or court case isn’t automatically included."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "tax",
+          "question": "Is the refund taxable?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "The refund is paid out without German tax deduction — German law exempts pension contribution refunds. Your country of residence may treat it differently, and we don't provide tax advice — check with a local adviser if in doubt."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "employer-share",
+          "question": "What happens to the employer's contributions?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Your employer’s share stays in the German pension system. Our calculator estimates your employee share. DRV checks which contributions are refundable and decides the amount."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "special-situations",
+      "heading": "Special Situations",
+      "items": [
+        {
+          "id": "return-to-germany",
+          "question": "Can I return to Germany after claiming a refund?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Yes. If you work in Germany again, you can build up new pension rights. A completed refund ends your previous German pension insurance relationship. You lose the rights from all German pension periods up to that point, including periods for which you received no money. You can’t choose to cash out just some years. See "
+                },
+                {
+                  "text": "§ 210(6) SGB VI",
+                  "href": "https://www.gesetze-im-internet.de/sgb_6/__210.html"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "disability-pension",
+          "question": "Can I claim a German disability pension instead?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Possibly. A German pension for reduced earning capacity ("
+                },
+                {
+                  "text": "Erwerbsminderungsrente",
+                  "italic": true
+                },
+                {
+                  "text": ") depends on your health and insurance history. You generally need five qualifying years and at least three years of compulsory contributions in the five years before your earning capacity fell. "
+                },
+                {
+                  "text": "Exceptions apply",
+                  "href": "https://www.gesetze-im-internet.de/sgb_6/__43.html"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If you may qualify, ask DRV to check before taking a refund. A refusal of a disability pension doesn’t automatically entitle you to a refund."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "survivors",
+          "question": "My spouse died — can I claim their refund or a widow's pension?",
+          "paragraphs": [
+            {
+              "runs": [
+                {
+                  "text": "Ask DRV to check whether you qualify for a "
+                },
+                {
+                  "text": "German widow’s or widower’s pension",
+                  "href": "/post/german-widow-pension"
+                },
+                {
+                  "text": " first. Even if your spouse worked in Germany for less than five years, qualifying insurance periods in other countries can count under EU rules or a social security agreement."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "If no survivor’s pension is payable because the general five-year qualifying period wasn’t met, a surviving spouse or registered partner may be able to claim a refund. Separate rules apply to eligible children."
+                }
+              ]
+            },
+            {
+              "runs": [
+                {
+                  "text": "There’s no 24-month wait for a survivor’s refund.",
+                  "bold": true
+                },
+                {
+                  "text": " The usual four-year limitation period runs from the end of the year of death. Apply promptly, as a change in the law can shorten that period. "
+                },
+                {
+                  "text": "See the rules for surviving family members",
+                  "href": "/post/how-to-get-a-german-pension-refund#ki5ea8658"
+                },
+                {
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

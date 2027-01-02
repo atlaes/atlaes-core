@@ -5,6 +5,7 @@ import {
   isLiveHref,
   toSitePath,
 } from '@/content/registries/links';
+import type { ClaimStart } from '@/content/types';
 
 export interface SmartLinkProps {
   href: string;
@@ -14,6 +15,10 @@ export interface SmartLinkProps {
   darkClassName?: string;
   title?: string;
   'aria-label'?: string;
+  /** `rel` of an external link; "noopener" by default. */
+  rel?: string;
+  /** Marks a link into the claim flow with what starts the claim. */
+  'data-claim-start'?: ClaimStart;
 }
 
 /**
@@ -29,6 +34,7 @@ export function SmartLink({
   className,
   darkClassName,
   title,
+  rel = 'noopener',
   ...rest
 }: SmartLinkProps) {
   if (isExternalHref(href)) {
@@ -36,7 +42,7 @@ export function SmartLink({
       <a
         href={href}
         target="_blank"
-        rel="noopener"
+        rel={rel}
         className={className}
         title={title}
         aria-label={rest['aria-label']}
@@ -71,6 +77,7 @@ export function SmartLink({
       className={className}
       title={title}
       aria-label={rest['aria-label']}
+      data-claim-start={rest['data-claim-start']}
     >
       {children}
     </Link>

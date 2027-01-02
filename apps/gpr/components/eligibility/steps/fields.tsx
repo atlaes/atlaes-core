@@ -5,6 +5,7 @@ import React from 'react';
 import {
   MONTHS,
   getYears,
+  isFutureMonth,
   useEligibilityCheck,
 } from '@/hooks/useEligibilityCheck';
 import { countryLabel } from '@/lib/country-search';
@@ -125,10 +126,7 @@ export function RadioGroup<T extends string>({
 export function LocalPensionQuestion() {
   const { formData, updateFormData, answers } = useEligibilityCheck();
   const r = formData.residence;
-  const endFuture =
-    !!answers.localPensionEnd &&
-    answers.localPensionEnd.year * 12 + answers.localPensionEnd.month >
-      new Date().getFullYear() * 12 + new Date().getMonth() + 1;
+  const endFuture = isFutureMonth(answers.localPensionEnd ?? null);
   return (
     <>
       <RadioGroup

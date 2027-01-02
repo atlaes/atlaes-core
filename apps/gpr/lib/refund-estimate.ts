@@ -11,7 +11,11 @@
  * sheet. That is the only place to change. Until then the months of the new
  * year count with the last row's values, and the small print says so.
  */
-import { monthIndex, type YearMonth } from '@/lib/eligibility-rules';
+import {
+  monthIndex,
+  type EligibilityDecision,
+  type YearMonth,
+} from '@/lib/eligibility-rules';
 
 export const DEM_PER_EUR = 1.95583;
 
@@ -85,6 +89,7 @@ export const PERIODS: readonly PeriodRow[] = [
   [2024, 1, 2024, 12, 0.093, 7550, 7450, 'EUR'],
   [2025, 1, 2025, 12, 0.093, 8050, null, 'EUR'],
   [2026, 1, 2026, 12, 0.093, 8450, null, 'EUR'],
+  [2027, 1, 2027, 12, 0.093, 8850, null, 'EUR'],
 ];
 
 /** First year the First-month select offers (brief § 3). */
@@ -135,13 +140,15 @@ export interface Estimate {
   total: number;
   /** Whole euros, as displayed. */
   rounded: number;
-  /** Months the small print names: the entered months when scaled. */
+  /** Months the small print names: the refundable ones of those entered. */
   shownMonths: number;
   span: number;
   months: number;
   scaled: boolean;
-  /** East months through June 1990 that were left out. */
+  /** East months through June 1990 in the period. */
   skippedEast: number;
+  /** How many of the entered months fall on them. */
+  excludedMonths: number;
   /** Years after the table, counted with its last year's values. */
   estimatedYears: number[];
   /** The period starts before 2002. */
@@ -187,21 +194,56 @@ export function estimateRefund(input: EstimateInput): Estimate {
 
   const months = Math.min(Math.max(1, Math.floor(input.months)), span || 1);
   const scaled = span > 0 && months < span;
-  if (scaled) total = (total * months) / span;
+  // A lowered count is spread evenly over the period. When part of it is not
+  // refundable (East up to June 1990), the entered months are split in whole
+  // months, so that the amount and the two counts in the notes agree. At
+  // least one counts while the period has a refundable month.
+  const refundable =
+    scaled && skippedEast > 0
+      ? counted && Math.max(1, Math.round((months * counted) / span))
+      : scaled
+        ? months
+        : counted;
+  if (scaled) {
+    total =
+      skippedEast > 0
+        ? counted && (total * refundable) / counted
+        : (total * months) / span;
+  }
 
   return {
     total,
     rounded: Math.round(total),
-    shownMonths: scaled ? months : counted,
+    shownMonths: refundable,
     span,
     months,
     scaled,
     skippedEast,
+    excludedMonths: scaled ? skippedEast && months - refundable : skippedEast,
     estimatedYears,
     pre2002: monthIndex(first) < monthIndex(EURO_START),
     dmEntry,
     incomeEur,
   };
+}
+
+/** Every month entered lies in East Germany up to June 1990. */
+export function noRefundableMonths(e: Estimate): boolean {
+  return e.span > 0 && e.skippedEast === e.span;
+}
+
+/**
+ * The calculator's result: the rule engine's decision, replaced as a whole
+ * when no month of the period can be refunded (handover 30 Dec 2026). The
+ * check without an estimate never comes here.
+ */
+export function calculatorDecision(
+  d: EligibilityDecision,
+  e: Estimate | null
+): EligibilityDecision {
+  return e && noRefundableMonths(e)
+    ? { ...d, result: 'NOT_NOW', blockReason: 'no-refundable-months' }
+    : d;
 }
 
 /** `€13,392`: whole euros, € in front, comma thousands separator. */
@@ -225,9 +267,9 @@ export function estimateNotes(e: Estimate): string[] {
       `You entered ${e.months} contribution months across a ${e.span}-month period, so the estimate assumes those months were spread evenly.`
     );
   }
-  if (e.skippedEast > 0) {
+  if (e.excludedMonths > 0) {
     notes.push(
-      `${e.skippedEast} months in East Germany up to June 1990 are excluded — contributions from that period are not refundable.`
+      `${e.excludedMonths} months in East Germany up to June 1990 are excluded — contributions from that period are not refundable.`
     );
   }
   if (e.pre2002) {

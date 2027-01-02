@@ -188,6 +188,7 @@ export function CaptureBox({ type, placement, as = 'h2' }: CaptureBoxProps) {
       wbraid: attr.wbraid || '',
       msclkid: attr.msclkid || '',
       touches: attr.touches || [],
+      claimStart: attr.claimStart,
       hp,
     };
     try {

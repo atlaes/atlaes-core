@@ -1,31 +1,22 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { AttributionCapture } from '@/lib/attribution';
 import { pageAlternates } from '@/lib/hreflang';
-import {
-  absoluteUrl,
-  breadcrumbNode,
-  faqPageNode,
-  graph,
-  organizationStub,
-  ORGANIZATION_ID,
-  WEBSITE_ID,
-} from '@/lib/jsonld';
-import { Inline } from '@/components/marketing/ui/Inline';
+import { faqCollectionGraph } from '@/lib/jsonld';
 import { JsonLd } from '@/components/marketing/ui/JsonLd';
 import { Pill } from '@/components/marketing/ui/Pill';
-import { Section } from '@/components/marketing/ui/Section';
-import { RichFaq } from '@/components/marketing/home/RichFaq';
-import '@/components/marketing/home/home.css';
 import {
+  faqAnswer,
   FAQS_CLOSE,
   FAQS_HERO,
   FAQS_META,
-  FAQS_SCHEMA,
-  FAQS_TOPICS,
+  FAQS_SECTIONS,
   PATH,
+  type FaqSection,
 } from '@/content/pages/faqs';
-import { CoreCta, CoreHero } from '../_core/CoreHero';
+import { CoreDeco, CoreHero } from '../_core/CoreHero';
 import '../_core/core.css';
+import { FaqRuns, FaqSections } from './FaqSections';
 import './faqs.css';
 
 export const metadata: Metadata = {
@@ -45,97 +36,95 @@ export const metadata: Metadata = {
   },
 };
 
-/** BreadcrumbList + WebPage (Organization stub) + FAQPage from the live page's schema texts. */
-function faqsGraph() {
-  const url = absoluteUrl(PATH);
-  return graph([
-    organizationStub(),
-    breadcrumbNode(url + '#breadcrumbs', [
-      { name: 'Home', path: '/' },
-      { name: 'FAQ', path: PATH },
-    ]),
-    {
-      '@type': 'WebPage',
-      '@id': url + '#webpage',
-      url,
-      name: FAQS_META.title,
-      description: FAQS_META.description,
-      inLanguage: 'en',
-      isPartOf: { '@id': WEBSITE_ID },
-      publisher: { '@id': ORGANIZATION_ID },
-      breadcrumb: { '@id': url + '#breadcrumbs' },
-    },
-    faqPageNode(url + '#faq', FAQS_SCHEMA),
-  ]);
-}
+/** Without script every answer is shown and the toggles lose their sign. */
+const NO_SCRIPT_CSS =
+  '.mk-faqs .mk-faqs-answer[hidden]{display:block}.mk-faqs .mk-faqs-toggle::after{display:none}';
 
-export default function FaqsRoute() {
+/** The whole page and its markup, from one published collection. */
+function FaqsPage({ sections }: { sections: FaqSection[] }) {
   return (
     <article className="mk-faqs mk-core">
-      <JsonLd graph={faqsGraph()} />
+      <JsonLd
+        graph={faqCollectionGraph({
+          path: PATH,
+          name: FAQS_HERO.h1,
+          description: FAQS_META.description,
+          breadcrumbs: FAQS_HERO.crumbs.map((c) => ({
+            name: c.label,
+            path: c.href,
+          })),
+          entries: sections.flatMap((s) =>
+            s.items.map((item) => ({
+              id: item.id,
+              question: item.question,
+              answer: faqAnswer(item),
+            }))
+          ),
+        })}
+      />
+      <noscript>
+        <style dangerouslySetInnerHTML={{ __html: NO_SCRIPT_CSS }} />
+      </noscript>
       <AttributionCapture />
 
-      {/* Hero (945:5584): white, navy "Jump to a topic" card */}
-      <CoreHero
-        crumbs={FAQS_HERO.crumbs}
-        eyebrow={FAQS_HERO.eyebrow}
-        eyebrowAbove
-        title={FAQS_HERO.h1}
-        className="mk-faqs-hero"
-        aside={
-          <nav
-            className="mk-core-navy-card mk-faqs-topics"
-            aria-label={FAQS_HERO.jumpLabel}
-          >
-            <p className="mk-core-card-label">{FAQS_HERO.jumpLabel}</p>
+      <div data-placement="faq-opening">
+        <CoreHero
+          crumbs={FAQS_HERO.crumbs}
+          eyebrow={FAQS_HERO.eyebrow}
+          eyebrowAbove
+          title={FAQS_HERO.h1}
+          className="mk-faqs-hero"
+        >
+          <p className="mk-core-lead">{FAQS_HERO.lead}</p>
+          <div className="mk-cta-row">
+            <Pill href={FAQS_HERO.cta.href}>{FAQS_HERO.cta.label}</Pill>
+          </div>
+          <p className="mk-p">
+            <FaqRuns runs={FAQS_HERO.guide} />
+          </p>
+          <nav className="mk-faqs-jump" aria-labelledby="faq-jump-label">
+            <span id="faq-jump-label">{FAQS_HERO.jumpLabel}</span>
             <ul>
-              {FAQS_TOPICS.map((tp) => (
-                <li key={tp.id}>
-                  <a href={'#' + tp.id}>
-                    <span className="mk-faqs-topic-t">{tp.label}</span>
-                    <span className="mk-faqs-topic-n">
-                      {tp.items.length} questions
-                    </span>
+              {sections.map((s) => (
+                <li key={s.id}>
+                  <a className="mk-link" href={'#' + s.id}>
+                    {s.heading}
                   </a>
                 </li>
               ))}
             </ul>
           </nav>
-        }
+        </CoreHero>
+      </div>
+
+      <FaqSections sections={sections} />
+
+      {/* Closing block. Its line is a paragraph, not a heading: the page has
+          four H2s, one per question group. */}
+      <section
+        id={FAQS_CLOSE.id}
+        className="mk-core-cta mk-tone-dark"
+        data-placement="faq-closing"
       >
-        <p className="mk-core-lead">{FAQS_HERO.lead}</p>
-        <p className="mk-p">
-          <Inline x={FAQS_HERO.guide.x} sp={FAQS_HERO.guide.sp} />
-        </p>
-        <div className="mk-cta-row">
-          <Pill href={FAQS_HERO.cta.href}>{FAQS_HERO.cta.label}</Pill>
+        <CoreDeco className="mk-core-deco-cta-l" />
+        <CoreDeco className="mk-core-deco-cta-r" />
+        <div className="mk-container mk-core-cta-inner" data-reveal="">
+          <p className="mk-h2 mk-core-cta-h">{FAQS_CLOSE.text}</p>
+          <div className="mk-core-cta-actions">
+            <Link
+              href={FAQS_CLOSE.cta.href}
+              className="mk-pill mk-pill-primary mk-pill-lg"
+              data-claim-start="button"
+            >
+              {FAQS_CLOSE.cta.label}
+            </Link>
+          </div>
         </div>
-      </CoreHero>
-
-      {FAQS_TOPICS.map((tp, i) => (
-        <Section
-          key={tp.id}
-          id={tp.id}
-          index={i + 1}
-          label={tp.label}
-          title={tp.h2}
-          tone={i % 2 ? 'surface' : 'plain'}
-          className="mk-faqs-topic"
-        >
-          <RichFaq items={tp.items} />
-        </Section>
-      ))}
-
-      {/* Closing CTA (945:5656) */}
-      <CoreCta
-        id="ready-to-claim"
-        title={FAQS_CLOSE.h2}
-        cta={
-          <Pill href={FAQS_CLOSE.cta.href} size="lg">
-            {FAQS_CLOSE.cta.label}
-          </Pill>
-        }
-      />
+      </section>
     </article>
   );
+}
+
+export default function FaqsRoute() {
+  return <FaqsPage sections={FAQS_SECTIONS} />;
 }
