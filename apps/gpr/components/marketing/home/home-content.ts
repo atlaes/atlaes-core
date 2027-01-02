@@ -2,11 +2,12 @@
  * Homepage copy — verbatim from the Homepage Build Sheet (8 Sep 2026),
  * in sheet order. Quarterly figures are token references resolved at
  * render (`content/tokens.ts`). Revised to the homepage handover of
- * 30 December 2026: every figure comes from `content/tokens.json`, and the
- * FAQPage answers are generated from the visible FAQ blocks.
+ * 30 December 2026: every figure comes from `content/tokens.json`. The FAQ
+ * is visible copy only; the FAQPage markup belongs to `/faqs`.
  */
-import type { Block, FaqItem, RichText } from '@/content/types';
+import type { Block, RichText } from '@/content/types';
 import { EXTERNAL, FUNNEL_ENTRY } from '@/content/registries/links';
+import { PRICING_TERMS } from '@/content/pricing-terms';
 import { ORG } from '@/content/site';
 import { resolveTokens, t } from '@/content/tokens';
 
@@ -18,10 +19,6 @@ const BAV_ARTICLE = '/post/cash-out-german-company-pension-bav';
 const BREXIT_ARTICLE = '/post/brexit';
 const CONTRIBUTION_RATE_SOURCE =
   'https://www.bundesamtsozialesicherung.de/de/themen/rentenversicherung/beitraege/';
-
-function cap(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
 
 // --- page meta -------------------------------------------------------------
 
@@ -686,26 +683,6 @@ export const FAQ_FOOTER: RichText = {
   sp: [{ k: 'a', x: 'Visit our FAQ Section →', href: '/faqs' }],
 };
 
-/** The visible text of an answer, formatting and links stripped. */
-export function faqAnswerText(blocks: Block[]): string {
-  return blocks
-    .flatMap((b) => {
-      if (b.t === 'p' || b.t === 'h3' || b.t === 'note') return [b.x];
-      if (b.t === 'ul' || b.t === 'ol') return b.items.map((it) => it.x);
-      throw new Error(`FAQ answers cannot carry a "${b.t}" block`);
-    })
-    .join('\n');
-}
-
-/**
- * FAQPage input, generated from the visible answers above so the markup
- * cannot drift from the page (tokens resolve in the builder).
- */
-export const FAQ_SCHEMA: FaqItem[] = FAQ.map((f) => ({
-  q: f.q,
-  a: faqAnswerText(f.blocks),
-}));
-
 // --- latest articles -------------------------------------------------------
 
 export interface ArticleCard {
@@ -750,12 +727,12 @@ export const ARTICLES_FOOTER: RichText = {
 
 // --- structured data -------------------------------------------------------
 
+/** No refund or processing-time figures here (addendum, 30 December 2026). */
 export const HOME_SCHEMA = {
+  pageName: HOME_META.title,
   serviceName: 'German Pension Refund Service',
   serviceDescription:
     'Fast, fully managed, success-based handling of German state pension contribution refunds for non-EU/non-UK citizens who have left Germany, offered since ' +
     ORG.serviceSince +
-    '. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, and covers the agreed managed administrative scope, including partner law-firm support within that scope. ' +
-    cap(t('TM-01.share')) +
-    " of Germany Pension Refund's {{TM-01.population}} reached the client escrow account {{TM-01.window}}.",
+    `. No upfront payment and no minimum fee — the service fee is ${PRICING_TERMS.rate} of the refund, capped at ${PRICING_TERMS.cap} including VAT, and covers the agreed managed administrative scope, including partner law-firm support within that scope.`,
 };

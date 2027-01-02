@@ -137,11 +137,11 @@ describe('other builders', () => {
 
   it('home graph has no AggregateRating', () => {
     const s = serializeJsonLd(
-      homeGraph({ serviceName: 's', serviceDescription: 'd', faq: [] })
+      homeGraph({ pageName: 'p', serviceName: 's', serviceDescription: 'd' })
     );
     expect(s.indexOf('AggregateRating')).toBe(-1);
     expect(s.indexOf('"foundingDate":"2022"')).not.toBe(-1);
-    expect(s.indexOf('"datePublished":"2015"')).not.toBe(-1);
+    expect(s.indexOf('FAQPage')).toBe(-1);
   });
 });
 

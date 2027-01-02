@@ -22,7 +22,7 @@ export const ORG = {
   },
   /** Company founding year (never swap with the service start). */
   foundingDate: '2022',
-  /** Service start; WebSite datePublished. */
+  /** Service start; not a verified publication date of the website. */
   serviceSince: '2015',
   description:
     'Germany Pension Refund manages German statutory pension contribution refunds for people who have left Germany — success-based, supporting clients worldwide in English since 2015. The service is operated by ATLAES GmbH, Berlin, and is private: we are not part of or affiliated with Deutsche Rentenversicherung or any German government authority.',

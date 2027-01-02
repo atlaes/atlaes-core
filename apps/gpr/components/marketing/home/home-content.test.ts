@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { resolveTokens } from '../../../content/tokens';
+import { PRICING_META } from '../../../content/pages/pricing';
+import { PRICING_TERMS } from '../../../content/pricing-terms';
 import { REVIEWS } from '../../../content/reviews';
 import type { Block, RichText } from '../../../content/types';
 import { homeGraph, serializeJsonLd } from '../../../lib/jsonld';
@@ -14,8 +16,6 @@ import {
   ELIGIBILITY,
   FAQ,
   FAQ_FOOTER,
-  FAQ_SCHEMA,
-  faqAnswerText,
   HERO,
   HERO_TILES,
   HOME_META,
@@ -148,32 +148,22 @@ describe('homepage + how-it-works copy', () => {
     expect(HERO_TILES).toHaveLength(1);
     expect(STAT_TILES).toHaveLength(3);
     expect(FAQ).toHaveLength(10);
-    expect(FAQ_SCHEMA).toHaveLength(10);
     expect(HIW_FAQ).toHaveLength(8);
     expect(HIW_FAQ_SCHEMA).toHaveLength(8);
     expect(REVIEWS).toHaveLength(10);
     expect(ARTICLES).toHaveLength(3);
   });
 
-  it('builds the home graph with the ATLAES organisation and ten questions', () => {
-    const g = homeGraph({
-      serviceName: HOME_SCHEMA.serviceName,
-      serviceDescription: HOME_SCHEMA.serviceDescription,
-      faq: FAQ_SCHEMA,
-    });
+  it('builds the home graph with the ATLAES organisation', () => {
+    const g = homeGraph(HOME_SCHEMA);
     const org = g['@graph'][0] as Record<string, unknown>;
     expect(org['@type']).toBe('Organization');
     expect(org.legalName).toBe('ATLAES GmbH');
     expect(org.vatID).toBe('DE352845957');
     expect(org.foundingDate).toBe('2022');
-    const site = g['@graph'][1] as Record<string, unknown>;
-    expect(site.datePublished).toBe('2015');
-    const faq = g['@graph'][3] as { mainEntity: unknown[] };
-    expect(faq.mainEntity).toHaveLength(10);
     const json = serializeJsonLd(g);
     expect(json).not.toContain('{{');
     expect(json).not.toContain(Q);
-    expect(json).not.toContain('AggregateRating');
   });
 });
 
@@ -291,42 +281,52 @@ describe('homepage handover 30 December 2026', () => {
     });
   });
 
-  it('publishes one linked WebSite, Organization, Service and FAQPage', () => {
-    const nodes = homeGraph({
-      serviceName: HOME_SCHEMA.serviceName,
-      serviceDescription: HOME_SCHEMA.serviceDescription,
-      faq: FAQ_SCHEMA,
-    })['@graph'];
+  /** Markup addendum, 30 December 2026 (latest; replaces the FAQ markup). */
+  it('publishes one Organization, WebSite, Service and WebPage, no FAQPage', () => {
+    const nodes = homeGraph(HOME_SCHEMA)['@graph'];
     const base = 'https://www.germanypensionrefund.com/#';
     expect(nodes.map((n) => [n['@type'], n['@id']])).toEqual([
       ['Organization', base + 'organization'],
       ['WebSite', base + 'website'],
       ['Service', base + 'service'],
-      ['FAQPage', base + 'faq'],
+      ['WebPage', base + 'webpage'],
     ]);
-    const [org, site, service, faq] = nodes;
+    const [org, site, service, web] = nodes;
     expect(org).toMatchObject({
       foundingDate: '2022',
       logo: {
         url: 'https://www.germanypensionrefund.com/marketing/gpr-logo.png',
       },
     });
-    expect(site).toMatchObject({
-      datePublished: '2015',
-      publisher: { '@id': base + 'organization' },
-    });
+    expect(site.publisher).toEqual({ '@id': base + 'organization' });
+    // 2015 is service history, not a verified website publication date
+    expect(site).not.toHaveProperty('datePublished');
     expect(service.provider).toEqual({ '@id': base + 'organization' });
     expect(service.description).toContain('offered since 2015');
-    // the markup answers are the visible answers, word for word
-    const entries = faq.mainEntity as Array<{
-      name: string;
-      acceptedAnswer: { text: string };
-    }>;
-    expect(entries.map((e) => [e.name, e.acceptedAnswer.text])).toEqual(
-      FAQ.map((f) => [f.q, resolveTokens(faqAnswerText(f.blocks))])
+    expect(web).toEqual({
+      '@type': 'WebPage',
+      '@id': base + 'webpage',
+      url: 'https://www.germanypensionrefund.com/',
+      name: HOME_META.title,
+      inLanguage: 'en',
+      isPartOf: { '@id': base + 'website' },
+      publisher: { '@id': base + 'organization' },
+      mainEntity: { '@id': base + 'service' },
+    });
+    expect(FAQ).toHaveLength(10);
+    expect(page).toContain('items={FAQ}');
+  });
+
+  it('keeps refund, timing and review figures out of the home graph', () => {
+    const json = serializeJsonLd(homeGraph(HOME_SCHEMA));
+    expect(json).not.toMatch(
+      /FAQPage|AggregateRating|"Product"|BreadcrumbList|three quarters|most recent|11,351|9,602|1,380|4\.98/
     );
-    entries.forEach((e, i) =>
-      expect(e.acceptedAnswer.text).toBe(textOf(FAQ[i].blocks))
+    // the fee comes from the pricing terms and matches the pricing page
+    const { rate, cap } = PRICING_TERMS;
+    expect(json).toContain(`${rate} of the refund, capped at ${cap}`);
+    expect(PRICING_META.description).toContain(
+      `${rate} of your refund, capped at ${cap}`
     );
   });
 
