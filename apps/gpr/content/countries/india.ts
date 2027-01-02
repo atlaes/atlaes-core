@@ -14,13 +14,12 @@ const DRV_SGB6_210 =
 const PROVENEXPERT = 'https://www.provenexpert.com/germany-pension-refund/';
 
 /**
- * The explainer video of the published Wix page. Third-party host: the file
- * has to move to our own hosting before the Wix site is switched off.
- * `preload="none"` in the player keeps the browser from contacting it until
- * the visitor presses play.
+ * The explainer video of the published Wix page, the same file (1080p,
+ * one minute, about 40 MB), served from our own site. `preload="none"` in
+ * the player keeps the browser from loading it until the visitor presses
+ * play.
  */
-export const INDIA_VIDEO_SRC =
-  'https://video.wixstatic.com/video/4a4b7f_a307a701d22546d0a1d5f3b62ff43690/1080p/mp4/file.mp4';
+export const INDIA_VIDEO_SRC = '/marketing/video/india-explainer.mp4';
 
 const bold = (x: string): Span => ({ k: 'b', x });
 const link = (x: string, href: string): Span => ({ k: 'a', x, href });

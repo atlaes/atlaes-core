@@ -83,8 +83,8 @@ export function CountryOpening({
           </div>
           <div className="mk-copen-media">
             <FeaturedReview review={opening.review} />
-            {/* preload="none": nothing is fetched from the video's host
-                before the visitor presses play. */}
+            {/* preload="none": the video is not loaded before the visitor
+                presses play. */}
             <video
               className="mk-copen-video"
               src={video.src}
