@@ -7,19 +7,19 @@ import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import FaqsRoute, { metadata } from '../../app/(marketing)/faqs/page';
-import { FaqSections } from '../../app/(marketing)/faqs/FaqSections';
-import { faqCollectionGraph, serializeJsonLd } from '../../lib/jsonld';
-import { PRICING_TERMS } from '../pricing-terms';
-import { isLiveHref } from '../registries/links';
-import { t } from '../tokens';
-import content from './faq-content.json';
+import FaqsRoute, { metadata } from '../app/(marketing)/faqs/page';
+import { FaqSections } from '../app/(marketing)/faqs/FaqSections';
+import { faqCollectionGraph, serializeJsonLd } from './jsonld';
+import { PRICING_TERMS } from '../content/pricing-terms';
+import { isLiveHref } from '../content/registries/links';
+import { t } from '../content/tokens';
+import content from '../content/pages/faq-content.json';
 import {
   faqAnswer,
   FAQS_SECTIONS,
   publishedFaq,
   type FaqSection,
-} from './faqs';
+} from '../content/pages/faqs';
 
 vi.mock('@/lib/attribution', () => ({ AttributionCapture: () => null }));
 // The test build needs React in scope; Next.js adds it by itself.
@@ -147,10 +147,7 @@ describe('/faqs page', () => {
     // faq-accordion.css only reaches rows with this class
     expect(page).not.toMatch(/mk-faq-item|mk-faq-summary|mk-faq-body/);
     const css = readFileSync(
-      new URL(
-        '../../components/marketing/ui/faq-accordion.css',
-        import.meta.url
-      ),
+      new URL('../components/marketing/ui/faq-accordion.css', import.meta.url),
       'utf8'
     ).replace(/\/\*.*?\*\//gs, '');
     all(css, /content:|(?<!-)padding-bottom: \d/g).forEach((m) => {
