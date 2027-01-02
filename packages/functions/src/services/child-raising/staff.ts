@@ -730,6 +730,7 @@ export async function view(claimId: string): Promise<StaffView> {
         value: e.value,
         de: e.de,
         german: e.valueDe,
+        noBox: !!e.noBox,
         own: !!e.own,
       })),
       text: germanText(f),

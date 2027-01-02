@@ -14,6 +14,8 @@ export interface Question {
   hint?: string;
   type: 'text' | 'long' | 'date' | 'country' | 'choice' | 'list';
   options?: { value: string; label: string }[];
+  /** Answers that are not offered any more, to show a stored one. */
+  was?: { value: string; label: string }[];
   fields?: Question[];
   addLabel?: string;
   when?: { field: string; is: string[] }[];
@@ -49,6 +51,8 @@ export interface FormEntry {
   de: string;
   german: string;
   own: boolean;
+  /** No box of the official form fits. */
+  noBox: boolean;
 }
 
 export interface FormVersion {

@@ -194,27 +194,27 @@ export const OFFICIAL_V0800: readonly OfficialQuestion[] = [
     '9.2',
     'Ausländerrechtlicher Status',
     'nationality.permit nationality.permits.issued',
-    '9.1 is another citizenship or not known'
+    '9.1 is another citizenship, German by naturalisation, or not known'
   ),
   q(
     '10.1',
     'Überstaatliche oder zwischenstaatliche Organisation',
-    'service.international service.internationalPeriods.from service.internationalPeriods.to service.internationalPeriods.with'
+    'service.internationalOrg service.internationalOrgPeriods.from service.internationalOrgPeriods.to service.internationalOrgPeriods.with'
   ),
   q(
     '10.2',
     'Ausländische Streitkräfte',
-    'service.forces service.forcesPeriods.from service.forcesPeriods.to service.forcesPeriods.with'
+    'service.foreignForces service.foreignForcesPeriods.from service.foreignForcesPeriods.to service.foreignForcesPeriods.with'
   ),
   q(
     '10.3',
     'Ausländische amtliche Vertretung',
-    'service.diplomatic service.diplomaticPeriods.from service.diplomaticPeriods.to service.diplomaticPeriods.with'
+    'service.foreignMission service.foreignMissionPeriods.from service.foreignMissionPeriods.to service.foreignMissionPeriods.with'
   ),
   q(
     '10.4',
     'Entsendung nach Deutschland',
-    'service.secondment service.secondmentPeriods.from service.secondmentPeriods.to service.secondmentPeriods.employer service.secondmentPeriods.place'
+    'service.sentToGermany service.sentToGermanyPeriods.from service.sentToGermanyPeriods.to service.sentToGermanyPeriods.employer service.sentToGermanyPeriods.place'
   ),
   q(
     '10.5',

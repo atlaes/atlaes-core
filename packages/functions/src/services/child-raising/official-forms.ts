@@ -116,9 +116,10 @@ const CHILD = /^child(\d+)\./;
 
 /** The entries of the form itself and of each additional sheet. */
 export function sheetsOf(content: FormContent): Entry[][] {
-  if (content.kind !== 'v0800') return [content.entries];
+  const entries = content.entries.filter((e) => !e.noBox);
+  if (content.kind !== 'v0800') return [entries];
   const sheets: Entry[][] = [[]];
-  for (const e of content.entries) {
+  for (const e of entries) {
     const n = Number(CHILD.exec(e.key)?.[1] ?? 0);
     if (!n) {
       sheets[0].push(e);
@@ -127,7 +128,7 @@ export function sheetsOf(content: FormContent): Entry[][] {
     const sheet = Math.floor((n - 1) / CHILDREN_PER_SHEET);
     const place = ((n - 1) % CHILDREN_PER_SHEET) + 1;
     // Whose request it is, on every sheet.
-    sheets[sheet] ??= content.entries.filter((x) =>
+    sheets[sheet] ??= entries.filter((x) =>
       /^applicant\.(lastName|firstName|vsnr|dateOfBirth)$/.test(x.key)
     );
     sheets[sheet].push({ ...e, key: e.key.replace(CHILD, `child${place}.`) });

@@ -65,7 +65,8 @@ export function branchesOf(input: BranchInput): Branches {
   const forAll: SupplementReason[] = [];
   if (asks11 && interrupted === 'yes') forAll.push('interrupted');
   if (asks11 && arrangement === 'mixed') forAll.push('mixed_care');
-  if (asks112 && (otherPrimary === 'yes' || otherPrimary === 'partly'))
+  // 'yes': to the earlier question, "at any time".
+  if (asks112 && ['partly', 'mostly', 'yes'].includes(otherPrimary ?? ''))
     forAll.push('other_parent_primary');
 
   const supplements = children.flatMap((child) => {

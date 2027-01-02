@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   changeLine,
+  choicesOf,
   childRaisingLink,
   datesReadable,
   formVersionLine,
@@ -29,6 +30,18 @@ it('a question carries its number on the official form', () => {
     '6.2.1 Employer?'
   );
   expect(questionLabel({ label: 'Date of birth' })).toBe('Date of birth');
+});
+
+it('a stored earlier answer is shown, and not offered otherwise', () => {
+  const f = {
+    options: [{ value: 'mostly', label: 'Most' }],
+    was: [{ value: 'yes', label: 'At some time' }],
+  };
+  expect(choicesOf(f, '').map((o) => o.value)).toEqual(['mostly']);
+  expect(choicesOf(f, 'yes').map((o) => o.label)).toEqual([
+    'Most',
+    'At some time (earlier answer, ask again)',
+  ]);
 });
 
 it('says whose turn it is', () => {

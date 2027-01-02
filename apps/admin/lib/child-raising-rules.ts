@@ -119,6 +119,17 @@ export const changeLine = (
 export const questionLabel = (f: Pick<Question, 'nr' | 'label'>): string =>
   f.nr ? `${f.nr} ${f.label}` : f.label;
 
+/** What a choice offers; a stored answer from an earlier question too. */
+export const choicesOf = (
+  f: Pick<Question, 'options' | 'was'>,
+  value: string
+): { value: string; label: string }[] => [
+  ...(f.options ?? []),
+  ...(f.was ?? [])
+    .filter((o) => o.value === value)
+    .map((o) => ({ ...o, label: `${o.label} (earlier answer, ask again)` })),
+];
+
 /** To send back: a question, a whole part, or a certificate. */
 export function returnChoices(
   q: Pick<Questionnaire, 'sections' | 'evidence' | 'children'>

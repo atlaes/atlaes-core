@@ -475,9 +475,21 @@ export function applyChange(
       'This part is not asked with your answers. Reload the page.',
       c.section
     );
+  // A question that is left out now keeps its answer until it is asked again.
+  const asked = new Set(section.fields.map((f) => f.key));
+  const stored = a.sections[section.id] ?? {};
+  const kept = SECTIONS[section.kind].fields.filter(
+    (f) => !asked.has(f.key) && f.key in stored
+  );
   return {
     ...a,
-    sections: { ...a.sections, [section.id]: cleanSection(section, c.values) },
+    sections: {
+      ...a.sections,
+      [section.id]: {
+        ...cleanSection(section, c.values),
+        ...Object.fromEntries(kept.map((f) => [f.key, stored[f.key]])),
+      },
+    },
   };
 }
 

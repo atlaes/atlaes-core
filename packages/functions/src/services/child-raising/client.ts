@@ -108,14 +108,17 @@ export const formTitle = (f: Pick<FormContent, 'kind' | 'childName'>) =>
   FORM_LABELS[f.kind] + (f.childName ? ` for ${f.childName}` : '');
 
 /** Not in the account; the numbers of the official form are for staff. */
-const INTERNAL = ['de', 'words', 'extra', 'was'];
+const INTERNAL = ['de', 'words', 'extra', 'noBox'];
+const FOR_STAFF = ['nr', 'was'];
 const english = (
   fields: readonly Field[],
   forStaff: boolean
 ): Omit<Field, 'de'>[] =>
   JSON.parse(
     JSON.stringify(fields, (k, v) =>
-      INTERNAL.includes(k) || (k === 'nr' && !forStaff) ? undefined : v
+      INTERNAL.includes(k) || (FOR_STAFF.includes(k) && !forStaff)
+        ? undefined
+        : v
     )
   );
 

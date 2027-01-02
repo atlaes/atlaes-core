@@ -136,7 +136,7 @@ describe('which V0805 is needed', () => {
       role: 'father',
       arrangement: 'mixed',
       interrupted: 'yes',
-      otherPrimary: 'yes',
+      otherPrimary: 'mostly',
       children: kids('biological'),
     });
     expect(b.supplements[0].reasons).toEqual(['applicant_role']);
@@ -170,7 +170,7 @@ describe('which V0805 is needed', () => {
   it('§ 11.2: the other parent had most of the care: every child', () => {
     const b = branchesOf({
       ...mother,
-      otherPrimary: 'yes',
+      otherPrimary: 'mostly',
       children: kids('biological', 'biological'),
     });
     expect(b.supplements.map((s) => s.reasons)).toEqual([
@@ -281,7 +281,11 @@ describe('the acceptance case: two biological children and a foster child', () =
     expect(mother({ arrangement: 'mixed', interrupted: 'no' })).toEqual(all);
     expect(mother({ arrangement: 'sole', interrupted: 'yes' })).toEqual(all);
     expect(
-      mother({ arrangement: 'joint', interrupted: 'no', otherPrimary: 'yes' })
+      mother({
+        arrangement: 'joint',
+        interrupted: 'no',
+        otherPrimary: 'mostly',
+      })
     ).toEqual(all);
     expect(
       mother({ arrangement: 'joint', interrupted: 'no', otherPrimary: 'no' })
@@ -499,12 +503,16 @@ describe('forms and German text', () => {
   it("staff's German for the client's own words", () => {
     const b = make('mother', ['biological'], care, {
       service: {
-        forces: 'yes',
-        forcesPeriods: [{ from: '2010', to: '', with: 'I worked for an army' }],
+        foreignForces: 'yes',
+        foreignForcesPeriods: [
+          { from: '2010', to: '', with: 'I worked for an army' },
+        ],
       },
     });
     const [f] = formsOf(b, APPLICANT);
-    const e = f.entries.find((x) => x.key === 'service.forcesPeriods.1.with')!;
+    const e = f.entries.find(
+      (x) => x.key === 'service.foreignForcesPeriods.1.with'
+    )!;
     expect(e.own).toBe(true);
     expect(germanText(f)).toContain('I worked for an army');
     expect(

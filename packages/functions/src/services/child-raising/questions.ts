@@ -21,6 +21,8 @@ export interface Option {
   value: string;
   label: string;
   de: string;
+  /** None of the boxes of the official form: staff get no answer to copy. */
+  noBox?: true;
 }
 
 export interface Field {
@@ -151,6 +153,7 @@ const WORDS = { words: true as const };
 const FROM = date('from', 'From', 'von');
 const TO = date('to', 'To', 'bis', {
   optional: true,
+  ...OPEN,
   hint: 'Leave empty if it has not ended.',
 });
 const COUNTRY = country('country', 'Country', 'Staat');
@@ -172,9 +175,11 @@ export const SEX = [
   o('diverse', 'Diverse', 'divers'),
 ];
 const ON_A_FARM = { field: 'kind', is: ['farming', 'family_farm'] };
-/** 9.1: "deutsch (Die Beantwortung der Frage 9.2 entfällt.)" */
-const NOT_GERMAN = [{ field: 'then', is: ['other', UNKNOWN] }];
-const MAY_HAVE_CHANGED = [
+/**
+ * 9.1: "deutsch (Die Beantwortung der Frage 9.2 entfällt.)" Somebody who
+ * became German can have been a foreigner for a part of the time.
+ */
+const NOT_ALWAYS_GERMAN = [
   { field: 'then', is: ['naturalised', 'other', UNKNOWN] },
 ];
 
@@ -234,7 +239,7 @@ const CONFIRMATION_V0800 = CONFIRMATION.map((f): Field => {
   };
 });
 
-const AT = text('with', 'For whom', 'bei', WORDS);
+const AT = text('with', 'For whom', 'bei', { ...OPEN, ...WORDS });
 /** 10.1 to 10.5: from, to, and what the form asks besides. */
 const exception = (
   nr: string,
@@ -315,7 +320,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
             NOT_SURE,
           ],
           {
-            hint: 'Adoptive, step- and foster parents choose mother or father.',
+            hint: 'Adoptive, step- and foster parents choose mother or father. But if you are married to, or in a registered civil partnership with, a parent of the same sex, choose that answer.',
           }
         )
       ),
@@ -556,7 +561,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
             FROM,
             TO,
             text('work', 'What was your work?', 'Art der Tätigkeit', WORDS),
-            text('provider', 'Name of the scheme', 'Versorgungsträger'),
+            text('provider', 'Name of the scheme', 'Versorgungsträger', OPEN),
             text('address', 'Address of the scheme', 'Anschrift', OPEN),
             text('reference', 'Your number there', 'Aktenzeichen', {
               optional: true,
@@ -580,7 +585,11 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
           'When, and who paid it?',
           'Bezug der Versorgung',
           'Add another pension',
-          [FROM, TO, text('provider', 'Who paid it', 'von welcher Stelle')],
+          [
+            FROM,
+            TO,
+            text('provider', 'Who paid it', 'von welcher Stelle', OPEN),
+          ],
           yes('drawn')
         )
       ),
@@ -588,9 +597,9 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
         '4.3',
         ask(
           'settlement',
-          'Did you get a settlement, as a payment or as a pension, in place of later contributions to the German pension insurance?',
+          'Did you get a settlement, or were you promised a pension, instead of being insured afterwards in the German pension insurance?',
           'Wurde an Stelle einer Nachversicherung in Deutschland eine Abfindung gezahlt beziehungsweise eine Abfindungsrente zugesichert?',
-          'This can happen when someone leaves a job as a civil servant. A refund of your own pension contributions is not meant.'
+          'This can happen when a civil servant leaves the job: normally the employer then pays the missing contributions to the pension insurance. A refund of your own pension contributions is not meant.'
         )
       ),
       num(
@@ -603,7 +612,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
           [
             FROM,
             TO,
-            text('provider', 'Who paid it', 'von welcher Stelle'),
+            text('provider', 'Who paid it', 'von welcher Stelle', OPEN),
             text('reference', 'Reference number', 'Aktenzeichen', OPEN),
           ],
           yes('settlement')
@@ -689,6 +698,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
               '5.3',
               date('farmTo', 'Registered to', 'eingetragen bis', {
                 optional: true,
+                ...OPEN,
                 hint: 'Leave empty if it has not ended.',
                 when: [ON_A_FARM, { field: 'farmFund', is: ['yes'] }],
               })
@@ -904,11 +914,39 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
     fields: [
       num(
         '7.1',
-        ask(
+        choice(
           'recognised',
-          'Does Germany recognise you as a refugee, or as a person entitled to asylum?',
+          'Has Germany recognised you as a person entitled to asylum, as a quota refugee, or as a homeless foreigner?',
           'Sind Sie als Asylberechtigter, Kontingentflüchtling oder heimatloser Ausländer anerkannt?',
-          'This includes people taken in as part of a group (Kontingentflüchtling) and displaced persons after the Second World War (heimatloser Ausländer). If yes, please have your certificate ready.'
+          [
+            o('yes', 'Yes, as one of these three', 'ja'),
+            o('no', 'No', 'nein'),
+            {
+              ...o(
+                'other',
+                'Other refugee status',
+                'anderer Flüchtlingsstatus'
+              ),
+              noBox: true,
+            },
+            DONT_KNOW,
+          ],
+          {
+            hint: 'The names in German: Asylberechtigter (entitled to asylum), Kontingentflüchtling (a refugee whom Germany took in as part of a group), heimatloser Ausländer (displaced by the Second World War). If yes, please have your certificate ready.',
+          }
+        )
+      ),
+      extra(
+        text(
+          'otherStatus',
+          'Which status is it?',
+          'anderer Flüchtlingsstatus',
+          {
+            ...OPEN,
+            ...WORDS,
+            when: [{ field: 'recognised', is: ['other'] }],
+            hint: 'As it is written on your residence permit or certificate.',
+          }
         )
       ),
     ],
@@ -975,11 +1013,11 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       ),
       extra({
         ...ask(
-          'changed',
+          'citizenshipChanged',
           'Did your citizenship change while you were raising your children?',
           'Wechsel der Staatsangehörigkeit während der Erziehungszeiten'
         ),
-        when: MAY_HAVE_CHANGED,
+        when: NOT_ALWAYS_GERMAN,
       }),
       extra(
         list(
@@ -992,7 +1030,12 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
             FROM,
             TO,
           ],
-          { when: [...MAY_HAVE_CHANGED, { field: 'changed', is: ['yes'] }] }
+          {
+            when: [
+              ...NOT_ALWAYS_GERMAN,
+              { field: 'citizenshipChanged', is: ['yes'] },
+            ],
+          }
         )
       ),
       num(
@@ -1013,13 +1056,21 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
               'No, I had applied but did not have it yet',
               'wurde beantragt, aber noch nicht erteilt'
             ),
+            {
+              ...o(
+                'was_german',
+                'I was already German all that time',
+                'entfällt'
+              ),
+              noBox: true,
+            },
             DONT_KNOW,
           ],
           {
-            when: NOT_GERMAN,
+            when: NOT_ALWAYS_GERMAN,
             // From before the official form was here.
             was: [o('no', 'No', 'nein')],
-            hint: 'If you did not need one, for example as an EU citizen, choose “I did not apply for one”.',
+            hint: 'If you became German later, we mean the time before that. If you did not need one, for example as an EU citizen, choose “I did not apply for one”.',
           }
         )
       ),
@@ -1035,7 +1086,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
             date('issued', 'Issued on', 'erteilt am'),
             date('until', 'Valid until', 'gültig bis', { optional: true }),
           ],
-          { when: [...NOT_GERMAN, { field: 'permit', is: ['yes'] }] }
+          { when: [...NOT_ALWAYS_GERMAN, { field: 'permit', is: ['yes'] }] }
         )
       ),
     ],
@@ -1048,9 +1099,11 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
     intro:
       'This is about the time just before one of the children was born, and the time you raised them in Germany.',
     fields: [
+      // Keys from before the official form (international, forces, diplomatic,
+      // secondment) had other questions: not used again.
       ...exception(
         '10.1',
-        'international',
+        'internationalOrg',
         'Did you work for an international organisation, such as the UN or the EU?',
         'Waren Sie unmittelbar vor der Geburt eines der in Ziffer 2 angegebenen Kinder oder während der angegebenen Erziehungszeiten in Deutschland bei einer überstaatlichen oder zwischenstaatlichen Organisation beschäftigt (zum Beispiel ESA, Europäische Gemeinschaften)?',
         undefined,
@@ -1058,7 +1111,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       ),
       ...exception(
         '10.2',
-        'forces',
+        'foreignForces',
         'Did you, or a close family member, belong to or work for the armed forces of another country in Germany?',
         'Waren Sie unmittelbar vor der Geburt eines der in Ziffer 2 angegebenen Kinder oder während der angegebenen Erziehungszeiten in Deutschland Mitglied oder ziviles Gefolge von ausländischen Streitkräften im Sinne des NATO-Truppenstatuts, der sowjetischen Streitkräfte, eine dem zivilen Gefolge gleichgestellte Person, Mitglied der alliierten Behörden und Streitkräfte in Berlin (West) oder Familienangehöriger einer dieser Personenkreise?',
         'For example NATO or Soviet forces, also as a civilian.',
@@ -1066,7 +1119,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       ),
       ...exception(
         '10.3',
-        'diplomatic',
+        'foreignMission',
         'Did you, or a close family member, work for the embassy or consulate of another country in Germany?',
         'Waren Sie unmittelbar vor der Geburt eines der in Ziffer 2 angegebenen Kinder oder während der angegebenen Erziehungszeiten in Deutschland Angehöriger des Personals einer ausländischen amtlichen Vertretung (zum Beispiel Botschaft, Konsulat) oder waren Sie Familienangehöriger dieses Personals?',
         undefined,
@@ -1074,7 +1127,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       ),
       ...exception(
         '10.4',
-        'secondment',
+        'sentToGermany',
         'Did an employer in another country send you to work in Germany, or were you self-employed abroad and worked in Germany only for a limited time?',
         'Waren Sie unmittelbar vor der Geburt eines der in Ziffer 2 angegebenen Kinder oder während der angegebenen Erziehungszeiten in Deutschland von einem Arbeitgeber mit Sitz im Ausland in die Bundesrepublik Deutschland entsandt oder waren Sie im Rahmen Ihrer im Ausland ausgeübten selbständigen Erwerbstätigkeit für eine begrenzte Zeit in Deutschland tätig?',
         undefined,
@@ -1141,9 +1194,9 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       extra(
         ask(
           'interrupted',
-          'Was there any time when you did not raise a child yourself?',
+          'Was there a break, for example a time when someone else raised a child, or when a child lived outside Germany, even with you?',
           'Unterbrechung der Erziehung',
-          'For example because someone else raised the child, the child was outside Germany, or a court placed the child in a home.'
+          'A time when a court placed a child in a home counts too.'
         )
       ),
       num(
@@ -1155,10 +1208,12 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
           [
             o('no', 'No, never', 'nein'),
             o('partly', 'Yes, for some of the time', 'teilweise'),
-            o('yes', 'Yes, all or most of the time', 'ja'),
+            o('mostly', 'Yes, all or most of the time', 'ja'),
             DONT_KNOW,
           ],
           {
+            // The question was: "Was there any time when …?"
+            was: [{ ...o('yes', 'Yes, at some time', 'ja'), noBox: true }],
             when: [
               { field: 'arrangement', is: ['joint'] },
               { field: 'interrupted', is: ['no', UNKNOWN] },
@@ -1460,18 +1515,27 @@ export const REFUSED_811 = {
   options: [...YES_NO, DONT_KNOW],
 };
 
-/** Papers the official form wants with these answers; for staff. */
-export const PROOFS: readonly {
+/** What staff are told with these answers: papers the form wants, no box. */
+export const STAFF_NOTES: readonly {
   section: SectionKind;
   field: string;
   is: string;
   note: string;
+  /** The client's own words to add. */
+  words?: string;
 }[] = [
   {
     section: 'refugee',
     field: 'recognised',
     is: 'yes',
     note: '§ 7.1: the form asks for the certificate of the refugee status.',
+  },
+  {
+    section: 'refugee',
+    field: 'recognised',
+    is: 'other',
+    note: '§ 7.1: no box is proposed, the client names another refugee status',
+    words: 'otherStatus',
   },
   {
     section: 'resettler',
@@ -1496,6 +1560,18 @@ export const PROOFS: readonly {
     field: 'permit',
     is: 'yes',
     note: '§ 9.2: the form asks for the residence permits.',
+  },
+  {
+    section: 'nationality',
+    field: 'permit',
+    is: 'was_german',
+    note: '§ 9.2: no box is proposed, the client was already German all that time.',
+  },
+  {
+    section: 'care',
+    field: 'otherPrimary',
+    is: 'yes',
+    note: '§ 11.2: no box is proposed. The client said yes to an earlier question, whether the other parent looked after the children more at any time. Ask if it was for some or for most of the time.',
   },
 ];
 

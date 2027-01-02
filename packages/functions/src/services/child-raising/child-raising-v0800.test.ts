@@ -300,7 +300,8 @@ describe('asked only where it applies', () => {
     const keys = (then: string) =>
       asked(answers({ nationality: { then, permit: 'yes' } }), 'nationality');
     expect(keys('german')).toEqual(['then']);
-    expect(keys('naturalised')).not.toContain('permit');
+    // Perhaps a foreigner for a part of the time.
+    expect(keys('naturalised')).toContain('permit');
     expect(keys('not_in_germany')).toEqual(['then']);
     expect(keys('other')).toEqual(
       expect.arrayContaining(['otherThen', 'permit', 'permits'])
@@ -323,8 +324,8 @@ describe('asked only where it applies', () => {
     expect(branchesOf({ role: 'mother', children: [] }).asks11).toBe(true);
   });
 
-  it('11.2 "partly" leads to a V0805 for every child, as "yes" does', () => {
-    for (const otherPrimary of ['partly', 'yes']) {
+  it('11.2 "partly", "mostly" and the old "yes" lead to a V0805 for every child', () => {
+    for (const otherPrimary of ['partly', 'mostly', 'yes']) {
       const a = answers({
         care: { arrangement: 'joint', interrupted: 'no', otherPrimary },
       });
@@ -338,13 +339,126 @@ describe('asked only where it applies', () => {
   });
 });
 
+describe('what a person has to look at', () => {
+  const breaks = (a: Answers) =>
+    toReview(a).filter((r) => r.startsWith('§ 11.1: the client says'));
+  const care = { arrangement: 'joint', interrupted: 'no', otherPrimary: 'no' };
+
+  it('no break, but care abroad', () => {
+    const a = answers({ care, abroad: { abroad: 'yes' } });
+    expect(breaks(a)).toHaveLength(1);
+    expect(breaks(a)[0]).toContain('§ 6.1');
+    // Named, never decided.
+    expect(formsOf(a, APPLICANT)).toHaveLength(1);
+    a.sections.abroad = { abroad: 'no' };
+    expect(breaks(a)).toEqual([]);
+    a.sections.abroad = { abroad: 'yes' };
+    a.sections.care = { ...care, interrupted: 'yes' };
+    expect(breaks(a)).toEqual([]);
+    a.sections.care = care;
+    a.sections.applicant = { role: 'father' };
+    expect(breaks(a)).toEqual([]);
+  });
+
+  it('no break, but more than one period for a child', () => {
+    const a = answers({ care });
+    const raised = [{ from: '2010' }, { from: '2014' }];
+    Object.assign(a.sections['child:c1'], { sinceBirth: 'no', raised });
+    expect(breaks(a)).toHaveLength(1);
+    expect(breaks(a)[0]).toContain('Kim');
+    // Not asked any more: an old list does not count.
+    a.sections['child:c1'].sinceBirth = 'yes';
+    expect(breaks(a)).toEqual([]);
+  });
+
+  it('an end that is not known is not "has not ended"', () => {
+    const a = (to: string) =>
+      answers({
+        residence: { east: 'yes', eastPeriods: [{ from: '2008', to }] },
+        income: {
+          selfEmployed: 'yes',
+          activities: [
+            { kind: 'farming', farmFund: 'yes', farmFrom: '2008', farmTo: to },
+          ],
+        },
+      });
+    for (const [kind, key] of [
+      ['residence', 'residence.eastPeriods.1.to'],
+      ['income', 'income.activities.1.farmTo'],
+    ] as const) {
+      const s = sectionOf(a('unknown'), kind)!;
+      const stored = a('unknown').sections[kind];
+      expect(cleanSection(s, stored)).toMatchObject(stored);
+      expect(impossibleDates(s, a('unknown'), TODAY)).toEqual([]);
+      expect(german(a('unknown'), key)).toMatch(/: nicht bekannt$/);
+      expect(german(a(''), key)).toBeUndefined();
+    }
+    const notes = (to: string) =>
+      toReview(a(to)).filter((r) => r.startsWith('Not known'));
+    expect(notes('unknown')).toHaveLength(2);
+    expect(notes('')).toEqual([]);
+  });
+
+  it('7.1: "ja" only for the three groups of the form', () => {
+    const at = (recognised: string) =>
+      answers({ refugee: { recognised, otherStatus: 'Convention refugee' } });
+    expect(german(at('yes'), 'refugee.recognised')).toMatch(/: ja$/);
+    expect(toReview(at('yes')).join()).not.toContain('Convention');
+    expect(asked(at('other'), 'refugee')).toContain('otherStatus');
+    expect(germanText(v0800(at('other')))).not.toMatch(/^7\.1 /m);
+    expect(toReview(at('other'))).toContain(
+      '§ 7.1: no box is proposed, the client names another refugee status: “Convention refugee”'
+    );
+  });
+
+  it('9.2 after a naturalisation: no box for who was always German', () => {
+    const at = (permit: string) =>
+      answers({ nationality: { then: 'naturalised', permit } });
+    expect(german(at('yes'), 'nationality.permit')).toMatch(
+      /^9\.2 .*: wurden erteilt$/
+    );
+    expect(germanText(v0800(at('was_german')))).not.toMatch(/^9\.2 /m);
+  });
+});
+
+it('6.3 is kept while it is not asked', () => {
+  const euPeriods = [{ from: '2012', to: '', country: 'France' }];
+  const at = (a: Answers, country: string): Answers => ({
+    ...a,
+    sections: {
+      ...a.sections,
+      abroad: { abroad: 'yes', periods: [{ country }] },
+    },
+  });
+  const first = at(
+    answers({ insurance: { eu: 'yes', euPeriods, foreign: 'no' } }),
+    'France'
+  );
+  const other = applyChange(
+    at(first, 'India'),
+    { section: 'insurance', values: { foreign: 'unknown', eu: 'no' } },
+    ''
+  );
+  expect(germanText(v0800(other))).not.toMatch(/^6\.3 /m);
+  expect(toReview(other).join()).not.toContain('6.3: Before');
+  expect(other.sections.insurance).toMatchObject({ foreign: 'unknown' });
+  const back = at(other, 'France');
+  expect(back.sections.insurance).toMatchObject({ eu: 'yes', euPeriods });
+  expect(german(back, 'insurance.eu')).toMatch(/: ja$/);
+});
+
 describe('answers from before the official form was here', () => {
   const old = answers({
     applicant: { role: 'mother', movedToGermany: '2005', leftGermany: '2004' },
     income: { pension: 'yes', pensions: [{ provider: 'X' }] },
     insurance: { special: 'yes', specialDetails: 'Beamter' },
     nationality: { then: 'other', otherThen: 'X', permit: 'no' },
-    service: { forces: 'yes', forcesDetails: 'US Army' },
+    service: {
+      forces: 'yes',
+      forcesDetails: 'US Army',
+      secondment: 'no',
+      international: 'yes',
+    },
     support: { needed: 'yes', details: 'Large print' },
   });
 
@@ -353,6 +467,37 @@ describe('answers from before the official form was here', () => {
     expect(() =>
       sectionsOf(old).map((s) => problemsOf(s, old, TODAY))
     ).not.toThrow();
+  });
+
+  it('is not read as the answer to another question', () => {
+    const open = problemsOf(sectionOf(old, 'service')!, old, TODAY);
+    expect(open.map((p) => p.field)).toEqual([
+      'internationalOrg',
+      'foreignForces',
+      'foreignMission',
+      'sentToGermany',
+      'exemption',
+    ]);
+    expect(germanText(v0800(old))).not.toMatch(/^10\./m);
+    const a = answers({ nationality: { then: 'other', changed: 'yes' } });
+    expect(
+      problemsOf(sectionOf(a, 'nationality')!, a, TODAY).map((p) => p.field)
+    ).toContain('citizenshipChanged');
+  });
+
+  it('11.2 "yes" to "at any time": V0805, no box, a note, asked again', () => {
+    const a = answers({
+      care: { arrangement: 'joint', interrupted: 'no', otherPrimary: 'yes' },
+    });
+    expect(formsOf(a, APPLICANT)).toHaveLength(2);
+    expect(germanText(v0800(a))).not.toMatch(/^11\.2 /m);
+    expect(toReview(a).join()).toContain('§ 11.2: no box is proposed');
+    expect(
+      problemsOf(sectionOf(a, 'care')!, a, TODAY).map((p) => p.field)
+    ).toEqual(['otherPrimary']);
+    a.sections.care.otherPrimary = 'mostly';
+    expect(german(a, 'care.otherPrimary')).toMatch(/^11\.2 .*: ja$/);
+    expect(toReview(a).join()).not.toContain('§ 11.2');
   });
 
   it('an old choice stays readable, can be kept, and is asked again', () => {

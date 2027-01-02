@@ -25,7 +25,7 @@ import {
   FORM_TITLES_DE,
   KNOWN_FIELDS,
   PARTS_DE,
-  PROOFS,
+  STAFF_NOTES,
   REFUSED_811,
   SECTIONS,
   SEX,
@@ -57,6 +57,8 @@ export interface Entry {
   own?: true;
   /** Made from other answers, for the official form only. */
   derived?: true;
+  /** No box of the official form fits: nothing to copy. */
+  noBox?: true;
 }
 
 /** V0800 § 11.3 or V0805 § 4.4 on this form. */
@@ -96,12 +98,17 @@ const countryEn = (v: string): string =>
 export function shown(
   f: Field,
   raw: string
-): Pick<Entry, 'value' | 'valueDe' | 'own'> {
+): Pick<Entry, 'value' | 'valueDe' | 'own' | 'noBox'> {
   if (raw === UNKNOWN) return { value: UNKNOWN_EN, valueDe: UNKNOWN_DE };
   const option = [...(f.options ?? []), ...(f.was ?? [])].find(
     (x) => x.value === raw
   );
-  if (option) return { value: option.label, valueDe: option.de };
+  if (option)
+    return {
+      value: option.label,
+      valueDe: option.de,
+      ...(option.noBox ? { noBox: true as const } : {}),
+    };
   if (f.type === 'date') return { value: dateEn(raw), valueDe: dateDe(raw) };
   if (f.type === 'country' && countryIso(raw))
     return { value: countryEn(raw), valueDe: countryNameDe(raw) ?? raw };
@@ -446,7 +453,7 @@ export function germanText(f: FormContent): string {
     FORM_TITLES_DE[f.kind] + (f.childName ? ` (${f.childName})` : ''),
   ];
   let heading = '';
-  for (const e of f.entries) {
+  for (const e of f.entries.filter((x) => !x.noBox)) {
     if (e.sectionDe !== heading) {
       heading = e.sectionDe;
       lines.push('', heading);
@@ -455,6 +462,9 @@ export function germanText(f: FormContent): string {
   }
   return lines.join('\n');
 }
+
+const shownText = (v: unknown): string =>
+  typeof v === 'string' && v && v !== UNKNOWN ? `“${v}”` : UNKNOWN_EN;
 
 /** For staff: what a person should look at before it is accepted. */
 export function toReview(a: Answers, settled?: Settled): string[] {
@@ -465,12 +475,30 @@ export function toReview(a: Answers, settled?: Settled): string[] {
       `§ 1: the client says our details are not correct: ${you.dataCorrection}`
     );
   const sections = sectionsOf(a, settled);
-  for (const p of PROOFS) {
+  for (const p of STAFF_NOTES) {
     const s = sections.find((x) => x.kind === p.section);
     const values = (s && a.sections[s.id]) ?? {};
     const asked = visible(s?.fields ?? [], values);
     if (asked.some((f) => f.key === p.field) && values[p.field] === p.is)
-      out.push(p.note);
+      out.push(p.note + (p.words ? `: ${shownText(values[p.words])}` : ''));
+  }
+  // 11.1 counts a time outside Germany, and any other gap, as a break. Never
+  // decided here: no V0805 is added.
+  if (branches(a).asks11 && a.sections.care?.interrupted === 'no') {
+    if (a.sections.abroad?.abroad === 'yes')
+      out.push(
+        '§ 11.1: the client says there was no break, but a child was raised outside Germany (§ 6.1). The form counts a stay outside Germany as a break, and then wants a V0805 for every child. Please check.'
+      );
+    for (const s of sections.filter((x) => x.kind === 'child')) {
+      const asked = visible(s.fields, a.sections[s.id] ?? {});
+      if (
+        asked.some((f) => f.key === 'raised') &&
+        rowsOf(a, s.id, 'raised').length > 1
+      )
+        out.push(
+          `§ 11.1: the client says there was no break, but gives more than one period for ${childName(a, s.childKey!)} (§ 2). Please check if a V0805 is needed.`
+        );
+    }
   }
   const unknown = sections.flatMap((s) => {
     const values = a.sections[s.id] ?? {};
