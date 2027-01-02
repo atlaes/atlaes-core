@@ -10,6 +10,7 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { attributionExtraFields, creditFor, partnerField } from '../partners';
 import { referrerWithoutQuery } from '../partner-attribution';
 import { emailsOfAccount, personHasOrdered } from '../orders';
+import { claimStartField, recordLeadSource } from '../lead-sources';
 import {
   formatFileFromLabel,
   renderEligibilityReminderEmail,
@@ -130,6 +131,8 @@ export const attributionSchema = {
   // Entry route, extra click ids and the visit list (partner attribution,
   // services/partner-attribution.ts); kept in leads.attribution.
   ...attributionExtraFields,
+  // What started the claim (services/lead-sources.ts).
+  claimStart: claimStartField,
 };
 
 /**
@@ -401,6 +404,7 @@ export async function createEligibilityReminder(
       submittedAt: parseClientTimestamp(p.submittedAt),
     })
     .returning();
+  await recordLeadSource(lead, p.claimStart);
   logger.info('GPR eligibility reminder stored', {
     id: lead.id,
     fileFrom,
@@ -425,6 +429,7 @@ export async function createEligibilityReview(
       submittedAt: parseClientTimestamp(p.submittedAt),
     })
     .returning();
+  await recordLeadSource(lead, p.claimStart);
   await StaffTaskSources.reviewRequested(db, lead);
   logger.info('GPR eligibility review request stored', {
     id: lead.id,
@@ -486,6 +491,7 @@ export async function createEligibilitySignup(
       attestedAt,
     })
     .returning();
+  await recordLeadSource(lead, check.claimStart);
   logger.info('GPR eligibility sign-up stored', {
     id: lead.id,
     result: lead.result,

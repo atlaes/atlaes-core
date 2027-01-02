@@ -44,6 +44,7 @@ import {
   onConsentChange,
   type ConsentState,
 } from './consent';
+import type { ClaimStart } from './claim-start';
 
 export const ATTRIBUTION_KEY = 'gpr_attribution';
 export const ATTRIBUTION_DAYS = 90;
@@ -93,6 +94,8 @@ export interface Attribution extends AttributionFields {
   /** ISO timestamp of the first capture. */
   capturedAt: string;
   touches?: AttributionTouch[];
+  /** What last started a claim (lib/claim-start.ts). */
+  claimStart?: ClaimStart;
 }
 
 /** utm values stored for a partner visit that carries no `utm_source`. */
@@ -266,7 +269,12 @@ function sameArrival(a: AttributionTouch, b: AttributionTouch): boolean {
 }
 
 function touchOf(a: Attribution): AttributionTouch {
-  const { capturedAt, touches: _touches, ...fields } = a;
+  const {
+    capturedAt,
+    touches: _touches,
+    claimStart: _claimStart,
+    ...fields
+  } = a;
   return { ...fields, at: capturedAt };
 }
 
@@ -472,6 +480,22 @@ function flushPending(): Attribution | null {
   pending = [];
   if (record) persist(record);
   return record;
+}
+
+/**
+ * Adds what started the claim to the stored record (lib/claim-start.ts). The
+ * visits stay as they are. Nothing is written without consent.
+ */
+export function storeClaimStart(claimStart: ClaimStart): void {
+  if (typeof window === 'undefined' || !hasConsent(ATTRIBUTION_CATEGORY))
+    return;
+  const record =
+    flushPending() ||
+    addTouch(null, {
+      at: new Date().toISOString(),
+      landingPage: clip(window.location.pathname, MAX_PATH),
+    });
+  persist({ ...record, claimStart });
 }
 
 /** A consent decision: write what was held back, or delete what is stored. */
