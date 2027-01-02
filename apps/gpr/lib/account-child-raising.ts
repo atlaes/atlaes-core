@@ -31,6 +31,8 @@ export interface ChildRaisingSection {
   childKey: string | null;
   title: string;
   intro: string | null;
+  /** Nearly always "no": offer it for all open questions at once. */
+  usuallyNo: boolean;
   fields: Question[];
   values: Values;
   problems: { field: string; message: string }[];
@@ -162,6 +164,21 @@ export const visibleQuestions = (
   fields.filter((f) =>
     (f.when ?? []).every((w) => w.is.includes(String(values[w.field] ?? '')))
   );
+
+/** Asked now, not answered yet, and "no" is one of the answers. */
+const openForNo = (fields: Question[], values: Values): Question[] =>
+  visibleQuestions(fields, values).filter(
+    (f) => !values[f.key] && f.options?.some((o) => o.value === 'no')
+  );
+export const offersNo = (
+  s: Pick<ChildRaisingSection, 'usuallyNo' | 'fields'>,
+  values: Values
+): boolean => s.usuallyNo && openForNo(s.fields, values).length > 1;
+/** An answer that was given stays, "I don't know" too. */
+export const noToTheRest = (fields: Question[], values: Values): Values => ({
+  ...values,
+  ...Object.fromEntries(openForNo(fields, values).map((f) => [f.key, 'no'])),
+});
 
 /** '2010-05' as the client reads and types it: '05.2010'. */
 export const shownDate = (stored: string): string =>

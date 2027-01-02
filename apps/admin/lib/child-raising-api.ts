@@ -9,6 +9,8 @@ export type Values = Record<string, string | Row[]>;
 export interface Question {
   key: string;
   label: string;
+  /** On the official form: '6.2.1'. */
+  nr?: string;
   hint?: string;
   type: 'text' | 'long' | 'date' | 'country' | 'choice' | 'list';
   options?: { value: string; label: string }[];

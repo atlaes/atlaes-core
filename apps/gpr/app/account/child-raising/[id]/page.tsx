@@ -11,6 +11,8 @@ import {
   draftOf,
   getChildRaising,
   nextStep,
+  noToTheRest,
+  offersNo,
   prepareForms,
   readyToConfirm,
   removeCertificate,
@@ -295,6 +297,11 @@ function SectionStep({
         (begun && !changed
           ? (s.problems.find((p) => p.field === path)?.message ?? '')
           : ''));
+  const type = (values: Values) => {
+    setDraft(values);
+    setChanged(true);
+    onTyped();
+  };
   return (
     <form
       className="acc-form"
@@ -323,17 +330,25 @@ function SectionStep({
           ))}
         </dl>
       ) : null}
+      {offersNo(s, draft) ? (
+        <div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => type(noToTheRest(s.fields, draft))}
+          >
+            Answer “No” to all open questions in this part
+          </Button>
+        </div>
+      ) : null}
       <QuestionFields
         fields={s.fields}
         values={draft}
         messageOf={messageOf}
         disabled={busy}
         idPrefix={s.id.replace(/\W/g, '-')}
-        onChange={(values) => {
-          setDraft(values);
-          setChanged(true);
-          onTyped();
-        }}
+        onChange={type}
       />
       {begun && !changed && s.problems.length ? (
         <p role="status" className="acc-error">

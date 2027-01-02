@@ -20,7 +20,8 @@ export const REASON_LABELS: Record<SupplementReason, string> = {
   applicant_role: '§ 11: father, civil partner or same-sex spouse applies',
   interrupted: '§ 11.1: care was interrupted',
   mixed_care: '§ 11.1: sole and joint care',
-  other_parent_primary: '§ 11.2: the other parent provided most care',
+  other_parent_primary:
+    '§ 11.2: the other parent provided most care, at least for a time',
 };
 
 export interface BranchInput {
@@ -34,7 +35,7 @@ export interface BranchInput {
 export interface Branches {
   /** At most one per child, with every reason for it. */
   supplements: { childKey: string; reasons: SupplementReason[] }[];
-  /** False: §§ 11.1–11.3 are skipped for this applicant. */
+  /** False: §§ 11.1–11.3 are skipped for this applicant or these children. */
   asks11: boolean;
   asks112: boolean;
   /** § 11.3: the other parent confirms, or a reason. */
@@ -48,21 +49,29 @@ export interface Branches {
 /** § 11: these applicants need a V0805 for each biological or adopted child. */
 const SKIPS_11 = ['father', 'civil_partner', 'same_sex_spouse'];
 
+const isStepOrFoster = ({ relation }: { relation?: string }) =>
+  relation === 'step' || relation === 'foster';
+
 export function branchesOf(input: BranchInput): Branches {
   const { role, children, arrangement, interrupted, otherPrimary } = input;
   const skips = SKIPS_11.includes(role ?? '');
+  // "Die Fragen der Ziffer 11 sind für … leibliche Kinder / Adoptivkinder zu
+  // beantworten": not where every child is a stepchild or foster child.
+  const asks11 =
+    !skips && !(children.length > 0 && children.every(isStepOrFoster));
   const split = interrupted === 'yes' || arrangement === 'mixed';
-  const asks112 = !skips && !split && arrangement === 'joint';
+  const asks112 = asks11 && !split && arrangement === 'joint';
 
   const forAll: SupplementReason[] = [];
-  if (!skips && interrupted === 'yes') forAll.push('interrupted');
-  if (!skips && arrangement === 'mixed') forAll.push('mixed_care');
-  if (asks112 && otherPrimary === 'yes') forAll.push('other_parent_primary');
+  if (asks11 && interrupted === 'yes') forAll.push('interrupted');
+  if (asks11 && arrangement === 'mixed') forAll.push('mixed_care');
+  if (asks112 && (otherPrimary === 'yes' || otherPrimary === 'partly'))
+    forAll.push('other_parent_primary');
 
-  const supplements = children.flatMap(({ key, relation }) => {
+  const supplements = children.flatMap((child) => {
+    const { key, relation } = child;
     const reasons: SupplementReason[] = [];
-    if (relation === 'step' || relation === 'foster')
-      reasons.push('step_or_foster');
+    if (isStepOrFoster(child)) reasons.push('step_or_foster');
     if (skips && (relation === 'biological' || relation === 'adopted'))
       reasons.push('applicant_role');
     reasons.push(...forAll);
@@ -74,7 +83,7 @@ export function branchesOf(input: BranchInput): Branches {
     review.push('§ 11: what the applicant is to the children is not clear.');
   if (children.some((c) => c.relation === 'unknown'))
     review.push('§ 2: what a child is to the applicant is not clear.');
-  if (!skips) {
+  if (asks11) {
     if (arrangement === 'unknown')
       review.push('§ 11.1: sole or joint care is not known.');
     if (interrupted === 'unknown')
@@ -87,10 +96,10 @@ export function branchesOf(input: BranchInput): Branches {
 
   return {
     supplements,
-    asks11: !skips,
+    asks11,
     asks112,
     confirmation113: asks112 && interrupted === 'no' && otherPrimary === 'no',
-    asks12: skips || !(arrangement === 'sole' && interrupted === 'no'),
+    asks12: !asks11 || !(arrangement === 'sole' && interrupted === 'no'),
     review,
   };
 }

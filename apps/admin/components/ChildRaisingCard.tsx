@@ -38,6 +38,7 @@ import {
   questionnaireStatus,
   returnChoices,
   returnItem,
+  questionLabel,
   visibleQuestions,
 } from '@/lib/child-raising-rules';
 import { copyText } from '@/components/portal/ui';
@@ -808,7 +809,7 @@ function Questions({
           return (
             <fieldset key={f.key} className="space-y-2">
               <legend className="text-xs font-medium uppercase tracking-wide text-gray-500">
-                {f.label}
+                {questionLabel(f)}
               </legend>
               {rows.map((row, i) => (
                 <div
@@ -859,7 +860,7 @@ function Questions({
           .filter(Boolean)
           .join(' ');
         return (
-          <Field key={f.key} label={f.label} hint={hint || undefined}>
+          <Field key={f.key} label={questionLabel(f)} hint={hint || undefined}>
             {f.type === 'choice' ? (
               <select
                 className={inputClass}

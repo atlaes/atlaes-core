@@ -5,6 +5,8 @@ import {
   childRaisingHref,
   draftOf,
   nextStep,
+  noToTheRest,
+  offersNo,
   readyToConfirm,
   shownDate,
   stepsOf,
@@ -24,6 +26,7 @@ const section = (
   childKey: id.split(':')[1] ?? null,
   title: 'Title',
   intro: null,
+  usuallyNo: false,
   fields: [],
   values: {},
   problems: [],
@@ -150,6 +153,35 @@ it('asks a question only when it applies', () => {
   ];
   expect(visibleQuestions(fields, {})).toHaveLength(1);
   expect(visibleQuestions(fields, { sign: 'no' })).toHaveLength(2);
+});
+
+describe('"no" to all open questions', () => {
+  const ask = (key: string, over: Partial<Question> = {}): Question => ({
+    key,
+    label: '',
+    type: 'choice',
+    options: ['yes', 'no', 'unknown'].map((value) => ({ value, label: '' })),
+    ...over,
+  });
+  const fields = [
+    ask('a'),
+    ask('b'),
+    ask('c'),
+    ask('hidden', { when: [{ field: 'a', is: ['yes'] }] }),
+    ask('kind', { options: [{ value: 'x', label: '' }] }),
+  ];
+
+  it('leaves what was answered, and what is not asked', () => {
+    const values = { b: 'unknown', c: 'yes', periods: [{ from: '2010' }] };
+    expect(noToTheRest(fields, values)).toEqual({ ...values, a: 'no' });
+  });
+
+  it('is offered only where "no" is usual and more than one is open', () => {
+    const s = { usuallyNo: true, fields };
+    expect(offersNo(s, {})).toBe(true);
+    expect(offersNo(s, { a: 'no', b: 'no' })).toBe(false);
+    expect(offersNo({ ...s, usuallyNo: false }, {})).toBe(false);
+  });
 });
 
 it('needs a tick for every form that is not confirmed yet', () => {

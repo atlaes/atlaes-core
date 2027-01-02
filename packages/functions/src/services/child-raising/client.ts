@@ -33,11 +33,12 @@ import {
   type Change,
 } from './engine';
 import { checkOfficialForms, fillForm, templates } from './official-forms';
-import type { FormContent } from './forms';
-import { FORM_LABELS, KNOWN_FIELDS, SECTIONS, type Field } from './questions';
+import { knownEntries, type FormContent } from './forms';
+import { FORM_LABELS, SECTIONS, type Field } from './questions';
 import {
   addEvidence,
   addVersion,
+  applicantOf,
   change,
   changedMeanwhile,
   contentsOf,
@@ -51,6 +52,7 @@ import {
   record,
   refuse,
   removeEvidence,
+  settledOf,
   supersedeChanged,
   withFiles,
   type Loaded,
@@ -105,16 +107,20 @@ async function edit(
 export const formTitle = (f: Pick<FormContent, 'kind' | 'childName'>) =>
   FORM_LABELS[f.kind] + (f.childName ? ` for ${f.childName}` : '');
 
-/** The German wording is for staff: not in the account. */
-const english = (fields: readonly Field[]): Omit<Field, 'de'>[] =>
+/** Not in the account; the numbers of the official form are for staff. */
+const INTERNAL = ['de', 'words', 'extra', 'was'];
+const english = (
+  fields: readonly Field[],
+  forStaff: boolean
+): Omit<Field, 'de'>[] =>
   JSON.parse(
     JSON.stringify(fields, (k, v) =>
-      k === 'de' || k === 'words' ? undefined : v
+      INTERNAL.includes(k) || (k === 'nr' && !forStaff) ? undefined : v
     )
   );
 
 /** Questions, answers and progress: the same for the client and for staff. */
-export function describe(l: Loaded) {
+export function describe(l: Loaded, forStaff = false) {
   const { answers } = l.q;
   const today = todayBerlin();
   const files = currentFiles(l);
@@ -122,7 +128,7 @@ export function describe(l: Loaded) {
     l.q.returned
       .filter((r) => r.section === section)
       .map(({ field, message }) => ({ field, message }));
-  const progress = progressOf(answers, onFile(l), today);
+  const progress = progressOf(answers, onFile(l), today, settledOf(l));
   return {
     revision: l.q.revision,
     done: progress.done,
@@ -132,15 +138,17 @@ export function describe(l: Loaded) {
       ...c,
       name: childName(answers, c.key),
     })),
-    sections: sectionsOf(answers).map((s) => {
-      const { title, intro } = SECTIONS[s.kind];
+    sections: sectionsOf(answers, settledOf(l)).map((s) => {
+      const { title, intro, usuallyNo } = SECTIONS[s.kind];
       return {
         id: s.id,
         kind: s.kind,
         childKey: s.childKey,
         title,
         intro: intro ?? null,
-        fields: english(s.fields),
+        /** Offer one "no" for all of its questions. */
+        usuallyNo: !!usuallyNo,
+        fields: english(s.fields, forStaff),
         values: answers.sections[s.id] ?? {},
         problems: problemsOf(s, answers, today),
         returned: said(s.id),
@@ -191,9 +199,7 @@ export async function view(
   const l = await own(userId, requestId);
   const contents = contentsOf(l);
   const signs = hasPdf(contents);
-  const known = contents[0].entries.filter((e) =>
-    KNOWN_FIELDS.some(([key]) => e.key === `applicant.${key}`)
-  );
+  const known = knownEntries(applicantOf(l.claim));
   const docIds = l.forms.flatMap((f) => (f.documentId ? [f.documentId] : []));
   const signed: { id: string; s3Key: string }[] = docIds.length
     ? await db
@@ -221,11 +227,9 @@ export async function view(
           id: v?.id ?? null,
           title: formTitle(f),
           confirmed: v?.state === 'authorised',
-          summary: f.entries.map(({ section, label, value }) => ({
-            section,
-            label,
-            value,
-          })),
+          summary: f.entries
+            .filter((e) => !e.derived)
+            .map(({ section, label, value }) => ({ section, label, value })),
           url: key ? await getPresignedUrl(key, 60 * 60) : null,
           parentRequestId: v?.parentRequestId ?? null,
         };
