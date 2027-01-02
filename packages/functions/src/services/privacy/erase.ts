@@ -58,6 +58,8 @@ const RULES: Record<string, Rule> = {
   // Accounts
   'claims.client_form_deliveries.user_id': 'keep',
   'claims.contact_takeovers.user_id': 'keep',
+  'gpr.lead_sources.first_lead_id': 'keep',
+  'gpr.lead_sources.user_id': 'keep',
   'gpr.leads.user_id': 'keep',
   'shared.audit_logs.user_id': 'with_parent',
   'shared.friend_rewards.friend_user_id': 'with_parent',

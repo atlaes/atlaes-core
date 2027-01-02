@@ -52,6 +52,7 @@ import { recordSentMail } from '../services/contact-history/sent-mail';
 import { mailBrandForClaim } from '../services/mail-brand';
 import { getPresignedUrl } from '../utils/s3';
 import { partnerField, touchSchema, touchesField } from '../services/partners';
+import { claimStartField, recordClaimSource } from '../services/lead-sources';
 import {
   buildClientA1002,
   ClientA1002Error,
@@ -77,6 +78,8 @@ const attributionSchema = touchSchema.extend({
     .optional()
     .transform((v) => (typeof v === 'string' ? v.slice(0, 40) : null)),
   touches: touchesField,
+  // What started the claim (services/lead-sources.ts).
+  claimStart: claimStartField,
 });
 
 // Authority certifying the identity confirmation form (GPR ID step). Free
@@ -435,15 +438,22 @@ claims.post(
         );
       }
 
+      const { claimStart, ...visits } = attribution ?? { claimStart: null };
       const claim = await ClaimsApplicationService.createClaim(
         user.id,
         applicationId,
         newCaseType,
-        attribution ?? null,
+        attribution ? visits : null,
         { identityCertifyingAuthority: identityCertifyingAuthority || null },
         termsVersion ? { version: termsVersion, ip: clientIp(c) } : null,
         entry ?? null
       );
+      if (newCaseType === 'drv_refund')
+        await recordClaimSource(
+          { id: claim.id, userId: user.id },
+          visits,
+          claimStart
+        );
 
       logger.info(`Claim created: ${claim.id} for user: ${user.id}`);
 

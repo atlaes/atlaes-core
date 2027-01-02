@@ -51,6 +51,7 @@ export function contactPayload(input: {
     wbraid: a.wbraid,
     msclkid: a.msclkid,
     touches: a.touches,
+    claimStart: a.claimStart,
     submittedAt: new Date().toISOString(),
     hp: input.hp,
   };
