@@ -95,12 +95,12 @@ describe('Stage C §4 — disclaimer placement', () => {
           /apply directly to Deutsche Rentenversicherung/.test(s)
         )
       );
-      const bare = [...passages].filter(
-        (s) =>
-          !/fee is due only after a successful refund|No refund, no service fee/.test(
-            s
-          )
-      );
+      // India words the fee its own way (handover of 30 December 2026).
+      const fee =
+        name === 'india'
+          ? /No refund, no service fee/
+          : /fee is due only after a successful refund/;
+      const bare = [...passages].filter((s) => !fee.test(s));
       return [
         ...bare.map((s) => `${name}: no fee: ${s.slice(0, 160)}`),
         ...(passages.size > 1 ? [`${name}: ${passages.size} passages`] : []),
