@@ -45,6 +45,7 @@ import {
   type ConsentState,
 } from './consent';
 import type { ClaimStart } from './claim-start';
+import { isPrivatePath } from './public-paths';
 
 export const ATTRIBUTION_KEY = 'gpr_attribution';
 export const ATTRIBUTION_DAYS = 90;
@@ -218,6 +219,17 @@ export function externalReferrerHost(
 }
 
 /**
+ * The page a visit came in on. Never one of the client's account or sign-in;
+ * such a visit is kept without its page. An unknown public path stays: a
+ * partner's page can be in the partner register.
+ */
+function landing(pathname: string): { landingPage?: string } {
+  return isPrivatePath(pathname)
+    ? {}
+    : { landingPage: clip(pathname || '/', MAX_PATH) };
+}
+
+/**
  * Pure: the touch of one page load, or null when it is not an arrival
  * (internal navigation without params).
  */
@@ -242,7 +254,7 @@ export function touchFor(input: {
     partner && !params.utmSource ? PARTNER_UTM_DEFAULTS[partner] : null;
   const touch: AttributionTouch = {
     at: (input.now || new Date()).toISOString(),
-    landingPage: clip(input.pathname || '/', MAX_PATH),
+    ...landing(input.pathname),
     ...(defaults || {}),
     ...params,
   };
@@ -484,18 +496,20 @@ function flushPending(): Attribution | null {
 
 /**
  * Adds what started the claim to the stored record (lib/claim-start.ts). The
- * visits stay as they are. Nothing is written without consent.
+ * visits stay as they are. Without consent nothing is written and the answer is
+ * false.
  */
-export function storeClaimStart(claimStart: ClaimStart): void {
+export function storeClaimStart(claimStart: ClaimStart): boolean {
   if (typeof window === 'undefined' || !hasConsent(ATTRIBUTION_CATEGORY))
-    return;
+    return false;
   const record =
     flushPending() ||
     addTouch(null, {
       at: new Date().toISOString(),
-      landingPage: clip(window.location.pathname, MAX_PATH),
+      ...landing(window.location.pathname),
     });
   persist({ ...record, claimStart });
+  return true;
 }
 
 /** A consent decision: write what was held back, or delete what is stored. */
@@ -530,7 +544,7 @@ export function captureVisit(partner?: PartnerId): Attribution | null {
   // A direct first visit still starts the record, on its own page.
   const direct: AttributionTouch = {
     at: new Date().toISOString(),
-    landingPage: clip(loc.pathname, MAX_PATH),
+    ...landing(loc.pathname),
   };
   if (!hasConsent(ATTRIBUTION_CATEGORY)) {
     clearStoredAttribution();

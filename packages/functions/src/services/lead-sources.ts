@@ -25,29 +25,44 @@ import { leads, type Lead } from '../drizzle/schema/leads';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import { PAID_CLICKS } from '../utils/paid-clicks';
+import { isPrivatePath, publicPath } from '../utils/public-paths';
 import { emailsOfAccount } from './orders';
 import { normaliseHost, touchesOf } from './partner-attribution';
 
 // ------------------------------------------------------------------ input
 
-/** A path of our site: no query, no fragment, nothing like an address. */
-function pathOnly(value: unknown, max: number): string | null {
+/** A partner's short link (`/Simple_Germany`): not a page of the site. */
+function entryRoute(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const path = value.trim().split('#')[0].split('?')[0];
-  return /^\/[\w\-./~%]*$/.test(path) && !/%40/i.test(path)
-    ? path.slice(0, max)
-    : null;
+  return /^\/[\w\-./]{1,199}$/.test(path) && !isPrivatePath(path) ? path : null;
 }
 
-/** A placement: a name or `/page#section`, never a sentence. */
-const PLACEMENT = /^[\w\-./#:]{1,255}$/;
+/** A name, or a public page with an optional `#section`; never a sentence. */
+function placementOf(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^[\w\-./#:]{1,255}$/.test(value))
+    return null;
+  if (!value.includes('/')) return isPrivatePath(value) ? null : value;
+  const [path, section] = value.split('#');
+  const page = publicPath(path);
+  if (!page) return null;
+  return section && !isPrivatePath(section) ? `${page}#${section}` : page;
+}
 
-/** A time the browser sent; one that lies in the future is now. */
-function pastDate(value: unknown, now: Date): Date | null {
+/** As long as the browser keeps a record after the last arrival. */
+const WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * A time the browser sent, within the 90 days before the server received it:
+ * an earlier one becomes the start of that window, a later one the moment of
+ * receipt. So it is always a date the database takes. Null when it is none.
+ */
+function browserDate(value: unknown, received: Date): Date | null {
   if (typeof value !== 'string') return null;
   const t = Date.parse(value);
   if (Number.isNaN(t)) return null;
-  return new Date(Math.min(t, now.getTime()));
+  const end = received.getTime();
+  return new Date(Math.min(Math.max(t, end - WINDOW_MS), end));
 }
 
 /**
@@ -61,14 +76,12 @@ export const claimStartField = z
   .transform((v) => {
     if (!v || typeof v !== 'object') return null;
     const s = v as Record<string, unknown>;
+    const lastContent = publicPath(s.lastContentPage);
     const start = {
       at: typeof s.at === 'string' ? s.at.slice(0, 40) : null,
       kind: CLAIM_START_KINDS.find((k) => k === s.kind) ?? null,
-      placement:
-        typeof s.placement === 'string' && PLACEMENT.test(s.placement)
-          ? s.placement
-          : null,
-      lastContentPage: pathOnly(s.lastContentPage, 200),
+      placement: placementOf(s.placement),
+      lastContentPage: lastContent?.startsWith('/check/') ? null : lastContent,
     };
     return start.kind || start.placement || start.lastContentPage
       ? start
@@ -121,17 +134,17 @@ type FirstVisit = Pick<
 /**
  * The first visit of an attribution record. Only a visit the site recorded
  * itself has a time; the fields of a form sent without consent have none and
- * are not copied here.
+ * are not copied here. `received`: when the server got the record.
  */
 export function firstVisitOf(
   attribution: unknown,
-  now = new Date()
+  received = new Date()
 ): FirstVisit | null {
   const t = touchesOf(attribution)[0] as Record<string, unknown> | undefined;
   // Records stored before there was a list of visits have their own date.
-  const firstSeenAt = pastDate(
+  const firstSeenAt = browserDate(
     t?.at ?? (attribution as { capturedAt?: unknown } | null)?.capturedAt,
-    now
+    received
   );
   if (!t || !firstSeenAt) return null;
   const text = (key: string, max = 255) => {
@@ -140,7 +153,7 @@ export function firstVisitOf(
   };
   return {
     firstSeenAt,
-    landingPage: pathOnly(t.landingPage, 500),
+    landingPage: publicPath(t.landingPage),
     referrer: normaliseHost(text('referrer')) || null,
     utmSource: text('utmSource'),
     utmMedium: text('utmMedium'),
@@ -149,7 +162,7 @@ export function firstVisitOf(
     utmContent: text('utmContent'),
     utmId: text('utmId'),
     via: text('via', 100),
-    entryPath: pathOnly(t.entryPath, 200),
+    entryPath: entryRoute(t.entryPath),
     widgetPlacement: text('placement', 100),
     paidClick: PAID_CLICKS.find(([key]) => text(key))?.[0] ?? null,
   };
@@ -166,11 +179,9 @@ const startOf = (s: ClaimStart | null | undefined, now: Date): Start | null =>
         lastContentPage: s.lastContentPage,
         startKind: s.kind,
         startPlacement: s.placement,
-        startedAt: pastDate(s.at, now),
+        startedAt: browserDate(s.at, now),
       }
     : null;
-
-const time = (d: Date | null | undefined) => d?.getTime() ?? 0;
 
 // ---------------------------------------------------------------- storage
 
@@ -180,13 +191,12 @@ export async function recordLeadSource(
   start: ClaimStart | null | undefined
 ): Promise<void> {
   try {
-    const now = new Date();
     await db
       .insert(leadSources)
       .values({
         leadId: lead.id,
-        ...firstVisitOf(lead.attribution, now),
-        ...startOf(start, now),
+        ...firstVisitOf(lead.attribution, lead.createdAt),
+        ...startOf(start, lead.createdAt),
         outcome: outcomeOf(lead),
       })
       .onConflictDoNothing();
@@ -239,9 +249,9 @@ export async function linkLeadSources(
 }
 
 /**
- * A claim the client just started on the site: the earliest first visit of
- * the person, from their leads or from this browser; the latest start and
- * the latest result. Copied, so that the claim keeps them when an old lead
+ * A claim the client just started on the site: the first visit of the person,
+ * from their leads or from this browser; what started the claim; the latest
+ * result. Copied, so that the claim keeps them when an old lead
  * is deleted.
  */
 export async function recordClaimSource(
@@ -275,27 +285,39 @@ export async function recordClaimSource(
       )
       .orderBy(asc(leads.createdAt), asc(leads.id));
 
-    const [visit] = [
-      firstVisitOf(attribution, now),
-      ...known.map(({ lead }) => firstVisitOf(lead.attribution, now)),
+    // The first visit: of the signed-in client's own browser by its time, of
+    // a lead by the time the server received it. Anyone can send a lead with
+    // this person's address, so the time in it decides nothing.
+    const [first] = [
+      ...known.map(({ lead }) => ({
+        visit: firstVisitOf(lead.attribution, lead.createdAt),
+        at: lead.createdAt,
+      })),
+      (() => {
+        const visit = firstVisitOf(attribution, now);
+        return { visit, at: visit?.firstSeenAt ?? now };
+      })(),
     ]
-      .filter((v): v is FirstVisit => !!v)
-      .sort((a, b) => time(a.firstSeenAt) - time(b.firstSeenAt));
-    const [started] = [
-      startOf(start, now),
-      ...known.map(({ source: s }): Start | null =>
-        s && (s.startKind || s.startPlacement || s.lastContentPage)
-          ? {
-              lastContentPage: s.lastContentPage,
-              startKind: s.startKind,
-              startPlacement: s.startPlacement,
-              startedAt: s.startedAt,
-            }
-          : null
-      ),
-    ]
-      .filter((s): s is Start => !!s)
-      .sort((a, b) => time(b.startedAt) - time(a.startedAt));
+      .filter((c) => c.visit)
+      .sort((a, b) => a.at.getTime() - b.at.getTime());
+    // What started this claim: the client's own browser, else the newest
+    // lead that knows it.
+    const lastKnown = known
+      .map(({ source }) => source)
+      .filter(
+        (s) => s && (s.startKind || s.startPlacement || s.lastContentPage)
+      )
+      .pop();
+    const started: Start | null =
+      startOf(start, now) ??
+      (lastKnown
+        ? {
+            lastContentPage: lastKnown.lastContentPage,
+            startKind: lastKnown.startKind,
+            startPlacement: lastKnown.startPlacement,
+            startedAt: lastKnown.startedAt,
+          }
+        : null);
     const outcome = known
       .map(({ lead }) => outcomeOf(lead))
       .filter((o) => !!o)
@@ -307,7 +329,7 @@ export async function recordClaimSource(
         claimId: claim.id,
         userId: claim.userId,
         firstLeadId: known[0]?.lead.id ?? null,
-        ...visit,
+        ...first?.visit,
         ...started,
         outcome: outcome ?? null,
       })

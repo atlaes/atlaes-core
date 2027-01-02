@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   _resetPendingForTests,
@@ -18,6 +20,8 @@ import {
   type ElementLike,
 } from './claim-start';
 import type { ConsentState } from './consent';
+import { GENERATED_COUNTRY_SLUGS } from '../content/registries/countries';
+import { isPrivatePath, publicPath } from './public-paths';
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/' }));
 
@@ -114,7 +118,8 @@ function browser() {
     go(path: string) {
       onClaimPage(at(path));
     },
-    decide(state: ConsentState) {
+    /** The decision becomes readable (CookieScript's cookie). */
+    write(state: ConsentState) {
       jar.set(
         'CookieScriptConsent',
         encodeURIComponent(
@@ -124,8 +129,15 @@ function browser() {
           })
         )
       );
+    },
+    /** CookieScript's event. */
+    announce(state: ConsentState) {
       applyConsent(state);
       onClaimConsent(state);
+    },
+    decide(state: ConsentState) {
+      this.write(state);
+      this.announce(state);
     },
   };
 }
@@ -135,6 +147,8 @@ const link = (parent: El, attrs: Record<string, string> = {}) =>
   new El('a', { href: '/get-your-refund', ...attrs }, parent);
 
 beforeEach(() => {
+  _resetPendingForTests();
+  _resetClaimStartForTests();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2027-01-04T10:00:00.000Z'));
 });
@@ -429,5 +443,137 @@ describe('consent', () => {
     ).toBeDefined();
     b.decide(REJECT);
     nothingKept(b);
+  });
+
+  const want = { placement: 'india-hero', lastContentPage: '/india' };
+
+  it('event first, readable later: the start waits in memory', () => {
+    const b = browser();
+    b.load('/india');
+    onClaimClick(start);
+    b.go('/check/3-step');
+    b.announce(ACCEPT);
+    vi.advanceTimersByTime(600);
+    expect(b.store.get(ATTRIBUTION_KEY) ?? '').not.toContain('india-hero');
+    expect(getAttribution()).toBeNull();
+    b.write(ACCEPT);
+    vi.advanceTimersByTime(300);
+    expect(getAttribution()?.claimStart).toMatchObject(want);
+  });
+
+  it('readable long after the event: stored at the next page', () => {
+    const b = browser();
+    b.load('/india');
+    onClaimClick(start);
+    b.announce(ACCEPT);
+    vi.advanceTimersByTime(60_000);
+    expect(vi.getTimerCount()).toBe(0);
+    b.write(ACCEPT);
+    b.go('/check/3-step');
+    expect(getAttribution()?.claimStart).toMatchObject(want);
+  });
+
+  it('refused, or left, while it waits: dropped', () => {
+    const b = browser();
+    b.load('/india');
+    onClaimClick(start);
+    b.announce(ACCEPT);
+    b.announce(REJECT);
+    b.write(ACCEPT);
+    vi.advanceTimersByTime(60_000);
+    expect(getAttribution()?.claimStart).toBeUndefined();
+
+    const c = browser();
+    c.load('/india');
+    onClaimClick(start);
+    c.announce(ACCEPT);
+    c.load('/pricing');
+    c.write(ACCEPT);
+    vi.advanceTimersByTime(60_000);
+    expect(getAttribution()?.claimStart).toBeUndefined();
+  });
+});
+
+describe('pages that are never kept', () => {
+  it.each([
+    '/claims/0b7c1f0e-1111-4222-8333-444455556666',
+    '/claims/new',
+    '/account/tasks/4711',
+    '/auth/magic-link?token=secret',
+    '/auth',
+    '/dashboard',
+    '/staff-view',
+    '/check/3-step/0b7c1f0e-1111-4222-8333-444455556666',
+  ])('%s is no landing page', (path) => {
+    const b = browser();
+    b.decide(ACCEPT);
+    b.load(path);
+    expect(getAttribution()).not.toBeNull();
+    expect(getAttribution()?.landingPage).toBeUndefined();
+    expect(getAttribution()?.touches?.[0].landingPage).toBeUndefined();
+    // With a source: the source is kept, the page is not.
+    const c = browser();
+    c.decide(ACCEPT);
+    c.load(path, 'https://www.google.com/');
+    expect(getAttribution()).toMatchObject({ referrer: 'google.com' });
+    expect(c.store.get(ATTRIBUTION_KEY)).not.toMatch(/landingPage|secret/);
+    expect(contentPage(path)).toBeUndefined();
+  });
+
+  it('an unknown page is no last content page', () => {
+    const b = browser();
+    b.decide(ACCEPT);
+    b.load('/john-smith');
+    onClaimClick(link(section({})));
+    expect(getAttribution()?.claimStart).toEqual({
+      at: expect.any(String),
+      kind: 'button',
+    });
+  });
+});
+
+describe('the list of public pages', () => {
+  const app = path.join(__dirname, '../app');
+  const pagesIn = (dir: string, url = ''): string[] =>
+    fs
+      .readdirSync(dir, { withFileTypes: true })
+      .flatMap((e) =>
+        e.isDirectory()
+          ? pagesIn(
+              path.join(dir, e.name),
+              e.name.startsWith('(') ? url : `${url}/${e.name}`
+            )
+          : e.name === 'page.tsx'
+            ? [url || '/']
+            : []
+      );
+
+  it('has every page of the site and no private one', () => {
+    for (const page of pagesIn(path.join(app, '(marketing)')))
+      if (!page.includes('[')) expect(publicPath(page), page).toBe(page);
+    for (const slug of GENERATED_COUNTRY_SLUGS)
+      expect(publicPath('/' + slug), slug).toBe('/' + slug);
+    for (const area of ['account', 'auth', 'claims', 'dashboard', 'staff-view'])
+      for (const page of pagesIn(path.join(app, area), '/' + area)) {
+        expect(publicPath(page), page).toBeNull();
+        expect(isPrivatePath(page), page).toBe(true);
+      }
+    expect(publicPath('/post/a-new-article/')).toBe('/post/a-new-article');
+    expect(publicPath('/post/0b7c1f0e-1111-4222-8333-444455556666')).toBeNull();
+  });
+
+  it('is the same on the server', () => {
+    const copy = fs.readFileSync(
+      path.join(__dirname, 'public-paths.ts'),
+      'utf8'
+    );
+    const original = fs.readFileSync(
+      path.join(
+        __dirname,
+        '../../../packages/functions/src/utils/public-paths.ts'
+      ),
+      'utf8'
+    );
+    expect(copy.split('\n').slice(2).join('\n')).toBe(original);
   });
 });

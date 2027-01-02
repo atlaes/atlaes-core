@@ -99,9 +99,61 @@ describe('what the browser sends', () => {
       firstVisitOf({ touches: [{ utmSource: 'google' }] }, now)
     ).toBeNull();
     expect(firstVisitOf(null, now)).toBeNull();
-    // A browser clock that runs ahead.
+  });
+
+  it('keeps every time within the 90 days before the receipt', () => {
+    const now = new Date('2027-01-05T00:00:00Z');
+    const at = (value: string) => firstVisitOf({ at: value }, now)?.firstSeenAt;
+    const oldest = new Date('2026-10-07T00:00:00Z');
+    expect(at('2026-12-01T00:00:00Z')).toEqual(
+      new Date('2026-12-01T00:00:00Z')
+    );
+    expect(at('2031-01-01T00:00:00Z')).toEqual(now);
+    expect(at('1970-01-01T00:00:00Z')).toEqual(oldest);
+    expect(at('-200000-01-01T00:00:00.000Z')).toEqual(oldest);
+    expect(at('+275000-01-01T00:00:00.000Z')).toEqual(now);
+    expect(at('yesterday')).toBeUndefined();
+  });
+
+  it.each([
+    '/claims/0b7c1f0e-1111-4222-8333-444455556666',
+    '/claims/new',
+    '/account/sign/4711',
+    '/auth/magic-link?token=secret',
+    '/check/3-step/4711',
+    '/stored/eyJhbGciOiJIUzI1NiJ9',
+    '/john-smith',
+  ])('%s: no landing page, last page, entry or placement', (path) => {
+    const at = '2027-01-04T10:00:00.000Z';
+    const visit = firstVisitOf(
+      { touches: [{ at, landingPage: path, referrer: 'google.com' }] },
+      new Date('2027-01-05T00:00:00Z')
+    );
+    expect(visit).toMatchObject({ landingPage: null, referrer: 'google.com' });
     expect(
-      firstVisitOf({ at: '2031-01-01T00:00:00Z' }, now)?.firstSeenAt
-    ).toEqual(now);
+      claimStartField.parse({
+        at,
+        placement: path + '#fees',
+        lastContentPage: path,
+      })
+    ).toBeNull();
+  });
+
+  it('keeps public pages, short links and block names', () => {
+    const at = '2027-01-04T10:00:00.000Z';
+    const visit = (o: object) =>
+      firstVisitOf({ at, ...o }, new Date('2027-01-05T00:00:00Z'));
+    expect(visit({ landingPage: '/check/3-step' })?.landingPage).toBe(
+      '/check/3-step'
+    );
+    expect(visit({ entryPath: '/Simple_Germany' })?.entryPath).toBe(
+      '/Simple_Germany'
+    );
+    expect(visit({ entryPath: '/claims/4711' })?.entryPath).toBeNull();
+    for (const placement of ['faq-opening', '/pricing#fees', '/#top'])
+      expect(claimStartField.parse({ placement })?.placement).toBe(placement);
+    expect(
+      claimStartField.parse({ lastContentPage: '/check/3-step' })
+    ).toBeNull();
   });
 });

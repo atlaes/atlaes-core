@@ -24,7 +24,12 @@ import {
   widgetParams,
   type Attribution,
 } from './attribution';
-import { ATTRIBUTION_CATEGORY, hasConsent, onConsentChange } from './consent';
+import {
+  ATTRIBUTION_CATEGORY,
+  consentGranted,
+  onConsentChange,
+} from './consent';
+import { publicPath } from './public-paths';
 
 export const CLAIM_START_KINDS = [
   'button',
@@ -46,28 +51,26 @@ export interface ClaimStart {
 
 /** Addresses that open the claim flow. */
 const CLAIM_ENTRY = /^\/(check|get-your-refund|claims\/new)(\/|$)/;
-/** Pages that are no content: the claim flow, the account, sign-in. */
-const NOT_CONTENT =
-  /^\/(check|get-your-refund|claims|account|auth|dashboard|staff-view|calculator)(\/|$)/;
+/** Public, but the flow itself and no content. */
+const CHECK = /^\/check\//;
 /** Blocks of our own widgets that have no mark. */
 const WIDGETS = '.mk-widget, .mk-flow-card';
 /** How long a start belongs to the visit it began. */
 const SAME_VISIT_MS = 24 * 60 * 60 * 1000;
 /** A page change this soon after a click came from it. */
 const AFTER_CLICK_MS = 10 * 1000;
-const MAX_PATH = 200;
+/** How often and how long to look for a decision that was announced. */
+const RETRY_MS = 250;
+const RETRIES = 40;
 
 export const isClaimEntry = (path: string) => CLAIM_ENTRY.test(path);
 
-/** Pure: a page's path when it is a content page, else undefined. */
+/** Pure: a page's path when it is a known content page, else undefined. */
 export function contentPage(
   path: string | null | undefined
 ): string | undefined {
-  if (!path || NOT_CONTENT.test(path)) return undefined;
-  const clean = path.split('#')[0].split('?')[0];
-  return /^\/[\w\-./~%]*$/.test(clean) && !/%40/i.test(clean)
-    ? clean.slice(0, MAX_PATH)
-    : undefined;
+  const known = publicPath(path);
+  return known && !CHECK.test(known) ? known : undefined;
 }
 
 /** The part of a DOM element this needs (tests use plain objects). */
@@ -124,8 +127,7 @@ export function readClick(
   );
   const id = nearestId(control);
   // Never a path of the client's account: it can carry a case number.
-  const where =
-    contentPage(page.path) || (isClaimEntry(page.path) ? page.path : '');
+  const where = publicPath(page.path) || '';
   return {
     start: {
       kind: marked || (control.closest(WIDGETS) ? 'widget' : 'button'),
@@ -160,24 +162,29 @@ export function startOfThisVisit(
 
 // ------------------------------------------------- this page view, in memory
 
-/** Noted before the visitor decided about cookies. */
+/** Noted before the visitor's consent can be read. */
 let held: ClaimStart | null = null;
+let retry: ReturnType<typeof setTimeout> | undefined;
 let clicked: { start: ClaimStart; time: number } | null = null;
 let page = '';
 let lastContent: string | undefined;
 
 export function _resetClaimStartForTests(): void {
-  held = null;
+  forgetHeld();
   clicked = null;
   page = '';
   lastContent = undefined;
 }
 
+function forgetHeld(): void {
+  held = null;
+  clearTimeout(retry);
+}
+
+/** Writes the start as soon as the consent can be read; until then memory. */
 function keep(start: ClaimStart): void {
-  if (hasConsent(ATTRIBUTION_CATEGORY)) {
-    held = null;
-    storeClaimStart(start);
-  } else held = start;
+  held = start;
+  if (storeClaimStart(start)) forgetHeld();
 }
 
 const withPage = (
@@ -207,6 +214,7 @@ export function onClaimPage(path: string): void {
   const first = !page;
   const from = page;
   page = path;
+  if (held) keep(held);
   const content = contentPage(path);
   if (content) {
     lastContent = content;
@@ -269,17 +277,25 @@ export function ClaimStartCapture(): null {
   return null;
 }
 
-/** A consent decision: store what was held back, or forget it. */
+/**
+ * A consent decision: store what was held back, or forget it. CookieScript
+ * may announce an acceptance before its API or cookie shows it, so the start
+ * waits in memory until the consent can be read. It is gone when the page is
+ * left first.
+ */
 export function onClaimConsent(
   state: Parameters<Parameters<typeof onConsentChange>[0]>[0]
 ): void {
   if (!state || !state.action) return;
-  const start = held;
-  held = null;
-  if (
-    start &&
-    state.action === 'accept' &&
-    state.categories.indexOf(ATTRIBUTION_CATEGORY) !== -1
-  )
-    storeClaimStart(start);
+  if (!consentGranted(state, ATTRIBUTION_CATEGORY)) {
+    forgetHeld();
+    return;
+  }
+  clearTimeout(retry);
+  const attempt = (left: number) => {
+    if (!held) return;
+    if (storeClaimStart(held)) forgetHeld();
+    else if (left > 0) retry = setTimeout(attempt, RETRY_MS, left - 1);
+  };
+  attempt(RETRIES);
 }

@@ -320,6 +320,88 @@ describe('from the lead to the fee', () => {
     expect(c.attribution).toMatchObject({ landingPage: '/faqs' });
   });
 
+  describe('a lead someone else sent with this address', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const ago = (days: number) =>
+      new Date(Date.now() - days * DAY).toISOString();
+    const forged = (who: string, at: string) =>
+      post('/api/leads', {
+        type: 'claim-lead',
+        placement: 'contact',
+        widget: 'CONTACT-FORM',
+        email: mail(who),
+        message: 'Hello',
+        touches: [{ at, landingPage: '/terms', utmSource: 'forged' }],
+        claimStart: { ...hero, at, placement: 'forged' },
+      });
+    const own = {
+      ...visits(ago(5), { landingPage: '/india', referrer: 'google.com' }),
+      claimStart: { ...hero, at: ago(1) },
+    };
+
+    it.each(['1970-01-01T00:00:00.000Z', '-200000-01-01T00:00:00.000Z'])(
+      'a false date (%s) decides nothing on the claim',
+      async (at) => {
+        const who = `forged${at.length}${at[0] === '-' ? 'b' : 'a'}`;
+        const { id } = await forged(who, at);
+        // The row is there, with a date in the 90 days before its receipt.
+        const row = await ofLead(id);
+        expect(row.landingPage).toBe('/terms');
+        expect(row.firstSeenAt!.getTime()).toBeGreaterThan(
+          Date.now() - 91 * DAY
+        );
+        const person = await signIn(who);
+        expect(
+          await ofClaim(await startClaim(person.token, own))
+        ).toMatchObject({
+          landingPage: '/india',
+          utmSource: null,
+          startPlacement: 'india-hero',
+        });
+      }
+    );
+
+    it('nor does it pass an earlier lead of the person', async () => {
+      await review('earlier', {
+        ...visits(ago(2), { landingPage: '/faqs' }),
+        claimStart: hero,
+      });
+      await forged('earlier', '1970-01-01T00:00:00.000Z');
+      const person = await signIn('earlier');
+      expect(await ofClaim(await startClaim(person.token))).toMatchObject({
+        landingPage: '/faqs',
+        utmSource: null,
+      });
+    });
+
+    it('an impossible date in the own browser still gives a row', async () => {
+      const person = await signIn('owndate');
+      const at = '-200000-01-01T00:00:00.000Z';
+      const row = await ofClaim(
+        await startClaim(person.token, {
+          ...visits(at, { landingPage: '/india' }),
+          claimStart: { ...hero, at },
+        })
+      );
+      expect(row).toMatchObject({
+        landingPage: '/india',
+        startPlacement: 'india-hero',
+      });
+    });
+
+    it('a claim opened from the sign-in link has no landing page', async () => {
+      const person = await signIn('link');
+      const row = await ofClaim(
+        await startClaim(
+          person.token,
+          visits(ago(1), { landingPage: '/auth/magic-link' })
+        )
+      );
+      expect(row.landingPage).toBeNull();
+      expect(row.firstSeenAt).not.toBeNull();
+    });
+  });
+
   it('a claim of a person without consent has the ids only', async () => {
     await review('ids', {});
     const person = await signIn('ids');
