@@ -19,12 +19,17 @@ export interface Span {
   href?: string;
   /** Text right before the span, when `x` also occurs earlier ("Indian"). */
   after?: string;
+  /** `rel` of an external link, where it is not the usual "noopener". */
+  rel?: string;
 }
 
 export interface RichText {
   x: string;
   sp?: Span[];
 }
+
+/** What starts a claim: the `data-claim-start` mark of a link or button. */
+export type ClaimStart = 'button' | 'calculator' | 'eligibility' | 'widget';
 
 export type Block =
   | ({ t: 'p' } & RichText)
@@ -34,7 +39,12 @@ export type Block =
   | { t: 'ol'; items: RichText[] }
   | { t: 'table'; rows: string[][] }
   /** Pill CTA row (handoff "CTA" / "links" components); first item primary. */
-  | { t: 'cta'; items: Array<{ label: string; href: string }> }
+  | {
+      t: 'cta';
+      items: Array<{ label: string; href: string; claimStart?: ClaimStart }>;
+      /** Where on the page the buttons sit (`data-placement`). */
+      placement?: string;
+    }
   /** Review wall — the homepage reviews snapshot (`components/marketing/home/Reviews`). */
   | { t: 'reviews' };
 
@@ -109,6 +119,42 @@ export interface CountrySection {
   kind: CountrySectionKind;
   h2: string;
   blocks: Block[];
+  /** Short section label, where it is not the usual one of the kind. */
+  label?: string;
+  /** Review cards of the country's own clients, under the blocks. */
+  reviews?: {
+    cards: CountryReview[];
+    rating: RichText;
+    more: { label: string; href: string };
+  };
+}
+
+export interface CountryReview {
+  flag: string;
+  name: string;
+  country: string;
+  /** ISO date (YYYY-MM-DD). */
+  date: string;
+  title: string;
+  /** Paragraphs, as written by the reviewer. */
+  text: string[];
+  /** The exact review on Trustpilot. */
+  sourceUrl: string;
+}
+
+/**
+ * Opening of the revised country guides (India, 30 Dec 2026): checklist,
+ * rating, claim button before calculator link, featured review and video.
+ */
+export interface CountryOpeningData {
+  intro: string;
+  checklist: RichText[];
+  rating: RichText;
+  primary: { label: string; href: string };
+  secondary: { label: string; href: string };
+  note: string;
+  review: CountryReview;
+  video: { src: string; title: string };
 }
 
 export interface CountryPageData {
@@ -127,6 +173,8 @@ export interface CountryPageData {
   trust: string;
   /** Five hero bullets without the leading check mark. */
   bullets: string[];
+  /** Revised opening; replaces the trust line, the bullets and the CTA pair. */
+  opening?: CountryOpeningData;
   sections: CountrySection[];
   /** Visible FAQ. Empty on August pages without an on-page FAQ section. */
   faq: FaqItem[];
@@ -147,6 +195,12 @@ export interface CountryPageData {
   /** Jump-menu anchor → section id. Missing anchors are skipped. */
   anchors: Partial<Record<JumpAnchor, string>>;
   schema: {
+    /**
+     * Per-country switch: 'webpage' puts out Service + BreadcrumbList +
+     * WebPage and no FAQ data (`lib/jsonld-india.ts`); otherwise
+     * Service + FAQPage (`countryPageGraph`).
+     */
+    graph?: 'webpage';
     serviceName: string;
     audienceType: string;
     /** Service description with the M-04 sentence as a token reference. */

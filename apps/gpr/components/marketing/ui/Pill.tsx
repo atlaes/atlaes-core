@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { ClaimStart } from '@/content/types';
 import { SmartLink } from './SmartLink';
 
 export type PillVariant =
@@ -23,6 +24,8 @@ export interface PillProps {
   /** Append the "››" arrow glyph of the GPR / Button component. */
   arrow?: boolean;
   className?: string;
+  /** Marks a button into the claim flow with what starts the claim. */
+  claimStart?: ClaimStart;
 }
 
 /** Pill button (GPR / Button 49:129). Ships dark like every SmartLink. */
@@ -33,6 +36,7 @@ export function Pill({
   size = 'md',
   arrow = false,
   className,
+  claimStart,
 }: PillProps) {
   const cls = [
     'mk-pill',
@@ -47,6 +51,7 @@ export function Pill({
       href={href}
       className={cls}
       darkClassName={cls + ' mk-pill-dark'}
+      data-claim-start={claimStart}
     >
       {children}
       {arrow ? (

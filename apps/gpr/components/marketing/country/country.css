@@ -359,3 +359,113 @@
     white-space: nowrap;
   }
 }
+
+/* ================================================================
+ * Revised guides (India first, handover 30 Dec 2026): CountryOpening and
+ * CountryReviews. Everything here is scoped to .mk-country-rev.
+ * ================================================================ */
+.mk .mk-country-rev a.mk-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mk-country-rev .mk-copen {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.mk-country-rev .mk-copen-side,
+.mk-country-rev .mk-copen-media {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.mk-country-rev .mk-copen-side > *,
+.mk-country-rev .mk-copen-media > * {
+  margin: 0;
+}
+.mk-country-rev .mk-copen-side .mk-glance {
+  align-self: stretch;
+  flex: 0 0 auto;
+  width: auto;
+}
+.mk-country-rev .mk-copen-intro {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: #fff;
+}
+.mk .mk-country-rev .mk-glance a.mk-link {
+  color: var(--mk-pale);
+}
+.mk-country-rev .mk-copen-strong {
+  font-weight: 700;
+}
+.mk-country-rev .mk-copen-rating {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--mk-ink);
+}
+.mk-country-rev .mk-copen-note {
+  font-size: 14px;
+  line-height: 1.57;
+}
+.mk-country-rev .mk-chero-actions {
+  gap: 12px 24px;
+}
+.mk-country-rev .mk-copen-review .mk-review-src {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.mk-country-rev .mk-copen-video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: var(--mk-navy);
+  border-radius: var(--mk-r-card);
+}
+@media (min-width: 1024px) {
+  .mk-country-rev .mk-copen {
+    display: grid;
+    grid-template-columns: minmax(0, 736px) 480px;
+    grid-template-rows: auto 1fr;
+    gap: 32px var(--mk-col-gap);
+    align-items: start;
+  }
+  .mk-country-rev .mk-copen-side {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .mk-country-rev .mk-copen-media {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}
+.mk-country-rev .mk-reviews {
+  margin-top: 32px;
+}
+.mk-country-rev .mk-reviews .mk-p,
+.mk-country-rev .mk-reviews .mk-cta-row {
+  margin: 0;
+}
+/* nine cards of very uneven length: two columns balance, three do not */
+@media (min-width: 1200px) {
+  .mk-country-rev .mk-review-grid {
+    column-count: 2;
+  }
+}
+.mk-country-rev .mk-pill-outlined {
+  background: transparent;
+  border: 1px solid var(--mk-navy);
+}
+.mk-country-rev .mk-pill-outlined:hover {
+  background: var(--mk-tint);
+}
+/* the guide link under the closing button is an action, not a footnote */
+.mk-country-rev .mk-ctacard .mk-cta-row ~ .mk-p {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.55;
+}

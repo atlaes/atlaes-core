@@ -53,13 +53,14 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
             return <DataTable key={i} rows={b.rows} />;
           case 'cta':
             return (
-              <div key={i} className="mk-cta-row">
+              <div key={i} className="mk-cta-row" data-placement={b.placement}>
                 {b.items.map((it, j) => (
                   <Pill
                     key={j}
                     href={it.href}
                     variant={j === 0 ? 'primary' : 'secondary'}
                     size="lg"
+                    claimStart={it.claimStart}
                   >
                     {it.label}
                   </Pill>

@@ -17,6 +17,9 @@ import {
 const LIMIT = 7000;
 const Q = '[' + 'Q]';
 
+/** Guides with the FAQ graph; /india has its own (india-page.test.ts). */
+const faqGraphPages = countryPageList.filter((p) => !p.schema.graph);
+
 describe('country page JSON-LD', () => {
   it('renders every generated country in the registry', () => {
     expect(countryPageList.length).toBeGreaterThanOrEqual(15);
@@ -37,7 +40,13 @@ describe('country page JSON-LD', () => {
     'M-21',
   ];
 
-  countryPageList.forEach((page) => {
+  it('only India has left the FAQ graph', () => {
+    expect(
+      countryPageList.filter((p) => p.schema.graph).map((p) => p.slug)
+    ).toEqual(['india']);
+  });
+
+  faqGraphPages.forEach((page) => {
     it(`${page.slug}: Service + FAQPage under ${LIMIT} chars in every count`, () => {
       const g = countryPageGraph(page);
       const s = serializeJsonLd(g);
@@ -87,7 +96,7 @@ describe('country page JSON-LD', () => {
   });
 
   it('August pages take the FAQPage from Appendix B (schemaFaq)', () => {
-    const august = countryPageList.filter((p) => p.archetype === 'august');
+    const august = faqGraphPages.filter((p) => p.archetype === 'august');
     expect(august.length).toBeGreaterThan(0);
     august.forEach((p) => {
       expect(p.schemaFaq && p.schemaFaq.length).toBeGreaterThan(0);

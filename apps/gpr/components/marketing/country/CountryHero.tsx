@@ -52,6 +52,30 @@ export interface CountryHeroProps {
   jumpOutside?: boolean;
 }
 
+/** Breadcrumb row of the hero. */
+export function HeroCrumbs({ crumbs }: Pick<CountryHeroProps, 'crumbs'>) {
+  return (
+    <nav aria-label="Breadcrumb" className="mk-chero-crumbs">
+      {crumbs.map((c, i) => (
+        <span key={c.href + c.label}>
+          {i ? (
+            <span className="mk-chero-sep" aria-hidden="true">
+              ›
+            </span>
+          ) : null}
+          {i === crumbs.length - 1 ? (
+            <span aria-current="page">{c.label}</span>
+          ) : (
+            <SmartLink href={c.href} className="mk-chero-crumb">
+              {c.label}
+            </SmartLink>
+          )}
+        </span>
+      ))}
+    </nav>
+  );
+}
+
 /**
  * Country hero (Figma 1057:10750): breadcrumb, eyebrow, H1, lead + copy
  * and CTA pills on the left (736); navy r-24 "At a glance" card on the
@@ -72,24 +96,7 @@ export function CountryHero({
     <header className="mk-chero">
       <HeroGlyph className="mk-chero-deco" />
       <div className="mk-chero-inner">
-        <nav aria-label="Breadcrumb" className="mk-chero-crumbs">
-          {crumbs.map((c, i) => (
-            <span key={c.href + c.label}>
-              {i ? (
-                <span className="mk-chero-sep" aria-hidden="true">
-                  ›
-                </span>
-              ) : null}
-              {i === crumbs.length - 1 ? (
-                <span aria-current="page">{c.label}</span>
-              ) : (
-                <SmartLink href={c.href} className="mk-chero-crumb">
-                  {c.label}
-                </SmartLink>
-              )}
-            </span>
-          ))}
-        </nav>
+        <HeroCrumbs crumbs={crumbs} />
         <div className="mk-chero-row">
           <div className="mk-chero-copy">
             {eyebrow ? (

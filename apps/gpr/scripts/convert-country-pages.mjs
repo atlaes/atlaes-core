@@ -708,6 +708,9 @@ function emit(page) {
   );
 }
 
+/** Modules revised by hand from a later handover; never overwritten. */
+const HAND_WRITTEN = ['india'];
+
 mkdirSync(OUT, { recursive: true });
 const files = readdirSync(IN)
   .filter((f) => f.endsWith('.json'))
@@ -718,6 +721,10 @@ for (const f of files) {
   const json = JSON.parse(readFileSync(join(IN, f), 'utf8'));
   const { page, leaks, notes } =
     json.format === 'august' ? convertAugust(json) : convert(json);
+  if (HAND_WRITTEN.includes(page.slug)) {
+    console.log(`${page.slug}: written by hand, left as it is`);
+    continue;
+  }
   writeFileSync(join(OUT, `${page.slug}.ts`), emit(page));
   allLeaks.push(...leaks);
   allNotes.push(...notes);
