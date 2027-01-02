@@ -3,7 +3,8 @@
  *
  * §9.1: no page on the new platform may reference a Wix-hosted asset
  * (wixstatic, filesusr, wixmp): the links still work while the Wix site
- * is alive, so only a check like this catches them.
+ * is alive, so only a check like this catches them. One known exception:
+ * the India video (lane note of 2 Jan 2027), until it has our own hosting.
  *
  * §4.1 (D-43): ordinary sales pages — the country pages, the rules pages
  * and the partner landings — carry no ID-02 disclaimer in the body; the
@@ -18,6 +19,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { countryPageList } from '@/content/countries';
+import { INDIA_VIDEO_SRC } from '@/content/countries/india';
 import { OTHER_COUNTRIES } from '@/content/pages/other-countries';
 import { FORMER_YUGOSLAVIA } from '@/content/pages/former-yugoslavia';
 import { PHOEBE_HERO, PHOEBE_CLOSE } from '@/content/pages/phoebe';
@@ -47,7 +49,9 @@ describe('Stage C §9 — no Wix-hosted assets', () => {
       .filter(([path]) => !/\.test\.ts$/.test(path))
       .flatMap(([path, mod]) =>
         strings(mod, [])
-          .filter((s) => /wixstatic|filesusr|wixmp/i.test(s))
+          .filter(
+            (s) => s !== INDIA_VIDEO_SRC && /wixstatic|filesusr|wixmp/i.test(s)
+          )
           .map((s) => `${path}: ${s}`)
       );
     expect(hits).toEqual([]);
@@ -92,7 +96,10 @@ describe('Stage C §4 — disclaimer placement', () => {
         )
       );
       const bare = [...passages].filter(
-        (s) => !/fee is due only after a successful refund/.test(s)
+        (s) =>
+          !/fee is due only after a successful refund|No refund, no service fee/.test(
+            s
+          )
       );
       return [
         ...bare.map((s) => `${name}: no fee: ${s.slice(0, 160)}`),

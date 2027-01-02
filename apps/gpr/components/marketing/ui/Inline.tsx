@@ -64,6 +64,7 @@ export function Inline({ x, sp, linkClassName }: InlineProps): JSX.Element {
       <SmartLink
         key={i}
         href={seg.span.href || '#'}
+        rel={seg.span.rel}
         className={linkClassName || 'mk-link'}
         darkClassName="mk-dark"
       >
