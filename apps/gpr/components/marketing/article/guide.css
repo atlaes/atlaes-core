@@ -19,6 +19,9 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.mk .mk-guide-text a strong {
+  color: inherit;
+}
 .mk-guide-text .mk-table-wrap {
   max-width: 100%;
 }
@@ -43,7 +46,12 @@
 
 /* room for the calculator's first screen, so later anchors do not move */
 .mk-guide-calculator {
-  min-height: 480px;
+  min-height: 620px;
+}
+@media (min-width: 768px) {
+  .mk-guide-calculator {
+    min-height: 590px;
+  }
 }
 
 /* below the two-column layout "In this guide" is the navigation */
