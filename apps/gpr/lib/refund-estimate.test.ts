@@ -91,6 +91,43 @@ describe('estimateRefund — worked checks from the brief', () => {
     );
   });
 
+  // Lowered count: whole months, split as the period is (6 of 12 count).
+  it.each([
+    [11, 6, 5],
+    [6, 3, 3],
+    [1, 1, 0],
+  ])(
+    'Jan 1990 – Dec 1990, East, Months %i → %i count, %i excluded',
+    (months, counted, excluded) => {
+      const e = estimateRefund({
+        first: ym(1990, 1),
+        last: ym(1990, 12),
+        months,
+        region: 'east',
+        salary: 2000,
+      });
+      expect(e.total).toBeCloseTo((0.0935 * 2000 * counted) / 1.95583, 6);
+      const notes = estimateNotes(e).join('\n');
+      expect(notes).toContain(`Based on ${counted} contribution months`);
+      expect(notes).toContain(`You entered ${months} contribution months`);
+      if (excluded)
+        expect(notes).toContain(`${excluded} months in East Germany up to`);
+      else expect(notes).not.toContain('East Germany');
+    }
+  );
+
+  it('a period with one refundable month never shows €0', () => {
+    const e = estimateRefund({
+      first: ym(1989, 1),
+      last: ym(1990, 7),
+      months: 3,
+      region: 'east',
+      salary: 2000,
+    });
+    expect(e).toMatchObject({ shownMonths: 1, excludedMonths: 2 });
+    expect(e.total).toBeGreaterThan(0);
+  });
+
   it('Jan 2022 – Dec 2024, €4,000, West, Months 30 → scaled → €11,160', () => {
     const e = estimateRefund({
       first: ym(2022, 1),

@@ -245,8 +245,57 @@ describe('reminder mail', () => {
     expect(mail.text).toContain('because you asked for a reminder');
   });
 
+  const on = (iso: string) =>
+    renderEligibilityReminderEmail(
+      {
+        firstName: null,
+        fileFromLabel: 'April 2027',
+        checkUrl: 'https://gpr.test/check',
+        siteUrl: 'https://gpr.test',
+        senderName: 'Germany Pension Refund',
+      },
+      new Date(iso)
+    );
+
+  it('two months before: the usual text, word for word', () => {
+    const { text, html } = on('2027-02-01T12:00:00Z');
+    expect(text).toBe(
+      'Hello,\n\n' +
+        'You asked us to write to you about two months before April 2027, the first date a refund application can be filed for you.\n\n' +
+        'If nothing has changed since your check (no new German contributions and no new contributions to a pension scheme in your country), create your account now and we prepare everything, so your application is filed on that date.\n\n' +
+        'Create your account: https://gpr.test/check\n\n' +
+        'If something has changed, run the check again with your current details at the same link.\n\n' +
+        'Kind regards,\nGermany Pension Refund\n\n' +
+        '--\nYou receive this e-mail because you asked for a reminder on https://gpr.test. It is the only reminder we send.'
+    );
+    expect(html).toContain('about two months before <b>April 2027</b>');
+  });
+
+  it.each(['2027-02-02', '2027-03-31', '2027-04-02'])(
+    'asked for later than that, sent on %s: promises no lead time',
+    (day) => {
+      const { text, html } = on(`${day}T12:00:00Z`);
+      expect(text).toContain(
+        'You can start now and apply from 1 April 2027.\n\nBased on your answers, your earliest filing date is 1 April 2027, assuming'
+      );
+      expect(html).toContain('filing date is <b>1 April 2027</b>, assuming');
+      for (const part of [text, html]) {
+        expect(part).not.toContain('two months before');
+        expect(part).not.toContain('filed on that date');
+        expect(part).toContain('https://gpr.test/check');
+      }
+    }
+  );
+
   it('never claims eligibility', () => {
-    for (const part of [mail.subject, mail.html, mail.text]) {
+    const near = on('2027-03-31T12:00:00Z');
+    for (const part of [
+      mail.subject,
+      mail.html,
+      mail.text,
+      near.html,
+      near.text,
+    ]) {
       expect(part.toLowerCase()).not.toContain('eligible');
       expect(part.toLowerCase()).not.toContain('you qualify');
     }
@@ -254,6 +303,17 @@ describe('reminder mail', () => {
 });
 
 describe('review team notice', () => {
+  it('names the block reason of the calculator in words', () => {
+    const { subject } = renderEligibilityReviewTeamNotice({
+      email: 'someone@example.com',
+      blockReason: 'no-refundable-months',
+      createdAt: new Date(),
+    } as unknown as Lead);
+    expect(subject).toBe(
+      'Free review request — someone@example.com (East Germany up to June 1990 only)'
+    );
+  });
+
   it('lists the person, block reason, answers, message and attribution', () => {
     const lead = {
       firstName: 'Priya',

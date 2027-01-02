@@ -2,7 +2,7 @@
  * /refund-calculator copy: GPR-Calculator-Karl handover, 30 December 2026.
  * The texts are the client's; the amounts of the salary table and of the two
  * worked examples are fixed examples, checked against the calculator in
- * `app/(marketing)/refund-calculator/page.test.ts`. Statistics come from the
+ * `lib/calculator-page.test.ts`. Statistics come from the
  * token store. Parts the handover does not mention (country list, "Where You
  * Live", the 60-month rules) are kept from the August 2026 handoff.
  */
