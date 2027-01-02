@@ -29,6 +29,7 @@ import {
 import {
   UNKNOWN,
   changeLine,
+  choicesOf,
   datesReadable,
   formStatus,
   formVersionLine,
@@ -38,6 +39,7 @@ import {
   questionnaireStatus,
   returnChoices,
   returnItem,
+  questionLabel,
   visibleQuestions,
 } from '@/lib/child-raising-rules';
 import { copyText } from '@/components/portal/ui';
@@ -480,7 +482,7 @@ function Entry({
       </p>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="min-w-0 break-words">
-          {e.de}: {e.german}
+          {e.de}: {e.noBox ? 'no box proposed, see the notes' : e.german}
         </p>
         <span className="flex gap-2">
           {e.own && mayChange && german === null && (
@@ -488,7 +490,7 @@ function Entry({
               Write it in German
             </Button>
           )}
-          <CopyButton text={e.german} label="Copy" />
+          {!e.noBox && <CopyButton text={e.german} label="Copy" />}
         </span>
       </div>
       {german !== null && (
@@ -808,7 +810,7 @@ function Questions({
           return (
             <fieldset key={f.key} className="space-y-2">
               <legend className="text-xs font-medium uppercase tracking-wide text-gray-500">
-                {f.label}
+                {questionLabel(f)}
               </legend>
               {rows.map((row, i) => (
                 <div
@@ -859,7 +861,7 @@ function Questions({
           .filter(Boolean)
           .join(' ');
         return (
-          <Field key={f.key} label={f.label} hint={hint || undefined}>
+          <Field key={f.key} label={questionLabel(f)} hint={hint || undefined}>
             {f.type === 'choice' ? (
               <select
                 className={inputClass}
@@ -867,7 +869,7 @@ function Questions({
                 onChange={(e) => set(f.key, e.target.value)}
               >
                 <option value="">No answer</option>
-                {f.options?.map((o) => (
+                {choicesOf(f, value).map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}
                   </option>

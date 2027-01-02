@@ -115,6 +115,21 @@ export const changeLine = (
 ): string =>
   `${c.section}, ${c.label}: ${c.from ?? 'no answer'} → ${c.to ?? 'no answer'}`;
 
+/** A question with its number on the official form: "6.2.1 Did you …". */
+export const questionLabel = (f: Pick<Question, 'nr' | 'label'>): string =>
+  f.nr ? `${f.nr} ${f.label}` : f.label;
+
+/** What a choice offers; a stored answer from an earlier question too. */
+export const choicesOf = (
+  f: Pick<Question, 'options' | 'was'>,
+  value: string
+): { value: string; label: string }[] => [
+  ...(f.options ?? []),
+  ...(f.was ?? [])
+    .filter((o) => o.value === value)
+    .map((o) => ({ ...o, label: `${o.label} (earlier answer, ask again)` })),
+];
+
 /** To send back: a question, a whole part, or a certificate. */
 export function returnChoices(
   q: Pick<Questionnaire, 'sections' | 'evidence' | 'children'>
@@ -124,7 +139,7 @@ export function returnChoices(
       { value: s.id, label: `${s.title}: the whole part` },
       ...s.fields.map((f) => ({
         value: `${s.id}|${f.key}`,
-        label: `${s.title}: ${f.label}`,
+        label: `${s.title}: ${questionLabel(f)}`,
       })),
     ]),
     ...q.evidence.map((e) => ({

@@ -9,9 +9,13 @@ export type Values = Record<string, string | Row[]>;
 export interface Question {
   key: string;
   label: string;
+  /** On the official form: '6.2.1'. */
+  nr?: string;
   hint?: string;
   type: 'text' | 'long' | 'date' | 'country' | 'choice' | 'list';
   options?: { value: string; label: string }[];
+  /** Answers that are not offered any more, to show a stored one. */
+  was?: { value: string; label: string }[];
   fields?: Question[];
   addLabel?: string;
   when?: { field: string; is: string[] }[];
@@ -47,6 +51,8 @@ export interface FormEntry {
   de: string;
   german: string;
   own: boolean;
+  /** No box of the official form fits. */
+  noBox: boolean;
 }
 
 export interface FormVersion {

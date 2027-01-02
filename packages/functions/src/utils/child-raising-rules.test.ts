@@ -2,12 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   changeLine,
+  choicesOf,
   childRaisingLink,
   datesReadable,
   formVersionLine,
   historyLine,
   mailOf,
   parentLine,
+  questionLabel,
   questionnaireStatus,
   returnChoices,
   returnItem,
@@ -21,6 +23,25 @@ it('a letter leads to the card on its tab', () => {
   const url = new URL(childRaisingLink('c1', 'l1'), 'https://admin.example');
   expect(url.searchParams.get('childRaisingLetter')).toBe('l1');
   expect(claimTabOf(url.hash.slice(1), null)).toBe('documents');
+});
+
+it('a question carries its number on the official form', () => {
+  expect(questionLabel({ nr: '6.2.1', label: 'Employer?' })).toBe(
+    '6.2.1 Employer?'
+  );
+  expect(questionLabel({ label: 'Date of birth' })).toBe('Date of birth');
+});
+
+it('a stored earlier answer is shown, and not offered otherwise', () => {
+  const f = {
+    options: [{ value: 'mostly', label: 'Most' }],
+    was: [{ value: 'yes', label: 'At some time' }],
+  };
+  expect(choicesOf(f, '').map((o) => o.value)).toEqual(['mostly']);
+  expect(choicesOf(f, 'yes').map((o) => o.label)).toEqual([
+    'Most',
+    'At some time (earlier answer, ask again)',
+  ]);
 });
 
 it('says whose turn it is', () => {

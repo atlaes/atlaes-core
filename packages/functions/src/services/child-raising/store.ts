@@ -46,6 +46,7 @@ import {
   type Answers,
   type Change,
 } from './engine';
+import { settledBy, type Settled } from './conditions';
 import {
   contentHash,
   formsOf,
@@ -139,6 +140,10 @@ export const applicantOf = (claim: ClaimRow): Applicant =>
   Object.fromEntries(
     KNOWN_FIELDS.map(([key]) => [key, claim[key] ?? null])
   ) as Applicant;
+
+/** What is not asked because the claim has it. */
+export const settledOf = ({ claim }: Pick<Loaded, 'claim'>): Settled =>
+  settledBy(applicantOf(claim));
 
 /** The forms the answers lead to now. */
 export const contentsOf = ({
@@ -289,7 +294,8 @@ export async function change(
     answers = applyChange(
       l.q.answers,
       what,
-      `c${randomUUID().replace(/-/g, '').slice(0, 8)}`
+      `c${randomUUID().replace(/-/g, '').slice(0, 8)}`,
+      settledOf(l)
     );
   } catch (error) {
     if (error instanceof AnswerError)
@@ -297,7 +303,8 @@ export async function change(
     throw error;
   }
   const section =
-    'section' in what && sectionsOf(answers).find((s) => s.id === what.section);
+    'section' in what &&
+    sectionsOf(answers, settledOf(l)).find((s) => s.id === what.section);
   if (section) {
     const [wrong] = impossibleDates(section, answers, todayBerlin());
     if (wrong)

@@ -12,6 +12,7 @@ import {
   type Field,
   type SectionKind,
 } from './questions';
+import { maybeRaisedInEu, NOTHING_SETTLED, type Settled } from './conditions';
 import { branchesOf, childConfirmation, type Branches } from './supplements';
 
 export type Row = Record<string, string>;
@@ -91,8 +92,25 @@ function supplementFields(a: Answers, childKey: string): readonly Field[] {
   );
 }
 
-/** What is asked with the answers as they are, in the order of the form. */
-export function sectionsOf(a: Answers): Section[] {
+/** 6.3 only where a child was, or may have been, raised in the EU. */
+function insuranceFields(a: Answers): readonly Field[] {
+  const abroad =
+    valueOf(a, 'abroad', 'abroad') === 'yes'
+      ? rowsOf(a, 'abroad', 'periods').map((r) => r.country ?? '')
+      : [];
+  return maybeRaisedInEu(abroad)
+    ? SECTIONS.insurance.fields
+    : SECTIONS.insurance.fields.filter((f) => f.nr !== '6.3');
+}
+
+/**
+ * What is asked with the answers as they are, in the order of the form.
+ * `settled`: what the claim answers already (conditions.ts).
+ */
+export function sectionsOf(
+  a: Answers,
+  settled: Settled = NOTHING_SETTLED
+): Section[] {
   const b = branches(a);
   const abroad = valueOf(a, 'abroad', 'abroad');
   const section = (
@@ -112,15 +130,21 @@ export function sectionsOf(a: Answers): Section[] {
   // Asked per child where every child has a V0805.
   const perChild = b.supplements.length === a.children.length;
   return [
-    section('applicant'),
+    section(
+      'applicant',
+      null,
+      SECTIONS.applicant.fields.filter((f) => !settled.has(f.key))
+    ),
     ...a.children.map((key) => section('child', key)),
     ...(
       ['residence', 'provision', 'income', 'abroad'] satisfies SectionKind[]
     ).map((k) => section(k)),
     // Both are about the time abroad. "I don't know" is not a no.
     ...(abroad === 'yes' || abroad === UNKNOWN
-      ? [section('work'), section('insurance')]
+      ? [section('work'), section('insurance', null, insuranceFields(a))]
       : []),
+    section('refugee'),
+    section('resettler'),
     section('nationality'),
     section('service'),
     ...(b.asks11 ? [section('care')] : []),
@@ -191,7 +215,8 @@ function cleanValue(f: Field, raw: unknown, path: string): string {
   const v = raw.trim();
   if (!v) return '';
   if (f.type === 'choice') {
-    if (!f.options!.some((x) => x.value === v))
+    // An answer from before the choices changed stays; it is asked again.
+    if (![...f.options!, ...(f.was ?? [])].some((x) => x.value === v))
       throw new AnswerError(`${f.label}: choose one of the answers`, path);
     return v;
   }
@@ -272,7 +297,8 @@ function rowProblems(
       );
       continue;
     }
-    if (!v && !f.optional) out.push({ field, message: MISSING });
+    const given = v && !f.was?.some((x) => x.value === v);
+    if (!given && !f.optional) out.push({ field, message: MISSING });
   }
   return out;
 }
@@ -285,6 +311,7 @@ const SPANS = [
   ['from', 'to', 'The end is before the start.'],
   ['householdFrom', 'householdTo', 'The end is before the start.'],
   ['issued', 'until', 'The end is before the start.'],
+  ['farmFrom', 'farmTo', 'The end is before the start.'],
   [
     'movedToGermany',
     'leftGermany',
@@ -327,13 +354,15 @@ export function impossibleDates(
   const problem = (
     f: Field,
     values: Values | Row,
-    inLife: boolean
+    inLife: boolean,
+    asked: readonly Field[]
   ): string | null => {
     const v = known(values[f.key])!;
     if (f.key !== 'until' && isBefore(today, v))
       return 'This date is in the future.';
     const span = SPANS.find(([, to]) => to === f.key);
-    const start = span && known(values[span[0]]);
+    const start =
+      span && asked.some((x) => x.key === span[0]) && known(values[span[0]]);
     if (start && isBefore(v, start)) return span[2];
     if (!inLife || !births.length) return null;
     if (births.every((b) => b && isBefore(v, b)))
@@ -348,7 +377,8 @@ export function impossibleDates(
     path: string,
     inLife: boolean
   ): void => {
-    for (const f of visible(fields, values)) {
+    const asked = visible(fields, values);
+    for (const f of asked) {
       const lives = inLife || IN_LIFE.includes(f.key);
       const v = values[f.key];
       if (Array.isArray(v))
@@ -356,7 +386,7 @@ export function impossibleDates(
           check(f.fields!, row, `${path}${f.key}.${i}.`, lives)
         );
       else if (f.type === 'date' && known(v)) {
-        const message = problem(f, values, lives);
+        const message = problem(f, values, lives, asked);
         if (message) out.push({ field: path + f.key, label: f.label, message });
       }
     }
@@ -406,7 +436,12 @@ export type Change =
   | { evidence: string; note: string };
 
 /** `newKey`: of a child that is added. */
-export function applyChange(a: Answers, c: Change, newKey: string): Answers {
+export function applyChange(
+  a: Answers,
+  c: Change,
+  newKey: string,
+  settled: Settled = NOTHING_SETTLED
+): Answers {
   if ('addChild' in c) {
     if (a.children.length >= LIMITS.children)
       throw new AnswerError(`At most ${LIMITS.children} children`, 'children');
@@ -434,15 +469,27 @@ export function applyChange(a: Answers, c: Change, newKey: string): Answers {
       noEvidence: note ? { ...rest, [c.evidence]: note } : rest,
     };
   }
-  const section = sectionsOf(a).find((s) => s.id === c.section);
+  const section = sectionsOf(a, settled).find((s) => s.id === c.section);
   if (!section)
     throw new AnswerError(
       'This part is not asked with your answers. Reload the page.',
       c.section
     );
+  // A question that is left out now keeps its answer until it is asked again.
+  const asked = new Set(section.fields.map((f) => f.key));
+  const stored = a.sections[section.id] ?? {};
+  const kept = SECTIONS[section.kind].fields.filter(
+    (f) => !asked.has(f.key) && f.key in stored
+  );
   return {
     ...a,
-    sections: { ...a.sections, [section.id]: cleanSection(section, c.values) },
+    sections: {
+      ...a.sections,
+      [section.id]: {
+        ...cleanSection(section, c.values),
+        ...Object.fromEntries(kept.map((f) => [f.key, stored[f.key]])),
+      },
+    },
   };
 }
 
@@ -459,10 +506,11 @@ export function progressOf(
   a: Answers,
   /** evidenceKey of what is on file. */
   onFile: ReadonlySet<string>,
-  today: string
+  today: string,
+  settled: Settled = NOTHING_SETTLED
 ): FullProgress {
   const steps = [
-    ...sectionsOf(a).map((s) => ({
+    ...sectionsOf(a, settled).map((s) => ({
       childKey: s.childKey,
       done: !problemsOf(s, a, today).length,
     })),

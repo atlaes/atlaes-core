@@ -751,7 +751,7 @@ describe('with an official PDF', () => {
       await staff(id, 'correct', {
         change: {
           section: 'support',
-          values: { needed: 'yes', details: 'Large print' },
+          values: { needed: 'yes', form: 'large_print' },
         },
         revision: (await cardOf(id)).revision,
         channel: 'phone',
@@ -1022,7 +1022,12 @@ describe('after the acceptance', () => {
 
   it('staff cannot either, until they take the acceptance back', async () => {
     const { id, key } = await accepted({
-      service: { international: 'yes', internationalDetails: 'At a school' },
+      service: {
+        internationalOrg: 'yes',
+        internationalOrgPeriods: [
+          { from: '2010', to: '', with: 'At a school' },
+        ],
+      },
     });
     const before = await texts(id);
     expect(before).toHaveLength(1);
@@ -1219,13 +1224,89 @@ describe('between the deploy and migration 0143', () => {
   });
 });
 
+describe('the official numbers and what the claim holds', () => {
+  const fieldsOf = (q: any, id: string): any[] =>
+    q.sections.find((s: any) => s.id === id).fields;
+
+  it('numbers are for staff, not in the account', async () => {
+    const id = await newClaim();
+    const requestId = await start(id);
+    expect(JSON.stringify(await look(requestId))).not.toMatch(
+      /"(nr|extra|was|de|noBox)":/
+    );
+    expect(
+      fieldsOf(await cardOf(id), 'provision').map((f: any) => f.nr)
+    ).toEqual(['4.1', '4.1', '4.2', '4.2', '4.3', '4.3']);
+  });
+
+  it('the sex on the claim is shown, not asked, and cannot be sent', async () => {
+    const id = await newClaim();
+    const requestId = await start(id);
+    const keys = async () =>
+      fieldsOf(await look(requestId), 'applicant').map((f: any) => f.key);
+    await db
+      .update(claimsTable)
+      .set({ sex: null })
+      .where(eq(claimsTable.id, id));
+    expect(await keys()).toContain('sex');
+    await db
+      .update(claimsTable)
+      .set({ sex: 'female' })
+      .where(eq(claimsTable.id, id));
+    expect(await keys()).not.toContain('sex');
+    expect((await look(requestId)).known).toContainEqual({
+      label: 'Sex',
+      value: 'Female',
+    });
+    await save(requestId, { section: 'applicant', values: { sex: 'male' } });
+    const you = (await look(requestId)).sections[0];
+    expect(you.values).not.toHaveProperty('sex');
+  });
+});
+
+it('an answer made for the official form is not in the client’s summary', async () => {
+  const id = await newClaim();
+  const requestId = await start(id);
+  await fill(requestId, 'mother', ['biological'], SOLE);
+  const v = good(await post(requestId, 'prepare')).questionnaire;
+  const labels = v.forms[0].summary.map((e: any) => e.label);
+  expect(labels).toContain('How did you raise the children listed here?');
+  const made = (await cardOf(id)).forms[0].entries.filter((e: any) =>
+    ['care.statement', 'resettler.refused'].includes(e.key)
+  );
+  expect(made).toHaveLength(2);
+  for (const e of made) expect(labels).not.toContain(e.label);
+});
+
+it('staff see a stored old answer, the client is asked again', async () => {
+  const id = await newClaim();
+  const requestId = await start(id);
+  await fill(requestId, 'mother', ['biological'], {
+    care: { arrangement: 'joint', interrupted: 'no', otherPrimary: 'mostly' },
+  });
+  const care = { arrangement: 'joint', interrupted: 'no', otherPrimary: 'yes' };
+  await save(requestId, { section: 'care', values: care });
+  const part = (q: any) => q.sections.find((s: any) => s.id === 'care');
+  const client = part(await look(requestId));
+  expect(client.problems.map((p: any) => p.field)).toEqual(['otherPrimary']);
+  const q = await cardOf(id);
+  const field = part(q).fields.find((f: any) => f.key === 'otherPrimary');
+  expect(field.was).toEqual([{ value: 'yes', label: 'Yes, at some time' }]);
+  expect(
+    q.forms[0].entries.find((e: any) => e.key === 'care.otherPrimary')
+  ).toMatchObject({ value: 'Yes, at some time', noBox: true });
+});
+
 describe('words that are not German yet', () => {
   it('are named, and need a tick or a German wording', async () => {
     const id = await newClaim();
     const requestId = await start(id);
     const [key] = await fill(requestId, 'mother', ['biological'], {
       ...SOLE,
-      support: { needed: 'yes', details: 'Large print' },
+      service: {
+        foreignForces: 'yes',
+        foreignForcesPeriods: [{ from: '2010', to: '', with: 'US Army' }],
+      },
     });
     const { sections } = await look(requestId);
     // The page of the client is told nothing of this.
@@ -1238,15 +1319,18 @@ describe('words that are not German yet', () => {
     const you = sections.find((x: any) => x.id === 'applicant');
     await save(requestId, {
       section: you.id,
-      values: { ...you.values, otherCitizenships: '' },
+      values: {
+        ...you.values,
+        otherCitizenships: '',
+        formerCitizenships: '',
+        residence1990: 'unknown',
+        lastGermanState: 'unknown',
+      },
     });
     await confirmAll(requestId);
     expect((await cardOf(id)).untranslated).toEqual([
       { label: 'Citizenship(s)', text: 'British and Indian' },
-      {
-        label: 'Which form, for example large print or audio?',
-        text: 'Large print',
-      },
+      { label: 'For whom (1)', text: 'US Army' },
     ]);
     const refused = await staff(id, 'accept');
     expect(refused).toMatchObject({
@@ -1260,7 +1344,7 @@ describe('words that are not German yet', () => {
       staff(id, 'german', { text, german: to });
     good(await german('British and Indian', 'britisch und indisch'));
     // Good as it is: saved without a change.
-    good(await german('Large print', 'Large print'));
+    good(await german('US Army', 'US Army'));
     const q = await cardOf(id);
     expect(q.untranslated).toEqual([]);
     expect(q.history[1].changes).toEqual([

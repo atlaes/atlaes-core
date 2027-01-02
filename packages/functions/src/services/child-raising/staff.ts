@@ -75,6 +75,7 @@ import {
   record,
   refuse,
   removeEvidence,
+  settledOf,
   supersedeChanged,
   versionOf,
   type Loaded,
@@ -312,7 +313,7 @@ export async function sendBack(
   await db.transaction(async (tx: any) => {
     const now = await lock(tx, l.request.id);
     if (now.request.state === 'open') throw alreadyOpen();
-    const sections = sectionsOf(now.q.answers);
+    const sections = sectionsOf(now.q.answers, settledOf(now));
     const evidence = neededEvidence(now.q.answers).map(evidenceKey);
     for (const i of input.items) {
       const s = sections.find((x) => x.id === i.section);
@@ -729,6 +730,7 @@ export async function view(claimId: string): Promise<StaffView> {
         value: e.value,
         de: e.de,
         german: e.valueDe,
+        noBox: !!e.noBox,
         own: !!e.own,
       })),
       text: germanText(f),
@@ -747,7 +749,7 @@ export async function view(claimId: string): Promise<StaffView> {
   });
   const keys = new Set(contents.map((f) => f.formKey));
   const gone = l.forms.filter((f) => !keys.has(f.formKey));
-  const described = describe(l);
+  const described = describe(l, true);
   const text = acceptedText(l, answers);
   return {
     questionnaire: {
@@ -761,7 +763,7 @@ export async function view(claimId: string): Promise<StaffView> {
       dueDate: l.request.dueDate,
       createdAt: l.q.createdAt.toISOString(),
       letterId: l.q.letterId,
-      review: toReview(l.q.answers),
+      review: toReview(l.q.answers, settledOf(l)),
       forms,
       earlierForms: [...new Set(gone.map((f) => f.formKey))].map((key) => ({
         title: formTitle(gone.find((f) => f.formKey === key)!.content),

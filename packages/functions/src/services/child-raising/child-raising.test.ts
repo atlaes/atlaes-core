@@ -55,6 +55,8 @@ const APPLICANT: Applicant = {
   currentCity: 'Pune',
   currentCountry: 'IN',
   vsnr: '65120380S512',
+  sex: 'female',
+  germanCity: 'Berlin',
 };
 const child = (relation: string, firstName = 'Kim'): Values => ({
   firstName,
@@ -64,6 +66,8 @@ const child = (relation: string, firstName = 'Kim'): Values => ({
   birthCountry: 'DE',
   citizenship: 'German',
   relation,
+  sameName: 'yes',
+  sinceBirth: 'no',
   raised: [{ from: '2010-05', to: '', country: 'DE' }],
 });
 const make = (
@@ -77,7 +81,12 @@ const make = (
     ...emptyAnswers(),
     children: keys,
     sections: {
-      applicant: { role, dataConfirmed: 'yes', movedToGermany: '2005' },
+      applicant: {
+        role,
+        dataConfirmed: 'yes',
+        movedHere: 'yes',
+        movedToGermany: '2005',
+      },
       care,
       ...Object.fromEntries(
         keys.map((k, i) => [`child:${k}`, child(relations[i], `Kim${i + 1}`)])
@@ -127,7 +136,7 @@ describe('which V0805 is needed', () => {
       role: 'father',
       arrangement: 'mixed',
       interrupted: 'yes',
-      otherPrimary: 'yes',
+      otherPrimary: 'mostly',
       children: kids('biological'),
     });
     expect(b.supplements[0].reasons).toEqual(['applicant_role']);
@@ -161,7 +170,7 @@ describe('which V0805 is needed', () => {
   it('§ 11.2: the other parent had most of the care: every child', () => {
     const b = branchesOf({
       ...mother,
-      otherPrimary: 'yes',
+      otherPrimary: 'mostly',
       children: kids('biological', 'biological'),
     });
     expect(b.supplements.map((s) => s.reasons)).toEqual([
@@ -197,13 +206,14 @@ describe('which V0805 is needed', () => {
       role: 'mother',
       arrangement: 'mixed',
       interrupted: 'yes',
-      children: kids('foster'),
+      children: kids('foster', 'biological'),
     });
     expect(b.supplements).toEqual([
       {
         childKey: 'c1',
         reasons: ['step_or_foster', 'interrupted', 'mixed_care'],
       },
+      { childKey: 'c2', reasons: ['interrupted', 'mixed_care'] },
     ]);
   });
 
@@ -271,7 +281,11 @@ describe('the acceptance case: two biological children and a foster child', () =
     expect(mother({ arrangement: 'mixed', interrupted: 'no' })).toEqual(all);
     expect(mother({ arrangement: 'sole', interrupted: 'yes' })).toEqual(all);
     expect(
-      mother({ arrangement: 'joint', interrupted: 'no', otherPrimary: 'yes' })
+      mother({
+        arrangement: 'joint',
+        interrupted: 'no',
+        otherPrimary: 'mostly',
+      })
     ).toEqual(all);
     expect(
       mother({ arrangement: 'joint', interrupted: 'no', otherPrimary: 'no' })
@@ -292,6 +306,8 @@ describe('what is asked', () => {
       'provision',
       'income',
       'abroad',
+      'refugee',
+      'resettler',
       'nationality',
       'service',
       'care',
@@ -448,7 +464,7 @@ describe('forms and German text', () => {
     expect(entry('applicant.nationality').valueDe).toBe('Indien');
     expect(f.parent).toBe('reason');
     const text = germanText(f);
-    expect(text).toContain('Vorname(n): Kim1');
+    expect(text).toContain('Vorname des Kindes: Kim1');
     expect(text).toContain('verstorben');
     // Asked for another reason only.
     expect(text).not.toContain('old');
@@ -486,10 +502,17 @@ describe('forms and German text', () => {
 
   it("staff's German for the client's own words", () => {
     const b = make('mother', ['biological'], care, {
-      service: { forces: 'yes', forcesDetails: 'I worked for an army' },
+      service: {
+        foreignForces: 'yes',
+        foreignForcesPeriods: [
+          { from: '2010', to: '', with: 'I worked for an army' },
+        ],
+      },
     });
     const [f] = formsOf(b, APPLICANT);
-    const e = f.entries.find((x) => x.key === 'service.forcesDetails')!;
+    const e = f.entries.find(
+      (x) => x.key === 'service.foreignForcesPeriods.1.with'
+    )!;
     expect(e.own).toBe(true);
     expect(germanText(f)).toContain('I worked for an army');
     expect(
@@ -555,6 +578,7 @@ describe('dates that cannot be true', () => {
   it('a permit can end in the future, but not before it was issued', () => {
     const permit = (until: string) =>
       at('nationality', {
+        then: 'other',
         permit: 'yes',
         permits: [{ kind: 'EU', issued: '2020', until }],
       });
