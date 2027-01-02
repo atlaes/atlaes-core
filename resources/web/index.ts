@@ -60,6 +60,19 @@ export const gprApp = new sst.aws.Nextjs('GPRApp', {
     // staging copy (unpublished changes) elsewhere (apps/gpr/lib/third-party).
     NEXT_PUBLIC_COOKIESCRIPT: production ? 'live' : 'staging',
   },
+  // SST knows no content type for video files and would serve them as
+  // "application/octet-stream", which some browsers refuse to play. The
+  // cache header is SST's own default for files without a version.
+  assets: {
+    fileOptions: [
+      {
+        files: '**/*.mp4',
+        contentType: 'video/mp4',
+        cacheControl:
+          'public,max-age=0,s-maxage=86400,stale-while-revalidate=86400',
+      },
+    ],
+  },
   domain: gprDomain(),
 });
 
