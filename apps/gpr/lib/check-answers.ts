@@ -37,15 +37,39 @@ const salaryIsDm = (f: EligibilityFormData): boolean => {
  * in the other: when the dates turn the field from euros to Deutsche Mark or
  * back, it is emptied (handover 30 Dec 2026), also while the dates do not
  * fit together yet.
+ *
+ * A month count the visitor lowered belongs to the period it was lowered
+ * for: when one of that period's dates changes, the count follows the new
+ * dates again, so that no result rests on a count from other dates. A count
+ * that came before any period was entered (a link) is kept.
  */
+const PERIOD = [
+  'firstContributionMonth',
+  'firstContributionYear',
+  'lastContributionMonth',
+  'lastContributionYear',
+] as const;
+
+const hasPeriod = (f: EligibilityFormData): boolean =>
+  !!toYearMonth(f.firstContributionMonth, f.firstContributionYear) &&
+  !!toYearMonth(f.lastContributionMonth, f.lastContributionYear);
+
 export function withAnswers(
   prev: EligibilityFormData,
   data: Partial<EligibilityFormData>
 ): EligibilityFormData {
-  const next = { ...prev, ...data };
-  return data.salary === undefined && salaryIsDm(prev) !== salaryIsDm(next)
-    ? { ...next, salary: '' }
-    : next;
+  let next = { ...prev, ...data };
+  if (data.salary === undefined && salaryIsDm(prev) !== salaryIsDm(next))
+    next = { ...next, salary: '' };
+  if (
+    prev.monthsEdited &&
+    data.contributionMonths === undefined &&
+    data.monthsEdited === undefined &&
+    hasPeriod(prev) &&
+    PERIOD.some((k) => prev[k] !== next[k])
+  )
+    next = { ...next, contributionMonths: '', monthsEdited: false };
+  return next;
 }
 
 /** Brief § 3: the Months field and its validation. */

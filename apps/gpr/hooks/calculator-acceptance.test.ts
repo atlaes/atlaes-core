@@ -227,6 +227,57 @@ describe('amounts', () => {
   });
 });
 
+describe('a lowered month count belongs to its dates', () => {
+  it('new dates give the count of the new period again', () => {
+    calculate({
+      first: [2022, 1],
+      last: [2023, 12],
+      salary: '4000',
+      months: '18',
+    });
+    expect(check.estimate?.total).toBeCloseTo(6696, 2);
+    // Another period of the same length: the 18 were not said about it.
+    set(dates({ first: [2023, 1], last: [2024, 12] }));
+    expect(check.formData.monthsEdited).toBe(false);
+    expect(check.formData.contributionMonths).toBe('');
+    set({ salary: '8000' });
+    expect(Math.round(check.estimate!.total)).toBe(16573);
+  });
+
+  it('the same dates again, a new region or salary keep it', () => {
+    calculate({
+      first: [2022, 1],
+      last: [2023, 12],
+      salary: '4000',
+      months: '18',
+    });
+    set(dates({ first: [2022, 1], last: [2023, 12] }));
+    set({ region: 'east', salary: '3000' });
+    expect(check.formData).toMatchObject({
+      contributionMonths: '18',
+      monthsEdited: true,
+    });
+  });
+
+  it('a count typed together with new dates is kept', () => {
+    calculate({
+      first: [2022, 1],
+      last: [2023, 12],
+      salary: '4000',
+      months: '18',
+    });
+    set({
+      ...dates({ first: [2023, 1], last: [2024, 12] }),
+      contributionMonths: '20',
+      monthsEdited: true,
+    });
+    expect(check.formData).toMatchObject({
+      contributionMonths: '20',
+      monthsEdited: true,
+    });
+  });
+});
+
 describe('fault 1: every month is in East Germany up to June 1990', () => {
   const east = { region: 'east' as const, salary: '2000' };
 
