@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="'DejaVu Sans', Verdana, sans-serif">
+  <title>The Complete Guide: How to Claim a German Pension Refund</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d1f3f"/>
+      <stop offset="1" stop-color="#040c1c"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <text x="815" y="500" font-size="570" font-weight="700" fill="#ffffff" fill-opacity="0.08">€</text>
+  <rect x="70" y="150" width="13" height="310" fill="#0050ff"/>
+  <text x="112" y="180" font-size="29" font-weight="700" fill="#5b8cff">THE COMPLETE GUIDE</text>
+  <g font-size="74" font-weight="700" fill="#ffffff">
+    <text x="112" y="278">How to Claim a</text>
+    <text x="112" y="362">German Pension</text>
+    <text x="112" y="446">Refund</text>
+  </g>
+  <rect x="70" y="560" width="1061" height="1" fill="#ffffff"/>
+  <text x="70" y="604" font-size="27" font-weight="700" fill="#ffffff">GermanyPensionRefund.com</text>
+  <text x="1130" y="604" font-size="27" font-weight="700" fill="#5b8cff" text-anchor="end">No refund, no fee</text>
+</svg>
