@@ -234,6 +234,7 @@ const CONFIRMATION_V0800 = CONFIRMATION.map((f): Field => {
   };
 });
 
+const AT = text('with', 'For whom', 'bei', WORDS);
 /** 10.1 to 10.5: from, to, and what the form asks besides. */
 const exception = (
   nr: string,
@@ -248,7 +249,7 @@ const exception = (
     nr,
     list(
       `${key}Periods`,
-      'When, and for whom?',
+      more.includes(AT) ? 'When, and for whom?' : 'Please tell us more',
       'Zeitraum und Stelle',
       'Add another period',
       [FROM, TO, ...more],
@@ -256,7 +257,6 @@ const exception = (
     )
   ),
 ];
-const AT = text('with', 'For whom', 'bei', WORDS);
 
 /** The titles of the official form, by number. */
 export const PARTS_DE: Record<string, string> = {
@@ -348,7 +348,7 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       // Both left out for an address in Germany.
       text(
         'lastGermanTown',
-        'What was the last town you lived in in Germany?',
+        'What was the last town in Germany you lived in?',
         'letzter Wohnsitz im Inland (bei Aufenthalt im Ausland), Ort',
         OPEN
       ),
@@ -976,8 +976,8 @@ export const SECTIONS: Record<SectionKind, SectionDef> = {
       extra({
         ...ask(
           'changed',
-          'Did you have another citizenship, too, while you were raising your children?',
-          'Frühere Staatsangehörigkeit während der Erziehungszeiten'
+          'Did your citizenship change while you were raising your children?',
+          'Wechsel der Staatsangehörigkeit während der Erziehungszeiten'
         ),
         when: MAY_HAVE_CHANGED,
       }),
