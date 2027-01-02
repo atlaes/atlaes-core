@@ -6,7 +6,6 @@
 import React from 'react';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -42,6 +41,16 @@ const words = (s: string) =>
     .trim();
 
 describe('the checked-in file', () => {
+  it('is what the generated module holds', () => {
+    // Differs? node scripts/build-guides.mjs --only how-to-get-a-german-pension-refund
+    expect(body).toBe(
+      readFileSync(
+        join(root, 'content/articles/how-to-get-a-german-pension-refund.html'),
+        'utf8'
+      )
+    );
+  });
+
   it('is the client’s file, byte for byte', () => {
     expect(createHash('sha256').update(body).digest('hex')).toBe(
       '650ba4b15ca18ed68b28d962ab88926b5dc7016c38c05412529a5439cc4e2d88'
@@ -261,9 +270,18 @@ describe('the page', () => {
 
   it('marks the links into the claim flow', () => {
     expect(count(page, /href="\/get-your-refund"/g)).toBe(4);
+    // The mark sits on the link itself, so it is the nearest one.
     expect(
-      count(page, /href="\/get-your-refund" data-claim-start="button"/g)
-    ).toBe(4);
+      all(
+        page,
+        /<a class="mk-link" href="\/get-your-refund" data-claim-start="button" data-placement="([^"]+)">/g
+      )
+    ).toEqual([
+      'cornerstone-hb12a8845',
+      'cornerstone-k7e9t9339',
+      'cornerstone-80w8c9426',
+      'cornerstone-mds6l732805',
+    ]);
   });
 
   it('emits one WebPage, one BlogPosting and one BreadcrumbList, no more', () => {
@@ -380,14 +398,5 @@ describe('around the guide', () => {
     expect(script).toMatch(
       /id: 'how-to-get-a-german-pension-refund',\s+out: 'articles',\s+handwritten: true/
     );
-  });
-
-  it('the build reads `?raw` imports as text', () => {
-    const config = createRequire(import.meta.url)('../next.config.js');
-    const { rules } = config.webpack({ module: { rules: [] } }).module;
-    expect(rules).toHaveLength(1);
-    expect(rules[0].type).toBe('asset/source');
-    expect(rules[0].resourceQuery.test('?raw')).toBe(true);
-    expect(rules[0].resourceQuery.test('')).toBe(false);
   });
 });

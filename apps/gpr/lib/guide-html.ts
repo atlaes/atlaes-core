@@ -82,11 +82,22 @@ function addClasses(html: string): string {
   );
 }
 
-/** Links into the claim flow carry the mark the lead sources read. */
+/**
+ * Links into the claim flow carry the marks the lead sources read. The
+ * placement names the H2 section, so the links differ from each other and
+ * from the calculator (`cornerstone`).
+ */
 function markClaimStarts(html: string): string {
+  let section = '';
   return html.replace(
-    /href="\/get-your-refund"/g,
-    (href) => `${href} data-claim-start="button"`
+    /<h2[^>]* id="([^"]+)"|href="\/get-your-refund"/g,
+    (found, id?: string) => {
+      if (id) {
+        section = id;
+        return found;
+      }
+      return `${found} data-claim-start="button" data-placement="cornerstone-${section}"`;
+    }
   );
 }
 

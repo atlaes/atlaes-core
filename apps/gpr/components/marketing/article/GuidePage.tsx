@@ -40,7 +40,7 @@ const prepared = prepareGuide(GUIDE_BODY_HTML, {
   aliases: GUIDE_ANCHOR_ALIASES,
 });
 
-/** The client's checked-in text (lib/guide-html.test.ts proves it inert). */
+/** The client's checked-in text (lib/complete-guide.test.ts proves it inert). */
 function GuideText({ html }: { html: string }) {
   return (
     <div className="mk-guide-text" dangerouslySetInnerHTML={{ __html: html }} />

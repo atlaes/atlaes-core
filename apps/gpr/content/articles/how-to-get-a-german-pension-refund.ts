@@ -3,13 +3,15 @@
  *
  * The article text is the client's own file, kept byte for byte in
  * `how-to-get-a-german-pension-refund.html`; do not retype or reformat it.
+ * `how-to-get-a-german-pension-refund.body.ts` is generated from it
+ * (`scripts/build-guides.mjs --only how-to-get-a-german-pension-refund`).
  * It is rendered by `components/marketing/article/GuidePage.tsx`, so
  * `blocks` and `faq` are empty here. This record feeds the page settings,
  * the blog list and the sitemap.
  */
 import { SITE_URL } from '../registries/links';
 import type { ArticleData } from './types';
-import body from './how-to-get-a-german-pension-refund.html?raw';
+import body from './how-to-get-a-german-pension-refund.body';
 
 const TITLE = 'How to Claim a German Pension Refund – Complete Guide';
 

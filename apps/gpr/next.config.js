@@ -24,15 +24,6 @@ const nextConfig = {
   eslint: {
     ignoreDuringBuilds: true,
   },
-  // `import text from './x.html?raw'` gives the file's text (the complete
-  // guide's article, content/articles/html-raw.d.ts).
-  webpack(config) {
-    config.module.rules.push({
-      resourceQuery: /^\?raw$/,
-      type: 'asset/source',
-    });
-    return config;
-  },
   /**
    * NEXT_PUBLIC_NOINDEX=1 (resources/web: staging always, production while
    * the site runs on new.germanypensionrefund.com for testing) keeps every
